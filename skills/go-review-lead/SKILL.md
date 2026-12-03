@@ -145,7 +145,7 @@ grep -l '_test\.go' <file_list>
 | go-security-reviewer | `"database/sql"`, `"os/exec"`, `http\.Handle`, `Sprintf.*SELECT` |
 | go-error-reviewer | `\.Close\(\)`, `tx\.`, `resp\.Body`, `sql\.Rows`, `panic\(` |
 | go-test-reviewer | `_test\.go` in changed file list |
-| go-observability-reviewer | `"go.uber.org/zap"`, `"log/slog"`, `"go.opentelemetry.io/`, `prometheus\.New` |
+| go-observability-reviewer | `"go.uber.org/zap"`, `"log/slog"`, `"go.opentelemetry.io/`, `prometheus\.New`, `"gopkg.in/natefinch/lumberjack` |
 
 **Override rule**: If validation grep hits but Phases 1-4 did not trigger the skill, add it with rationale: `"Dispatch-validation grep override: {pattern} found in {file}"`.
 
@@ -401,7 +401,7 @@ Execution Status
   - go-performance-reviewer: Grep pre-scan X/Y hit, Z confirmed
   - go-quality-reviewer: Grep pre-scan X/Y hit, Z confirmed | golangci-lint PASS|FAIL|Not available
   - go-test-reviewer: Grep pre-scan X/Y hit, Z confirmed
-  - go-observability-reviewer: Grep pre-scan X/12 hit, Z confirmed (2 semantic-only)
+  - go-observability-reviewer: Grep pre-scan X/Y hit, Z confirmed (N semantic-only)
   - go-logic-reviewer: Semantic-only (no grep patterns)
   - [only list dispatched agents]
 - Excluded (generated): list or None

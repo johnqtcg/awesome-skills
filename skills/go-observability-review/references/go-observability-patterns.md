@@ -69,10 +69,14 @@ func (h *Handler) CreateOrder(ctx context.Context, req *CreateOrderRequest) erro
 ### Tracer initialisation (once at startup)
 
 ```go
-func initTracer(ctx context.Context, serviceName string) (*sdktrace.TracerProvider, error) {
-    exporter, err := otlptracehttp.New(ctx,
-        otlptracehttp.WithEndpoint(os.Getenv("OTEL_EXPORTER_OTLP_ENDPOINT")),
-    )
+func initTracer(ctx context.Context, serviceName, endpoint string) (*sdktrace.TracerProvider, error) {
+    // WithEndpointURL does not fail on a bad URL: it logs to the otel global logger and
+    // keeps the default endpoint, so New succeeds and spans go nowhere (checklist item 14).
+    u, err := url.Parse(endpoint)
+    if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+        return nil, fmt.Errorf("otlp endpoint %q: want http(s)://host:port", endpoint)
+    }
+    exporter, err := otlptracehttp.New(ctx, otlptracehttp.WithEndpointURL(endpoint))
     if err != nil {
         return nil, fmt.Errorf("create exporter: %w", err)
     }
@@ -91,6 +95,33 @@ func initTracer(ctx context.Context, serviceName string) (*sdktrace.TracerProvid
     return tp, nil
 }
 ```
+
+Two notes on the endpoint:
+- `WithEndpoint` takes host and port only (`"collector:4318"`); a value with a scheme belongs
+  in `WithEndpointURL`. Passing `os.Getenv("OTEL_EXPORTER_OTLP_ENDPOINT")` to `WithEndpoint`
+  is wrong twice over: that variable holds a URL, and the exporter already reads it (and
+  `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`) on its own when no endpoint option is given.
+- `otel.SetTracerProvider` and `otel.SetTextMapPropagator` above are what make
+  `otel.Tracer(...)` record (item 15) and what otelhttp injects by default (item 16).
+
+### Without a global provider or propagator
+
+Keeping the provider out of the otel global (explicit injection) is fine, but then nothing
+may reach for the global:
+
+```go
+// Manual spans: take the provider from the request span, not from otel.Tracer.
+ctx, span := trace.SpanFromContext(ctx).TracerProvider().Tracer(pkgName).Start(ctx, "verify_signature")
+defer span.End()
+
+// otelhttp: pass the propagator explicitly, on both client and server.
+client := &http.Client{Transport: otelhttp.NewTransport(http.DefaultTransport,
+    otelhttp.WithPropagators(propagation.TraceContext{}))}
+handler := otelhttp.NewHandler(mux, "server", otelhttp.WithPropagators(propagation.TraceContext{}))
+```
+
+`Span.TracerProvider()` returns the provider that created the request span; outside a request
+it is the no-op provider, which is correct for code with nothing to attach to.
 
 ### Correct span pattern
 
@@ -146,12 +177,24 @@ ctx, span := tracer.Start(context.Background(), "op")  // orphaned span
 ### Safe registration pattern (test-friendly)
 
 ```go
-// BAD: default registry causes panic on duplicate registration in tests
-var requestsTotal = prometheus.NewCounterVec(
+// BAD: registers on the default registry every time the constructor runs.
+// The second call in one process — a second instance, or the next test case in the
+// same test binary — panics: "duplicate metrics collector registration attempted".
+func NewServer() *Server {
+    s := &Server{requests: prometheus.NewCounterVec(
+        prometheus.CounterOpts{Name: "http_requests_total"},
+        []string{"method", "status"},
+    )}
+    prometheus.MustRegister(s.requests)
+    return s
+}
+
+// ACCEPTABLE: package-level registration runs once per process (init or promauto var).
+// It does not panic; the cost is shared global state, so tests cannot isolate counts.
+var requestsTotal = promauto.NewCounterVec(
     prometheus.CounterOpts{Name: "http_requests_total"},
     []string{"method", "status"},
 )
-func init() { prometheus.MustRegister(requestsTotal) }
 
 // GOOD: custom registry, injected via constructor
 type Metrics struct {
@@ -231,3 +274,41 @@ logger.InfoContext(ctx, "auth", slog.Bool("token_present", bearerToken != ""))
 
 Redaction list: `password`, `passwd`, `secret`, `token`, `api_key`, `apikey`,
 `credential`, `private_key`, `access_key`, `refresh_token`, `session_id`.
+
+### Secret types inside structs (checklist item 13)
+
+A key-name list cannot see a secret nested in a struct that is logged as one attribute.
+`LogValue` is honoured only for a value passed directly; JSONHandler encodes a struct with
+`encoding/json`, which ignores `LogValue` and `String`. Give the type all three:
+
+```go
+type Secret string
+
+func (s Secret) Value() string               { return string(s) }
+func (Secret) String() string                { return "***REDACTED***" }
+func (Secret) LogValue() slog.Value          { return slog.StringValue("***REDACTED***") }
+func (Secret) MarshalJSON() ([]byte, error)  { return []byte(`"***REDACTED***"`), nil }
+```
+
+Pin it with a table test that logs the whole config through both `slog.NewJSONHandler` and
+`slog.NewTextHandler` and asserts the secret is absent — without `MarshalJSON` only the JSON
+case fails, which is why development (text) logs never show the leak.
+
+---
+
+## 5. Log File Retention (checklist item 17)
+
+Prefer stdout and let the platform rotate. When the process must write a file:
+
+```go
+log := &lumberjack.Logger{
+    Filename:   "/var/log/app/app.log",
+    MaxSize:    100, // megabytes per file
+    MaxBackups: 7,   // zero = keep every rotated file
+    MaxAge:     14,  // days; zero = never delete by age
+    Compress:   true,
+}
+```
+
+lumberjack documents that the default is to retain all old log files; with only `MaxSize`
+set, rotated files accumulate until the disk is full.

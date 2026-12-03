@@ -129,3 +129,64 @@ not a defect. Downgrade from Medium to a non-finding with note in Suppressed Ite
 `Function has no request context in scope — correlation fields not applicable here.`
 Only report when a `ctx` parameter EXISTS in the function signature but is not used
 to derive correlation fields.
+
+---
+
+## AE-7: Default-registry registration at package initialisation — not a panic risk
+
+```go
+// NOT a finding — runs once per process
+var requestsTotal = promauto.NewCounterVec(
+    prometheus.CounterOpts{Name: "http_requests_total"},
+    []string{"method", "status"},
+)
+
+// NOT a finding — init() also runs once per process
+func init() { prometheus.MustRegister(cacheHits) }
+```
+
+**Rule**: Item 12 reports only registrations that can run twice in one process
+(constructor, handler, per-test setup). A package-level `var` or `init()` executes once
+per process, and separate test binaries are separate processes, so the duplicate-registration
+panic cannot happen. Suppress and note:
+`Suppressed: default-registry registration at package init — runs once per process; residual cost is shared global state in tests.`
+
+---
+
+## AE-8: otel global tracer or otelhttp default propagator when the global is installed
+
+```go
+// NOT a finding — main installs both globals at startup
+var tracer = otel.Tracer("github.com/myorg/myservice") // obtained before SetTracerProvider: still fine
+
+func main() {
+    tp := newTracerProvider()
+    otel.SetTracerProvider(tp)
+    otel.SetTextMapPropagator(propagation.TraceContext{})
+    client := &http.Client{Transport: otelhttp.NewTransport(http.DefaultTransport)}
+    // ...
+}
+```
+
+**Rule**: Items 15 and 16 fire only when the module-root grep finds no
+`otel.SetTracerProvider(` (item 15) or no `otel.SetTextMapPropagator(` and no
+`otelhttp.WithPropagators(` (item 16). The global tracer is a delegate: a tracer obtained
+before `SetTracerProvider` forwards to the provider once it is set (measured with otel
+v1.47.0). Suppress and note which file installs the global.
+
+---
+
+## AE-9: LogValuer secret type that also implements MarshalJSON, or is never logged inside a struct
+
+```go
+// NOT a finding — JSON encoding is covered too
+func (Secret) LogValue() slog.Value         { return slog.StringValue("***") }
+func (Secret) MarshalJSON() ([]byte, error) { return []byte(`"***"`), nil }
+
+// NOT a finding — the value is only ever passed directly as an attribute
+slog.InfoContext(ctx, "connecting", "password", cfg.DB.Password) // LogValue applies here
+```
+
+**Rule**: Item 13 needs all three conditions — no `MarshalJSON`, a parent struct logged
+whole, and a JSON handler in use. If any is absent, suppress with the missing condition
+named. (A direct attribute with key `password` may still be item 8; judge it there.)
