@@ -135,6 +135,7 @@ class DiscoverScriptTests(unittest.TestCase):
         self.assertIn("INCOMPLETE", proc.stderr)
         self.assertNotIn("has no programs", proc.stderr)
 
+    @unittest.skipUnless(GO, "requires the go toolchain")
     def test_library_only_module_is_a_complete_answer(self) -> None:
         """The other half: a real module with no programs exits 0, and says so."""
         (self.repo / "go.mod").write_text("module example.com/lib\n\ngo 1.22\n")
@@ -146,6 +147,7 @@ class DiscoverScriptTests(unittest.TestCase):
         self.assertIn("has no programs", proc.stderr)
         self.assertIn("# discovery: go-list\n", proc.stderr)
 
+    @unittest.skipUnless(GO, "requires the go toolchain")
     def test_a_broken_toolchain_over_a_real_program_is_incomplete(self) -> None:
         """The reviewer's case: an ordinary program plus a toolchain that
         cannot answer. Silence here is not evidence of a library."""
@@ -160,6 +162,7 @@ class DiscoverScriptTests(unittest.TestCase):
         self.assertEqual("", broken.stdout)
         self.assertIn("INCOMPLETE", broken.stderr)
 
+    @unittest.skipUnless(GO, "requires the go toolchain")
     def test_entrypoints_classified_with_kind_and_target(self) -> None:
         (self.repo / "go.mod").write_text("module example.com/fixture\n\ngo 1.22\n")
         for d in ("cmd/api", "cmd/consumer/sync", "cmd/cron/cleanup", "cmd/mytool"):
@@ -175,6 +178,7 @@ class DiscoverScriptTests(unittest.TestCase):
         for row in rows:
             self.assertEqual(5, len(row), f"row is not 5-field TSV: {row}")
 
+    @unittest.skipUnless(GO, "requires the go toolchain")
     def test_json_mode_emits_parseable_objects(self) -> None:
         (self.repo / "go.mod").write_text("module example.com/fixture\n\ngo 1.22\n")
         (self.repo / "cmd" / "api").mkdir(parents=True)
