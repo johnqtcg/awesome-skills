@@ -266,7 +266,7 @@ Runtime is ~40s; the `go` build cache is shared across the session, since a per-
    from SKILL.md rather than listing it, so a fifth mode cannot be added without a fixture.
    The refusal path is covered separately by `trivial_add`.
 3. ~~Only `testing` is imported when compiling a graded response.~~ **Closed**: the runner
-   now derives the import block from the harness text (`test_file_for`), so a response using
+   now derives the import block from the harness text (`harness_test_file`), so a response using
    `unicode/utf8` (the round-trip domain guard), `encoding/json` (Template D), `bytes`, and
    the other common stdlib helpers compiles as-is. A response that emits its own `import`
    block is used verbatim.

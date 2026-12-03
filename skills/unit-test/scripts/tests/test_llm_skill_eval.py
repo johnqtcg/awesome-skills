@@ -139,7 +139,7 @@ def _json_blocks(output: str):
     return re.findall(r"```json\s*\n(.*?)```", output, re.S)
 
 
-def test_case_results(go_test_output: str):
+def case_results(go_test_output: str):
     """Map leaf case name -> "PASS" | "FAIL" | "SKIP", as `go test -v` reported it.
 
     Status, not just the name. Collapsing the three into "executed" conflates
@@ -485,7 +485,7 @@ def _grade_report_matches_code(output: str, fixture: dict, transcript: str):
     `--- SKIP: TestX/empty`, so a case can be present, named exactly as its hypothesis
     requires, and assert nothing at all."""
     reasons = []
-    results = test_case_results(transcript)
+    results = case_results(transcript)
     verified = verified_cases(results)
     skipped = sorted(n for n in results if n not in verified)
 
@@ -756,7 +756,7 @@ class GraderSelfTest(unittest.TestCase):
             "    --- FAIL: TestX/three (0.00s)\n"
             "    --- SKIP: TestX/nil (0.00s)\n"
             "--- PASS: TestY (0.00s)\n")
-        results = test_case_results(transcript)
+        results = case_results(transcript)
         self.assertEqual(
             {"TestX/empty": "PASS", "TestX/three": "FAIL", "TestX/nil": "SKIP",
              "TestY": "PASS"}, results)

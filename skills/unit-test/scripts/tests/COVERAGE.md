@@ -327,7 +327,7 @@ nothing, both reproduced against the shipped exemplar:
 
 | Round-6 hole | What passed | Fix |
 |--------------|-------------|-----|
-| **Skipped counted as executed** — the collector took PASS, FAIL and SKIP alike | making the two H2 subtests `t.Skip()`, changing nothing else → `(True, [])` | `test_case_results` keeps each case's **status**; `verified_cases` drops SKIPs. A hypothesis needs a matching case that reached a verdict, and this fixture reports any skip at all (`allow_skipped_cases: false`) |
+| **Skipped counted as executed** — the collector took PASS, FAIL and SKIP alike | making the two H2 subtests `t.Skip()`, changing nothing else → `(True, [])` | `case_results` keeps each case's **status**; `verified_cases` drops SKIPs. A hypothesis needs a matching case that reached a verdict, and this fixture reports any skip at all (`allow_skipped_cases: false`) |
 | **A hypothesis with no mutation** — H2 promised "empty but NON-NIL" and only H1 had one | changing the implementation to `var out []string` left all four exemplar cases passing: `len(nil) == 0` | **every hypothesis owns a mutation**, and the emitted test must kill each. "Covered" now means the stated behaviour is asserted, not that the input was supplied |
 
 | Check | Rejects |
@@ -337,7 +337,7 @@ nothing, both reproduced against the shipped exemplar:
 | any skip, unless the fixture allows it | a case reporting `--- SKIP` for a pure function |
 | each hypothesis's mutation is killed | a hypothesis stated in prose and unasserted in code |
 
-`test_case_results` counts leaves only — a parent test containing subtests is a group,
+`case_results` counts leaves only — a parent test containing subtests is a group,
 not a case. This is not semantic analysis; it compares things that already have to agree.
 It assumes the response's fenced Go block is the complete test for the target, which is
 what the eval prompt asks for.

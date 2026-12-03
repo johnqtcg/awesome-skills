@@ -80,7 +80,7 @@ def _skill_fuzz_modes() -> list:
     return modes
 
 
-def test_file_for(harness: str) -> str:
+def harness_test_file(harness: str) -> str:
     """Wrap an emitted harness into a compilable _test.go file."""
     if re.search(r"^\s*import\s*[(\"]", harness, re.M):
         return harness if harness.lstrip().startswith("package ") else "package eval\n\n" + harness
@@ -190,7 +190,7 @@ class _GoRunner:
         files = {
             "go.mod": "module eval\n\ngo 1.18\n",
             "sut.go": source,
-            "sut_test.go": test_file_for(harness),
+            "sut_test.go": harness_test_file(harness),
         }
         for name, content in files.items():
             with open(os.path.join(root, name), "w", encoding="utf-8") as fh:
