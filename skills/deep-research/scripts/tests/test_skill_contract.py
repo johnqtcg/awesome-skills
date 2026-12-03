@@ -2,8 +2,26 @@
 
 import json
 import re
+import subprocess
+import sys
 import unittest
 from pathlib import Path
+
+
+# unittest imports discovered modules under their bare names (test_skill_contract,
+# test_golden_scenarios). Under `pytest skills/` other skills' suites use the same
+# names, so a discovery run inside the pytest process can find a foreign module in
+# sys.modules and fail with "module incorrectly imported". Count in a fresh interpreter.
+_COUNT_SCRIPT = ("import sys, unittest; print(unittest.defaultTestLoader"
+                 ".discover(sys.argv[1], pattern=sys.argv[2]).countTestCases())")
+
+
+def discovered_count(start, pattern="test_*.py"):
+    proc = subprocess.run([sys.executable, "-c", _COUNT_SCRIPT, str(start), pattern],
+                          capture_output=True, text=True, timeout=300)
+    if proc.returncode != 0:
+        raise RuntimeError(f"test discovery failed in {start}: {proc.stderr}")
+    return int(proc.stdout)
 
 SKILL_ROOT = Path(__file__).resolve().parent.parent.parent
 SKILL_MD = SKILL_ROOT / "SKILL.md"
@@ -586,11 +604,8 @@ class TestCoverageMatrixIsNotStale(unittest.TestCase):
         return int(match.group(1))
 
     def test_total_test_count_matches_discovery(self) -> None:
-        suite = unittest.defaultTestLoader.discover(
-            str(self.COVERAGE_MD.parent), pattern="test_*.py"
-        )
         self.assertEqual(
-            suite.countTestCases(),
+            discovered_count(self.COVERAGE_MD.parent),
             self._stated("Total tests"),
             "COVERAGE.md total is stale; update it after adding tests",
         )

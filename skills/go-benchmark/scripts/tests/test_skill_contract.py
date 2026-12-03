@@ -7,8 +7,26 @@ NOT testing LLM behavior — only verifies rule surface is present.
 
 import re
 import json
+import subprocess
+import sys
 import unittest
 from pathlib import Path
+
+
+# unittest imports discovered modules under their bare names (test_skill_contract,
+# test_golden_scenarios). Under `pytest skills/` other skills' suites use the same
+# names, so a discovery run inside the pytest process can find a foreign module in
+# sys.modules and fail with "module incorrectly imported". Count in a fresh interpreter.
+_COUNT_SCRIPT = ("import sys, unittest; print(unittest.defaultTestLoader"
+                 ".discover(sys.argv[1], pattern=sys.argv[2]).countTestCases())")
+
+
+def discovered_count(start, pattern="test_*.py"):
+    proc = subprocess.run([sys.executable, "-c", _COUNT_SCRIPT, str(start), pattern],
+                          capture_output=True, text=True, timeout=300)
+    if proc.returncode != 0:
+        raise RuntimeError(f"test discovery failed in {start}: {proc.stderr}")
+    return int(proc.stdout)
 
 
 SKILL_DIR = Path(__file__).resolve().parents[2]
@@ -467,10 +485,7 @@ class TestCoverageDocIsCurrent(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls) -> None:
-        import unittest as ut
-        loader = ut.TestLoader()
-        suite = loader.discover(str(Path(__file__).resolve().parent), pattern="test_*.py")
-        cls.collected = suite.countTestCases()
+        cls.collected = discovered_count(Path(__file__).resolve().parent)
         cls.doc = cls.DOC.read_text(encoding="utf-8")
 
     # Per-module counts, derived. Pinning only the total is what let the layered figures
