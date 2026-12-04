@@ -2,7 +2,7 @@
 name: git-commit
 description: Safely create a git commit by validating repository state, staging intended changes, scanning for secrets/conflicts, generating a Conventional Commits message (repository convention first, else an English Angular default) from the staged diff, and committing without amend.
 disable-model-invocation: true
-allowed-tools: Read, Grep, Bash(git add*), Bash(git commit*), Bash(git status*), Bash(git diff*), Bash(git log*), Bash(git stash*), Bash(git rev-parse*), Bash(git show*), Bash(go list*), Bash(go build*), Bash(go vet*), Bash(go test*), Bash(golangci-lint*), Bash(pytest*), Bash(ruff check*), Bash(flake8*), Bash(mypy*), Bash(pyright*), Bash(cargo check*), Bash(cargo clippy*), Bash(cargo test*), Bash(mvn test*), Bash(./gradlew*), Bash(npm*), Bash(yarn*), Bash(pnpm*), Bash(bun*), Bash(deno*), Bash(npx nx*), Bash(npx turbo*), Bash(npx lerna*), Bash(make test*), Bash(make check*), Bash(make*), Bash(git config --get*), Bash(gitleaks*), Bash(bash *secret-scan.sh*), Bash(bash *stash-guard.sh*), Bash(bash *run-gate.sh*), Bash(bash *detect-ecosystems.sh*), Bash(bash *resolve-scope.sh*)
+allowed-tools: Read, Grep, Bash(git add*), Bash(git commit*), Bash(git status*), Bash(git diff*), Bash(git log*), Bash(git stash list*), Bash(git stash show*), Bash(git rev-parse*), Bash(git show*), Bash(go list*), Bash(go build*), Bash(go vet*), Bash(go test*), Bash(golangci-lint*), Bash(pytest*), Bash(ruff check*), Bash(flake8*), Bash(mypy*), Bash(pyright*), Bash(cargo check*), Bash(cargo clippy*), Bash(cargo test*), Bash(mvn test -q), Bash(mvn test -pl *), Bash(./gradlew test*), Bash(./gradlew *:test*), Bash(npm test*), Bash(npm run lint*), Bash(npm run typecheck*), Bash(npm exec tsc*), Bash(npm exec vitest*), Bash(yarn test*), Bash(yarn run lint*), Bash(yarn run typecheck*), Bash(yarn exec tsc*), Bash(yarn exec vitest*), Bash(pnpm test*), Bash(pnpm run lint*), Bash(pnpm run typecheck*), Bash(pnpm exec tsc*), Bash(pnpm exec vitest*), Bash(bun test*), Bash(bun run lint*), Bash(bun run typecheck*), Bash(bun exec tsc*), Bash(bun exec vitest*), Bash(bunx tsc*), Bash(bunx vitest*), Bash(deno lint*), Bash(deno check*), Bash(deno test*), Bash(deno task test*), Bash(npx nx affected*), Bash(npx turbo run test*), Bash(npx lerna run test*), Bash(make test), Bash(make check), Bash(git config --get*), Bash(gitleaks*), Bash(bash *secret-scan.sh*), Bash(bash *stash-guard.sh*), Bash(bash *run-gate.sh*), Bash(bash *detect-ecosystems.sh*), Bash(bash *resolve-scope.sh*)
 metadata:
   short-description: Safely commit staged changes with an Angular-style message
 ---
@@ -18,7 +18,7 @@ Maintaining this skill (not needed to run it): `references/design-evidence.md` r
 - Never commit with unresolved conflicts.
 - Never commit secrets, credentials, keys, or `.env` sensitive values.
 - **Subject line must fit the repo's limit — default `<= 50 chars` total** (including `type(scope): `). A commitlint/`CONTRIBUTING` limit discovered in §5 replaces that default; the §6 guard enforces whichever applies. There is no separate absolute 50.
-- Do not use `--amend` unless explicitly requested. If already pushed, warn about force push.
+- Do not use `--amend` or `--no-verify` unless explicitly requested; if already pushed, warn about force push. A pre-approval cannot see the arguments after it: it stops neither flag nor what `run-gate.sh`/`stash-guard.sh` wrap; wrap only `quality-gate-*.md` commands.
 - If any safety gate fails, stop and report clearly.
 - One commit = one logical change. Do not mix unrelated fixes, features, or formatting.
 
@@ -134,14 +134,15 @@ Single-line commit:
 ```bash
 SUBJECT='<type>(<scope>): <subject>'
 SUBJECT_MAX=${SUBJECT_MAX:-50}   # 50 default; set from the repo convention (§5)
-[ ${#SUBJECT} -le "$SUBJECT_MAX" ] || { echo "subject too long (${#SUBJECT}/$SUBJECT_MAX)"; exit 1; }
+SUBJECT_LEN=$(( $(printf '%s' "$SUBJECT" | LC_ALL=C tr -d '\200-\277' | wc -c) ))
+[ "$SUBJECT_LEN" -le "$SUBJECT_MAX" ] || { echo "subject too long ($SUBJECT_LEN/$SUBJECT_MAX)"; exit 1; }
 case "$SUBJECT" in *.) echo "subject must not end with ."; exit 1 ;; esac
 git commit -m "$SUBJECT"
 ```
 
 Multi-line commit — the heredoc is the **single source**; the guard checks the exact first line that will be committed (no separate SUBJECT variable to drift):
 ```bash
-SUBJECT_MAX=${SUBJECT_MAX:-50}   # 50 default; set from the repo convention (§5)
+SUBJECT_MAX=${SUBJECT_MAX:-50}   # see §5
 MSG=$(cat <<'EOF'
 <type>(<scope>): <subject>
 
@@ -150,8 +151,8 @@ MSG=$(cat <<'EOF'
 <footer>
 EOF
 )
-SUBJECT=${MSG%%$'\n'*}
-[ ${#SUBJECT} -le "$SUBJECT_MAX" ] || { echo "subject too long (${#SUBJECT}/$SUBJECT_MAX)"; exit 1; }
+SUBJECT=${MSG%%$'\n'*}; SUBJECT_LEN=$(( $(printf '%s' "$SUBJECT" | LC_ALL=C tr -d '\200-\277' | wc -c) ))
+[ "$SUBJECT_LEN" -le "$SUBJECT_MAX" ] || { echo "subject too long ($SUBJECT_LEN/$SUBJECT_MAX)"; exit 1; }
 case "$SUBJECT" in *.) echo "subject must not end with ."; exit 1 ;; esac
 printf '%s\n' "$MSG" | git commit -F -
 ```

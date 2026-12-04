@@ -14,6 +14,7 @@ Judge coverage by those two files; read this one as a drift tripwire.
 """
 
 import os
+import fnmatch
 import re
 from pathlib import Path
 
@@ -30,39 +31,38 @@ REQUIRED_ALLOWED_TOOL_PATTERNS = [
     "Bash(git status*)",
     "Bash(git diff*)",
     "Bash(git log*)",
-    "Bash(git stash*)",
-    "Bash(go list*)",
-    "Bash(go build*)",
-    "Bash(go vet*)",
-    "Bash(go test*)",
-    "Bash(golangci-lint*)",
-    "Bash(pytest*)",
-    "Bash(ruff check*)",
-    "Bash(flake8*)",
-    "Bash(mypy*)",
-    "Bash(pyright*)",
-    "Bash(cargo check*)",
-    "Bash(cargo clippy*)",
-    "Bash(cargo test*)",
-    "Bash(mvn test*)",
-    "Bash(./gradlew*)",
-    "Bash(npm*)",
-    "Bash(yarn*)",
-    "Bash(pnpm*)",
-    "Bash(npx nx*)",
-    "Bash(npx turbo*)",
-    "Bash(npx lerna*)",
-    "Bash(make test*)",
-    "Bash(make check*)",
-    "Bash(make*)",
     "Bash(git config --get*)",
-    "Bash(bun*)",
-    "Bash(deno*)",
     "Bash(bash *secret-scan.sh*)",
     "Bash(bash *stash-guard.sh*)",
     "Bash(bash *run-gate.sh*)",
     "Bash(bash *detect-ecosystems.sh*)",
     "Bash(bash *resolve-scope.sh*)",
+]
+
+# The gate commands the references tell the agent to run. Matched as globs, the way
+# the permission layer matches, so a narrowed allowed-tools must still cover them.
+DOCUMENTED_GATE_COMMANDS = [
+    "go test ./...", "go vet ./...", "go build ./...", "golangci-lint run",
+    "pytest", "ruff check .", "mypy .", "flake8", "pyright",
+    "cargo check", "cargo clippy -- -D warnings", "cargo test --workspace",
+    "mvn test -q", "mvn test -pl core -am -q", "./gradlew test", "./gradlew :app:test",
+    "npm test", "npm run lint", "npm exec tsc --noEmit", "npm run typecheck",
+    "pnpm test -- src", "pnpm exec vitest run src", "yarn run lint", "bun test",
+    "bunx tsc --noEmit", "deno lint", "deno check .", "deno task test", "deno test",
+    "npx nx affected --target=test --base=HEAD", "npx turbo run test --filter=...[HEAD]",
+    "npx lerna run test --since=HEAD", "make test", "make check",
+    "git stash list", "git stash show -p stash@{0}",
+]
+
+# Destructive or outward-facing. `Bash(git stash*)`, `Bash(make*)`, `Bash(npm*)`, ... approved
+# every one of these until 2026-12-04, while the test above only checked the other direction.
+NEVER_AUTO_APPROVED = [
+    "git stash clear", "git stash drop", "git stash drop stash@{0}", "git push",
+    "git push --force", "git reset --hard",
+    "make deploy", "make release", "make test deploy", "make check release",
+    "npm publish", "yarn publish", "pnpm publish", "bun publish", "deno publish",
+    "./gradlew publish", "mvn deploy", "mvn test deploy", "npx nx release",
+    "npx lerna publish", "cargo publish",
 ]
 
 
@@ -106,6 +106,30 @@ class TestFrontmatter:
             "allowed-tools must cover documented git workflow and quality gate commands; "
             f"missing: {missing}"
         )
+
+    @staticmethod
+    def _bash_patterns(skill_content):
+        line = re.search(r"^allowed-tools:\s+(.+)$", skill_content, re.MULTILINE).group(1)
+        return re.findall(r"Bash\(([^)]*)\)", line)
+
+    def test_documented_gate_commands_are_pre_approved(self, skill_content):
+        patterns = self._bash_patterns(skill_content)
+        uncovered = [c for c in DOCUMENTED_GATE_COMMANDS
+                     if not any(fnmatch.fnmatch(c, p) for p in patterns)]
+        assert not uncovered, f"documented gate commands would prompt: {uncovered}"
+
+    def test_destructive_and_publishing_commands_are_never_pre_approved(self, skill_content):
+        patterns = self._bash_patterns(skill_content)
+        approved = {c: [p for p in patterns if fnmatch.fnmatch(c, p)] for c in NEVER_AUTO_APPROVED}
+        approved = {c: p for c, p in approved.items() if p}
+        assert not approved, f"pre-approved without a prompt: {approved}"
+
+    def test_prefix_limits_are_stated_in_the_hard_rules(self, skill_content):
+        """`git commit --amend` and wrapped commands cannot be excluded by a prefix rule;
+        the skill must say so rather than imply enforcement."""
+        assert "cannot see the arguments after it" in skill_content
+        for token in ("--amend", "--no-verify", "run-gate.sh", "stash-guard.sh"):
+            assert token in skill_content
 
 
 # --- Required Sections ---
@@ -156,7 +180,7 @@ class TestKeyContent:
         )
 
     def test_subject_guard_is_executable(self, skill_content):
-        assert "subject too long (${#SUBJECT}/$SUBJECT_MAX)" in skill_content
+        assert "subject too long ($SUBJECT_LEN/$SUBJECT_MAX)" in skill_content
         assert "SUBJECT_MAX=${SUBJECT_MAX:-50}" in skill_content
         assert "subject must not end with ." in skill_content
 

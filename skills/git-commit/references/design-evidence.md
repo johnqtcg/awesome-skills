@@ -129,6 +129,30 @@ when **no second canonical scope** appears in the staged set, so a commit
 spanning `auth/` and `billing/` is left unscoped instead of labelled with
 whichever is more frequent.
 
+## Subject length is counted in characters (2026-12-04)
+
+The §6 guard used `${#SUBJECT}`, which follows the shell's locale: under `LC_ALL=C` the
+26-character subject `fix(账户): 修复余额并发更新导致的数据丢失问题` measured 64 and was refused,
+while the same shell under a UTF-8 locale measured 26. The guard now deletes UTF-8
+continuation bytes (`LC_ALL=C tr -d '\200-\277'`) and counts what is left — one byte per
+character in every locale, POSIX tools only. Measured equal to Python's `len()` for CJK,
+accented Latin and an emoji under both `C` and `en_US.UTF-8`. The unit is code points:
+commitlint counts JavaScript string length, so an astral emoji is 1 here and 2 there.
+`test_cjk_subject_is_counted_in_characters_in_any_locale` runs the real block under `LC_ALL=C`.
+
+## allowed-tools is approval, not restriction (2026-12-04)
+
+`Bash(git stash*)` pre-approved `git stash clear`/`drop`, and `make*`, `npm*`, `yarn*`,
+`pnpm*`, `bun*`, `deno*`, `./gradlew*`, `npx nx*` pre-approved `make deploy`, `npm publish`,
+`./gradlew publish`, `npx nx release` — matched the way the permission layer matches
+(`fnmatch`). The contract test checked only that the needed commands were covered. Now each
+tool is narrowed to the forms the references use (`npm run lint`, `deno task test`,
+`./gradlew :app:test`, `make test`, …), `DOCUMENTED_GATE_COMMANDS` must stay covered, and
+`NEVER_AUTO_APPROVED` must stay uncovered. What no prefix rule can do: exclude a later
+argument. `git commit*` still approves `--amend`/`--no-verify`, and the `run-gate.sh` /
+`stash-guard.sh` approvals cover whatever command they wrap — SKILL.md says so; enforcing it
+would mean an allowlist inside the wrappers themselves.
+
 ## Verified environments
 
 `scripts/run_cross_env_probe.sh` needs only bash, git and awk (no python), and

@@ -156,6 +156,19 @@ class SecretScanScriptTests(_RepoTestCase):
         self.assertEqual(0, out.returncode, "clean scan must exit 0, not the grep no-match 1")
         self.assertNotIn("SECRET_CANDIDATE", out.stdout)
 
+    def test_every_github_token_prefix_is_reported(self):
+        """Only ghp_/gho_ were listed until 2026-12-04; a ghs_ token (GitHub Actions'
+        GITHUB_TOKEN, App installation tokens) passed unreported."""
+        prefixes = ("ghp", "gho", "ghu", "ghs", "ghr")
+        body = "".join(f"note {p}_abcdefghijklmnopqrstuvwxyz0123456789\n" for p in prefixes)
+        (self.repo / "tokens.txt").write_text(body)
+        self.git("add", "tokens.txt")
+        out = self.script("secret-scan.sh")
+        self.assertEqual(0, out.returncode, out.stdout + out.stderr)
+        for line_no, prefix in enumerate(prefixes, start=1):
+            with self.subTest(prefix=prefix):
+                self.assertIn(f"SECRET_CANDIDATE: tokens.txt:{line_no}:", out.stdout)
+
     def test_redacts_secret_with_real_file_line_and_context(self):
         (self.repo / "config.py").write_text(
             "a = 1\nb = 2\nc = 3\n"
@@ -624,6 +637,26 @@ class CommitGuardEndToEndTests(_RepoTestCase):
         self.assertEqual("chore: init",
                          self.git("log", "-1", "--format=%s").stdout.strip())
 
+    def test_cjk_subject_is_counted_in_characters_in_any_locale(self):
+        """`${#SUBJECT}` followed the locale: under LC_ALL=C this 26-character subject
+        measured 64 bytes and was refused as too long."""
+        self._stage_change()
+        subject = "fix(账户): 修复余额并发更新导致的数据丢失问题"
+        block = re.sub(r"^SUBJECT='.*'$", f"SUBJECT='{subject}'",
+                       COMMIT_BLOCK, count=1, flags=re.MULTILINE)
+        out = self.bash(block, extra_env={"LC_ALL": "C"})
+        self.assertEqual(0, out.returncode, out.stdout + out.stderr)
+        self.assertEqual(subject, self.git("log", "-1", "--format=%s").stdout.strip())
+
+    def test_cjk_subject_over_the_limit_is_still_refused(self):
+        self._stage_change()
+        subject = "fix: " + "修" * 46  # 51 characters
+        block = re.sub(r"^SUBJECT='.*'$", f"SUBJECT='{subject}'",
+                       COMMIT_BLOCK, count=1, flags=re.MULTILINE)
+        out = self.bash(block, extra_env={"LC_ALL": "en_US.UTF-8"})
+        self.assertNotEqual(0, out.returncode)
+        self.assertIn("subject too long (51/50)", out.stdout + out.stderr)
+
     def test_repo_convention_subject_max_is_honored(self):
         # §5 carries the discovered limit into the guard via SUBJECT_MAX.
         self._stage_change()
@@ -660,6 +693,18 @@ class MultilineCommitEndToEndTests(_RepoTestCase):
         body = self.git("log", "-1", "--format=%b").stdout
         self.assertIn("Body line explaining why.", body)
         self.assertIn("Closes #1", body)
+
+    def test_cjk_subject_in_heredoc_is_counted_in_characters(self):
+        """Same locale trap as the single-line guard, in the heredoc path."""
+        self._stage_change()
+        subject = "fix(账户): 修复余额并发更新导致的数据丢失问题"
+        block = (MULTILINE_BLOCK
+                 .replace("<type>(<scope>): <subject>", subject)
+                 .replace("<body — explain why, wrap at 72 chars>", "Why.")
+                 .replace("<footer>", "Closes #1"))
+        out = self.bash(block, extra_env={"LC_ALL": "C"})
+        self.assertEqual(0, out.returncode, out.stdout + out.stderr)
+        self.assertEqual(subject, self.git("log", "-1", "--format=%s").stdout.strip())
 
     def test_long_subject_in_heredoc_is_blocked(self):
         # The guard validates the EXACT first line of the heredoc — the agent
