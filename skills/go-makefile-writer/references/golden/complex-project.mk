@@ -199,6 +199,20 @@ generate-check: ## Verify generated code is up to date (fails on codegen error; 
 # so listing it too would run every test twice.
 ci: fmt-check lint cover-check generate-check ## Run full CI pipeline locally
 
+# The gate a coding agent's Stop hook runs before the agent may declare work
+# done. Faster than `ci` (no lint, no coverage profile) but no weaker on
+# evidence: `go test` exits 0 when no test ran at all, so an `ok` line is
+# required too. `grep` without -q on purpose: under pipefail, `grep -q` exits
+# at the first match and can SIGPIPE `printf`, turning a pass into a failure.
+check-fast: fmt-check ## Fast gate for agent Stop hooks: fmt-check, vet, race tests that actually ran
+	$(GO) vet ./...
+	@status=0; out=$$($(GO) test -race -count=1 ./... 2>&1) || status=$$?; \
+	echo "$$out"; \
+	if [ $$status -ne 0 ]; then exit $$status; fi; \
+	if ! printf '%s\n' "$$out" | grep '^ok ' >/dev/null; then \
+		echo "check-fast: go test exited 0 but no package ran a test"; exit 1; \
+	fi
+
 # ---------- container ----------
 
 docker-build: ## Build Docker image
@@ -245,7 +259,7 @@ clean: ## Remove build artifacts (generated files only — never hand-written do
 	build-linux \
 	fmt fmt-check tidy test test-norace test-integration bench cover cover-check lint \
 	swagger generate generate-check \
-	ci docker-build docker-push \
+	ci check-fast docker-build docker-push \
 	version install-tools check-tools clean
 
 help: ## Show available targets

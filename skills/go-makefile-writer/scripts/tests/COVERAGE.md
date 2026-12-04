@@ -138,6 +138,7 @@ refuted. With the leg, all three copies went red and were fixed.
 | `install-tools` | download fails (curl exit 22); download is empty | installer downloads and runs |
 | `generate-check` | rewritten tracked file; rewritten **untracked** file; further change to an already-dirty file; generator deletes a tracked file; generator itself fails | no-op generator; unrelated pre-existing dirt; unrelated pre-existing **deletion** |
 | `cover-check` | real module at 50%, threshold 90 | same module, threshold 10 |
+| `check-fast` | a failing test **next to a passing package** (so the `ok` check cannot mask an ignored exit status); **no test ran at all** (`go test` exits 0 — the reason the recipe requires an `ok` line); a `go vet` finding **outside `go test`'s built-in vet subset** (copylocks — a printf finding fails `go test` too and would hide a lost `go vet` line); an unformatted file (via the `fmt-check` prerequisite) | formatted, vet-clean module whose test passes |
 | `check-tools`, `lint`, `swagger` | the recipe's **own** first guarded tool absent, the rest present | every guarded tool present |
 | any `for x in $(VAR)` loop | first item fails and a later one succeeds; empty list | every item succeeds |
 
@@ -174,6 +175,12 @@ repo and must stand alone) — to the same answer on five repo shapes, including
 contains the construct that decides pass/fail, that every `go build` line uses
 `$(BUILD_FLAGS)` (a copy passing `-ldflags` alone drops `-trimpath`), and that no
 `cover-check` calls `bc` (absent on Alpine; its fallback fails with a false reason).
+For `check-fast` the deciding constructs are the `'^ok '` evidence check, `-count=1`
+and the `fmt-check` prerequisite; `test_evidence_reader_never_exits_early` also pins
+that the evidence check is `grep … >/dev/null`, never `grep -q` (under pipefail an
+early-exiting reader can SIGPIPE the writer and fail a passing run — too timing-bound
+to provoke in a fixture). The six `check-fast` guards were each seen failing on a
+one-edit mutant of the template, 2026-12-04.
 
 | Class | Verifies |
 |---|---|
@@ -189,8 +196,8 @@ contains the construct that decides pass/fail, that every `go build` line uses
 | Contract tests (`test_skill_contract.py`) | 61 |
 | Golden-review tests (`test_golden_reviews.py`) | 24 |
 | Executable-asset tests (`test_executable_assets.py`) | 32 |
-| Shipped-recipe contract tests (`test_shipped_recipes.py`) | 46 |
-| **Total** | **163** |
+| Shipped-recipe contract tests (`test_shipped_recipes.py`) | 52 |
+| **Total** | **169** |
 
 These counts are checked against live discovery by
 `test_skill_contract.py::TestCoverageCountsAreNotStale`, so a stale figure

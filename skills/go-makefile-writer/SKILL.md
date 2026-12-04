@@ -58,6 +58,7 @@ Select a mode before starting and state it in the output report.
    - core targets: `help`, `fmt`, `tidy`, `test`, `cover`, `lint`, `clean`
    - version targets (**programs only**): `version` (print embedded version info)
    - CI target: `ci` (fmt-check + lint + cover-check, plus generate-check when codegen exists). Do not also list `test`: `cover-check` depends on `cover`, which already runs the full `-race` suite, so `test` there runs every test twice
+   - agent gate target: `check-fast` (fmt-check + `go vet` + `go test -race -count=1` that must print at least one `ok` line). A coding agent's Stop hook runs it before the agent may declare work done, so it drops lint and coverage for speed but never accepts exit 0 alone as proof that a test ran. Copy it from the golden templates
    - optional targets: `swagger`, `generate`, `install-tools`, `test-integration`, `bench`
    - build targets (**programs only**): `build-all` plus per-binary targets, with `-ldflags` version injection unless the project already has a version mechanism
    - run targets: per-binary `run-*` targets

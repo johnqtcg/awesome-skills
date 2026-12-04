@@ -642,7 +642,7 @@ class RecipeContractCoverageTests(unittest.TestCase):
     # although no test ever ran it. That copy is now judged as what it is — a
     # sequence of single commands, verified structurally below.
     CONTRACTED = {"fmt-check", "install-tools", "generate-check", "cover-check",
-                  "check-tools", "lint", "swagger", "test-all", "lint-all"}
+                  "check-tools", "lint", "swagger", "test-all", "lint-all", "check-fast"}
 
     # Claimed to be exercised by a class elsewhere in the suite.
     COVERED_BY = {
@@ -773,6 +773,9 @@ class DuplicatedCapabilityTests(unittest.TestCase):
                            ("--others", "untracked files must be in the snapshot")],
         "install-tools": [("-o", "download to a file rather than piping into sh")],
         "bench": [("-run=", "without it every unit test runs before the benchmarks")],
+        "check-fast": [("'^ok '", "exit 0 alone is not evidence that a test ran"),
+                       ("-count=1", "a cached PASS is not a run"),
+                       ("fmt-check", "formatting is part of the gate")],
     }
 
     def test_all_copies_share_the_deciding_construct(self):
@@ -951,6 +954,89 @@ class CoverCheckContractTests(_ContractCase):
             with self.subTest(origin=r.origin):
                 self.assert_passes(r, "cover-check", "COVER_MIN := 10\nCOVERAGE_THRESHOLD := 10\n",
                                    why="coverage is 50%, above the 10% threshold")
+
+
+@unittest.skipUnless(GO, "requires the go toolchain")
+class CheckFastContractTests(_ContractCase):
+    """`check-fast` is what a coding agent's Stop hook runs before the agent may
+    declare work done, so a false PASS here is a false "done".
+
+    The negative that matters most is the one where every command exits 0:
+    `go test ./...` on a module with no test files prints `[no test files]` and
+    exits 0, so a recipe that trusts the exit status passes a change no test
+    ever ran. The recipe must see an `ok` line as well.
+    """
+
+    SRC = ("package fixture\n\n// Clamp limits v to [lo, hi].\n"
+           "func Clamp(v, lo, hi int) int {\n\tif v < lo {\n\t\treturn lo\n\t}\n"
+           "\tif v > hi {\n\t\treturn hi\n\t}\n\treturn v\n}\n")
+    TEST = ("package fixture\n\nimport \"testing\"\n\n"
+            "func TestClamp(t *testing.T) {\n\tif got := Clamp(5, 0, 3); got != 3 {\n"
+            "\t\tt.Fatalf(\"Clamp(5, 0, 3) = %d, want 3\", got)\n\t}\n}\n")
+
+    def setUp(self) -> None:
+        super().setUp()
+        (self.proj / "go.mod").write_text("module fixture\n\ngo 1.22\n")
+        (self.proj / "clamp.go").write_text(self.SRC)
+        (self.proj / "clamp_test.go").write_text(self.TEST)
+
+    def _copies(self) -> list[Recipe]:
+        copies = recipes_named("check-fast")
+        self.assertTrue(copies, "no shipped check-fast recipe — every case below would pass vacuously")
+        return copies
+
+    def test_green_suite_passes(self):
+        for r in self._copies():
+            with self.subTest(origin=r.origin):
+                self.assert_passes(r, "check-fast", why="the tree is formatted, vet-clean and its test passes")
+
+    def test_failing_test_fails(self):
+        # A second, passing package prints an `ok` line, so this case fails only
+        # if the recipe honours go test's exit status — the `ok` check alone
+        # would wave it through.
+        (self.proj / "clamp.go").write_text(self.SRC.replace("return hi", "return lo"))
+        other = self.proj / "other"
+        other.mkdir()
+        (other / "other.go").write_text("package other\n\nfunc One() int { return 1 }\n")
+        (other / "other_test.go").write_text(
+            "package other\n\nimport \"testing\"\n\n"
+            "func TestOne(t *testing.T) {\n\tif One() != 1 {\n\t\tt.Fatal(\"One() != 1\")\n\t}\n}\n")
+        for r in self._copies():
+            with self.subTest(origin=r.origin):
+                self.assert_fails(r, "check-fast", why="TestClamp fails although package other passes")
+
+    def test_no_test_ran_fails(self):
+        (self.proj / "clamp_test.go").unlink()
+        for r in self._copies():
+            with self.subTest(origin=r.origin):
+                self.assert_fails(r, "check-fast",
+                                  why="go test exited 0 but no test ran — exit 0 alone is not evidence")
+
+    def test_vet_finding_fails(self):
+        # copylocks, deliberately: `go test` already runs a vet subset (printf
+        # among it), so a printf finding fails the test step and would hide a
+        # recipe that lost its `go vet` line. copylocks is outside that subset.
+        (self.proj / "vet.go").write_text(
+            "package fixture\n\nimport \"sync\"\n\n"
+            "func Hold(mu sync.Mutex) { mu.Lock(); mu.Unlock() }\n")
+        for r in self._copies():
+            with self.subTest(origin=r.origin):
+                self.assert_fails(r, "check-fast", why="go vet reports a lock passed by value")
+
+    def test_unformatted_source_fails(self):
+        (self.proj / "ugly.go").write_text("package fixture\nfunc   Ugly( ) {  }\n")
+        for r in self._copies():
+            with self.subTest(origin=r.origin):
+                self.assert_fails(r, "check-fast", why="fmt-check is a prerequisite and the tree is unformatted")
+
+    def test_evidence_reader_never_exits_early(self):
+        """`grep -q` stops reading at the first match; under pipefail the writer
+        then dies of SIGPIPE and a passing run reports failure. Too timing-bound
+        to provoke reliably in a fixture, so the construct itself is pinned."""
+        for r in self._copies():
+            with self.subTest(origin=r.origin):
+                self.assertNotIn("grep -q", r.text,
+                                 f"{r.origin}: use `grep ... >/dev/null`, not `grep -q`, behind a pipe")
 
 
 class ToolPresenceGuardContractTests(_ContractCase):
