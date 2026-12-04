@@ -1,7 +1,7 @@
 ---
 name: go-ci-workflow
 description: Use when creating or refactoring GitHub Actions CI workflows for Go repositories. Covers repository-shape detection, Make-driven delegation with formal fallbacks, Go setup, caching, tool pinning, permissions, reusable workflows, and quality gate design.
-allowed-tools: Read, Write, Edit, Grep, Glob, Bash(bash ${CLAUDE_SKILL_DIR}/scripts/discover_ci_needs.sh*), Bash(actionlint*), Bash(yq eval*), Bash(gh api repos/*), Bash(go version*), Bash(go install*), Bash(go test*), Bash(go build*), Bash(make*), Bash(gosec*), Bash(govulncheck*), Bash(docker build*)
+allowed-tools: Read, Write, Edit, Grep, Glob, Bash(bash ${CLAUDE_SKILL_DIR}/scripts/discover_ci_needs.sh*), Bash(actionlint*), Bash(yq eval*), Bash(go version*), Bash(go install*), Bash(go test*), Bash(go build*), Bash(make*), Bash(gosec*), Bash(govulncheck*), Bash(docker build*)
 ---
 
 # Go CI Workflow Writer
@@ -171,12 +171,12 @@ Do not force all expensive jobs onto every PR unless the repository risk profile
 
 ## Go Setup and Tooling Rules
 
-- Use `go-version-file: go.mod` — never hardcode Go version.
+- Use `go-version-file: go.mod` — never hardcode Go version. The one exception is a library's Go-version matrix (`workflow-quality-guide.md` §13), whose majors come from that section's table.
 - Pin `go install` tool versions exactly, never `@latest`. The pinned versions
   live in `references/workflow-quality-guide.md` §11 — that table is the single
   source of truth, and like §16 for actions it must be re-verified at generation
   time rather than trusted.
-- Keep tool versions aligned with Makefile or repo-native install scripts when those exist.
+- When the repo has `make install-tools`, CI calls it rather than pinning tools a second time — two copies of a pin drift. Install golangci-lint with its binary installer, never `go install` (upstream does not support source builds). See §11.
 - Pin third-party actions and **re-verify the latest major at generation time** — do not trust an embedded version number. Standard repos pin the major tag (`actions/checkout@v7`); high-security repos pin a full commit SHA with a `# vX.Y.Z` comment and let Dependabot/Renovate bump it. See `references/workflow-quality-guide.md` §16.
 - When `go.mod` is not at the repo root (sub-directory module, matrix over modules, `go.work` workspace), set `cache-dependency-path` on `setup-go` — with `cache: true` and no such path the step **fails**, because it looks for `go.mod` in the repository root only and does not honour `working-directory`. See `references/workflow-quality-guide.md` §3. Treat a `go.work` repo as one workspace, not as independent modules.
 

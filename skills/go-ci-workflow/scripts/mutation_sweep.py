@@ -113,15 +113,49 @@ MUTATIONS: tuple[Mutation, ...] = (
              "every example pins an action major two releases behind the §16 policy "
              "table",
              min_occurrences=15),
+    # Anchored on govulncheck since golangci-lint left `go install` (it is now
+    # installed by `make install-tools` or its binary installer).
     Mutation("stale_tool_pin", one(GOLDEN_EXAMPLES),
-             "golangci-lint@v2.13.2",
-             "golangci-lint@v2.6.2",
+             "govulncheck@v1.8.0",
+             "govulncheck@v1.1.0",
              "an example installs a tool version the §11 pin table does not declare"),
+    Mutation("stale_installer_pin", one(GOLDEN_EXAMPLES),
+             '-b "$(go env GOPATH)/bin" v2.13.2',
+             '-b "$(go env GOPATH)/bin" v2.6.2',
+             "the golangci-lint installer pins a version §11 does not declare — "
+             "invisible to the go-install pin check"),
     Mutation("fork_guard_inverted", one(GOLDEN_EXAMPLES),
              "github.event.pull_request.head.repo.full_name == github.repository",
              "github.event.pull_request.head.repo.full_name != github.repository",
              "the fork guard runs the secret-bearing job for forks ONLY — the exact "
              "inversion a whole-file substring assertion cannot see"),
+    Mutation("fork_guard_event_clause_dropped", one(GUIDE),
+             "`if: github.event_name != 'pull_request' || "
+             "github.event.pull_request.head.repo.full_name == github.repository`",
+             "`if: github.event.pull_request.head.repo.full_name == github.repository`",
+             "§12 recommends the fork check alone — false on push and schedule, so the "
+             "secret-dependent job silently stops running on main"),
+    Mutation("concurrency_keyed_on_head_ref", ALL_REFS,
+             "github.event.pull_request.number || github.sha",
+             "github.head_ref || github.sha",
+             "two fork PRs from the same branch name share a group and cancel each "
+             "other",
+             min_occurrences=7),
+    Mutation("local_action_before_checkout", one(ADVANCED),
+             "      - uses: actions/checkout@v7          # FIRST — see below\n",
+             "",
+             "a local action is used before checkout — the action file does not "
+             "exist yet and the step fails"),
+    Mutation("cache_path_without_gomod", one(SHAPES),
+             "        ${{ matrix.module }}/go.mod\n        ${{ matrix.module }}/go.sum",
+             "        ${{ matrix.module }}/go.sum",
+             "a dependency-free module has no go.sum, so the path list resolves to "
+             "nothing and setup-go fails the step"),
+    Mutation("format_gate_status_dropped", one(GOLDEN_EXAMPLES),
+             "out=$(gofmt -l $files 2>&1) || status=$?",
+             "out=$(gofmt -l $files 2>/dev/null) || :",
+             "the fallback format gate stops branching on gofmt's status and passes "
+             "a tree that does not parse (needs go; skipped without it)"),
     Mutation("cancel_in_progress_inverted", one(ADVANCED),
              "cancel-in-progress: ${{ github.event_name == 'pull_request' }}",
              "cancel-in-progress: ${{ github.event_name != 'pull_request' }}",

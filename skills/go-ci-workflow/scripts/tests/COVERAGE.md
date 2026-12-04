@@ -8,12 +8,12 @@ change and update the table.
 
 | File | Tests | What it validates |
 |------|------:|-------------------|
-| `test_skill_contract.py` | 82 | Frontmatter, SKILL.md structure, per-gate body content, all reference-file contracts, action/tool/Go-version currency, cross-document timeout consistency, cross-reference integrity, run-regression fail-closed **and success-path** behaviour, discovery-script surface |
-| `test_golden_yaml.py` | 19 | Structural + semantic validation of **every** YAML block in **every** reference (+ actionlint when installed) |
+| `test_skill_contract.py` | 87 | Frontmatter **and its auto-approval surface in both directions**, SKILL.md structure, per-gate body content, all reference-file contracts, action/tool/Go-version currency (incl. the golangci-lint **installer** pin), cross-document timeout consistency, cross-reference integrity, run-regression fail-closed **and success-path** behaviour, discovery-script surface |
+| `test_golden_yaml.py` | 28 | Structural + semantic validation of **every** YAML block in **every** reference; fork guards **evaluated** per event; the fallback format gate **executed** (+ actionlint when installed) |
 | `test_discover_script.py` | 20 | `discover_ci_needs.sh` behaviour against real fixture repos, including the silent-corruption paths: apostrophes, unreadable directories, `.git` leakage, bad roots, GNUmakefile |
 | `test_golden_scenarios.py` | 12 | 12 golden fixtures, each bound to the SKILL.md section and the scenario-scoped references that must honour it |
 | `test_live_eval_harness.py` | 27 | The live A/B harness and its grader — offline: scenario derivation, treatment assertion, good-vs-bad discrimination, control axes |
-| **Total** | **160** | 1 test (`test_actionlint_when_available`) skips when `actionlint` is not on PATH |
+| **Total** | **174** | Two tests are environment-gated, and `run_regression.sh` derives the allowed skip count from what it found: `test_actionlint_when_available` (no `actionlint`) and `test_format_gate_decides_correctly_on_every_shell` (no `go`) |
 
 ## Discriminating Power — Measured, Not Claimed
 
@@ -26,8 +26,11 @@ python3 scripts/mutation_sweep.py --verify   # anchors only
 python3 scripts/mutation_sweep.py            # full sweep
 ```
 
-Measured 2026-09-17: **27 of 29 killed, 2 expected survivors, 0 errored**, every
-outcome matching its registered expectation.
+Measured 2026-12-04: **33 of 35 killed, 2 expected survivors, 0 errored**, every
+outcome matching its registered expectation (2026-09-17: 27 of 29). The six
+added mutations reproduce the defects fixed that day — see *Copyable-YAML
+semantics* below — and `stale_tool_pin` was re-anchored on govulncheck after
+golangci-lint stopped being a `go install`.
 
 **Read that number correctly.** The committed registry is a *regression*
 harness, not an unbiased estimate of discriminating power: its mutations were
@@ -105,7 +108,7 @@ which is a separate, human-run layer — see *Live evaluation* below.
 - `TestDiscoveryScript` — 8 categories; pruning, `go-workspace`, `toolchain`,
   app-vs-library signals present in the script source.
 
-### `test_golden_yaml.py` (19)
+### `test_golden_yaml.py` (28)
 
 Extracts every ```yaml``` block from **every** `references/*.md` and classifies
 it before applying rules (complete workflow = `jobs:` **and** a trigger;
@@ -121,6 +124,21 @@ each complete workflow.
 
 `workflow_call` workflows are exempt from the `name` and `permissions` rules —
 they inherit both from the caller.
+
+#### Copyable-YAML semantics (added 2026-12-04)
+
+Every rule above checks what a block *is*. Seven shipped defects passed all of
+them, because each was about what a copied block *does*:
+
+| Test | Defect it reproduces |
+|---|---|
+| `test_fork_guards_admit_trusted_events_and_reject_forks` | §12 recommended the same-repo check **alone** — false on push/schedule, so the job silently stopped running on main (a skipped job passes a required check); advanced §2 listed `push` and forgot `schedule`. A small GitHub-expression evaluator judges every guard — YAML `if:` **and** inline prose `` `if: …` `` — against push, schedule, workflow_dispatch, a same-repo PR and a fork PR. `test_expression_evaluator_matches_github_semantics` checks the evaluator first. |
+| `test_local_action_is_preceded_by_checkout` / `test_composite_action_does_not_check_out_its_own_repo` | the composite-action usage ran `uses: ./…` with no checkout before it, and the composite checked out its own repo |
+| `test_setup_go_cache_path_always_resolves` | the reusable workflow and composite set a non-root `go-version-file` with no `cache-dependency-path` (fails by §3's own claim); and `…/go.sum`-only lists fail for a dependency-free module, which has no go.sum. The old test matched only `${{ matrix.` — narrower than the rule. |
+| `test_concurrency_group_is_unique_per_pull_request` | `github.head_ref` (a bare branch name) in 7 groups: two fork PRs from `patch-1` cancelled each other |
+| `test_no_step_level_go_cache_override` | §10 set `GOCACHE` on a step — setup-go saves only the dirs `go env` reported during its own step |
+| `test_golangci_lint_is_not_built_from_source` | 7 `go install` builds of golangci-lint, which upstream does not support |
+| `FormatGateExecutionTests` | the fallback gate `test -z "$(gofmt -l .)"` exits 0 on unparsable code under both Actions shells. The shipped `run:` script is **executed** against clean / unformatted / unparsable / invalid-`testdata` fixtures. The nested-testdata case caught the first fix, which passed package dirs to gofmt — gofmt recurses into directories. |
 
 Job discovery keys off `steps:`/`uses:` and excludes composite actions via
 `runs.using`. It must **never** key off `runs-on`: doing so made the rule its
@@ -206,7 +224,7 @@ could exercise it.
 | Gap | Priority | Notes |
 |-----|----------|-------|
 | Prose semantics can still be inverted | **High** | Rewriting a guidance sentence to say the opposite while keeping its keywords. Measured on 2026-09-17 at ~91% survival across 22 such mutations — including inverting the secret fork-gate rule, endorsing `pull_request_target` with secrets, inverting the `permissions`-replacement rule, and hollowing out the Local Parity and Execution Integrity gates. An earlier revision of this file called it "the one mutation that survives"; that understated it by more than tenfold. Two representative inversions are registered in `mutation_sweep.py` with `expected=SURVIVE` so the gap stays visible rather than being quietly claimed as covered. A general phrase-matcher is not the fix — it is satisfied by any rewrite reusing the words. What does work, and is applied to the two highest-stakes claims (§3 setup-go cache, §6 self-hosted trust boundary), is binding a specific known defect to a section-scoped assertion. Everything else is a code-review responsibility. |
-| No measured generation result yet | **High** | `scripts/run_live_eval.sh` now exists and its grader is verified offline, but **no A/B measurement has been recorded**: it needs an authenticated terminal, which a nested session cannot provide. Until someone runs it and commits the numbers, nothing here says the skill improves a model's output — only that the artifacts are internally sound. Do not read "160 tests" or "27/29 killed" as generation quality. |
+| No measured generation result yet | **High** | `scripts/run_live_eval.sh` now exists and its grader is verified offline, but **no A/B measurement has been recorded**: it needs an authenticated terminal, which a nested session cannot provide. Until someone runs it and commits the numbers, nothing here says the skill improves a model's output — only that the artifacts are internally sound. Do not read "174 tests" or "33/35 killed" as generation quality. |
 | actionlint is optional, not required | Medium | Without it, `${{ }}` expression and context semantics are unverified; the run says so (WARNING + qualified success line). **First actually executed 2026-09-17**, and it failed immediately for two reasons unrelated to the YAML: the test linted illustrative fragments as if they were workflows, and invoking bare `actionlint` with `cwd=tmp` exits 3 ("no project was found") before linting anything — so the test could never have passed. Both fixed; all 6 complete workflows lint clean. Install the release binary if `go install` is blocked by a proxy. |
 | Versions are point-in-time | Low | Action majors verified 2026-07-16; tool pins 2026-09-16; Go majors and setup-go cache behaviour 2026-09-17. The currency tests keep examples internally consistent with §11/§16 but cannot detect that upstream shipped a newer release — re-verify at generation time. |
 | discover script is a probe, not a classifier | Low | app-vs-library is a heuristic; Taskfile/mage task bodies, CGO, codegen, private modules and cross-platform needs are not inferred; Dockerfiles are found only 4 levels deep; only the documented PRUNE list is excluded. All limits are declared in the script's own LIMITS block, and SKILL.md requires manual confirmation. |

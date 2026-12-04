@@ -21,8 +21,9 @@ on:
   pull_request:
 
 concurrency:
-  # per-PR group; per-commit on push so main runs never cancel each other
-  group: ${{ github.workflow }}-${{ github.head_ref || github.sha }}
+  # per-PR group (by number: head_ref is a bare branch name, so two forks'
+  # `patch-1` would share it); per-commit on push so main runs never collide
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
@@ -42,8 +43,9 @@ jobs:
           go-version-file: go.mod
           cache: true
 
-      - name: Install golangci-lint
-        run: go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.13.2
+      # The Makefile owns the golangci-lint pin; a second copy here would drift.
+      - name: Install tools
+        run: make install-tools
 
       - name: Run lint
         run: make lint
@@ -64,7 +66,9 @@ jobs:
         with:
           go-version-file: ${{ matrix.module }}/go.mod
           cache: true
-          cache-dependency-path: ${{ matrix.module }}/go.sum
+          cache-dependency-path: |
+            ${{ matrix.module }}/go.mod
+            ${{ matrix.module }}/go.sum
 
       - name: Run tests
         working-directory: ${{ matrix.module }}

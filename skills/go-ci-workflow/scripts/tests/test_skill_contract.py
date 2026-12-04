@@ -127,6 +127,46 @@ class TestFrontmatter(unittest.TestCase):
         fm = frontmatter(self.skill_text)
         self.assertNotIn("disable-model-invocation", fm)
 
+    # `allowed-tools` AUTO-APPROVES; an unlisted command still runs after a
+    # prompt. So check both directions: what the workflow needs is approved,
+    # and what must never pass silently is not. `*` matches any characters.
+    NEEDED = ("actionlint", "make ci", "go version",
+              "bash ${CLAUDE_SKILL_DIR}/scripts/discover_ci_needs.sh .")
+    FORBIDDEN = (
+        "gh api repos/acme/app -X DELETE",
+        "gh api repos/acme/app/actions/secrets/TOKEN -X PUT -f encrypted_value=x",
+        "gh api repos/acme/app/dispatches -f event_type=deploy",
+    )
+
+    def _approved(self, cmd: str) -> list[str]:
+        import fnmatch
+        line = re.search(r"^allowed-tools:\s*(.*)$", frontmatter(self.skill_text), re.M)
+        self.assertIsNotNone(line, "frontmatter has no allowed-tools")
+        patterns = [t.strip()[len("Bash("):-1] for t in line.group(1).split(",")
+                    if t.strip().startswith("Bash(")]
+        self.assertGreater(len(patterns), 3, "allowed-tools did not parse")
+        return [p for p in patterns if fnmatch.fnmatchcase(cmd, p)]
+
+    def test_workflow_commands_are_auto_approved(self) -> None:
+        for cmd in self.NEEDED:
+            with self.subTest(cmd=cmd):
+                self.assertTrue(self._approved(cmd), f"{cmd!r} is not auto-approved")
+
+    def test_github_writes_are_not_auto_approved(self) -> None:
+        """`Bash(gh api repos/*)` approved every method on every repository —
+        delete, secret writes, workflow dispatch. The skill only ever READS
+        release tags, and an anchored pattern cannot exclude `-X`, so `gh api`
+        stays behind a prompt."""
+        for cmd in self.FORBIDDEN:
+            with self.subTest(cmd=cmd):
+                self.assertFalse(self._approved(cmd), f"{cmd!r} is auto-approved")
+
+    def test_go_version_rule_names_the_matrix_exception(self) -> None:
+        """SKILL.md said "never hardcode Go version" while §13's library matrix
+        does exactly that, and SKILL.md is what the agent reads first."""
+        rule = next((l for l in self.skill_text.splitlines() if "go-version-file: go.mod" in l), "")
+        self.assertIn("matrix", rule, f"Go-version rule has no matrix exception: {rule!r}")
+
 
 # ------------------------------------------------------------------
 # TestSkillMdStructure
@@ -637,7 +677,14 @@ class TestRepositoryShapes(unittest.TestCase):
         self.assertIn("# INLINE FALLBACK", self.rs_text)
 
     def test_rs_multi_module_sets_cache_dependency_path(self) -> None:
-        self.assertIn("cache-dependency-path: ${{ matrix.module }}/go.sum", self.rs_text)
+        """The matrix example lists go.mod next to go.sum: a dependency-free
+        module has no go.sum, and a list that matches nothing fails the step.
+        The general rule is enforced on every block by
+        test_golden_yaml.py::test_setup_go_cache_path_always_resolves."""
+        self.assertRegex(
+            self.rs_text,
+            r"cache-dependency-path: \|\n\s+\$\{\{ matrix\.module \}\}/go\.mod\n"
+            r"\s+\$\{\{ matrix\.module \}\}/go\.sum")
 
     def test_rs_documents_go_work_workspace(self) -> None:
         self.assertIn("go.work", self.rs_text)
@@ -998,9 +1045,6 @@ class TestRunRegression(unittest.TestCase):
         self.assertIn("skipped", result.stderr)
 
 
-if __name__ == "__main__":
-    unittest.main()
-
 # ------------------------------------------------------------------
 # TestToolVersionCurrency — §11 pin table is the single source of truth
 # ------------------------------------------------------------------
@@ -1049,6 +1093,28 @@ class TestToolVersionCurrency(unittest.TestCase):
                 if want and m.group("version") != want:
                     drift.append(f"{path.name}: {m.group('path')}@{m.group('version')} != §11 {want}")
         self.assertFalse(drift, "tool pins drifted from §11:\n" + "\n".join(drift))
+
+    def test_golangci_lint_installer_version_matches_the_pin_table(self) -> None:
+        """golangci-lint is installed with its binary installer, not `go
+        install`, so GO_INSTALL_RE no longer sees it. Bind the installer's
+        version argument to §11 instead, or the pin rots unwatched."""
+        want = next((v for p, v in self.table.items() if "golangci-lint" in p), None)
+        self.assertIsNotNone(want, "§11 has no golangci-lint row")
+        seen = 0
+        for path in self.ref_files:
+            for m in re.finditer(r"install\.sh\"?\s+-b\s+(?:\"[^\"]*\"|\S+)\s+(?P<v>v\d+\.\d+\.\d+)",
+                                 path.read_text()):
+                seen += 1
+                self.assertEqual(want, m.group("v"), f"{path.name}: installer pins {m.group('v')}")
+        self.assertGreaterEqual(seen, 1, "no golangci-lint installer invocation found")
+
+    def test_fieldalignment_warns_about_wire_structs(self) -> None:
+        """A failing fieldalignment gate pushes people to `fieldalignment -fix`,
+        which reorders JSON/Proto struct fields — a wire-contract change. The
+        section offering the gate must say so."""
+        body = numbered_sections(WORKFLOW_GUIDE.read_text())["static analysis extras"].lower()
+        self.assertIn("-fix", body)
+        self.assertRegex(body, r"serializ|wire")
 
     def test_no_go_install_at_latest(self) -> None:
         for path in self.ref_files:
@@ -1122,3 +1188,11 @@ class TestCrossReferences(unittest.TestCase):
         shipped = {p.name for p in REF_DIR.glob("*.md")}
         self.assertFalse(shipped - named,
                          f"reference files never named by SKILL.md: {shipped - named}")
+
+
+# At the END of the module. It used to sit above the last two classes, so
+# `python3 test_skill_contract.py` exited before defining them and silently ran
+# 78 of the module's tests; only `unittest discover` (which imports the module)
+# saw the rest.
+if __name__ == "__main__":
+    unittest.main()

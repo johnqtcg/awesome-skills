@@ -52,14 +52,18 @@ steps:
       cache: true
       # REQUIRED for sub-directory modules. Without it setup-go looks for
       # go.mod in GITHUB_WORKSPACE only (non-recursive) and FAILS the step when
-      # the root has none. See workflow-quality-guide.md §3.
-      cache-dependency-path: ${{ matrix.module }}/go.sum
+      # the root has none. List go.mod as well as go.sum: a module with no
+      # dependencies has no go.sum, and a list that matches no file also fails.
+      # See workflow-quality-guide.md §3.
+      cache-dependency-path: |
+        ${{ matrix.module }}/go.mod
+        ${{ matrix.module }}/go.sum
   - name: Test
     working-directory: ${{ matrix.module }}
     run: make ci
 ```
 
-Do not assume root `go.mod` is enough when nested modules exist. Be explicit about which `go.mod` governs each job. Any time `go-version-file` points below the repo root, set `cache-dependency-path` to that module's `go.sum` — see `workflow-quality-guide.md` §3.
+Do not assume root `go.mod` is enough when nested modules exist. Be explicit about which `go.mod` governs each job. Any time `go-version-file` points below the repo root, set `cache-dependency-path` to that module's `go.mod` and `go.sum` — see `workflow-quality-guide.md` §3.
 
 When a root Makefile orchestrator exists (e.g., `make ci-all`), prefer it over matrix for simpler repos with 2-3 modules.
 
@@ -68,13 +72,14 @@ When a root Makefile orchestrator exists (e.g., `make ci-all`), prefer it over m
 If the repository has a root `go.work`, the modules build together as one workspace, not as independent modules:
 
 - Build/test from the workspace root (`go test ./...` resolves all `use` modules) unless you deliberately test a module in isolation.
-- For caching, hash **every** module's `go.sum` so the key changes when any dependency moves:
+- For caching, hash **every** module's `go.sum` so the key changes when any dependency moves — and list `go.work` too, the one file a workspace always has (`go.work.sum` and every `go.sum` can be absent when no module has dependencies, and a list matching no file fails the step):
   ```yaml
   - uses: actions/setup-go@v7
     with:
       go-version-file: go.mod
       cache: true
       cache-dependency-path: |
+        go.work
         go.work.sum
         **/go.sum
   ```

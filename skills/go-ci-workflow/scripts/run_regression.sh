@@ -49,6 +49,19 @@ else
   echo "         or: go install github.com/rhysd/actionlint/cmd/actionlint@latest" >&2
 fi
 
+# The go toolchain is needed by exactly one test method: it EXECUTES the shipped
+# gofmt gate scripts against fixtures (FormatGateExecutionTests). Parsing a
+# script proves nothing about what it decides; that gate passed a tree that
+# does not compile for as long as it was only parsed.
+go_ran=0
+if command -v go >/dev/null 2>&1; then
+  echo "go found ($(go version 2>/dev/null)); shipped format-gate scripts are executed"
+  go_ran=1
+else
+  echo "WARNING: go is NOT installed — the shipped gofmt gate scripts are parsed" >&2
+  echo "         but NOT executed this run, so what they decide is unverified." >&2
+fi
+
 echo "[2/4] Validate skill frontmatter"
 # Fail closed: a missing or failing validator is a regression failure, not a
 # skip. (The previous version swallowed the validator's error and still
@@ -73,8 +86,16 @@ echo "[4/4] Verify the run was not silently degraded"
 expected_skips=0
 skip_reason="none"
 if [[ "${actionlint_ran}" -eq 0 ]]; then
-  expected_skips=1
+  expected_skips=$((expected_skips + 1))
   skip_reason="actionlint absent (1 test)"
+fi
+if [[ "${go_ran}" -eq 0 ]]; then
+  expected_skips=$((expected_skips + 1))
+  if [[ "${skip_reason}" == "none" ]]; then
+    skip_reason="go absent (1 test)"
+  else
+    skip_reason="${skip_reason}; go absent (1 test)"
+  fi
 fi
 
 ran="$(grep -oE '^Ran [0-9]+ test' "${test_log}" | tail -1 | grep -oE '[0-9]+' || true)"
@@ -98,8 +119,11 @@ if (( skipped > expected_skips )); then
 fi
 
 echo "ran=${ran} skipped=${skipped} (accounted for: ${skip_reason})"
-if [[ "${actionlint_ran}" -eq 1 ]]; then
-  echo "go-ci-workflow skill regression checks passed (including actionlint)"
+unverified=""
+[[ "${actionlint_ran}" -eq 1 ]] || unverified="actionlint"
+[[ "${go_ran}" -eq 1 ]] || unverified="${unverified:+${unverified}, }format-gate execution (no go)"
+if [[ -z "${unverified}" ]]; then
+  echo "go-ci-workflow skill regression checks passed (all layers, including actionlint)"
 else
-  echo "go-ci-workflow skill regression checks passed EXCEPT actionlint (see WARNING above)"
+  echo "go-ci-workflow skill regression checks passed EXCEPT ${unverified} (see WARNING above)"
 fi

@@ -11,12 +11,17 @@ Use this checklist for quick and reliable review of GitHub Actions CI workflow P
 - `push` branches include `main` (and other protected branches if applicable).
 - `pull_request` triggers core gate jobs.
 - `schedule` cron syntax is valid and uses UTC.
-- `concurrency` group is set to cancel redundant runs.
+- `concurrency` group is set to cancel redundant runs, keyed on
+  `github.event.pull_request.number` — not `github.head_ref`, a bare branch name
+  that two fork PRs from `patch-1` share.
 
 ## 3) Go Setup
 - `go-version-file: go.mod` used (NOT hardcoded version).
 - `cache: true` enabled in `actions/setup-go`.
+- A `go-version-file` below the root has `cache-dependency-path`, and that list
+  names the module's `go.mod` (a dependency-free module has no `go.sum`).
 - Each job sets up Go independently (no shared state assumption).
+- Every local action (`uses: ./…`) comes after `actions/checkout` in its job.
 
 ## 4) Local Parity
 - Every CI job delegates to a repo-native entrypoint — a `make` target, or a
@@ -30,7 +35,10 @@ Use this checklist for quick and reliable review of GitHub Actions CI workflow P
 
 ## 5) Tool Management
 - All `go install` commands use exact pinned versions (no `@latest`).
-- Tool versions match between CI workflow and Makefile `install-tools`.
+- When the Makefile has `install-tools`, CI calls it — no second copy of a pin
+  in the workflow.
+- golangci-lint comes from its binary installer (downloaded to a file, then
+  run), not `go install`.
 - Tools are installed only in the jobs that need them.
 
 ## 6) Job Architecture
@@ -41,7 +49,9 @@ Use this checklist for quick and reliable review of GitHub Actions CI workflow P
 
 ## 7) Secret and Security
 - Secrets use `${{ secrets.* }}` (never hardcoded).
-- Secret-dependent jobs gated against fork PRs.
+- Secret-dependent jobs gated against fork PRs with BOTH halves —
+  `github.event_name != 'pull_request' || <same-repo check>` — so `push` and
+  `schedule` still run them. The same-repo check alone skips them there.
 - No sensitive data in job logs.
 - `actions/*` pinned to the majors in `workflow-quality-guide.md` §16 (that
   table is the single source of truth — do not copy a version from here), or to
@@ -50,7 +60,8 @@ Use this checklist for quick and reliable review of GitHub Actions CI workflow P
 
 ## 8) Caching and Performance
 - Go module cache enabled via `actions/setup-go`.
-- Custom cache dirs (GOCACHE, lint cache) configured if needed.
+- No step-level `GOCACHE`/`GOMODCACHE` override — setup-go saves only the dirs
+  `go env` reported during its own step (job-level `env:` if one is truly needed).
 - `concurrency` group prevents redundant runs.
 - Reasonable `timeout-minutes` set for each job.
 

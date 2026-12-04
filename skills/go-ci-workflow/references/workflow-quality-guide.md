@@ -55,8 +55,9 @@ Add concurrency control to cancel redundant PR runs:
 
 ```yaml
 concurrency:
-  # per-PR group; per-commit on push so main runs never cancel each other
-  group: ${{ github.workflow }}-${{ github.head_ref || github.sha }}
+  # per-PR group (by number: head_ref is a bare branch name, so two forks'
+  # `patch-1` would share it); per-commit on push so main runs never collide
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 ```
 
@@ -86,13 +87,17 @@ With `cache: true` and no `cache-dependency-path`, `setup-go` hashes **`go.mod`*
 
 Set `cache-dependency-path` whenever the module is not at the root, or whenever you want the key to track `go.sum`. Its value goes straight to `hashFiles()`, so globs and multi-line lists work; if it resolves to no file the step fails with `Some specified paths were not resolved, unable to cache dependencies.`
 
+**Always list a file that is guaranteed to exist** — the module's `go.mod`, or `go.work` for a workspace — next to the `go.sum` files. A module with no external dependencies has **no `go.sum`**, so a path list naming only `go.sum` fails the step on exactly the small modules a matrix tends to include. The hash covers every listed file that does exist, so the key still moves when `go.sum` does.
+
 ```yaml
 # Module in a subdirectory (e.g. matrix over modules)
 - uses: actions/setup-go@v7
   with:
     go-version-file: ${{ matrix.module }}/go.mod
     cache: true
-    cache-dependency-path: ${{ matrix.module }}/go.sum
+    cache-dependency-path: |
+      ${{ matrix.module }}/go.mod
+      ${{ matrix.module }}/go.sum
 
 # go.work workspace — hash every module's go.sum so the key changes when any moves
 - uses: actions/setup-go@v7
@@ -100,6 +105,7 @@ Set `cache-dependency-path` whenever the module is not at the root, or whenever 
     go-version-file: go.mod
     cache: true
     cache-dependency-path: |
+      go.work
       go.work.sum
       **/go.sum
 ```
@@ -122,14 +128,15 @@ ci:
         go-version-file: go.mod
         cache: true
 
-    - name: Install golangci-lint
-      run: go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.13.2
+    - name: Install tools
+      run: make install-tools
 
     - name: Run CI gate
       run: make ci COVER_MIN=80
 ```
 
 Key principles:
+- Install tools through the repository's own `make install-tools` when it has one: the Makefile then holds the only copy of every pin, and CI cannot drift from it. Pin tools in the workflow only when there is no such entrypoint (§11).
 - Install only the tools this job needs.
 - Delegate to `make ci` which combines fmt-check + test + lint + cover-check + build.
 - Pass configuration overrides (like `COVER_MIN`) as Make variables.
@@ -303,6 +310,14 @@ fieldalignment:
       run: $(go env GOPATH)/bin/fieldalignment ./...
 ```
 
+**Report, never `-fix`, on serialization structs.** A failing fieldalignment gate
+invites `fieldalignment -fix ./...`, which reorders struct fields — and for a
+struct that is marshalled to JSON or generated from Proto, field order is part of
+the wire output (`encoding/json` emits fields in declaration order). Consumers
+that prefix-match a body, sign it, or compare golden files break silently.
+Exclude API/serialization packages from the gate, or make the job informational
+(`continue-on-error: true`), before adding it.
+
 Other useful extras:
 - `gosec` standalone (if not covered by golangci-lint)
 - `nilaway` for nil-safety analysis
@@ -310,44 +325,53 @@ Other useful extras:
 
 ## 10. Caching Strategy
 
-`actions/setup-go@v7` handles Go module cache automatically when `cache: true` is set.
+`actions/setup-go@v7` caches the module cache and the build cache when `cache: true` is set. Leave `GOCACHE` and `GOMODCACHE` alone in CI.
 
-For additional cache control (custom GOCACHE, lint cache), pass via environment:
+**Never override them on a step.** setup-go decides *which directories* to save by running `go env GOMODCACHE` and `go env GOCACHE` during its own step, and saves exactly those afterwards. A `GOCACHE` set later on a `run:` step sends every build to a directory that is never saved — CI gets slower with no error anywhere. If a custom location is genuinely required, set it in the **job-level** `env:` so setup-go sees the same value:
 
 ```yaml
-- name: Run CI gate
-  run: make ci
-  env:
-    GOCACHE: /tmp/gocache
-    GOLANGCI_LINT_CACHE: /tmp/golangci-lint-cache
+jobs:
+  ci:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      GOCACHE: /tmp/gocache   # job level: setup-go resolves and saves this path
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: true
+      - run: make ci
 ```
 
-Define cache directories as Makefile variables so local and CI behavior matches:
-
-```make
-GOCACHE_DIR ?= /tmp/gocache
-GOLANGCI_LINT_CACHE_DIR ?= /tmp/golangci-lint-cache
-```
+setup-go does not cache golangci-lint's own analysis cache (`GOLANGCI_LINT_CACHE`); add an explicit `actions/cache` step for it only if lint time shows it matters.
 
 ## 11. Tool Installation
 
-Pin exact versions. Match between CI workflow and Makefile:
+Pin exact versions, in **one** place. When the repository has `make install-tools`, CI calls it and the Makefile is the only copy of every pin. A workflow that pins the same tool a second time drifts from the Makefile the first time someone bumps only one of them.
+
+When there is no such entrypoint, pin in the workflow. **golangci-lint is the exception to `go install`:** its install docs state a source build "isn't guaranteed to work", so install the released binary through its installer — downloaded to a file, not piped, because under the default `bash -e` a failed `curl | sh` still exits 0:
 
 ```yaml
-# CI workflow
-- name: Install golangci-lint v2
-  run: go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.13.2
+# CI workflow — only when the repo has no install-tools target
+- name: Install golangci-lint
+  run: |
+    curl -sSfL https://raw.githubusercontent.com/golangci/golangci-lint/HEAD/install.sh -o "$RUNNER_TEMP/golangci-lint-install.sh"
+    sh "$RUNNER_TEMP/golangci-lint-install.sh" -b "$(go env GOPATH)/bin" v2.13.2
 ```
 
 ```make
-# Makefile (must match)
+# Makefile — the single source of truth when it exists
 GOLANGCI_LINT_VERSION ?= v2.13.2
 ```
 
 ### Pinned tool versions used throughout this skill (single source of truth)
 
-Same contract as §16 for actions: every `go install` in every example must use
-the version in this table, and `TestToolVersionCurrency` fails if they drift.
+Same contract as §16 for actions: every `go install` in every example — and every
+golangci-lint installer call, which takes the version as its last argument — must
+use the version in this table, and `TestToolVersionCurrency` fails if they drift.
+The golangci-lint row's path identifies the tool; it is not installed from it.
 
 | Tool | Install path | Pinned | Latest verified |
 |------|--------------|--------|-----------------|
@@ -359,9 +383,9 @@ the version in this table, and `TestToolVersionCurrency` fails if they drift.
 
 Rules:
 - Every `go install` in CI must use an exact version tag — never `@latest`.
-- Tool versions in CI must match the Makefile `install-tools` target.
-- When upgrading a tool, update both CI and Makefile simultaneously.
-- Prefer `go install` over `curl | sh` for Go tools.
+- When the Makefile has `install-tools`, CI calls it instead of pinning a second copy.
+- Prefer `go install` for Go tools that ship no installer (govulncheck, task, mage). golangci-lint does ship one and does not support source builds — use it.
+- Never `curl … | sh`: download to a file first, so a failed download fails the step.
 - **Re-verify before generating**, exactly as §16 requires for actions — these
   rot on the same clock. The table records when it was last checked, not a
   guarantee that it is still current:
@@ -390,11 +414,13 @@ What an `if:` is actually for: a fork PR that reaches a secret-dependent step ge
 Rules:
 - Never echo or log secrets.
 - Use `${{ secrets.* }}` for all sensitive values.
-- Guard secret-dependent jobs with the **fork check**, not the event check:
-  `if: github.event.pull_request.head.repo.full_name == github.repository`.
-  `if: github.event_name != 'pull_request'` is blunter than it looks — it also
-  disables the job for same-repo PRs, where the secret is present and the job
-  would have worked.
+- Guard secret-dependent jobs with **both halves** — the event clause and the
+  same-repo check — so the job skips fork PRs and nothing else:
+  `if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository`.
+  Either half alone is wrong. The same-repo check alone is **false on `push` and
+  `schedule`** (there is no `pull_request` in the event), so the job quietly
+  stops running on `main` — and a skipped job passes a required check. The
+  event check alone also skips same-repo PRs, where the secret is present.
 - **`pull_request_target` is the real exposure.** It runs in the *base* branch's
   context with full secrets and a writable token. Never combine it with a
   checkout of the PR head SHA: that executes fork-authored code with your

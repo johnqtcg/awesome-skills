@@ -81,10 +81,11 @@ Gate secret-dependent jobs with event and repo checks:
 
 ```yaml
 api-integration:
+  # Skips ONLY fork PRs. Runs on push, schedule, workflow_dispatch and
+  # same-repository PRs — every event where the secret is actually present.
   if: >-
-    github.event_name == 'push' ||
-    (github.event_name == 'pull_request' &&
-     github.event.pull_request.head.repo.full_name == github.repository)
+    github.event_name != 'pull_request' ||
+    github.event.pull_request.head.repo.full_name == github.repository
   runs-on: ubuntu-latest
   timeout-minutes: 20
   steps:
@@ -94,7 +95,10 @@ api-integration:
         API_TOKEN: ${{ secrets.API_TOKEN }}
 ```
 
-The condition `github.event.pull_request.head.repo.full_name == github.repository` ensures the job only runs for PRs from branches within the same repo, not from forks.
+The same-repo comparison is what excludes forks; the event clause is what keeps every other event running. **Do not use either half alone:**
+
+- The fork check alone is **false on `push` and `schedule`** — there is no `pull_request` in the event, so the job silently stops running on `main`. A skipped job counts as passing for a required status check, so nothing turns red.
+- Listing trusted events (`github.event_name == 'push' || …`) drops whichever ones you forgot — typically `schedule`, the nightly sweep the secret-dependent job was meant for.
 
 **`pull_request_target` warning:**
 
@@ -129,9 +133,11 @@ Do not extract reusable workflows for a one-off repository just for style.
 on:
   workflow_call:
     inputs:
-      go-mod-path:
-        required: true
+      module-dir:
+        description: directory holding the module's go.mod ('.' for the root)
+        required: false
         type: string
+        default: '.'
     secrets:
       API_TOKEN:
         required: false
@@ -144,9 +150,17 @@ jobs:
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v7
         with:
-          go-version-file: ${{ inputs.go-mod-path }}
+          go-version-file: ${{ inputs.module-dir }}/go.mod
           cache: true
+          # Required whenever the module may sit below the root — setup-go only
+          # looks for go.mod in the root and fails the step otherwise (see
+          # workflow-quality-guide.md §3). go.mod is listed too: a module with
+          # no dependencies has no go.sum.
+          cache-dependency-path: |
+            ${{ inputs.module-dir }}/go.mod
+            ${{ inputs.module-dir }}/go.sum
       - run: make ci
+        working-directory: ${{ inputs.module-dir }}
 ```
 
 Caller side:
@@ -156,9 +170,13 @@ jobs:
   call-ci:
     uses: ./.github/workflows/reusable-go-ci.yml
     with:
-      go-mod-path: services/api/go.mod
+      module-dir: services/api
     secrets: inherit
 ```
+
+The input is the module **directory**, not a path to its `go.mod`: an expression
+cannot take the dirname of a path, and three settings need it (`go-version-file`,
+`cache-dependency-path`, `working-directory`).
 
 Use `secrets: inherit` only when the caller trusts the callee fully. Otherwise pass individual secrets explicitly.
 
@@ -169,22 +187,25 @@ Use composite actions to share steps across jobs within the same repository, whe
 ```yaml
 # .github/actions/setup-go-env/action.yml
 name: Setup Go Environment
-description: Checkout, setup Go, install tools
+description: Set up Go with a correct cache key, then install the repo's pinned tools
 inputs:
-  go-mod-path:
+  module-dir:
     required: false
-    default: go.mod
+    default: '.'
 runs:
   using: composite
   steps:
-    - uses: actions/checkout@v7
     - uses: actions/setup-go@v7
       with:
-        go-version-file: ${{ inputs.go-mod-path }}
+        go-version-file: ${{ inputs.module-dir }}/go.mod
         cache: true
-    - name: Install golangci-lint
+        cache-dependency-path: |
+          ${{ inputs.module-dir }}/go.mod
+          ${{ inputs.module-dir }}/go.sum
+    - name: Install tools
       shell: bash
-      run: go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.13.2
+      working-directory: ${{ inputs.module-dir }}
+      run: make install-tools
 ```
 
 Usage:
@@ -195,9 +216,16 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
+      - uses: actions/checkout@v7          # FIRST — see below
       - uses: ./.github/actions/setup-go-env
       - run: make ci
 ```
+
+**Check out before the local action, and never inside it.** `uses: ./…` is read
+from the job's workspace, which is empty until `actions/checkout` runs — so the
+step fails with the action file not found. For the same reason a local composite
+action cannot be the thing that checks out its own repository: it is unreachable
+until that has already happened.
 
 When to choose composite actions over reusable workflows:
 
@@ -287,9 +315,14 @@ cancellation on the event instead:
 ```yaml
 concurrency:
   # one group per PR; per-commit on push so main runs never collide
-  group: ${{ github.workflow }}-${{ github.head_ref || github.sha }}
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 ```
+
+**Key the PR group on the PR number, not `github.head_ref`.** `head_ref` is the
+bare source-branch name, without the fork owner: two contributors' fork PRs both
+opened from `patch-1` (or from their own `main`) land in one group and cancel
+each other's runs.
 
 Use the unconditional `cancel-in-progress: true` only for workflows that never
 run on a protected branch.
@@ -363,5 +396,13 @@ Common service container images for Go projects:
 | PostgreSQL | `postgres:16-alpine` | `pg_isready` |
 | MySQL | `mysql:8.0` | `mysqladmin ping -h localhost` |
 | Redis | `redis:7-alpine` | `redis-cli ping` |
-| Kafka | `confluentinc/cp-kafka:7.6.0` | `kafka-broker-api-versions --bootstrap-server localhost:9092` |
+| Kafka | `confluentinc/cp-kafka:7.6.0` + broker `env:` (see below) | `kafka-broker-api-versions --bootstrap-server localhost:9092` |
 | MongoDB | `mongo:7` | `mongosh --eval "db.runCommand('ping')"` |
+
+**Kafka is the one row that does not work as a bare image.** The other images
+start with at most a password variable; a `cp-kafka` broker refuses to start
+without either a ZooKeeper connect string or a KRaft configuration (process
+roles, node id, controller quorum, listeners, cluster id). Copy the `env:` block
+for the exact pinned image version from Confluent's KRaft quick-start rather
+than assembling it by hand, and keep the health check — it is what tells you
+the broker came up. This skill's tests do not start any service container.

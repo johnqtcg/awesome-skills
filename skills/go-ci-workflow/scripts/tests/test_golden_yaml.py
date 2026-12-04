@@ -28,6 +28,10 @@ for a complete workflow is wrong for an illustrative fragment:
                   Parse + text-level rules only.
 """
 
+from __future__ import annotations
+
+import math
+import os
 import re
 import shutil
 import subprocess
@@ -496,6 +500,436 @@ def _secret_holders(job: dict, job_id: str) -> list[tuple[dict, str]]:
         if isinstance(step, dict) and SECRET_REF_RE.search(yaml.safe_dump(step)):
             holders.append((step, f"{job_id}.step[{i}]"))
     return holders
+
+
+# ---------------------------------------------------------------------------
+# A minimal GitHub Actions expression evaluator.
+#
+# The fork guard used to be checked for PRESENCE and for the direction of its
+# `==`. Both held while the guard was wrong in a different way: written alone,
+# `github.event.pull_request.head.repo.full_name == github.repository` is false
+# on push and schedule — there is no pull_request in the event — so the
+# secret-bearing job silently stopped running on main, and a skipped job counts
+# as green for a required check. Only evaluating the guard against each event
+# exposes that. Grammar: literals, dotted context paths, `!`, `==`, `!=`, `&&`,
+# `||`, parentheses. Anything else raises, so an unsupported guard fails loudly
+# instead of being skipped.
+# ---------------------------------------------------------------------------
+
+_EXPR_TOKEN_RE = re.compile(
+    r"\s*(?:(?P<str>'(?:[^']|'')*')|(?P<op>==|!=|&&|\|\||!|\(|\))"
+    r"|(?P<num>-?\d+(?:\.\d+)?)|(?P<ident>[A-Za-z_][A-Za-z0-9_.\-]*))"
+)
+
+
+def _expr_tokens(expr: str) -> list[tuple[str, str]]:
+    expr = expr.strip()
+    if expr.startswith("${{") and expr.endswith("}}"):
+        expr = expr[3:-2]
+    expr = expr.strip()
+    tokens, pos = [], 0
+    while pos < len(expr):
+        m = _EXPR_TOKEN_RE.match(expr, pos)
+        if m is None or m.end() == pos:
+            raise ValueError(f"unsupported expression syntax near {expr[pos:]!r}")
+        pos = m.end()
+        kind = m.lastgroup
+        value = m.group(kind)
+        if kind == "str":
+            value = value[1:-1].replace("''", "'")
+        tokens.append((kind, value))
+        while pos < len(expr) and expr[pos].isspace():
+            pos += 1
+    return tokens
+
+
+def _to_number(v):
+    if v is None:
+        return 0.0
+    if isinstance(v, bool):
+        return 1.0 if v else 0.0
+    if isinstance(v, (int, float)):
+        return float(v)
+    if isinstance(v, str):
+        try:
+            return float(v) if v.strip() else 0.0
+        except ValueError:
+            return math.nan
+    return math.nan
+
+
+def _loose_eq(a, b) -> bool:
+    """GitHub compares strings case-insensitively and coerces mismatched types
+    to numbers (null -> 0, a non-numeric string -> NaN, NaN equals nothing)."""
+    if isinstance(a, str) and isinstance(b, str):
+        return a.casefold() == b.casefold()
+    if type(a) is type(b):
+        return a == b
+    x, y = _to_number(a), _to_number(b)
+    return not (math.isnan(x) or math.isnan(y)) and x == y
+
+
+def _truthy(v) -> bool:
+    if isinstance(v, float) and math.isnan(v):
+        return False
+    return v not in (None, False, 0, 0.0, "")
+
+
+def eval_gha_expression(expr: str, context: dict):
+    tokens = _expr_tokens(expr)
+    pos = 0
+
+    def peek():
+        return tokens[pos] if pos < len(tokens) else (None, None)
+
+    def take(expected=None):
+        nonlocal pos
+        tok = peek()
+        if tok[0] is None or (expected is not None and tok[1] != expected):
+            raise ValueError(f"expected {expected!r}, got {tok!r} in {expr!r}")
+        pos += 1
+        return tok
+
+    def primary():
+        kind, value = peek()
+        if (kind, value) == ("op", "!"):
+            take()
+            return not _truthy(primary())
+        if (kind, value) == ("op", "("):
+            take()
+            v = or_expr()
+            take(")")
+            return v
+        take()
+        if kind == "str":
+            return value
+        if kind == "num":
+            return float(value)
+        if kind == "ident":
+            literals = {"true": True, "false": False, "null": None}
+            if value in literals:
+                return literals[value]
+            node = context
+            for part in value.split("."):
+                node = node.get(part) if isinstance(node, dict) else None
+            return node
+        raise ValueError(f"unexpected token {value!r} in {expr!r}")
+
+    def comparison():
+        left = primary()
+        while peek() in (("op", "=="), ("op", "!=")):
+            _, op = take()
+            right = primary()
+            equal = _loose_eq(left, right)
+            left = equal if op == "==" else not equal
+        return left
+
+    def and_expr():
+        left = comparison()
+        while peek() == ("op", "&&"):
+            take()
+            right = comparison()
+            left = right if _truthy(left) else left
+        return left
+
+    def or_expr():
+        left = and_expr()
+        while peek() == ("op", "||"):
+            take()
+            right = and_expr()
+            left = left if _truthy(left) else right
+        return left
+
+    value = or_expr()
+    if pos != len(tokens):
+        raise ValueError(f"trailing tokens in {expr!r}")
+    return value
+
+
+GUARD_REPO = "acme/app"
+TRUSTED_EVENTS = ("push", "schedule", "workflow_dispatch")
+
+
+def event_context(event: str, head_repo: str | None = None) -> dict:
+    payload = {}
+    if event == "pull_request":
+        payload = {"pull_request": {"head": {"repo": {"full_name": head_repo}}}}
+    return {"github": {"event_name": event, "repository": GUARD_REPO, "event": payload}}
+
+
+INLINE_IF_RE = re.compile(r"`if:\s*([^`]+)`")
+
+
+def fork_guard_conditions() -> list[tuple[str, str, set]]:
+    """(origin, expression, triggers) for every fork guard a reader can copy:
+    `if:` values in YAML blocks, and inline `` `if: …` `` spans in prose. A
+    fragment or a prose span has no `on:`, so it is judged against every
+    event — the reader decides the triggers later."""
+    all_events = set(TRUSTED_EVENTS) | {"pull_request"}
+    out = []
+    for name, _text, doc in parsed_blocks():
+        triggers = triggers_of(doc) if isinstance(doc, dict) else set()
+        for cond in _all_if_conditions(doc):
+            if FORK_GUARD_RE.search(cond):
+                out.append((name, cond, triggers or all_events))
+    for path in ref_files():
+        for i, m in enumerate(INLINE_IF_RE.finditer(path.read_text()), 1):
+            if FORK_GUARD_RE.search(m.group(1)):
+                out.append((f"{path.name}#inline{i}", m.group(1), all_events))
+    return out
+
+
+def step_lists(doc: object) -> list[tuple[str, list, bool]]:
+    """(label, steps, is_composite) for every steps sequence in a parsed block."""
+    out = []
+    if isinstance(doc, list) and all(isinstance(s, dict) for s in doc) and doc:
+        out.append(("steps", doc, False))
+    if isinstance(doc, dict):
+        if is_composite_action(doc):
+            out.append(("runs.steps", doc["runs"].get("steps") or [], True))
+        for job_id, job in jobs_in_doc(doc).items():
+            if isinstance(job, dict) and isinstance(job.get("steps"), list):
+                out.append((f"{job_id}.steps", job["steps"], False))
+    return out
+
+
+def all_steps() -> list[tuple[str, dict]]:
+    out = []
+    for name, _text, doc in parsed_blocks():
+        for label, steps, _composite in step_lists(doc):
+            for i, step in enumerate(steps):
+                if isinstance(step, dict):
+                    out.append((f"{name}:{label}[{i}]", step))
+    return out
+
+
+def _concurrency_groups(node) -> list[str]:
+    found = []
+    if isinstance(node, dict):
+        conc = node.get("concurrency")
+        if isinstance(conc, dict) and "group" in conc:
+            found.append(str(conc["group"]))
+        elif isinstance(conc, str):
+            found.append(conc)
+        for value in node.values():
+            found.extend(_concurrency_groups(value))
+    elif isinstance(node, list):
+        for value in node:
+            found.extend(_concurrency_groups(value))
+    return found
+
+
+@unittest.skipUnless(yaml is not None, "PyYAML not installed (pip install -r requirements.txt)")
+class CopyableYamlSemanticsTests(unittest.TestCase):
+    """Rules about what a copied block DOES, not how it is shaped. Each one was
+    a shipped defect that every shape check above passed."""
+
+    def test_expression_evaluator_matches_github_semantics(self) -> None:
+        """The evaluator is the instrument for the fork-guard test; check it on
+        known answers first, or a broken evaluator passes everything."""
+        push = event_context("push")
+        fork = event_context("pull_request", "contrib/app")
+        same = event_context("pull_request", GUARD_REPO)
+        bare = "github.event.pull_request.head.repo.full_name == github.repository"
+        self.assertFalse(_truthy(eval_gha_expression(bare, push)), "null == repo must be false")
+        self.assertTrue(_truthy(eval_gha_expression(bare, same)))
+        self.assertFalse(_truthy(eval_gha_expression(bare, fork)))
+        self.assertTrue(_truthy(eval_gha_expression("github.event_name == 'PUSH'", push)),
+                        "string comparison is case-insensitive")
+        self.assertTrue(_truthy(eval_gha_expression("${{ !(1 == 2) && 'x' }}", push)))
+        with self.assertRaises(ValueError):
+            eval_gha_expression("contains(github.ref, 'main')", push)
+
+    def test_fork_guards_admit_trusted_events_and_reject_forks(self) -> None:
+        guards = fork_guard_conditions()
+        self.assertGreaterEqual(len(guards), 3, "fork-guard examples disappeared")
+        for origin, expr, triggers in guards:
+            with self.subTest(origin=origin, expr=expr):
+                if "pull_request" in triggers:
+                    self.assertFalse(
+                        _truthy(eval_gha_expression(expr, event_context("pull_request", "contrib/app"))),
+                        "the guard admits a fork PR")
+                    self.assertTrue(
+                        _truthy(eval_gha_expression(expr, event_context("pull_request", GUARD_REPO))),
+                        "the guard skips a same-repo PR, where the secret is present")
+                for event in sorted(set(TRUSTED_EVENTS) & triggers):
+                    self.assertTrue(
+                        _truthy(eval_gha_expression(expr, event_context(event))),
+                        f"the guard silently skips the job on `{event}` — and a skipped "
+                        "job is green for a required check")
+
+    def test_local_action_is_preceded_by_checkout(self) -> None:
+        """`uses: ./…` is read from the workspace; before `actions/checkout`
+        the file does not exist and the step fails."""
+        seen = 0
+        for name, _text, doc in parsed_blocks():
+            for label, steps, composite in step_lists(doc):
+                if composite:
+                    continue  # the CALLER checked out before invoking it
+                checked_out = False
+                for i, step in enumerate(steps):
+                    uses = str(step.get("uses", "")) if isinstance(step, dict) else ""
+                    if uses.startswith("actions/checkout@"):
+                        checked_out = True
+                    if uses.startswith("./"):
+                        seen += 1
+                        self.assertTrue(checked_out,
+                                        f"{name}:{label}[{i}] uses {uses} before any checkout")
+        self.assertGreaterEqual(seen, 1, "no local-action example left — the rule no longer bites")
+
+    def test_composite_action_does_not_check_out_its_own_repo(self) -> None:
+        """A local composite cannot be the step that checks out the repository it
+        lives in — it is unreachable until that has happened."""
+        seen = 0
+        for name, _text, doc in parsed_blocks():
+            for label, steps, composite in step_lists(doc):
+                if not composite:
+                    continue
+                seen += 1
+                for i, step in enumerate(steps):
+                    if (isinstance(step, dict)
+                            and str(step.get("uses", "")).startswith("actions/checkout@")):
+                        self.assertIn("repository", step.get("with") or {},
+                                      f"{name}:{label}[{i}] checks out its own repository")
+        self.assertGreaterEqual(seen, 1, "no composite-action example left")
+
+    def test_setup_go_cache_path_always_resolves(self) -> None:
+        """Two halves of workflow-quality-guide.md §3. A go-version-file outside
+        the root needs cache-dependency-path (setup-go looks for go.mod in the
+        root only); and the path list must name a file that always exists —
+        a dependency-free module has NO go.sum, and a list that resolves to no
+        file fails the step."""
+        seen_nonroot = 0
+        for origin, step in all_steps():
+            if not str(step.get("uses", "")).startswith("actions/setup-go@"):
+                continue
+            with_ = step.get("with") or {}
+            if with_.get("cache") is False:
+                continue
+            version_file = str(with_.get("go-version-file", "go.mod"))
+            dep_path = with_.get("cache-dependency-path")
+            with self.subTest(origin=origin):
+                if version_file != "go.mod":
+                    seen_nonroot += 1
+                    self.assertIsNotNone(dep_path,
+                                         f"go-version-file {version_file} without cache-dependency-path")
+                if dep_path is None:
+                    continue
+                entries = [e.strip() for e in str(dep_path).splitlines() if e.strip()]
+                self.assertTrue(
+                    any(e == version_file or e.endswith("go.mod") or e.endswith("go.work")
+                        for e in entries),
+                    f"cache-dependency-path {entries} names no file that always exists "
+                    f"(a module with no dependencies has no go.sum)")
+        self.assertGreaterEqual(seen_nonroot, 3, "non-root setup-go examples disappeared")
+
+    def test_concurrency_group_is_unique_per_pull_request(self) -> None:
+        """`github.head_ref` is the bare branch name: two fork PRs both from
+        `patch-1` share a group and cancel each other's runs."""
+        seen = 0
+        for name, _text, doc in parsed_blocks():
+            for group in _concurrency_groups(doc):
+                seen += 1
+                with self.subTest(block=name, group=group):
+                    self.assertNotIn("head_ref", group)
+                    self.assertIn("pull_request.number", group)
+        self.assertGreaterEqual(seen, 5, "concurrency examples disappeared")
+
+    def test_no_step_level_go_cache_override(self) -> None:
+        """setup-go decides WHICH directories to cache by running `go env
+        GOMODCACHE` / `go env GOCACHE` during its own step. A GOCACHE set later,
+        on a step, sends the build cache somewhere that is never saved."""
+        for origin, step in all_steps():
+            env = step.get("env") or {}
+            for var in ("GOCACHE", "GOMODCACHE"):
+                self.assertNotIn(var, env, f"{origin}: step-level {var} is never cached")
+
+    def test_golangci_lint_is_not_built_from_source(self) -> None:
+        """golangci-lint's install docs: a `go install` build "isn't guaranteed
+        to work" — use the released binary (its installer), or the repo's own
+        `make install-tools`, which also keeps the pin in one place."""
+        for path in ref_files():
+            for line_no, line in enumerate(path.read_text().splitlines(), 1):
+                self.assertNotRegex(line, r"go install github\.com/golangci/golangci-lint",
+                                    f"{path.name}:{line_no} builds golangci-lint from source")
+
+
+GO = shutil.which("go")
+FMT_RUN_SCRIPTS_MIN = 1
+
+
+def gofmt_run_scripts() -> list[tuple[str, str]]:
+    out = []
+    for origin, step in all_steps():
+        run = step.get("run")
+        if isinstance(run, str) and "gofmt" in run:
+            out.append((origin, run))
+    return out
+
+
+@unittest.skipUnless(yaml is not None and GO is not None,
+                     "needs PyYAML and the go toolchain (gofmt, go list)")
+class FormatGateExecutionTests(unittest.TestCase):
+    """Run every shipped `run:` script that gates on gofmt, under the shells
+    GitHub Actions uses, against fixtures with a known answer.
+
+    The fallback example shipped `test -z "$(gofmt -l .)"`. On a file that does
+    not parse, gofmt prints the error to stderr, nothing to stdout, and exits 2
+    — so the gate reported success (measured: exit 0 under both shells). It was
+    never run, only parsed. One test method, so a missing toolchain is exactly
+    one skip for run_regression.sh to account for."""
+
+    SHELLS = (("bash -e", ["bash", "--noprofile", "--norc", "-e"]),
+              ("bash -eo pipefail", ["bash", "--noprofile", "--norc", "-eo", "pipefail"]))
+
+    def _repo(self, root: Path, files: dict) -> None:
+        (root / "go.mod").write_text("module example.com/fixture\n\ngo 1.22\n")
+        for rel, body in files.items():
+            (root / rel).parent.mkdir(parents=True, exist_ok=True)
+            (root / rel).write_text(body)
+
+    def _run(self, script: str, files: dict, shell: list) -> subprocess.CompletedProcess:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self._repo(root, files)
+            (root / ".ci-step.sh").write_text(script)
+            env = dict(os.environ, GOCACHE=str(root / ".gocache"),
+                       GOMODCACHE=str(root / ".gomodcache"), GOTOOLCHAIN="local",
+                       GOFLAGS="")
+            return subprocess.run(shell + [str(root / ".ci-step.sh")], cwd=root, env=env,
+                                  capture_output=True, text=True, timeout=120)
+
+    def test_format_gate_decides_correctly_on_every_shell(self) -> None:
+        clean = "package fixture\n\nfunc F() {}\n"
+        cases = (
+            ("clean tree", {"f.go": clean}, True, None),
+            ("unformatted file", {"f.go": clean, "u.go": "package fixture\nfunc   G( ) {  }\n"},
+             False, "u.go"),
+            ("unparsable file", {"f.go": clean, "bad.go": "package fixture\nfunc H( {\n"},
+             False, "bad.go"),
+            ("deliberately invalid testdata only",
+             {"f.go": clean, "testdata/bad.go": "package x\nfunc broken( {\n"}, True, None),
+            # The usual layout: testdata/ INSIDE a package directory. Passing
+            # package dirs to gofmt still reaches it — gofmt recurses into any
+            # directory argument. A first fix did exactly that.
+            ("invalid testdata nested in a package",
+             {"f.go": clean, "pkg/p.go": "package pkg\n\nfunc P() {}\n",
+              "pkg/testdata/bad.go": "package x\nfunc broken( {\n"}, True, None),
+        )
+        scripts = gofmt_run_scripts()
+        self.assertGreaterEqual(len(scripts), FMT_RUN_SCRIPTS_MIN, "no gofmt gate found in the references")
+        for origin, script in scripts:
+            for shell_name, shell in self.SHELLS:
+                for label, files, should_pass, named in cases:
+                    with self.subTest(origin=origin, shell=shell_name, case=label):
+                        out = self._run(script, files, shell)
+                        combined = out.stdout + out.stderr
+                        if should_pass:
+                            self.assertEqual(0, out.returncode, combined)
+                        else:
+                            self.assertNotEqual(0, out.returncode,
+                                                f"gate passed although: {label}\n{combined}")
+                            self.assertIn(named, combined, f"failed without naming {named}")
 
 
 if __name__ == "__main__":
