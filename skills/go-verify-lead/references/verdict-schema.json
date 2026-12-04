@@ -1,0 +1,103 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "go-verify-lead/verdict",
+  "title": "go-verify-lead verdict",
+  "description": "Written by scripts/verdict.py to <run-dir>/verdict.json and stdout. `verified` is computed: true only when the records are intact, no routed check is blocking, and no current extra record failed.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "tool", "verified", "base", "base_label", "head", "fingerprint",
+               "summary", "blocking", "checks", "extra_records", "advisory", "integrity", "no_go_changes"],
+  "properties": {
+    "schema_version": {"const": 1},
+    "tool": {"const": "go-verify-lead"},
+    "verified": {"type": "boolean"},
+    "base": {"type": "string", "pattern": "^[0-9a-f]{40,64}$"},
+    "base_label": {"type": "string"},
+    "head": {"type": "string", "pattern": "^[0-9a-f]{40,64}$"},
+    "fingerprint": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+    "summary": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["checks", "required", "expected", "pass", "fail", "missing", "stale", "waived",
+                   "waiver-not-allowed", "advisory", "advisory-stale", "kind-mismatch", "extra_failures"],
+      "properties": {
+        "checks": {"type": "integer", "minimum": 0},
+        "required": {"type": "integer", "minimum": 0},
+        "expected": {"type": "integer", "minimum": 0},
+        "pass": {"type": "integer", "minimum": 0},
+        "fail": {"type": "integer", "minimum": 0},
+        "missing": {"type": "integer", "minimum": 0},
+        "stale": {"type": "integer", "minimum": 0},
+        "waived": {"type": "integer", "minimum": 0},
+        "waiver-not-allowed": {"type": "integer", "minimum": 0},
+        "advisory": {"type": "integer", "minimum": 0},
+        "advisory-stale": {"type": "integer", "minimum": 0},
+        "kind-mismatch": {"type": "integer", "minimum": 0},
+        "extra_failures": {"type": "integer", "minimum": 0}
+      }
+    },
+    "blocking": {"type": "array", "items": {"type": "string"}},
+    "checks": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "skill", "policy", "kind", "status", "reason", "why_routed", "signals",
+                     "suggested_command", "evidence", "command", "output_file"],
+        "properties": {
+          "id": {"type": "string"},
+          "skill": {"type": "string"},
+          "policy": {"enum": ["required", "expected"]},
+          "kind": {"enum": ["go-test", "kill", "cmd", "advisory"]},
+          "status": {"enum": ["pass", "fail", "missing", "stale", "waived", "waiver-not-allowed",
+                              "advisory", "advisory-stale", "kind-mismatch"]},
+          "reason": {"type": "string"},
+          "why_routed": {"type": "string"},
+          "signals": {"type": "array", "items": {"type": "string"}},
+          "suggested_command": {"type": "string"},
+          "evidence": {"type": ["array", "null"], "items": {"type": "string"}},
+          "command": {"type": ["array", "null"], "items": {"type": "string"}},
+          "output_file": {"type": ["string", "null"]}
+        }
+      }
+    },
+    "extra_records": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "kind", "status", "current", "reason"],
+        "properties": {
+          "id": {"type": "string"},
+          "kind": {"type": "string"},
+          "status": {"type": "string"},
+          "current": {"type": "boolean"},
+          "reason": {"type": "string"}
+        }
+      }
+    },
+    "advisory": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "note", "stale"],
+        "properties": {
+          "id": {"type": "string"},
+          "note": {"type": "string"},
+          "stale": {"type": "boolean"}
+        }
+      }
+    },
+    "integrity": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["ok", "problems"],
+      "properties": {
+        "ok": {"type": "boolean"},
+        "problems": {"type": "array", "items": {"type": "string"}}
+      }
+    },
+    "no_go_changes": {"type": "boolean"}
+  }
+}
