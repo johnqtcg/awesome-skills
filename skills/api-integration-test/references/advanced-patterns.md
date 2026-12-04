@@ -124,11 +124,27 @@ jobs:
 
 ### Makefile Target
 
+The target is named `test-api-integration` — the same name the `go-makefile-writer` golden
+templates and the `go-ci-workflow` integration lane call. Invoking it is the opt-in, so it sets
+the run gate itself; the target environment (`ENV`, `API_BASE_URL`, `TEST_TENANT_ID`,
+`TEST_TENANT_ALLOWLIST`, …) comes from the caller's shell or CI job, never from the Makefile.
+`go test` exits 0 when every test skipped, so the recipe also requires a passing test whose name
+contains `Integration` — otherwise a run that contacted nothing would report success.
+
 ```makefile
-.PHONY: integration-test
-integration-test: ## Run integration tests (requires services running)
-	INTERNAL_API_INTEGRATION=1 ENV=dev TEST_TENANT_ID=test-tenant-1 TEST_TENANT_ALLOWLIST=test-tenant-1 \
-	  go test -tags=integration -v -timeout=300s -count=1 ./...
+GO ?= go
+
+.PHONY: test-api-integration
+# Invoking this target IS the opt-in, so it sets the run gate itself; the target
+# environment (API_BASE_URL, TEST_TENANT_ALLOWLIST, ...) comes from the caller.
+# `go test` exits 0 when every test skipped, so a passing Integration test is required.
+test-api-integration: ## Run internal API integration tests; fails if no Integration test passed
+	@status=0; out=$$(INTERNAL_API_INTEGRATION=1 $(GO) test -tags=integration -run Integration -v -count=1 -timeout=300s ./... 2>&1) || status=$$?; \
+	echo "$$out"; \
+	if [ $$status -ne 0 ]; then exit $$status; fi; \
+	if ! printf '%s\n' "$$out" | grep -E -- '--- PASS: [^ ]*Integration' >/dev/null; then \
+		echo "test-api-integration: go test exited 0 but no Integration test passed"; exit 1; \
+	fi
 ```
 
 ### Command Reference

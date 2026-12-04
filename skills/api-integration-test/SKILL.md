@@ -436,8 +436,17 @@ bash scripts/run_integration.sh .integration.env ./internal/pkg/client/user -tim
 
 The env and the run therefore have to be one invocation. The wrapper **parses** the env
 file as `KEY=VALUE` data — it never `source`s it, because sourcing executes any shell
-hidden in a file that holds tenant IDs and tokens — appends `-count=1`, and refuses a file
-that does not set the run gate (without it the whole suite skips and CI goes green blind).
+hidden in a file that holds tenant IDs and tokens — and appends `-count=1`. It refuses to
+report success for a run that verified nothing:
+
+| Exit | Meaning |
+|---|---|
+| `2` | usage error, env file missing or malformed |
+| `3` | run gate refused: `INTERNAL_API_INTEGRATION` missing or not exactly `1` (the last assignment wins) |
+| `4` | `go test` exited 0 but no test whose name contains `Integration` passed — every test skipped, `-run` matched nothing, or only other tests ran. Report it as **not run**, never PASS |
+| other | `go test`'s own exit status |
+
+The codes match `thirdparty-api-integration-test`'s runner, so a CI step can treat both alike.
 
 The equivalent inline form is still correct when you are at a normal shell:
 

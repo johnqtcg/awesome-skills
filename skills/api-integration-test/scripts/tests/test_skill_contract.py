@@ -828,15 +828,21 @@ class ToolPermissionGuardTests(unittest.TestCase):
         self.assertTrue(os.path.isfile(path), "scripts/run_integration.sh must exist")
         body = read(path)
         # Scoped to the line that actually runs go, not the file. `assertIn("-count=1",
-        # body)` passed while the exec line had lost the flag, because the `echo` that
+        # body)` passed while the run line had lost the flag, because the `echo` that
         # previews the command still carried it — the same unscoped-substring failure this
         # whole class exists to fix, committed into one of its own guards.
-        execs = [ln for ln in body.splitlines() if ln.startswith("exec ") and "go test" in ln]
-        self.assertEqual(1, len(execs), "expected exactly one exec'd go test line")
-        self.assertIn("-count=1", execs[0],
-                      "the wrapper's exec line must carry -count=1: without it Go serves a "
+        runs = [ln for ln in body.splitlines()
+                if "go test" in ln and not ln.lstrip().startswith(("#", "echo"))]
+        self.assertEqual(1, len(runs), f"expected exactly one line that runs go test: {runs}")
+        self.assertIn("-count=1", runs[0],
+                      "the wrapper's run line must carry -count=1: without it Go serves a "
                       "cached result and the external service is never contacted")
-        self.assertIn("-tags=integration", execs[0])
+        self.assertIn("-tags=integration", runs[0])
+        # The run is captured for the all-skip check; its status must come from go test,
+        # not from `tee` (a pipeline's $? is its last command's).
+        self.assertIn("| tee ", runs[0])
+        self.assertIn("status=${PIPESTATUS[0]}", body,
+                      "go test's exit status must be read from PIPESTATUS, not from tee")
         # The preview echo must not drift from what is actually run.
         echoes = [ln for ln in body.splitlines() if ln.startswith("echo \"+ go test")]
         self.assertEqual(1, len(echoes))
@@ -849,6 +855,32 @@ class ToolPermissionGuardTests(unittest.TestCase):
         self.assertNotIn(". \"$ENV_FILE\"", body)
         self.assertIn("never `source`", body,
                       "the wrapper must say why it parses rather than sources")
+
+    def test_reference_makefile_target_is_the_unified_name_and_rejects_all_skip(self) -> None:
+        """The skill once shipped a fourth name, `integration-test`, whose recipe exited 0
+        when every test skipped. The unified name is `test-api-integration` — the one the
+        go-makefile-writer templates and the go-ci-workflow lane call."""
+        ref = read(os.path.join(SKILL_ROOT, "references", "advanced-patterns.md"))
+        # Not md_section(): it treats any line starting with `#` as a heading, and the
+        # makefile block's own comments would cut the section short.
+        self.assertIn("### Makefile Target", ref)
+        section = ref.split("### Makefile Target", 1)[1].split("\n### ", 1)[0]
+        blocks = re.findall(r"```makefile\n(.*?)```", section, re.S)
+        self.assertEqual(1, len(blocks), "expected one makefile block under §Makefile Target")
+        block = blocks[0]
+        self.assertRegex(block, r"(?m)^test-api-integration:",
+                         "the reference target must be named test-api-integration")
+        self.assertNotRegex(ref, r"(?m)^integration-test:",
+                            "the retired `integration-test` target name is back")
+        for needle, why in (
+            ("|| status=$$?", "go test's status must be captured, not lost to the next command"),
+            ("exit $$status", "a failing go test must fail the target"),
+            ("--- PASS: [^ ]*Integration", "exit 0 alone is not evidence an Integration test ran"),
+            ("-count=1", "a cached result never contacts the service"),
+            ("INTERNAL_API_INTEGRATION=1", "invoking the target is the opt-in"),
+        ):
+            with self.subTest(needle=needle):
+                self.assertIn(needle, block, why)
 
     def test_skill_explains_why_the_inline_form_is_not_auto_approved(self) -> None:
         cmds = md_section(SKILL_TEXT, "Execution Commands")

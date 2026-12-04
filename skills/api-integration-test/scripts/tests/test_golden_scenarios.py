@@ -181,7 +181,9 @@ class TestScenario_CIIntegration(unittest.TestCase):
         self.assertTrue("docker compose" in self.all_text.lower() or "docker-compose" in self.all_text.lower())
 
     def test_makefile_target(self):
-        self.assertIn("integration-test", self.all_text)
+        # A target DEFINITION, not the substring: "integration-test" is also the tail of the
+        # skill's own name, so the old assertion could never fail.
+        self.assertIn("test-api-integration:", self.all_text)
 
 
 class TestScenario_ConcurrentRequests(unittest.TestCase):

@@ -18,10 +18,10 @@
 | Size | 1 | SKILL.md ≤ 500 lines |
 | Normative rules | 14 | Skip-vs-Fail cells, `-count=1`, per-mode timeouts/retry caps, Comprehensive threshold, build tag, Go version rows, checklist tier bars + tier sizes, the scorecard's reachability, the gate reference's fail-closed rule |
 | Shipped surface | 5 | code fences balanced (+ a synthetic-input test for the detector), reference pointers resolve, intra-document anchors resolve |
-| Tool permissions | 4 | the documented run recipe is auto-approved, the wrapper exists and is a single invocation, SKILL.md explains the first-token rule, no over-broad pattern |
+| Tool permissions | 5 | the documented run recipe is auto-approved, the wrapper exists and runs `go test` on exactly one line (with `-count=1`, status from `PIPESTATUS`), SKILL.md explains the first-token rule, no over-broad pattern, the reference Makefile target is `test-api-integration` and rejects an all-skip run (the retired `integration-test` name must not return) |
 | Coverage doc | 2 | declared per-file counts match the loader; no closed gap still listed |
 
-**Logical checks above: ~70. Actual `def test_*` methods: 74.** (The category
+**Logical checks above: ~71. Actual `def test_*` methods: 75.** (The category
 counts are assertions grouped by topic, several of which live inside one test
 method or a loop — they are NOT the runnable test count. This number is no longer
 hand-maintained: `CoverageDocConsistencyTests` loads each module and compares.)
@@ -68,6 +68,8 @@ behavior:
 | `test_bounded_retry_hits_endpoint_three_times` | bounded retry contacts the endpoint exactly 3× (#3) |
 | `test_context_timeout_surfaces_deadline` | `context.DeadlineExceeded` on a slow endpoint (#3) |
 | `test_count1_defeats_test_cache` | a plain re-run prints `(cached)`; `-count=1` forces execution (#1) |
+| `RunnerScriptTests` (8) | **runs `scripts/run_integration.sh` itself** on a real module: gate missing / not `1` / quoted `"1"` / overridden by a later `=0` → exit **3** before `go test` runs; every test skipped → exit **4**; only a non-`Integration` test passed (`-run TestPlainHelper`) → exit **4**; a real `Integration` pass → 0 with no capture file left behind; a failing test → go test's own status, never 0 or 4 |
+| `ReferenceMakefileTargetTests` (3) | runs the `test-api-integration` recipe **as shipped** in `references/advanced-patterns.md`: real pass → 0; all skipped → fails; failing test → fails |
 
 The fixture's three safety helpers are kept token-identical to the SKILL.md
 baseline; `test_skill_contract.py::...safety_helpers_logic_identical_doc_vs_fixture`
@@ -79,8 +81,14 @@ Skips (never fails) on environment limits: no `go`, no writable temp dir, or a
 sandbox that denies binding a local socket (the `httptest`-based tests). Drops
 inherited `GOROOT` so a stale one can't poison the build.
 
-**Actual behavioral test methods: 20** (15 run without socket binding; 5 need a
-bindable local socket and skip under a sandbox that denies it).
+**Actual behavioral test methods: 31** (26 run without socket binding; 5 need a
+bindable local socket and skip under a sandbox that denies it). The runner and
+Makefile-target classes need `go` plus `bash` / `make` and skip cleanly without them.
+
+Before 2026-12-04 the runner `exec`d `go test` and inherited its exit status, so a run in
+which every test skipped — or `-run` matched nothing — reported success. Its exit codes now
+match `thirdparty-api-integration-test`'s runner (2 usage, 3 gate refused, 4 nothing
+verified). Each new guard was seen failing on a one-edit mutant of the script or reference.
 
 ## Skill-Output Eval (`test_llm_skill_eval.py`)
 
@@ -126,7 +134,7 @@ Two more traps the fixtures encode:
 
 ## Combined Total
 
-**136 runnable test methods** = 74 contract + 31 golden + 20 behavioral + 11 skill-output. A
+**148 runnable test methods** = 75 contract + 31 golden + 31 behavioral + 11 skill-output. A
 call-site arity guard also checks that every doc call of a safety helper matches
 its definition, so a signature change can't leave a stale (non-compiling) example.
 (Counts are `def test_*` methods. An earlier revision's "108"/"81" were wrong —

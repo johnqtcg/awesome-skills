@@ -37,4 +37,7 @@ When executing integration-test skills, always report these mandatory fields:
 - If tests were not executed, state that explicitly with the reason and the degradation level.
 - If execution was partial (some tests skipped due to missing config), report which tests ran and which were skipped.
 - Never report a PASS when tests were actually skipped — distinguish between "passed" and "skipped".
+  `scripts/run_integration.sh` enforces this: exit `4` means `go test` exited 0 but no
+  `Integration` test passed, and exit `3` means the run gate was refused. Report either as
+  **not run**, with the runner's message.
 - Include the Go version used and the `-tags` flag in the command output.

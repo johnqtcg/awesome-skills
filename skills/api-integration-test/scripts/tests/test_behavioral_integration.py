@@ -26,6 +26,7 @@ a sandbox that denies binding a local socket. Drops inherited GOROOT.
 """
 
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -480,6 +481,166 @@ class BehavioralIntegrationTests(unittest.TestCase):
         forced = self._run(r, env, test="TestCacheProof_Integration", extra=["-count=1"])
         self.assertNotIn("(cached)", forced.stdout,
                          f"-count=1 must defeat the cache:\n{forced.stdout}")
+
+
+_SKILL_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+_RUNNER = os.path.join(_SKILL_ROOT, "scripts", "run_integration.sh")
+_ADVANCED = os.path.join(_SKILL_ROOT, "references", "advanced-patterns.md")
+
+# One Integration test whose outcome the env file picks, plus one plain test, so every
+# runner verdict can be produced from real `go test` output rather than a stub.
+_RUNNER_FIXTURE = textwrap.dedent(
+    """\
+    //go:build integration
+
+    package rt
+
+    import (
+    \t"os"
+    \t"testing"
+    )
+
+    func TestUser_Integration(t *testing.T) {
+    \tif os.Getenv("INTERNAL_API_INTEGRATION") != "1" {
+    \t\tt.Skip("INTERNAL_API_INTEGRATION != 1")
+    \t}
+    \tswitch os.Getenv("RT_MODE") {
+    \tcase "skip":
+    \t\tt.Skip("prerequisite tier not enabled")
+    \tcase "fail":
+    \t\tt.Fatal("contract mismatch")
+    \t}
+    }
+
+    func TestPlainHelper(t *testing.T) {}
+    """
+)
+
+
+class _RunnerFixture(unittest.TestCase):
+    """A throwaway module with the runner fixture, and an env with no ambient gate vars."""
+
+    def setUp(self) -> None:
+        try:
+            self.root = tempfile.mkdtemp(prefix="aip-runner-")
+        except OSError as exc:
+            self.skipTest(f"cannot create temp dir: {exc}")
+        self.addCleanup(shutil.rmtree, self.root, ignore_errors=True)
+        for name, content in {"go.mod": "module rt\n\ngo 1.22\n", "rt_test.go": _RUNNER_FIXTURE}.items():
+            with open(os.path.join(self.root, name), "w", encoding="utf-8") as fh:
+                fh.write(content)
+        self.tmp = os.path.join(self.root, ".tmp")
+        os.makedirs(self.tmp)
+        self.env = _go_env(self.root)
+        self.env.update({"TMPDIR": self.tmp, "GOFLAGS": "-mod=mod", "GOPROXY": "off"})
+        # The verdict must come from the env file / recipe, never from the operator's shell.
+        for key in list(self.env):
+            if key.startswith(("INTERNAL_API_", "INTEGRATION_")) or key in ("RT_MODE", "ENV"):
+                del self.env[key]
+        try:
+            pre = subprocess.run([GO, "vet", "-tags=integration", "./..."], cwd=self.root,
+                                 env=self.env, capture_output=True, text=True, timeout=180)
+        except OSError as exc:
+            self.skipTest(f"cannot exec go: {exc}")
+        if pre.returncode != 0:
+            self.skipTest(f"go cannot build the fixture here: {pre.stderr[-300:]}")
+
+
+@unittest.skipIf(GO is None or shutil.which("bash") is None, "needs go and bash")
+class RunnerScriptTests(_RunnerFixture):
+    """Run scripts/run_integration.sh itself. Its job is to refuse to report success for a
+    run that verified nothing: `go test` exits 0 when every test skips or `-run` matches
+    nothing, and before this the runner `exec`d go test and inherited that 0."""
+
+    def _run(self, env_lines, *extra):
+        path = os.path.join(self.root, ".integration.env")
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write("\n".join(env_lines) + "\n")
+        res = subprocess.run(["bash", _RUNNER, path, "./...", *extra], cwd=self.root,
+                             env=self.env, capture_output=True, text=True, timeout=300)
+        return res.returncode, res.stdout + res.stderr
+
+    def test_missing_gate_is_refused_before_go_runs(self):
+        rc, out = self._run(["ENV=dev"])
+        self.assertEqual(3, rc, out)
+        self.assertIn("does not set INTERNAL_API_INTEGRATION", out)
+        self.assertNotIn("+ go test", out, "go test must not run when the gate is refused")
+
+    def test_gate_other_than_1_is_refused(self):
+        rc, out = self._run(["INTERNAL_API_INTEGRATION=0"])
+        self.assertEqual(3, rc, out)
+        self.assertIn("must be exactly 1", out)
+        self.assertNotIn("+ go test", out)
+
+    def test_quoted_gate_is_refused(self):
+        # The tests read the raw value, `"1"`, and would skip — so the runner refuses it.
+        rc, out = self._run(['INTERNAL_API_INTEGRATION="1"'])
+        self.assertEqual(3, rc, out)
+
+    def test_last_gate_assignment_wins(self):
+        # `env A=1 A=0` hands the tests 0; the gate check must read the same value.
+        rc, out = self._run(["INTERNAL_API_INTEGRATION=1", "INTERNAL_API_INTEGRATION=0"])
+        self.assertEqual(3, rc, out)
+
+    def test_every_test_skipped_is_exit_4(self):
+        rc, out = self._run(["INTERNAL_API_INTEGRATION=1", "RT_MODE=skip"])
+        self.assertEqual(4, rc, out)
+        self.assertIn("--- SKIP: TestUser_Integration", out)
+        self.assertIn("no test PASSED", out)
+
+    def test_only_a_non_integration_test_passing_is_exit_4(self):
+        rc, out = self._run(["INTERNAL_API_INTEGRATION=1"], "-run", "TestPlainHelper")
+        self.assertEqual(4, rc, out)
+        self.assertIn("--- PASS: TestPlainHelper", out)
+        self.assertIn("none whose name contains 'Integration'", out)
+
+    def test_real_integration_pass_is_exit_0(self):
+        rc, out = self._run(["INTERNAL_API_INTEGRATION=1"])
+        self.assertEqual(0, rc, out)
+        self.assertIn("--- PASS: TestUser_Integration", out)
+        self.assertEqual([], os.listdir(self.tmp), "the runner left its capture file behind")
+
+    def test_failing_integration_test_keeps_go_tests_status(self):
+        rc, out = self._run(["INTERNAL_API_INTEGRATION=1", "RT_MODE=fail"])
+        self.assertNotIn(rc, (0, 4), f"expected go test's own failure status:\n{out}")
+        self.assertIn("--- FAIL: TestUser_Integration", out)
+
+
+@unittest.skipIf(GO is None or shutil.which("make") is None, "needs go and make")
+class ReferenceMakefileTargetTests(_RunnerFixture):
+    """Run the `test-api-integration` recipe exactly as references/advanced-patterns.md
+    ships it. The retired `integration-test` recipe exited 0 when every test skipped."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        with open(_ADVANCED, encoding="utf-8") as fh:
+            ref = fh.read()
+        section = ref.split("### Makefile Target", 1)[1].split("\n### ", 1)[0]
+        blocks = re.findall(r"```makefile\n(.*?)```", section, re.S)
+        self.assertEqual(1, len(blocks), "expected one makefile block under §Makefile Target")
+        with open(os.path.join(self.root, "Makefile"), "w", encoding="utf-8") as fh:
+            fh.write(blocks[0])
+
+    def _make(self, **env_extra):
+        env = dict(self.env, **env_extra)
+        res = subprocess.run(["make", "test-api-integration"], cwd=self.root, env=env,
+                             capture_output=True, text=True, timeout=300)
+        return res.returncode, res.stdout + res.stderr
+
+    def test_real_integration_pass_passes(self):
+        rc, out = self._make()
+        self.assertEqual(0, rc, out)
+        self.assertIn("--- PASS: TestUser_Integration", out)
+
+    def test_every_test_skipped_fails(self):
+        rc, out = self._make(RT_MODE="skip")
+        self.assertNotEqual(0, rc, out)
+        self.assertIn("no Integration test passed", out)
+
+    def test_failing_integration_test_fails(self):
+        rc, out = self._make(RT_MODE="fail")
+        self.assertNotEqual(0, rc, out)
+        self.assertIn("--- FAIL: TestUser_Integration", out)
 
 
 if __name__ == "__main__":

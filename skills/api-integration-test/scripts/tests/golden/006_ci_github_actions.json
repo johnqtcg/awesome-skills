@@ -6,7 +6,7 @@
     "re:actions/setup-go",
     "services:",
     "re:docker.compose",
-    "integration-test",
+    "test-api-integration:",
     "-tags=integration"
   ]
 }
