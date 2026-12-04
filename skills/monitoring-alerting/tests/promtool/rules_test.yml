@@ -166,3 +166,48 @@ tests:
             exp_annotations:
               summary: 'Replica a is down'
               runbook_url: 'https://wiki/runbooks/instance-down'
+
+  # ── 9. AE-1: an error counter with an extra `code` label. HighErrorRate MUST fire ──
+  # 10 req/s, 5% of them 500s. The error counter has `code`, the request counter does not --
+  # the usual instrumentation. The aggregated rule fires; the bare rate()/rate() form, which
+  # this skill shipped as its RIGHT example until 2026-12-04, matches no series and stays
+  # empty on the same input. Asserted directly so the silence is a regression, not prose.
+  - interval: 1m
+    name: ratio with mismatched labels fires only when both sides are aggregated
+    input_series:
+      - series: 'http_requests_total{job="api",instance="a"}'
+        values: '0+600x30'
+      - series: 'http_errors_total{job="api",instance="a",code="500"}'
+        values: '0+30x30'
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: HighErrorRate
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: api
+            exp_annotations:
+              summary: 'Error ratio above 1% on api'
+              runbook_url: 'https://wiki.example.com/runbooks/high-error-rate'
+    promql_expr_test:
+      - expr: rate(http_errors_total[5m]) / rate(http_requests_total[5m]) > 0.01
+        eval_time: 15m
+        exp_samples: []
+      - expr: round(100 * sum by (job) (rate(http_errors_total[5m])) / sum by (job) (rate(http_requests_total[5m])))
+        eval_time: 15m
+        exp_samples:
+          - labels: '{job="api"}'
+            value: 5
+
+  # ── 10. AE-1 below threshold: 0.5% errors at 10 req/s, HighErrorRate must NOT fire ──
+  - interval: 1m
+    name: error ratio below 1% stays silent
+    input_series:
+      - series: 'http_requests_total{job="api",instance="a"}'
+        values: '0+600x30'
+      - series: 'http_errors_total{job="api",instance="a",code="500"}'
+        values: '0+3x30'
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: HighErrorRate
+        exp_alerts: []

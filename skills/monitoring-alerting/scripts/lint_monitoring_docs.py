@@ -30,6 +30,7 @@ So these rules check **values and structure**, not vocabulary:
   MA018  prose about the latency denominator agrees with what the recording rules use
   MA019  no fixture recommends paging on a budget *level* with no active burn
   MA020  no "all instances down" alert uses an aggregation-over-empty-vector form
+  MA021  a ratio of two vectors aggregates both sides (no bare rate() / rate())
 
 Scope note: MA001/MA002/MA013/MA016 run over **golden fixtures of every type**, and
 MA014/MA015 over model answers, not just the docs.
@@ -196,6 +197,13 @@ DEPRECATED_MATCHER = re.compile(r"^\s*-?\s*(match|match_re|source_match|source_m
 RATE_FUNCS = ("rate", "irate", "increase", "delta", "idelta", "resets")
 
 
+def ma021_message(loc: str, ratio: str) -> str:
+    return (f"[MA021] {loc}: a ratio with a bare rate() on one side matches series by their "
+            f"full label set, so a label only the numerator carries (`code`) empties it and the "
+            f"alert never fires. Aggregate both sides (`sum by (job) (...)`) or use on()/ignoring()"
+            f"\n      > {ratio}")
+
+
 def strip_rate_calls(expr: str) -> str:
     """Remove the *contents* of rate()-family calls, keeping the rest of the expression.
 
@@ -228,6 +236,79 @@ def strip_rate_calls(expr: str) -> str:
 
 COUNTER_REF = re.compile(r"\b\w+_total\b")
 COMPARISON = re.compile(r"[<>]=?|==")
+
+#: a rate()-family call at the start of a string, capturing the metric it reads
+_RATE_OPEN = re.compile(r"(" + "|".join(RATE_FUNCS) + r")\s*\(\s*([A-Za-z_:][\w:]*)")
+
+
+def rule_exprs(body: str):
+    """Every `expr:` value in a YAML fragment -- alert, record or bare -- block scalars included."""
+    lines = body.split("\n")
+    for i, ln in enumerate(lines):
+        m = re.match(r"^(\s*)(?:-\s*)?expr:\s*(.*)$", ln)
+        if not m:
+            continue
+        indent, rest = len(m.group(1)), m.group(2).strip()
+        if rest not in ("|", ">", "|-", ">-"):
+            yield rest
+            continue
+        block = []
+        for nxt in lines[i + 1:]:
+            if nxt.strip() and len(nxt) - len(nxt.lstrip()) <= indent:
+                break
+            block.append(nxt)
+        yield "\n".join(block)
+
+
+def _bare_rate_ending(text: str):
+    """The metric read by a rate()-family call that ENDS `text`, or None.
+
+    `sum by (job) (rate(x[5m]))` ends in an aggregation, not in the rate() call, so it is
+    not bare: the closing paren belongs to sum's argument list.
+    """
+    t = text.rstrip()
+    if not t.endswith(")"):
+        return None
+    depth, j = 0, len(t) - 1
+    while j >= 0:
+        if t[j] == ")":
+            depth += 1
+        elif t[j] == "(":
+            depth -= 1
+            if depth == 0:
+                break
+        j -= 1
+    func = re.search(r"\b(\w+)\s*$", t[:j])
+    if not func or func.group(1) not in RATE_FUNCS:
+        return None
+    metric = re.match(r"\(\s*([A-Za-z_:][\w:]*)", t[j:])
+    return metric.group(1) if metric else ""
+
+
+def unaggregated_ratio(expr: str):
+    """Return the text around the first `/` between two vectors where either side is a bare
+    rate()-family call, or None.
+
+    Binary operators match series one-to-one on their FULL label set. When the error counter
+    carries a label the request counter lacks (`code`, typically), nothing matches, the ratio is
+    an empty vector and the alert is silent -- measured with promtool (tests/promtool). Exempt:
+    explicit on()/ignoring() matching, a scalar divisor, and `_sum / _count` of one histogram,
+    whose label sets are identical by construction.
+    """
+    for m in re.finditer(r"/", expr):
+        right = expr[m.end():].lstrip()
+        if re.match(r"(?:on|ignoring)\s*\(|bool\b|[\d.]+(?![\w.])", right):
+            continue
+        left_metric = _bare_rate_ending(expr[:m.start()])
+        rm = _RATE_OPEN.match(right)
+        right_metric = rm.group(2) if rm else None
+        if left_metric is None and right_metric is None:
+            continue
+        if left_metric and right_metric and left_metric.endswith("_sum") \
+                and right_metric == left_metric[:-len("_sum")] + "_count":
+            continue
+        return " ".join(expr[max(0, m.start() - 70):m.end() + 70].split())
+    return None
 
 
 def lint_docs():
@@ -314,6 +395,13 @@ def lint_docs():
                             f"({COUNTER_REF.search(unrated).group(0)}) to a threshold "
                             f"without rate()/increase() -- an accumulated total crosses "
                             f"any constant eventually (AE-1)")
+
+                # ---- MA021: a ratio must aggregate both sides ----
+                # Every expr, not only alerts: AE-8's corrected form is a bare `expr:` fragment.
+                for expr in rule_exprs(body):
+                    ratio = unaggregated_ratio(expr)
+                    if ratio:
+                        errors.append(ma021_message(loc, ratio))
 
     # ---- MA007 / MA008: guard against re-absolutising the softened rules ----
     skill = (SKILL_DIR / "SKILL.md").read_text(encoding="utf-8")
@@ -559,6 +647,14 @@ def lint_docs():
                 f"[MA020] {path.name}: `{frag}` aggregates a FILTERED series and compares to 0, "
                 f"so it is silent exactly when the filter matches nothing -- usually the outage "
                 f"you meant to catch. Use `sum(...) == 0 or absent(...)`")
+
+    # ---- MA021, executable rules: the copy-ready examples are mirrored there ----
+    rules_yml = SKILL_DIR / "tests" / "promtool" / "rules.yml"
+    if rules_yml.exists():
+        for expr in rule_exprs(rules_yml.read_text(encoding="utf-8")):
+            ratio = unaggregated_ratio(expr)
+            if ratio:
+                errors.append(ma021_message("tests/promtool/rules.yml", ratio))
 
     # ---- MA018: the latency-denominator guidance must match the rules ----
     # The prose said the denominator "uses `_count`, not `le=\"+Inf\"`" while every recording

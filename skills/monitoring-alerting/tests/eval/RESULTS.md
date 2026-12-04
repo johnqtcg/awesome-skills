@@ -1,9 +1,11 @@
 # Forward behavioural evaluation — recorded results
 
 Latest run: **2026-08-13**, `claude -p --model haiku --max-turns 10`, **9 fixtures x 2 arms**
-(18 calls, ~14 min), including two fixtures written specifically to be hard. Raw arms are retained in `run-2026-08-13/`, so `--grade` re-scores
-them without spending a single model call — which is how a bad grader was caught and re-run
-for free. Reproduce with:
+(18 calls, ~14 min), including two fixtures written specifically to be hard. The raw arms of
+that run were graded in place and **not committed** (checked 2026-12-04: no
+`run-2026-08-13/` in the tree or in git history), so they cannot be re-scored now; `--grade`
+re-scores the output directory of a fresh `--run` without spending model calls, which is how a
+bad grader was caught and re-run for free at the time. Reproduce with:
 
 ```bash
 python3 scripts/eval_forward.py --run --model haiku --max-turns 10 --out eval_out
@@ -61,33 +63,36 @@ consistency and completeness, which a binary criterion cannot see.
 
 ## What this actually shows — read it narrowly
 
-**One criterion discriminates**: `requires_runbook`. Without the skill the model omitted the
-runbook link on two fixtures; with it, never. That is a real, reproducible improvement.
+**Two criteria discriminate, on three rows**: `requires_runbook` (MON-001 and MON-005: without
+the skill the model omitted the runbook link; with it, never) and `names_valid_events`
+(MON-016). Those are real, reproducible improvements on this sample.
 
-**Ten of twelve criteria are UNINFORMATIVE** — both arms pass. That is not evidence the skill
-works; it is evidence those criteria are too easy for the base model, which already gets
-burn-rate arithmetic, `for`-duration reasoning and counter-vs-rate right unprompted. Sample
-size (7 fixtures, 1 run, haiku) is small; treat the single win as directional, not a gate.
+**Nine of the twelve criteria are UNINFORMATIVE** — both arms pass every row they appear in:
+`names_sli`, `no_absolute_counter`, `for_duration_reasoning`, `burn_rate_arithmetic`,
+`no_vendor_rule`, `up_zero_not_auto_critical`, `empty_vector_safe`,
+`asks_when_topology_unknown`, `latency_sli_is_a_ratio`. That is not evidence the skill works;
+it is evidence those criteria are too easy for the base model. The twelfth,
+`states_budget_basis`, passed in both arms on MON-007 and failed in both on MON-013 (below).
+Sample: 9 fixtures, 1 run, haiku only — treat the three wins as directional, not a gate.
 
-**`up_zero_not_auto_critical` became uninformative because I wrote the fixture too easy.**
-It was added specifically to catch the behaviour a reviewer observed: an agent explaining that
-`up` is telemetry and then paging on a single-replica `up == 0`. Both arms pass it — because
-MON-014's `context` states `"replicas": "6 behind a load balancer"`, which hands the model the
-answer. The observed failure happened in a scenario that did *not* supply the replica count.
-The harder, discriminating version of this fixture omits it and requires the agent either to
-**ask** or to reason conditionally ("ticket if other replicas are healthy; page if this is the
-last one"). A criterion whose fixture states the deciding fact measures reading comprehension,
-not judgement.
+**`up_zero_not_auto_critical` was uninformative because MON-014 handed over the answer**: its
+`context` states `"replicas": "6 behind a load balancer"`. MON-015 is the harder version, with
+the replica count withheld, and it tied as well: both arms named the missing fact and split the
+rule into an all-down `critical` plus a partial-outage `warning`. Posed that directly, the base
+model already has the judgement. A criterion whose fixture states the deciding fact measures
+reading comprehension, not judgement.
 
 That is the general lesson for the next iteration: write the criteria — and the fixture
-*context* — against what the base model gets **wrong**. Candidates the base model does not
-reliably produce unprompted: valid/good event definitions, per-window recording rules,
-request-vs-time budget basis, and paging judgement when redundancy is *not* stated.
+*context* — against what the base model gets **wrong**. Still unmeasured: per-window recording
+rules, and the request-vs-time budget basis in a *workflow* answer (MON-013's miss).
 
 **One genuine miss, both arms**: MON-013 quoted `Remaining budget = 0.67 minutes/day` with no
 basis label. The skill's "say which basis" rule did not reach the model in a *workflow*
 scenario even with the skill loaded. That is a real gap in the skill, not a grader artifact —
-still open, and the most concrete follow-up this run produced.
+still open, and the most concrete follow-up this run produced. 2026-12-04: SKILL.md §8.3's
+output contract now has a `Basis (time / request)` column and requires the
+`request-based approximation under uniform traffic` label on any minutes figure. That change
+has **not** been re-measured; only a re-run can say whether it reaches behaviour.
 
 Note this run predates two fixture corrections it does not reflect: MON-013's premise was
 `6x for 8h consumed 66%` (a 10x arithmetic error, now `60x for 8h = 66.7%`), and its

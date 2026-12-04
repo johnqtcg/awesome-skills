@@ -9,7 +9,7 @@ description: >
   cardinality management, and on-call routing configuration. Use even for "just add an
   alert" — a poorly designed alert either pages at 3AM for non-issues (alert fatigue)
   or stays silent during real outages (false confidence).
-allowed-tools: Read, Write, Grep, Glob, Bash(promtool*), Bash(amtool*)
+allowed-tools: Read, Grep, Glob, Bash(promtool*), Bash(amtool*)
 ---
 
 # Monitoring & Alerting Design Review
@@ -138,7 +138,7 @@ When context is incomplete, degrade gracefully — never guess traffic patterns.
 | Only alert rules, no service context | **Minimal** | Static rule review (syntax, anti-patterns) | SLO alignment, routing review |
 | No existing monitoring (greenfield) | **Planning** | Propose monitoring strategy from requirements | Review existing setup |
 
-**Hard rule**: Never set alert thresholds without knowing the traffic pattern **and the evaluation window** — a ratio threshold is meaningless without both. At 10 QPS a `[1m]` window sees ~600 requests, so 1% needs 6 errors; a `[10s]` window sees ~100, so a **single** error crosses 1%. At 10K QPS the same 1% means ~100 errors/sec. The rule of thumb: `min_errors_to_trip = threshold x QPS x window_seconds`; when that number is below ~5, the alert is measuring noise. In Degraded mode, flag all thresholds as "requires traffic data to validate" in §8.9.
+**Hard rule**: Never set alert thresholds without knowing the traffic pattern **and the evaluation window** — a ratio threshold is meaningless without both. At 10 QPS a `[5m]` window sees ~3000 requests, so 1% needs ~30 errors; a `[1m]` window sees ~600, so ~6. At 0.1 QPS the same `[1m]` window sees ~6 requests and a **single** error is ~17%. At 10K QPS 1% means ~100 errors/sec. The rule of thumb: `min_errors_to_trip = threshold x QPS x window_seconds`; when that number is below ~5, the alert is measuring noise. The window also has a floor: `rate()` needs at least two samples in range, so a window shorter than two scrape intervals (`[10s]` at a 15s scrape) returns **no value at all** — the alert is silent, not sensitive. In Degraded mode, flag all thresholds as "requires traffic data to validate" in §8.9.
 
 ---
 
@@ -222,9 +222,10 @@ If promtool/amtool are unavailable in the environment, state `Not run — <tool>
 # WRONG: fires when 10 errors exist (even over 24 hours = normal)
 - alert: HighErrorCount
   expr: http_errors_total > 10
-# RIGHT: rate relative to traffic — and complete, because a RIGHT example is copied
+# RIGHT: rate relative to traffic, both sides aggregated — and complete, because a RIGHT
+# example is copied
 - alert: HighErrorRate
-  expr: rate(http_errors_total[5m]) / rate(http_requests_total[5m]) > 0.01
+  expr: sum by (job) (rate(http_errors_total[5m])) / sum by (job) (rate(http_requests_total[5m])) > 0.01
   for: 5m
   labels:
     severity: warning
@@ -234,6 +235,14 @@ If promtool/amtool are unavailable in the environment, state `Not run — <tool>
 ```
 Check the threshold against traffic before shipping: at 10 QPS a `[5m]` window sees ~3000
 requests, so 1% is ~30 errors — meaningful. At 1 QPS it is 3, which is noise (§4).
+
+**Aggregate both sides of a ratio.** `rate(a[5m]) / rate(b[5m])` matches series one-to-one on
+their full label set. An error counter usually carries a label the request counter does not
+(`code="500"`), and then nothing matches: the ratio is an empty vector and the alert never
+fires, however bad the error rate. Measured with promtool at 5% errors: the unaggregated form
+stays silent, the `sum by (job)` form fires (`tests/promtool/rules_test.yml`, which runs this
+exact rule). `scripts/lint_monitoring_docs.py` rule MA021 rejects the bare form in any
+example outside a WRONG block.
 
 ### AE-2: No `for` duration — flapping on transient spike
 ```yaml
@@ -343,7 +352,9 @@ Every monitoring review MUST produce these sections. Write "N/A — [reason]" if
 [Lite/Standard/Deep] × [review/design/audit] — [rationale]
 
 ### 8.3 SLI/SLO Definition (Standard/Deep)
-| SLI | Measurement | SLO Target | Error Budget |
+| SLI | Measurement | SLO Target | Error Budget | Basis (time / request) |
+- A minutes figure for a request-based SLO is written as "≈N min (request-based
+  approximation under uniform traffic)", never as a bare duration
 
 ### 8.4 Alert Rules
 - Per alert: name, expr, for, severity, summary, runbook_url
@@ -383,3 +394,8 @@ Data basis: [full context | degraded | minimal | planning]
 signal appears: `sli-slo-patterns.md` for SLO or burn-rate work, `alert-anti-patterns.md`
 for alert-fatigue investigation, `alertmanager-config-patterns.md` for routing, grouping or
 inhibition.
+
+If a reference reads back truncated or empty (some Read hooks return only a file's first
+line), read it another way (`sed -n '1,400p' <file>`) before concluding anything from it. If
+it still cannot be read, continue with this file's inline rules and anti-examples, and list
+the unread reference in §8.9 so the reader knows which checks ran without it.

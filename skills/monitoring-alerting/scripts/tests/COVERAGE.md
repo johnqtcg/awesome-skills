@@ -305,6 +305,26 @@ difference is a regression rather than a claim in prose. `MA020` blocks the shap
 fixtures **and** `tests/promtool/*.yml` — its first version scanned only docs and fixtures, so
 reverting the executable rule file produced no finding.
 
+### MA021 — a ratio with a bare `rate()` on one side (2026-12-04)
+
+AE-1's RIGHT example was `rate(http_errors_total[5m]) / rate(http_requests_total[5m]) > 0.01`.
+Binary operators match series one-to-one on their full label set, and an error counter usually
+carries a label the request counter lacks (`code`). Measured with promtool at 10 req/s and 5%
+errors: that form returns an empty vector and never fires; `sum by (job)` on both sides fires.
+Case 9 of `tests/promtool/rules_test.yml` asserts both, case 10 the silent side, and
+`tests/promtool/rules.yml` holds the rule that `test_ae1_right_example_is_the_tested_rule` keeps
+equal to SKILL.md character for character. `MA021` rejects the bare form in every `expr:`
+outside a WRONG half and in `rules.yml`; exempt are `on()`/`ignoring()`, a scalar divisor, and
+`_sum / _count` of one histogram. Three mutations cover it (SKILL.md, AE-8, `rules.yml`), and
+`RatioRuleTests` pins the shapes it must leave alone.
+
+The same sweep found why AE-8 had stayed wrong: a fence under an `AE-N` heading is treated as
+an anti-example unless a half is marked `# RIGHT`, so AE-8's corrected block — and the ones in
+AE-9, AE-10, AE-12 and AE-13 — were read by no rule. Marking them surfaced two more defects at
+once: AE-9 and AE-12 shipped alerts without the `runbook_url` §5.2 requires (`MA005`).
+`test_right_blocks_under_ae_headings_are_marked` now fails on any unmarked corrected example;
+removing AE-12's marker turns it red.
+
 ## 3.4 Why `allowed-tools` stays in the frontmatter
 
 A review suggested removing it on the grounds that the current skill-creator spec allows only
@@ -323,6 +343,12 @@ properties. It is also load-bearing here — §5.5 instructs the reader to run `
 `amtool`, and `Bash(promtool*)` / `Bash(amtool*)` pre-approve exactly that.
 `test_allowed_tools_declared` asserts it stays.
 
+`allowed-tools` pre-approves; it does not restrict. Whatever it names runs without a prompt while
+the skill is active, so on 2026-12-04 `Write` was removed: the procedure reads files and runs the
+two validators, and writing a rule file should still ask.
+`test_allowed_tools_preapproves_nothing_that_writes` fails if `Write`, `Edit` or an unscoped
+`Bash` comes back.
+
 The same review suggested adding `agents/openai.yaml`. skill-creator's own `agents/` directory
 holds markdown subagent definitions (`analyzer.md`, `comparator.md`, `grader.md`), and the string
 `openai.yaml` appears nowhere in it. A sibling skill in this repo shipped a **dangling**
@@ -337,5 +363,5 @@ reappearing. Not adopted.
 | Multi-cluster monitoring fixture | Low | Advanced pattern; not primary checklist |
 | Synthetic monitoring / uptime check fixture | Low | External probing pattern; separate concern |
 | **A discriminating behavioural eval** | **Medium** (the eval runs; it is not yet a gate) | `tests/eval/RESULTS.md` records a complete 7-fixture x 2-arm run (raw arms retained, re-gradable for free): **PASS, 1 win (`requires_runbook`), 0 regressions**, but **7 of 8 criteria UNINFORMATIVE**. Notably `up_zero_not_auto_critical` ties because MON-014's context *states* the replica count, handing the model the deciding fact — a fixture that supplies the answer measures reading comprehension, not judgement. Next iteration: write both criteria and fixture *context* against what the base model gets wrong |
-| **The basis rule does not reach the model in workflow scenarios** | Medium | Both arms produced `Remaining budget = 0.67 minutes/day` unlabelled. A real skill gap surfaced by the eval, not a grader artifact, and still open. (The *fixture* defects that run also exposed — a 10x premise error and "page at 5% remaining" — are fixed and now enforced by `MA016` / `MA019`.) |
-| PromQL *semantics* against real recorded data | Low | `promtool test rules` now ships for this skill's own alert (§2.52, 5 temporal cases) and covers fire / silent / recovery / exclusion behaviour on synthetic series. What remains uncovered is behaviour against *production-shaped* data — cardinality, gaps, staleness — which needs a real Prometheus. Superseded the earlier claim in this table that no unit tests were shipped |
+| **The basis rule does not reach the model in workflow scenarios** | Medium | Both arms produced `Remaining budget = 0.67 minutes/day` unlabelled. A real skill gap surfaced by the eval, not a grader artifact, and still open. (The *fixture* defects that run also exposed — a 10x premise error and "page at 5% remaining" — are fixed and now enforced by `MA016` / `MA019`.) 2026-12-04: §8.3 now carries a Basis column; not yet re-measured against the model. |
+| PromQL *semantics* against real recorded data | Low | `promtool test rules` now ships for this skill's own alerts (§2.52; `run_regression.sh` prints the current case count rather than this table stating one) and covers fire / silent / recovery / exclusion behaviour on synthetic series, plus the AE-1 ratio under a label mismatch. What remains uncovered is behaviour against *production-shaped* data — cardinality, gaps, staleness — which needs a real Prometheus. Superseded the earlier claim in this table that no unit tests were shipped |

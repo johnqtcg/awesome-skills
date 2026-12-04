@@ -63,7 +63,7 @@ Two questions settle almost every case: **how many replicas remain**, and **how 
 | `absent_over_time(m[5m])` | **No** | The `[5m]` range *is* the duration; adding `for` doubles the delay |
 | `absent(m)` | **Judge it** | Fires as soon as the series is missing at one evaluation. Whether that is enough depends on scrape interval and staleness (a series is stale ~5m after its last sample), so reason from those two numbers rather than from the function name |
 | Discrete safety event (cert expired, disk read-only) | **Usually no** | One observation is the incident — but ask whether the *check* can be flaky. "Replication broken" is often a scraped gauge that blips during a failover, so a short `for: 2m` there suppresses a self-healing switchover without delaying a real break |
-| `increase(...[15m]) > N`, or a burn-rate long window | **Optional** — a short `for` is still reasonable | The range window supplies the damping, so `for` is not doing the debouncing. A short `for` (1–2 evaluation intervals) still helps: it absorbs evaluation-time jitter as a series crosses the threshold, and avoids firing off one unlucky evaluation. This is why §3's burn-rate examples carry `for: 2m` / `for: 15m` — **not** a contradiction of this row. What you must not do is set a `for` comparable to the long window itself, which doubles time-to-detect |
+| `increase(...[15m]) > N`, or a burn-rate long window | **Optional** — a short `for` is still reasonable | The range window supplies the damping, so `for` is not doing the debouncing. A short `for` — 1–2 evaluation intervals of the **alerting group** (`interval: 1m` in `tests/promtool/rules.yml`, so `for: 2m`) — still helps: it absorbs evaluation-time jitter as a series crosses the threshold, and avoids firing off one unlucky evaluation. That is the `for: 2m` on both of §3's burn-rate examples. Every minute of `for` is added to time-to-detect, so a longer one is a decision to state, not a default; a `for` comparable to the short window delays the page without making it any more certain |
 
 Prometheus reference for the `up == 0` + `for: 5m` pairing:
 https://prometheus.io/docs/prometheus/latest/configuration/alerting_rules/
@@ -113,12 +113,16 @@ and to open a ticket before saturation becomes an outage.
 
 **Problem**: Low-traffic environments have noisy ratios — 1 error in 10 requests = 10% error rate.
 
-**Right**: Separate alert definitions per environment, or use `min_samples` predicate:
+**Right**: Separate alert definitions per environment, or add a minimum-traffic guard (a
+plain `and` clause; PromQL has no special "min samples" feature). Aggregate every side to the
+same labels, or the `/` and the `and` both match nothing and the alert is silent (SKILL.md
+AE-1, lint rule MA021):
 ```yaml
+# RIGHT
 expr: |
-  (rate(http_errors_total[5m]) / rate(http_requests_total[5m]) > 0.01)
+  (sum by (job) (rate(http_errors_total[5m])) / sum by (job) (rate(http_requests_total[5m])) > 0.01)
   and
-  (rate(http_requests_total[5m]) > 1)  # minimum traffic threshold
+  (sum by (job) (rate(http_requests_total[5m])) > 1)  # minimum traffic threshold
 ```
 
 ---
@@ -134,9 +138,18 @@ expr: |
 
 **Right**: Use `rate()` or `increase()` for counters:
 ```yaml
+# RIGHT
 - alert: HighErrorRate
   expr: increase(http_errors_total[1h]) > 100
+  labels:
+    severity: warning
+  annotations:
+    summary: "More than 100 errors in the last hour on {{ $labels.job }}"
+    runbook_url: "https://wiki.example.com/runbooks/high-error-rate"
 ```
+A windowed count resolves once the errors stop. When traffic varies, a ratio to traffic
+(SKILL.md AE-1) is still the better threshold; no `for` is needed here because the `[1h]` range
+already supplies the damping (§0).
 
 ---
 
@@ -153,8 +166,18 @@ expr: |
 # When latency = 3s, ALL THREE fire simultaneously
 ```
 
-**Right**: Use severity labels on a single alert, or use Alertmanager inhibition
-so that Critical suppresses Warning and High.
+**Right**: One alert name, one rule per tier, each with its own `severity` label (Prometheus
+accepts several rules under the same `alert:` name), plus an inhibition rule so the higher
+tier suppresses the lower ones while both fire:
+```yaml
+# RIGHT
+inhibit_rules:
+  - source_matchers: ['severity = "critical"']
+    target_matchers: ['severity = "warning"']
+    equal: ['alertname', 'job']
+```
+A single rule cannot switch severity by threshold, so "one alert" means one *name*, not one
+rule.
 
 ---
 
@@ -184,9 +207,15 @@ WRONG: single dashboard with CPU, memory, disk, network, goroutines, GC,
 
 **Right**: Alert on p99 or p95 — tail latency affects the worst user experience:
 ```yaml
+# RIGHT
 - alert: HighP99Latency
   expr: histogram_quantile(0.99, sum(rate(http_request_duration_seconds_bucket[5m])) by (le)) > 2.0
   for: 5m
+  labels:
+    severity: warning
+  annotations:
+    summary: "p99 latency above 2s"
+    runbook_url: "https://wiki.example.com/runbooks/high-latency"
 ```
 
 ---
@@ -201,6 +230,7 @@ WRONG: alert fires "HighErrorRate on payment-service"
 
 **Right**: Every alert annotation includes:
 ```yaml
+# RIGHT
 annotations:
   dashboard_url: "https://grafana.example.com/d/abc123?var-service=payment-service"
   runbook_url: "https://wiki.example.com/runbooks/payment-high-error-rate"

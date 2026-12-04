@@ -54,3 +54,18 @@ groups:
         annotations:
           summary: 'Replica {{ $labels.instance }} is down'
           runbook_url: 'https://wiki/runbooks/instance-down'
+
+  - name: error_ratio
+    interval: 1m
+    rules:
+      # SKILL.md AE-1's RIGHT example, verbatim (test_yaml_artifacts holds the two equal).
+      # Both sides are aggregated because the error counter carries a `code` label the request
+      # counter lacks: a bare rate() / rate() matches no series and stays silent (case 9).
+      - alert: HighErrorRate
+        expr: sum by (job) (rate(http_errors_total[5m])) / sum by (job) (rate(http_requests_total[5m])) > 0.01
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: 'Error ratio above 1% on {{ $labels.job }}'
+          runbook_url: 'https://wiki.example.com/runbooks/high-error-rate'

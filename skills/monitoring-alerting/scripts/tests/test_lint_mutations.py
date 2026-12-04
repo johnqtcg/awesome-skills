@@ -56,8 +56,8 @@ MUTATIONS = [
      "the skill requires a runbook on every alert; shipping one without is the "
      "do-as-I-say-not-as-I-do failure a reviewer will notice first"),
     ("MA006", "SKILL.md",
-     "expr: rate(http_errors_total[5m]) / rate(http_requests_total[5m]) > 0.01",
-     "expr: http_errors_total / rate(http_requests_total[5m]) > 0.01",
+     "expr: sum by (job) (rate(http_errors_total[5m]))",
+     "expr: sum by (job) (http_errors_total)",
      "a bare counter compared to a threshold crosses it eventually no matter what the "
      "service does. Targets the AE-1 RIGHT half deliberately: it is the example readers "
      "copy, and it was exempt from every rule until the per-half fix"),
@@ -132,11 +132,75 @@ MUTATIONS = [
      "an aggregation over an EMPTY vector is empty, not 0, so this form is silent exactly when "
      "every replica is down -- verified with promtool, and the broken form passes "
      "`check rules` happily"),
+    # ---- added 2026-12-04: the RIGHT examples were silent on a common label mismatch ----
+    ("MA021", "SKILL.md",
+     "sum by (job) (rate(http_errors_total[5m])) / sum by (job) (rate(http_requests_total[5m]))",
+     "rate(http_errors_total[5m]) / rate(http_requests_total[5m])",
+     "this is the form AE-1 shipped as RIGHT: with a `code` label on the error counter only, "
+     "promtool measured it silent at 5% errors (tests/promtool case 9)"),
+    ("MA021", "references/alert-anti-patterns.md",
+     "(sum by (job) (rate(http_errors_total[5m])) / sum by (job) (rate(http_requests_total[5m])) > 0.01)",
+     "(rate(http_errors_total[5m]) / rate(http_requests_total[5m]) > 0.01)",
+     "AE-8's corrected form sits under an AE heading; without its `# RIGHT` marker the whole "
+     "block was exempt as an anti-example and no rule ever read it"),
+    ("MA021", "tests/promtool/rules.yml",
+     "expr: sum by (job) (rate(http_errors_total[5m])) / sum by (job) (rate(http_requests_total[5m])) > 0.01",
+     "expr: rate(http_errors_total[5m]) / rate(http_requests_total[5m]) > 0.01",
+     "the executable rule is what the doc example is held equal to; a guard that skips the "
+     "rule file lets the two drift back to the silent form together"),
     ("MA012", "scripts/tests/COVERAGE.md",
      "| Fixture | Test Class | Validates |\n|---------|-----------|-----------|",
      "| Fixture | Test Class | Tests | Validates |\n|---------|-----------|:-----:|-----------|",
      "a 4-column header over 3-column data rows renders as a broken table"),
 ]
+
+
+def load_linter():
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("_mon_lint_under_test", LINTER)
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
+class RatioRuleTests(unittest.TestCase):
+    """MA021 in both directions. The mutation sweep only proves the rule fires; these pin
+    the shapes it must leave alone, so it cannot be widened into a rule people learn to ignore."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.lint = load_linter()
+
+    def test_flags_a_bare_rate_on_either_side(self):
+        for expr in (
+            "rate(http_errors_total[5m]) / rate(http_requests_total[5m]) > 0.01",
+            "sum by (job) (rate(a_total[5m])) / rate(b_total[5m])",
+            "rate(a_total[5m]) / sum by (job) (rate(b_total[5m]))",
+            'rate(x_bucket{le="0.4"}[5m]) / rate(x_count[5m])',
+        ):
+            with self.subTest(expr=expr):
+                self.assertIsNotNone(self.lint.unaggregated_ratio(expr))
+
+    def test_leaves_safe_ratios_alone(self):
+        for expr in (
+            "sum by (job) (rate(a_total[5m])) / sum by (job) (rate(b_total[5m])) > 0.01",
+            "rate(http_request_duration_seconds_sum[5m]) / rate(http_request_duration_seconds_count[5m])",
+            "rate(a_total[5m]) / 60",
+            "rate(a_total[5m]) / on(job) rate(b_total[5m])",
+            "sli:http_requests_bad:rate5m / sli:http_requests_valid:rate5m > 14.4 * 0.001",
+            'sum by (job) (rate(http_requests_total{path!~"/health.*|/metrics"}[5m]))',
+        ):
+            with self.subTest(expr=expr):
+                self.assertIsNone(self.lint.unaggregated_ratio(expr))
+
+    def test_reads_block_scalar_exprs(self):
+        body = ("expr: |\n  (rate(a_total[5m]) / rate(b_total[5m]) > 0.01)\n"
+                "  and\n  (rate(b_total[5m]) > 1)\nfor: 5m\n")
+        exprs = list(self.lint.rule_exprs(body))
+        self.assertEqual(1, len(exprs))
+        self.assertIn("and", exprs[0])
+        self.assertIsNotNone(self.lint.unaggregated_ratio(exprs[0]))
 
 
 def rule_ids_from_docstring() -> set[str]:

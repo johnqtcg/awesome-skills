@@ -209,7 +209,8 @@ ratio and freshness.
 
 A batch SLI has to answer "what fraction of **scheduled** runs met the objective", so the
 denominator is *scheduled runs* — which a timestamp comparison cannot express.
-`job_last_success_timestamp > (time() - 86400)` returns a boolean vector: it is a useful
+`job_last_success_timestamp > (time() - 86400)` is a filter (no `bool` modifier), returning the
+timestamp series only where the last success is recent: it is a useful
 **staleness / deadman** check, but it is not an SLI, because a run that never started produces
 no series at all and therefore silently disappears from the measurement.
 
@@ -350,7 +351,7 @@ Each short window is 1/12 of its long window. Reference: Google SRE Workbook,
       and
       sli:http_requests_bad:rate30m / sli:http_requests_valid:rate30m > (6.0 * 0.001)
     )
-  for: 15m
+  for: 2m
   labels:
     severity: warning
   annotations:

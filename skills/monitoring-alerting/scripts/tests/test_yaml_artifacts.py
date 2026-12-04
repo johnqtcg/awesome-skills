@@ -574,6 +574,62 @@ class DocConsistencyGuards(unittest.TestCase):
             self.assertIn(pattern, frontmatter,
                           f"§5.5 tells the user to run this; pre-approve it: {pattern}")
 
+    def test_allowed_tools_preapproves_nothing_that_writes(self) -> None:
+        """allowed-tools is an auto-approval list, not a restriction: whatever it names runs
+        without a prompt while the skill is active. A review skill needs to read and run the two
+        validators; writing files should still ask."""
+        frontmatter = SKILL_MD.read_text(encoding="utf-8").split("---")[1]
+        line = re.search(r"^allowed-tools:\s*(.+)$", frontmatter, re.M).group(1)
+        tools = [t.strip() for t in re.split(r",(?![^(]*\))", line)]
+        for tool in tools:
+            with self.subTest(tool=tool):
+                self.assertNotIn(tool, {"Write", "Edit", "MultiEdit", "NotebookEdit"},
+                                 f"{tool} would write files without a prompt")
+                self.assertNotRegex(tool, r"^Bash(\(\*?\))?$",
+                                    "an unscoped Bash pre-approves every shell command")
+
+    def test_right_blocks_under_ae_headings_are_marked(self) -> None:
+        """The linter treats every fence under an `AE-N` heading as an anti-example unless a
+        half is marked `# RIGHT`, so an unmarked corrected example is read by no rule at all.
+        Found 2026-12-04: AE-8's fix was the silent bare-ratio form, and AE-9/AE-12 shipped
+        alerts without the runbook_url §5.2 requires -- all three exempt for that reason."""
+        unmarked = []
+        for path in [SKILL_MD, *sorted((SKILL_DIR / "references").glob("*.md"))]:
+            lines = path.read_text(encoding="utf-8").split("\n")
+            heading, prose, i = "", "", 0
+            while i < len(lines):
+                ln = lines[i]
+                if re.match(r"^#{1,6}\s", ln):
+                    heading, prose = ln, ""
+                fence = re.match(r"^\s*```(\w*)\s*$", ln)
+                if fence:
+                    j = i + 1
+                    while j < len(lines) and not re.match(r"^\s*```\s*$", lines[j]):
+                        j += 1
+                    body = "\n".join(lines[i + 1:j])
+                    if (fence.group(1) == "yaml"
+                            and re.match(r"^#{2,4}\s+AE-\d+", heading)
+                            and re.search(r"\*\*(Right|Fix)\*\*", prose)
+                            and not re.search(r"^\s*#\s*(RIGHT|GOOD|CORRECT)\b", body, re.M | re.I)):
+                        unmarked.append(f"{path.name}:{i + 1} ({heading.strip()[:40]})")
+                    prose, i = "", j + 1
+                    continue
+                if ln.strip():
+                    prose += ln + "\n"
+                i += 1
+        self.assertEqual([], unmarked,
+                         "a corrected example without a `# RIGHT` line is exempt from every "
+                         "lint rule; mark it")
+
+    def test_ae1_right_example_is_the_tested_rule(self) -> None:
+        """AE-1's RIGHT rule is the one tests/promtool executes, character for character.
+        The doc form was silent on a label mismatch for months because nothing ran it."""
+        rules = (SKILL_DIR / "tests" / "promtool" / "rules.yml").read_text(encoding="utf-8")
+        m = re.search(r"- alert: HighErrorRate\n\s+expr: (.+)", rules)
+        self.assertIsNotNone(m, "tests/promtool/rules.yml lost the HighErrorRate rule")
+        self.assertIn("expr: " + m.group(1).strip(), SKILL_MD.read_text(encoding="utf-8"),
+                      "SKILL.md AE-1 RIGHT no longer matches the rule promtool tests")
+
     def test_reference_count_not_stale(self) -> None:
         """Three references exist; the depth table once said 'Both'."""
         text = SKILL_MD.read_text(encoding="utf-8")
