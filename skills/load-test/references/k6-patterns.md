@@ -21,8 +21,7 @@ Canonical k6 script skeleton with warmup and measurement separation:
 
 ```javascript
 import http from 'k6/http';
-import { check, sleep } from 'k6';
-import { SharedArray } from 'k6/data';
+import { check } from 'k6';
 import { Rate } from 'k6/metrics';
 
 // Custom metric — a Rate that captures pass/fail, not a Trend for latency:
@@ -41,11 +40,17 @@ export const options = {
       tags: { phase: 'warmup' },
     },
     load_test: {
-      executor: 'ramping-vus',
-      startTime: '30s',  // starts after warmup
+      // Open model: iterations start on schedule whether or not the service
+      // keeps up, so a stall is measured instead of under-sampled — the p99
+      // threshold below is a verdict, which a closed model cannot carry (§2).
+      executor: 'ramping-arrival-rate',
+      startTime: '30s',       // starts after warmup
+      timeUnit: '1s',
+      preAllocatedVUs: 20,    // 100 iterations/s × 0.2 s iteration (§2 Little's Law)
+      maxVUs: 40,
       stages: [
-        { duration: '1m', target: 50 },    // ramp up
-        { duration: '3m', target: 50 },    // steady state
+        { duration: '1m', target: 100 },   // ramp up to 100 iterations/s
+        { duration: '3m', target: 100 },   // steady state
         { duration: '30s', target: 0 },    // ramp down
       ],
       tags: { phase: 'test' },
@@ -71,14 +76,33 @@ export default function () {
     'body is not empty': (r) => r.body.length > 0,
   });
   errorRate.add(!ok);
-
-  sleep(Math.random() * 3 + 1); // 1-4s think time
+  // No sleep(): in an arrival-rate scenario the rate already IS the arrival
+  // schedule; think time would only inflate the VUs needed (§2).
 }
 ```
 
 ---
 
 ## 2 Scenario Executors
+
+### Open vs closed model — which one may carry a latency verdict
+
+| Model | Executors | Who sets the request rate | Use for |
+|---|---|---|---|
+| **Closed** | `constant-vus`, `ramping-vus`, `--vus/--duration` | the service — a VU sends its next request only after the last one returns | "how does it behave with N concurrent users", soak, journeys with think time |
+| **Open** | `constant-arrival-rate`, `ramping-arrival-rate` | the schedule — iterations start on time whether or not responses have returned | **every scenario whose p(N) is a verdict**: load, stress, breakpoint, SLO sign-off |
+
+**Coordinated omission.** In a closed model a stall throttles the test itself:
+when responses slow from 50 ms to 2 s, each VU sends forty times fewer requests,
+so the slow period contributes a sliver of the samples and p99 barely moves —
+the test quietly agrees to measure less of exactly the moment that matters. In an
+open model the next iteration starts on schedule (k6 brings up another VU, up to
+`maxVUs`), so the stall is sampled at the full rate and shows in p99. If `maxVUs`
+runs out, k6 reports `dropped_iterations` instead of silently slowing down.
+
+A closed-model percentile is therefore a **lower bound**. Keep closed models for
+the questions they answer, and when one does carry a latency threshold, report
+it as "at least this slow" alongside the throughput it actually achieved.
 
 ### constant-vus — Fixed concurrent users
 ```javascript
@@ -90,7 +114,8 @@ scenarios: {
   },
 }
 ```
-Use for: soak tests, steady-state validation.
+Use for: soak tests and "N concurrent users" questions (closed model — its
+latency percentiles are a lower bound, see above).
 
 ### ramping-vus — Ramp up/down virtual users
 ```javascript
@@ -106,7 +131,8 @@ scenarios: {
   },
 }
 ```
-Use for: standard load tests, stress tests.
+Use for: user journeys with think time, ramping concurrency. Not for a latency
+verdict — use `ramping-arrival-rate` (below) for load and stress tests.
 
 ### constant-arrival-rate — Fixed iteration-start rate regardless of response time
 `rate` is **iterations per `timeUnit`, not requests per `timeUnit`**. If your
@@ -173,7 +199,7 @@ target, it's a hedge for the common case where you're sizing off a guess.
 
 **Don't add `sleep()` think-time to an arrival-rate script.** SKILL.md §5.2
 item 8: closed models (`constant-vus`/`ramping-vus`) need think time to make
-concurrency reflect real user pacing — see §1's canonical skeleton. Open
+concurrency reflect real user pacing — see the `ramping-vus` example above. Open
 models (`constant-arrival-rate`/`ramping-arrival-rate`) don't: `rate` already
 *is* the arrival schedule, and every request already models one arriving
 session. Adding `sleep()` on top doesn't add realism, it just inflates
@@ -182,9 +208,10 @@ this is precisely the "1,000 RPS + sleep(2)" example above.
 
 **Anti-pattern**: `maxVUs = 2 × rate` (e.g. 8,000 for 4k TPS). When the
 service saturates and p95 climbs to 1.5 s, k6 keeps adding VUs trying to
-maintain `rate`, hits the cap, and **each VU costs ~3 MB resident memory**
-(goja JS runtime + per-VU HTTP client + cookie jar + tag state). At 8,000
-VUs that is 24 GB — the load generator OOMs before the test finishes.
+maintain `rate`, hits the cap, and **each VU costs its per-VU footprint**
+(goja JS runtime + per-VU HTTP client + cookie jar + tag state + whatever the
+script's init context loads — §11.1). At the ~3 MB/VU measured in one real
+HTTP run, 8,000 VUs is 24 GB — the load generator OOMs before the test finishes.
 With the correct cap, k6 surfaces over-saturation as `dropped_iterations`
 instead of OOM-ing.
 
@@ -201,9 +228,10 @@ own CPU/RSS before blaming the service:**
 Never read `dropped_iterations` alone as "the service is fine, the test broke" —
 that conclusion requires confirming the generator was saturated.
 
-Verified empirically (2026-05-14, tcg-acs-go-ob 4k TPS test): the VU
-"floor" memory once k6 ramps to maxVUs is exactly `maxVUs × ~3 MB`.
-Sample-storage memory (Trend metrics, see §11) is additive on top.
+Measured once (2026-05-14, an internal 4k-TPS HTTP test, k6 v0.4x): the VU
+"floor" once k6 ramped to maxVUs was ≈ `maxVUs × 3 MB`. That figure belongs to
+that script — §11.1 has measurements from 0.25 to 15 MB/VU. Sample-storage
+memory (Trend metrics, see §11) is additive on top.
 
 ### ramping-arrival-rate — Ramp RPS for breakpoint testing
 ```javascript
@@ -301,6 +329,9 @@ step without any extra flag.
 import http from 'k6/http';
 import { SharedArray } from 'k6/data';
 
+// SharedArray: ONE copy for the whole test. `const users = JSON.parse(open(...))`
+// in init context gives every VU its own parsed copy — measured on k6 v1.3.0,
+// 300 VUs × a 1.3 MB file: 15.45 MB/VU vs 0.29 MB/VU here (§11.1).
 const users = new SharedArray('users', function () {
   return JSON.parse(open('./testdata/users.json'));
 });
@@ -308,7 +339,8 @@ const users = new SharedArray('users', function () {
 export default function () {
   const user = users[__VU % users.length]; // deterministic per-VU
   // or: users[Math.floor(Math.random() * users.length)] for random
-  http.get(`http://api/users/${user.id}`);
+  // tags.name groups every id into one series — without it, one per URL (§11.5)
+  http.get(`http://api/users/${user.id}`, { tags: { name: 'GET /users/:id' } });
 }
 ```
 
@@ -561,23 +593,32 @@ export const options = {
       duration: '1m',
       tags: { scenario: 'smoke' },
     },
+    // load and stress carry p99 verdicts, so they drive an arrival rate (open
+    // model, §2) — a ramping-vus stress test slows itself down as the service
+    // degrades and under-reports exactly the degradation it is looking for.
     load: {
-      executor: 'ramping-vus',
-      startTime: '1m30s',
+      executor:        'ramping-arrival-rate',
+      startTime:       '1m30s',
+      timeUnit:        '1s',
+      preAllocatedVUs: 100,      // 500 iterations/s × 0.2 s (§2)
+      maxVUs:          200,
       stages: [
-        { duration: '1m', target: 100 },
-        { duration: '3m', target: 100 },
+        { duration: '1m', target: 500 },
+        { duration: '3m', target: 500 },
         { duration: '30s', target: 0 },
       ],
       tags: { scenario: 'load' },
     },
     stress: {
-      executor: 'ramping-vus',
-      startTime: '6m30s',
+      executor:        'ramping-arrival-rate',
+      startTime:       '6m30s',
+      timeUnit:        '1s',
+      preAllocatedVUs: 300,      // 1500 iterations/s × 0.2 s at the top step
+      maxVUs:          600,
       stages: [
-        { duration: '1m', target: 200 },
-        { duration: '2m', target: 300 },
-        { duration: '2m', target: 500 },
+        { duration: '1m', target: 800 },
+        { duration: '2m', target: 1000 },
+        { duration: '2m', target: 1500 },
         { duration: '1m', target: 0 },
       ],
       tags: { scenario: 'stress' },
@@ -598,7 +639,9 @@ export const options = {
     },
   },
   thresholds: {
-    'http_req_duration{scenario:smoke}': ['p(99)<100'],
+    // smoke is a sanity check (5 VUs, closed model) — it asserts errors, not a
+    // latency SLO, which a closed model could only report as a lower bound (§2)
+    'http_req_failed{scenario:smoke}': ['rate<0.01'],
     'http_req_duration{scenario:load}': ['p(99)<200'],
     'http_req_duration{scenario:stress}': ['p(99)<500'],
     // one guard per filtered verdict: a renamed scenario must fail, not pass (§3)
@@ -644,12 +687,18 @@ over what gets written and where.
   # object in the script (see §3) — there is NO K6_THRESHOLD_ABORT_ON_FAIL env var.
   # scripts/load-test.js defines handleSummary() (§6) and writes results.json
   # itself — no --out/--summary-export flag needed on the command line.
+  env:
+    # k6 sends an anonymous usage report to stats.grafana.org on every run
+    # unless this is set — switch it off in CI.
+    K6_NO_USAGE_REPORT: 'true'
   run: |
     k6 run --tag testid=${{ github.sha }} scripts/load-test.js
 
 - name: Archive results
   if: always()
-  uses: actions/upload-artifact@v4
+  # Pin the CURRENT major of upload-artifact; re-verify it before copying —
+  # action majors move faster than this file (v7 was current on 2026-07-16).
+  uses: actions/upload-artifact@v7
   with:
     name: load-test-results
     path: results.json
@@ -670,8 +719,12 @@ k6 run -e BASE_URL=https://staging.api.com -e API_KEY=xxx test.js
 # Diagnostic timing breakdown (opt-in via env var, +1 GB memory at 4k TPS)
 PROFILE_TIMINGS=1 k6 run test.js
 
-# With custom VU/duration override (smoke testing)
+# With custom VU/duration override (smoke testing — a closed model, so read
+# its percentiles as a lower bound, §2)
 k6 run --vus 10 --duration 1m test.js
+
+# Any of the above without the anonymous usage report (recommended in CI)
+K6_NO_USAGE_REPORT=true k6 run test.js
 
 # For sustained high-TPS tests where you need time-series (not a summary),
 # push to Prometheus instead of --out csv/json — see the decision table above:
@@ -686,7 +739,8 @@ The load generator can OOM before the test completes if these knobs are
 wrong. The failure mode is sneaky: VU memory ramps to a steady "floor"
 within 2 minutes of the writes phase starting, then Trend samples grow
 linearly until the run ends. People observe "memory at 2 min is fine" and
-miss the trajectory. Six knobs to set explicitly.
+miss the trajectory. Six knobs to set explicitly — plus what each VU loads in
+init context, which multiplies the floor itself (§11.1).
 
 ### 11.1 The memory model
 
@@ -703,11 +757,24 @@ miss the trajectory. Six knobs to set explicitly.
 > write throughput can't keep up with the flush cadence (§11.2 has the detail).
 >
 > *Constants* (~3 MB/VU, ~80 B/sample) are a single empirical measurement — k6
-> v0.4x, x86-64 Linux, ~1 KB JSON bodies (the 2026-05-14 tcg-acs 4k-TPS run).
+> v0.4x, x86-64 Linux, ~1 KB JSON bodies (a 2026-05-14 internal 4k-TPS run).
 > Actual RSS shifts with k6 version, script complexity, tag cardinality, and
 > output plugin. Use them as a pre-flight estimate, then measure real RSS on
 > your own setup (`ps -o rss` or `/usr/bin/time -v` sampled during the run)
 > before trusting a number for capacity planning.
+>
+> **The per-VU figure is the least constant of all.** Measured on k6 v1.3.0,
+> darwin/arm64, 300 VUs that only `sleep()` (peak RSS of the k6 process):
+>
+> | Init context | Peak RSS | Per VU |
+> |---|---|---|
+> | nothing loaded | 75 MB | 0.25 MB |
+> | a 1.3 MB JSON file in a `SharedArray` | 88 MB | 0.29 MB |
+> | the same file as `JSON.parse(open(...))` — one parsed copy **per VU** | 4,635 MB | 15.45 MB |
+>
+> Every VU runs the init context, so whatever it allocates there is multiplied
+> by the VU count. `scripts/tests/test_copyable_semantics.py` re-measures this
+> on each run with real k6.
 
 ```
 total RSS ≈ VU floor + sample storage + response bodies + tag buckets
@@ -717,8 +784,10 @@ total RSS ≈ VU floor + sample storage + response bodies + tag buckets
             ~2 min
 ```
 
-- **VU floor** = `maxVUs × ~3 MB`. Stable once k6 finishes ramping. **Cannot be
-  optimized in script** other than reducing maxVUs (see §2).
+- **VU floor** = `VUs allocated × per-VU footprint` (worst case: `maxVUs`).
+  Stable once k6 finishes ramping. Two levers: fewer VUs (`maxVUs` via §2), and
+  a smaller footprint — keep test data in a `SharedArray` (§4) and load nothing
+  per VU in init context that the VUs could share (table above: 50× apart).
 - **Sample storage** = `Σ(per-Trend-metric: 80 B × sample count)`. Grows linearly.
   Removing unnecessary Trends is the lever (§11.3).
 - **Response bodies** = ~payload size × active VUs × pipeline depth. Set
@@ -794,7 +863,9 @@ export function setup() {
   // setup needs bodies — override the global discard
   const GET_PARAMS = { responseType: 'text' };
 
-  const resp = http.get(`${BASE_URL}/accounts/${cid}`, GET_PARAMS);
+  // setup() requests are metric samples too — keep the per-id URL in one series
+  const resp = http.get(`${BASE_URL}/accounts/${cid}`,
+    { responseType: GET_PARAMS.responseType, tags: { name: 'GET /accounts/:cid' } });
   const accounts = resp.json();  // works because responseType:'text' was set
   // ...
 }
@@ -853,7 +924,7 @@ from this knob.
 Before running a long sustained test, compute the expected peak:
 
 ```
-VU floor       = maxVUs × 3 MB
+VU floor       = maxVUs × per-VU footprint   (MEASURE it — §11.1; 3 MB below)
 sample storage = (number of Trends) × (rate × duration_sec) × 80 B
 response bodies = (active VUs × avg body bytes) if NOT discarding
 tag bucket overhead = (unique URLs × HTTP metric count) × ~5 KB if 'url' in systemTags

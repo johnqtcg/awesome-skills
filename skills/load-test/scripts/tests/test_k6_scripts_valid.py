@@ -399,8 +399,26 @@ def is_lower_bound_guard(exprs: str) -> bool:
 
 
 def js_blocks(path: Path) -> list[tuple[int, str]]:
-    text = path.read_text(encoding="utf-8")
-    return list(enumerate(re.findall(r"```(?:javascript|js)?\n(.*?)```", text, re.DOTALL)))
+    """Unlabelled or javascript/js fenced blocks, paired line by line.
+
+    This used the regex ```(?:javascript|js)?\\n(.*?)``` — which, with the
+    language optional, takes the CLOSING fence of a ```yaml/```bash block for an
+    opener. In k6-patterns.md every block after §10 was misaligned: §11's code
+    was never checked and prose was checked as code. (Same parser as
+    test_copyable_semantics.fenced_blocks; duplicated because pytest's
+    importlib mode cannot import a sibling test module.)"""
+    blocks, body, lang = [], None, None
+    for line in path.read_text(encoding="utf-8").splitlines():
+        if line.startswith("```"):
+            if body is None:
+                lang, body = line[3:].strip(), []
+            else:
+                if lang in ("", "javascript", "js"):
+                    blocks.append("\n".join(body) + "\n")
+                body = None
+        elif body is not None:
+            body.append(line)
+    return list(enumerate(blocks))
 
 
 def _k6_env() -> dict:
@@ -465,11 +483,14 @@ class FilteredThresholdTests(unittest.TestCase):
         text = SKILL_MD_PATH.read_text(encoding="utf-8")
         section = text[text.index("### AE-1"):text.index("### AE-2")]
         body = section[section.index("# RIGHT"):].split("\n", 1)[1].split("```")[0]
-        # shipped options as written; only the time scale and VU count are shrunk, and the
-        # unresolvable host makes each request fail fast (a failed request is still a
-        # tagged http_reqs sample), so no server or bind is needed
+        # shipped options as written; only the time scale, VU count and arrival rate are
+        # shrunk, and the unresolvable host makes each request fail fast (a failed request
+        # is still a tagged http_reqs sample), so no server or bind is needed. The test
+        # scenario is an arrival-rate ramp from 0: at 10/s over 1 s it starts a handful
+        # of iterations — at 1/s it could start none and trip the count>0 guard.
         for old, new in (("'30s'", "'1s'"), ("'1m'", "'1s'"), ("vus: 10", "vus: 1"),
-                         ("target: 100", "target: 1")):
+                         ("target: 100", "target: 10")):
+            self.assertIn(old, body, f"AE-1 no longer contains {old!r} — this shrink is a no-op")
             body = body.replace(old, new)
         return ("import http from 'k6/http';\nimport { sleep } from 'k6';\n" + body +
                 "\nexport default function () { http.get('http://api/endpoint'); sleep(0.2); }\n")

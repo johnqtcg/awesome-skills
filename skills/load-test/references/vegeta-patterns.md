@@ -35,12 +35,20 @@ echo "GET http://api.example.com/endpoint" | \
 
 ### Ramp-up via pipeline
 ```bash
-# Ramp from 100 to 1000 RPS in 5 steps
+# Ramp from 100 to 1000 RPS in 5 steps — one report PER STEP
 for rate in 100 250 500 750 1000; do
   echo "GET http://api.example.com/endpoint" | \
-    vegeta attack -rate=${rate}/s -duration=30s
-done | vegeta report -type=text
+    vegeta attack -rate=${rate}/s -duration=30s > "results_${rate}.bin"
+  echo "=== ${rate} RPS ==="
+  vegeta report -type=text "results_${rate}.bin"
+done
 ```
+
+Report each step on its own. Piping the whole loop into a single
+`vegeta report` merges 100 RPS and 1000 RPS latencies into one distribution: the
+step where p99 crosses the SLO — the knee the ramp exists to find (SKILL.md §5.3
+item 13) — is averaged away. Keep the per-step `.bin` files; they can still be
+combined later (`vegeta report results_*.bin`) when an overall figure is wanted.
 
 ### With headers and body
 ```bash

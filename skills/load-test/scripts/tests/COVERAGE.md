@@ -179,6 +179,28 @@ and the run exited **0** with every measured sample at 900 ms against a 200 ms S
 | `FilteredThresholdTests::test_k6_still_passes_a_threshold_on_an_empty_sub_metric` | 1 | pins the k6 behaviour the rule exists for; if it starts failing, k6 fails empty sub-metrics itself and the warning in k6-patterns.md §3 should be revisited |
 | `LowerBoundGuardPredicateTests` | 2 | the guard predicate accepts `count>0`, `rate>0.5`, `rate>=1990` and rejects `count>=0`, `count==0`, `rate<0.01` — a ceiling passes on an empty sub-metric, so it is not a guard |
 
+## Copyable semantics (2026-12-04) — `test_copyable_semantics.py`
+
+Every layer above checks that an example is *valid*. Three examples were valid
+and contradicted the skill itself; each is now checked for what it *does*.
+
+| Test | Tests | Defect it reproduces / fact it pins |
+|---|:-:|---|
+| `DynamicUrlNameTagTests::test_every_dynamic_path_call_sets_a_name_tag` | 1 | AE-4's "RIGHT" fix and k6-patterns §4 put the id in the URL with no `tags.name` — §11.5's OOM cause #4, taught by the fix for another anti-pattern |
+| `DynamicUrlNameTagTests::test_k6_creates_one_series_per_url_without_a_name_tag` | 1 | **k6 fact**: >100 distinct `name` series in 150 requests without the tag, 1 with it (measured 365/400 during the review). In-sandbox: an unresolvable host still emits tagged samples |
+| `DynamicUrlNameTagTests::test_the_predicate_tells_base_urls_from_dynamic_paths` | 1 | `${BASE_URL}/orders` is not dynamic; `/users/${id}` is |
+| `VuMemoryIsScriptControlledTests` | 1 | **k6 fact**: per-VU init data multiplies VU memory, a `SharedArray` does not. Peak RSS via `getrusage` (`/usr/bin/time -l` needs sysctl, which the sandbox denies). Discrimination shown: shared-vs-shared differs by 2 MB, per-VU-vs-shared by 379 MB, threshold 60 MB |
+| `MemoryModelProseTests` | 4 | the "VU floor cannot be optimized in script" claim stays gone (whitespace-normalised — it was wrapped across a line break, which a raw substring check missed); item 18 and AE-7 present the per-VU figure as measured and name per-VU data as an OOM cause; SKILL.md states the open-model rule |
+| `LatencyVerdictUsesOpenModelTests` | 1 | every `http_req_duration` p(N) threshold judges only arrival-rate scenarios, resolved by **`k6 inspect`** (executor + tags exactly as k6 will run them). Red before: AE-1, the §1 canonical skeleton, and §9 smoke/load/stress all gave p99 verdicts from closed models |
+| `VegetaRampTests` | 1 | the stepped vegeta ramp piped every step into ONE report, hiding the knee; loops are found by an attack *inside* the body (a loop that only writes a targets file is not a ramp) |
+| `UsageReportTests` | 1 | the CI example sets `K6_NO_USAGE_REPORT=true` |
+
+**Harness defect fixed alongside:** `test_k6_scripts_valid.js_blocks()` used
+```` ```(?:javascript|js)?\n(.*?)``` ````. With the language optional, the CLOSING
+fence of a ```` ```yaml ````/```` ```bash ```` block opened a "block": on k6-patterns.md it
+returned 27 blocks of which 7 were prose, and §11's seven code blocks were checked by
+nothing. Both files now pair fences line by line (26 blocks, 0 prose).
+
 ## Coverage Summary (documentation-contract presence, not domain correctness)
 
 Every "100%" below means "a test asserts this section/item exists and
@@ -201,10 +223,11 @@ model behaves this way at runtime." See the caveat at the top of this file.
 | Golden Fixture Types | 4/4 | 4 | 100% |
 | Golden Severity Levels | 3/3 | 3 | 100% |
 
-**Total tests: 175** (77 contract + 54 golden + 13 behavioral k6-script +
-14 outputexample + 17 content-consistency). On this machine with k6 and node
-installed but a sandbox that denies loopback bind: **171 run + 4 skipped** —
-the 3 real-`k6 run` tests and the network-dependent remote-import check.
+**Total tests: 192** (77 contract + 54 golden + 19 behavioral k6-script +
+14 outputexample + 17 content-consistency + 11 copyable-semantics). On this
+machine with k6 installed but a sandbox that denies loopback bind and egress:
+**188 run + 4 skipped** (2026-12-04) — the 3 real-`k6 run` tests and the
+network-dependent remote-import check.
 Installed standalone (no repository around it): **154 run + 17 skipped**, zero
 failures; before this change the same layout produced **13 hard failures**.
 

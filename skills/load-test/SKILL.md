@@ -185,7 +185,7 @@ Never fabricate performance numbers. Never claim SLO compliance without data.
 13. **Identify saturation point** — the RPS where p99 exceeds SLO. This is the
     service's true capacity, not peak throughput.
 14. **Error classification matters** — 429 (rate limit) vs 503 (overload) vs
-    timeout vs connection refused tell different stories.
+    timeout vs connection refused tell different stories (and see §6.2: open model).
 
 ### 5.4 Execution Environment
 
@@ -196,13 +196,13 @@ Never fabricate performance numbers. Never claim SLO compliance without data.
 17. **Network is not the bottleneck** — same region/AZ as target for internal
     tests. Document network topology for external tests.
 18. **Load-generator memory budget pre-computed** — for k6 sustained tests at
-    >= 1k TPS, compute peak RSS via `maxVUs × 3 MB + Σ(Trend) × 80 B × rate ×
-    duration + body + tag overhead` BEFORE running. If peak > 80% of generator
-    RAM, tighten `maxVUs` (Little's Law in `k6-patterns.md §2`) or shorten
-    duration. The 4 most common OOM causes (in order): oversized `maxVUs` when
-    service saturates, `--out csv=` buffering, duplicated/diagnostic Trend
-    metrics retaining all samples, dynamic-URL tag bucket explosion. All four
-    are covered in `k6-patterns.md §11`.
+    >= 1k TPS, compute peak RSS via `maxVUs × per-VU footprint + Σ(Trend) × 80 B
+    × rate × duration + body + tag overhead` BEFORE running. **Measure** the
+    per-VU footprint on a short run of your script (k6 v1.3.0: 0.25 MB bare,
+    15 MB when each VU parses its own copy of a 1.3 MB file). If peak > 80% of
+    generator RAM, tighten `maxVUs` (`k6-patterns.md §2`) or shorten duration.
+    OOM causes: oversized `maxVUs`, per-VU init data (use `SharedArray`), `--out
+    csv=` buffering, duplicated Trends, dynamic-URL tags — `k6-patterns.md §11`.
 19. **Environment matches production** — or document differences explicitly.
     A test on a single-replica staging env says nothing about 3-replica prod.
 
@@ -226,14 +226,17 @@ is the only requirement (vegeta), or (c) maximum raw throughput measurement (wrk
 | Goal                        | Scenario        | Pattern                                             |
 |-----------------------------|-----------------|-----------------------------------------------------|
 | "Does it work under load?"  | **Smoke**       | 1-5 VUs, 1 min — sanity check                       |
-| "Can it handle target RPS?" | **Load**        | Ramp to target VUs, 3-5 min steady state             |
-| "Where does it break?"      | **Stress**      | Ramp beyond target, find degradation point           |
-| "What's the ceiling?"       | **Breakpoint**  | Step-increase VUs until failure — find absolute limit |
+| "Can it handle target RPS?" | **Load**        | Ramp arrival rate to target, 3-5 min steady state    |
+| "Where does it break?"      | **Stress**      | Ramp arrival rate beyond target, find degradation point |
+| "What's the ceiling?"       | **Breakpoint**  | Step-increase arrival rate until failure — find absolute limit |
 | "Memory leaks? Pool drain?" | **Soak**        | Moderate load, 30-60+ minutes — detect drift         |
 | "Can it handle a flash sale?"| **Spike**      | Sudden 10x burst, hold 1 min, drop — test recovery  |
 
 Select scenario based on the testing goal, not just "run some load". Multiple
 scenarios compose for Deep depth (smoke -> load -> stress -> breakpoint).
+**A latency verdict needs an open model**: `*-vus`/`--vus` wait for each response, so a
+stall under-samples itself and p99 reads low (coordinated omission). Load/stress/breakpoint
+drive an arrival rate; a closed-model p(N) is a lower bound; smoke checks errors (k6-patterns §2).
 
 ---
 
@@ -254,8 +257,9 @@ export const options = {
   scenarios: {
     warmup: { executor: 'constant-vus', vus: 10, duration: '30s',
               gracefulStop: '0s', tags: { phase: 'warmup' } },
-    test:   { executor: 'ramping-vus', startTime: '30s', tags: { phase: 'test' },
-              stages: [{ duration: '1m', target: 100 }] },
+    test:   { executor: 'ramping-arrival-rate', startTime: '30s', tags: { phase: 'test' },
+              timeUnit: '1s', preAllocatedVUs: 20, maxVUs: 40,  // 100/s × 0.2s (§2)
+              stages: [{ duration: '1m', target: 100 }] },  // open model (§6.2)
   },
   thresholds: {
     'http_req_duration{phase:test}': ['p(99)<200'],  // warmup excluded
@@ -313,7 +317,8 @@ export default function() {
 const users = new SharedArray('users', () => JSON.parse(open('./users.json')));
 export default function() {
   const user = users[Math.floor(Math.random() * users.length)];
-  http.get(`http://api/users/${user.id}`);
+  // tags.name: else one metric series per URL (365 in 400 requests) — k6-patterns §11.5
+  http.get(`http://api/users/${user.id}`, { tags: { name: 'GET /users/:id' } });
 }
 ```
 
@@ -357,8 +362,8 @@ scenarios: {
   },
 }
 // When the SERVICE saturates (p95 climbs from 200ms to 1.5s), k6 keeps
-// allocating new VUs trying to maintain 4k TPS. Each VU = ~3 MB resident.
-// 8000 × 3 MB = 24 GB → load generator OOMs at ~6-8 min mark.
+// allocating new VUs trying to maintain 4k TPS. Each VU = its per-VU footprint
+// (3 MB in the run measured here; measure yours, §5.4 #18): 8000 × 3 MB = 24 GB → OOM at ~6-8 min.
 // Worse: this masquerades as "the load test crashed" when really the
 // SERVICE under test couldn't sustain the target rate.
 
@@ -371,7 +376,7 @@ scenarios: {
     executor:        'constant-arrival-rate',
     rate:            4000,
     preAllocatedVUs: 800,
-    maxVUs:          1600,   // ← caps memory at 1600 × 3 MB ≈ 5 GB
+    maxVUs:          1600,   // ← caps memory at 1600 × footprint (≈ 5 GB at 3 MB)
     gracefulStop:    '0s',
   },
 }
@@ -380,8 +385,7 @@ scenarios: {
 // can't sustain target rate — it's data, not a test failure.
 ```
 
-See `references/k6-patterns.md §2` (Little's Law sizing) and `§11` (full
-memory model: VU floor + sample storage + body retention + tag buckets).
+Sizing: `references/k6-patterns.md §2`; full memory model (VU floor + samples + bodies + tags): `§11`.
 
 ### AE-8: `--out csv=`/`--out json=` for sustained high-TPS tests
 
@@ -391,13 +395,10 @@ memory model: VU floor + sample storage + body retention + tag buckets).
 #        (Prometheus/OTel) when you actually need time-series — see below
 ```
 
-`--out csv=`/`--out json=` stream every per-request row through a buffer
-that backs up under slow disk I/O — up to ~500 MB-2 GB at 4k TPS/10 min.
-That's the memory risk, but not the only question: an aggregated summary
-has no timestamps and can't answer "did stage 2 differ from stage 1" — it's
-a cheaper output for a final verdict, not a drop-in replacement for
-time-series data. Full decision rule + memory model: `k6-patterns.md §10 +
-§11.2`.
+`--out csv=`/`--out json=` buffer every per-request row, which backs up under slow
+disk I/O (~500 MB-2 GB at 4k TPS/10 min). A summary is cheaper for a final verdict
+but has no timestamps — it cannot answer "did stage 2 differ from stage 1", so it
+is no drop-in for time-series. Decision rule + memory model: `k6-patterns.md §10 + §11.2`.
 
 ---
 
