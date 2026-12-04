@@ -113,7 +113,12 @@ executes real Go to validate the skill's two headline claims on fixed fixtures:
 | `test_killer_case_kills_mutation` | the killer case **fails** on an off-by-one that drops the last element — it really kills the mutation |
 | `test_weak_assertion_misses_mutation` | an existence-only (`len != 0`) assertion **passes** on the same mutation — the concrete reason mutation-resistant assertions (Critical #5) are mandatory |
 | `test_race_detector_catches_real_race` | `go test -race` flags a genuine unsynchronised shared write (validates go-core MUST #10) |
-| `test_pr_discovery_pipeline_resolves_packages` | the SKILL.md PR-discovery pipeline body resolves a changed file → package import path for real (guards the macOS `xargs -d` / bare-path-`go list` bug) |
+| `test_shipped_pr_discovery_pipeline_resolves_packages` | the PR-discovery pipeline **as shipped** in `references/pr-diff-scoping.md` (only its file-name source swapped) resolves changed files → package import paths for real (guards the macOS `xargs -d` / bare-path-`go list` bug). Replaced a hand-typed copy of the pipeline in round 9 |
+| `test_synctest_timeout_example_runs_and_kills_a_missing_deadline` | the synctest example in `references/concurrency-testing.md` runs as shipped on Go 1.25+, a one-hour fake wait takes no real time, and with the deadline dropped the killer subtest fails with the documented message |
+| `test_synctest_turns_a_hang_into_a_deadlock_failure` | the documented claim that a dropped deadline plus an upstream waiting only on `ctx.Done()` fails with `deadlock: all goroutines in bubble are blocked` instead of hanging |
+| `test_injected_wait_example_runs_and_kills_a_flat_backoff` | the pre-1.25 injected-wait example runs as shipped and fails with `waits = [1s 1s], want [1s 2s]` on a flat backoff |
+| `test_uncovered_block_command_lists_only_the_missed_blocks` | the SKILL.md command for a target's never-executed blocks lists exactly the one missed block of `target.go` and nothing from other files |
+| `test_overlay_key_must_match_gos_view_of_the_path` | behind an explicit symlink, an overlay key from `$PWD` applies and one from `$(pwd -P)` is ignored without a word — the fourth fake-kill row |
 | `test_removing_an_assertion_can_still_leave_the_mutation_caught` | that **"kills the mutation" and "this assertion is indispensable" are different claims**: with the dropped-tail mutation applied, deleting the length assertion still fails — the identity assertion catches it. So the old mandatory "if this assertion is removed the bug escapes" statement was false for this very test |
 | `test_coverpkg_console_line_lies_while_the_profile_tells_the_truth` | runs the **shipped** § Multi-Package Coverage recipe on a 2-package module where `lib` has no `_test.go`: the console prints `covfix/lib coverage: 0.0%` while the merged profile reports `lib.Add` at 100%. Both halves are pinned, which is why "has no `_test.go`" is no longer an exclusion reason |
 
@@ -418,6 +423,26 @@ the agent *run*. Three defects, each reproduced before the fix:
 Two tests pinned the old flow and were rewritten, not deleted: step 12 was required to say
 "revert", and the reference to say "Revert every mutation".
 
+## Round 9 — coverage scope, time, size (2026-12-04)
+
+From a fresh review; each finding was reproduced or read from the shipped text first.
+
+| Guard | Defect it pins |
+|---|---|
+| `CoverageGateScopeTests` (5) | the gate was the package total as a Critical item: good tests for one function in a package of untested code FAILED, and "add cases until the gate is met" led into code nobody asked about. Now each **test target** must reach the gate (package total reported); package scope only for package-wide tasks or `coverage.scope: package`. Light incremental scored coverage while Standard incremental did not, and its "N/A with rationale" contradicted L7's restricted N/A — both incremental variants now score coverage only when the task adds tests. Scope reaches the config example and the JSON (`coverage.scope`) |
+| `test_rejects_an_unknown_coverage_scope`, `test_rejects_a_report_without_a_coverage_scope` | the grader checks the new field; both eval fixtures declare it |
+| `TimeDependentCodeGuideTests` (4) + 3 executed examples | "isolate time" had no technique behind it. `references/concurrency-testing.md` § Time-Dependent Code: `testing/synctest` (1.25; Go 1.24.0 had only the `GOEXPERIMENT` `Run` form — measured) and an injected wait below it; the version gate gained `t.Context` (1.24) and `testing/synctest` (1.25) |
+| `test_an_ignored_overlay_is_named_as_a_fake_kill` + `test_overlay_key_must_match_gos_view_of_the_path` | found while writing this round's own overlay tests: go takes the directory from `$PWD` when valid, and silently ignores a key that is not its path for the file — the mutant never builds, the test passes, and check B would report a necessity that does not exist |
+| `test_pr_diff_scope_section_exists` (rewritten) | the PR-Diff section, used only in a CI/PR context, moved to `references/pr-diff-scoping.md` behind a pointer; `Bash(dirname *)` left `allowed-tools` because `dirname` only ever runs inside that pipeline, whose other stages ask anyway (`SAFE_BASH_RULES` is now empty) |
+
+| `RegressionEntryPointTests` | `run_regression.sh` ran a validator from `$HOME/.codex` whenever the file existed; without PyYAML there it exited at step 1 and no test ran. The external validator is now opt-in (`SKILL_CREATOR_VALIDATOR`); the suite checks the frontmatter. Seen failing against the old script |
+
+Every new guard was mutation-checked: 12 edits to SKILL.md, the references and the grader,
+each applied exactly once in a scratch copy, each turned its test red (12/12).
+
+Kept on purpose: the per-mode case budget's three copies — round 7 chose to keep them and
+pins their agreement (`test_case_budget_is_the_same_number_in_all_three_places`).
+
 ## Coverage Summary
 
 | Metric | Count |
@@ -429,7 +454,7 @@ Two tests pinned the old flow and were rewritten, not deleted: step 12 was requi
 | Target types covered (**executed** skill-output grading) | 2/5 (Function, Service) — round 7 lifted this from 1/5 |
 | Modes covered | 3/3 (Light 1, Standard 5, Strict 4+2 excl) |
 | Skill-output eval fixtures | 2 (`slice_transform`, `service_mapping`) |
-| Reference files | 5 |
+| Reference files | 6 |
 
 Per-file test counts are deliberately **not** listed here. A hand-maintained total is
 a second copy of a number the suite already knows, and it goes stale on the next
@@ -468,7 +493,7 @@ When adding a new rule to SKILL.md or references:
 | Shuffle-dependent test detection | technique | Low |
 
 Closed since last revision: PR-diff scope now has an executable fixture
-(`test_pr_discovery_pipeline_resolves_packages`); the round-2/3 correctness fixes
+(`test_shipped_pr_discovery_pipeline_resolves_packages`); the round-2/3 correctness fixes
 now have regression guards; skill-output grading exists (self-tested in CI).
 
 Closed in round 4: an uncompilable response is graded as a failure instead of skipped;

@@ -156,7 +156,7 @@ ok      eval    0.402s  coverage: 100.0% of statements
       "hypothesis_covered": ["H1", "H2", "H3", "H4"]
     }
   ],
-  "coverage": {"package": "sut", "line_pct": 100.0, "gate": 80, "met": true},
+  "coverage": {"scope": "targets", "package": "sut", "line_pct": 100.0, "gate": 80, "met": true},
   "race": {"executed": true, "clean": true},
   "scorecard": {
     "critical_pass": 3,

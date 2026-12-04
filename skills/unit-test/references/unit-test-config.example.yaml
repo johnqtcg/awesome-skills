@@ -4,6 +4,9 @@
 mode: auto
 
 coverage:
+  # targets: each function/method under test must reach the gate (default).
+  # package: gate the package total — only when the team's policy is package-wide.
+  scope: targets
   logic_min: 80
   infra_min: 70
   package_rules:

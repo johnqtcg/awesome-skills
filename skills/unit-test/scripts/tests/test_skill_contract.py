@@ -9,6 +9,8 @@ SKILL_MD = SKILL_DIR / "SKILL.md"
 CONFIG_EXAMPLE = SKILL_DIR / "references" / "unit-test-config.example.yaml"
 REFERENCE_DIR = SKILL_DIR / "references"
 BOUNDARY_SCORECARD_REF = SKILL_DIR / "references" / "boundary-scorecard.md"
+PR_DIFF_REF = SKILL_DIR / "references" / "pr-diff-scoping.md"
+CONCURRENCY_REF = SKILL_DIR / "references" / "concurrency-testing.md"
 
 
 class UnitTestSkillContractTests(unittest.TestCase):
@@ -255,9 +257,10 @@ class UnitTestSkillContractTests(unittest.TestCase):
     # --- New: PR-diff scoped testing ---
 
     def test_pr_diff_scope_section_exists(self) -> None:
-        skill = SKILL_MD.read_text()
-        self.assertIn("PR-Diff Scoped Testing", skill)
-        self.assertIn("git diff --name-only", skill)
+        # Consulted only in a CI / PR context, so the recipe lives behind a pointer.
+        section = md_section(SKILL_MD.read_text(), "PR-Diff Scoped Testing")
+        self.assertIn("references/pr-diff-scoping.md", section)
+        self.assertIn("git diff --name-only", PR_DIFF_REF.read_text())
 
     # --- New: Machine-readable JSON output ---
 
@@ -622,9 +625,7 @@ class EngineeringReliabilityGuardTests(unittest.TestCase):
         return "\n".join(parts)
 
     def _pr_diff_section(self) -> str:
-        start = self.skill.index("PR-Diff Scoped Testing")
-        end = self.skill.index("### Generated Code Exclusion", start)
-        return self.skill[start:end]
+        return PR_DIFF_REF.read_text()
 
     def test_no_xargs_d_in_any_command(self):
         # `xargs -d` is GNU-only and errors on BSD/macOS. It may be *named* in
@@ -1345,7 +1346,10 @@ class ToolApprovalSurfaceTests(unittest.TestCase):
     `go test -exec <script>` ran an arbitrary script while `git diff --output=<file>` and
     `sort -o <file>` wrote arbitrary files — all without a prompt."""
 
-    SAFE_BASH_RULES = {"dirname *"}  # dirname has no flag that writes or executes
+    # Empty since 2026-12-04: `dirname *` was the one entry, and it never saved a prompt —
+    # dirname only ever runs inside the PR-discovery pipeline, whose git / sort / go list
+    # stages ask anyway.
+    SAFE_BASH_RULES: set = set()
 
     def setUp(self):
         self.text = SKILL_MD.read_text(encoding="utf-8")
@@ -1388,9 +1392,116 @@ class KillCheckNeverEditsTheSourceTests(unittest.TestCase):
             block = re.search(r"```bash\s*\n(.*?)```", body, re.S).group(1)
             self.assertIn('-overlay="$MUT/overlay.json"', block, heading)
 
+    def test_an_ignored_overlay_is_named_as_a_fake_kill(self):
+        """go skips an overlay key that is not its own path for the file, so the mutant
+        never builds and the test passes — read as "the case misses the defect" in check A
+        and as "this assertion is necessary" in check B. Both runs must know it."""
+        table = md_section(self.patterns, 'Four ways a "kill" can be fake')
+        self.assertIn("The overlay was **ignored**", table)
+        self.assertIn("`$(pwd -P)`", table)
+        b = md_section(self.patterns, "B. Assertion-necessity check — optional, and usually negative")
+        self.assertIn("Run check A first with the same keys", b)
+
     def test_hard_rule_names_the_overlay(self):
         rules = md_section(self.skill, "Hard Rules")
         self.assertIn("go test -overlay", rules)
+
+
+
+
+class RegressionEntryPointTests(unittest.TestCase):
+    """SKILL.md § Skill Maintenance names run_regression.sh as the way to check the skill.
+    It used to run a validator from $HOME/.codex whenever that file existed; without
+    PyYAML there, the script exited at step 1 and no test ran."""
+
+    def test_no_validator_outside_the_repository_by_default(self):
+        script = (SKILL_DIR / "scripts" / "run_regression.sh").read_text()
+        code = "\n".join(l for l in script.splitlines() if not l.lstrip().startswith("#"))
+        self.assertNotIn(".codex", code)
+        self.assertIn('if [[ -n "${SKILL_CREATOR_VALIDATOR:-}" ]]', code)
+
+class CoverageGateScopeTests(unittest.TestCase):
+    """The gate used to be the package total, as a Critical item. Writing good tests for
+    one function in a package full of untested code then FAILED, and the workflow's "add
+    cases until the gate is met" sent the agent into code nobody asked about. Light
+    incremental scored coverage while Standard incremental did not, and its "N/A with
+    rationale" contradicted L7's restricted N/A. These pin the replacement rule where it
+    is stated, not merely somewhere in the file."""
+
+    def setUp(self):
+        self.skill = SKILL_MD.read_text()
+        self.policy = md_section(self.skill, "Coverage Gate Policy (Default + Scope)")
+
+    def test_targets_are_the_default_scope_and_package_scope_is_opt_in(self):
+        self.assertIn("**Gate scope = the code this task answers for.**", self.policy)
+        self.assertIn("every **test target**", self.policy)
+        self.assertIn("go tool cover -func=cover.out", self.policy)
+        self.assertIn("do not gate on it", self.policy)
+        for trigger in ("the user asks for package coverage", "the Coverage-recovery flow",
+                        "`coverage.scope: package`"):
+            self.assertIn(trigger, self.policy)
+
+    def test_both_scorecards_state_the_scope(self):
+        light = dict((r[0], r[2]) for r in md_table(md_section(self.skill, "Light Scorecard (7 checks)")))
+        self.assertIn("each target by default", light["L7"])
+        item13 = next(l for l in BOUNDARY_SCORECARD_REF.read_text().splitlines() if l.startswith("| 13 |"))
+        self.assertIn("each test target by default", item13)
+        self.assertIn("only under package scope", item13)
+
+    def test_incremental_variants_agree_on_coverage(self):
+        rules = md_section(self.skill, "Auto Scorecard (13 Checks)")
+        self.assertIn("items 5, 7, 8, 11, plus 13 when the task adds tests", rules)
+        self.assertIn("items L3, L5, L7 only, L7 when the task adds tests", rules)
+        self.assertIn("A fix-only task scores no coverage item", rules)
+        # The generic waiver contradicted L7's restricted N/A conditions.
+        self.assertNotIn("PASS when all 3 items are PASS or N/A with rationale", rules)
+        self.assertIn("L7: only the restricted coverage conditions", rules)
+
+    def test_scope_reaches_config_and_json(self):
+        config = md_section(self.skill, "Repository Config (Optional)")
+        self.assertIn("`coverage.scope`: `targets|package`", config)
+        self.assertRegex(CONFIG_EXAMPLE.read_text(), r"(?m)^  scope: targets$")
+        doc = json.loads(re.search(r"```json\s*\n(.*?)```", self.skill, re.S).group(1))
+        self.assertEqual("targets", doc["coverage"]["scope"])
+        self.assertIn('`coverage.line_pct` is the gated number', self.skill)
+
+    def test_workflow_reads_each_target_line(self):
+        workflow = md_section(self.skill, "Workflow")
+        self.assertIn("read each target's line", workflow)
+        self.assertIn("If a target (or, under package scope, the package) is below the gate",
+                      workflow)
+
+
+class TimeDependentCodeGuideTests(unittest.TestCase):
+    """"Isolate time" was a hard rule with no technique behind it, so a model reached for
+    a short real timeout plus a sleep: slow, and flaky on a loaded runner. The examples
+    in the reference are executed by test_behavioral_killer.py; these pin that the rule
+    points at them and that the version gate knows the APIs they use."""
+
+    def setUp(self):
+        self.skill = SKILL_MD.read_text()
+        self.ref = CONCURRENCY_REF.read_text()
+
+    def test_hard_rule_points_at_the_technique(self):
+        rules = md_section(self.skill, "Hard Rules")
+        self.assertIn("`references/concurrency-testing.md` § Time-Dependent Code", rules)
+        self.assertIn("## Time-Dependent Code (timeouts, retries, tickers)", self.ref)
+
+    def test_version_gate_rows(self):
+        rows = {r[0]: r[1] for r in md_table(md_section(self.skill, "Go Version Gate"))}
+        self.assertEqual("1.24", rows["`t.Context`"])
+        self.assertEqual("1.25", rows["`testing/synctest`"])
+
+    def test_examples_are_marked_for_execution(self):
+        for name in ("synctest/fetch.go", "synctest/fetch_test.go",
+                     "injected/retry.go", "injected/retry_test.go"):
+            self.assertIn(f"<!-- example: {name} -->", self.ref)
+
+    def test_bubble_rules_from_the_package_doc(self):
+        section = md_section(self.ref, "Time-Dependent Code (timeouts, retries, tickers)")
+        self.assertIn("`T.Run`, `T.Parallel` and `T.Deadline` must not be called", section)
+        self.assertIn("durably", section)
+        self.assertIn("`GOEXPERIMENT=synctest`", section)
 
 
 if __name__ == "__main__":

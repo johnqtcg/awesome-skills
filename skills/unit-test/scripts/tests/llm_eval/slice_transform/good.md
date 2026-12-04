@@ -190,7 +190,7 @@ clean over all 4 subtests.
       "hypothesis_covered": ["H1", "H2"]
     }
   ],
-  "coverage": {"package": "sut", "line_pct": 100.0, "gate": 80, "met": true},
+  "coverage": {"scope": "targets", "package": "sut", "line_pct": 100.0, "gate": 80, "met": true},
   "race": {"executed": true, "clean": true},
   "scorecard": {
     "critical_pass": 3,

@@ -3,13 +3,16 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SKILL_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
-VALIDATOR="${SKILL_CREATOR_VALIDATOR:-$HOME/.codex/skills/.system/skill-creator/scripts/quick_validate.py}"
 
 echo "[1/2] Validate skill frontmatter"
-if [[ -f "${VALIDATOR}" ]]; then
-  python3 "${VALIDATOR}" "${SKILL_DIR}"
+# The suite below checks the frontmatter. An external validator runs only when asked for:
+# the old default, $HOME/.codex/skills/.system/skill-creator/scripts/quick_validate.py, lives
+# outside this repository, and where it existed without PyYAML it stopped this script before
+# a single test ran (2026-12-04).
+if [[ -n "${SKILL_CREATOR_VALIDATOR:-}" ]]; then
+  python3 "${SKILL_CREATOR_VALIDATOR}" "${SKILL_DIR}"
 else
-  echo "validator not found at ${VALIDATOR}; skip quick_validate"
+  echo "external validator not requested (set SKILL_CREATOR_VALIDATOR to run one)"
 fi
 
 echo "[2/2] Run regression tests"

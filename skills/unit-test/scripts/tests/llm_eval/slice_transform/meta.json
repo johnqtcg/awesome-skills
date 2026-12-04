@@ -46,6 +46,7 @@
     "targets[].cases": "int",
     "targets[].killer_cases": "int",
     "targets[].hypothesis_covered": "array",
+    "coverage.scope": "string",
     "coverage.package": "string",
     "coverage.line_pct": "number",
     "coverage.gate": "number",

@@ -33,7 +33,7 @@ Mark each item as `Covered` or `N/A (reason)`. **A case that reported `--- SKIP`
 | 10 | [Standard] | Terminal/last-element branch behavior is asserted. |
 | 11 | [Critical] | Killer case exists for every target, is linked to a defect hypothesis, and reports `Kill: Verified` / `Kill: Unverified` (see SKILL.md Hard Rules). |
 | 12 | [Standard] | `-race` execution result is reported (or marked N/A with rationale if not runnable here). |
-| 13 | [Critical] | Coverage meets gate for the package category (logic >= 80%; infra per rationale), OR N/A only under the restricted conditions in Final PASS Criteria below. |
+| 13 | [Critical] | Coverage meets gate for its scope — each test target by default, the package total only under package scope (SKILL.md § Coverage Gate Policy); logic >= 80%, infra per rationale — OR N/A only under the restricted conditions in Final PASS Criteria below. |
 
 ### Final PASS Criteria
 

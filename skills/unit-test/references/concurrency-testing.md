@@ -1,6 +1,6 @@
 # Concurrency Testing — Deterministic Control Techniques
 
-> Referenced from [SKILL.md](../SKILL.md). Covers reliable synchronization, race detection, panic recovery, and `t.Parallel()` safety.
+> Referenced from [SKILL.md](../SKILL.md). Covers reliable synchronization, race detection, panic recovery, `t.Parallel()` safety, and time-dependent code (timeouts, retries, tickers).
 
 ## Channel Barrier Synchronization
 
@@ -324,3 +324,153 @@ func TestOrderedCompletion(t *testing.T) {
 ```
 
 Key principle: use `close(done)` + `<-done` handoffs to enforce ordering deterministically. Never use `time.Sleep` for synchronization — it introduces flakiness and race conditions.
+
+## Time-Dependent Code (timeouts, retries, tickers)
+
+A timeout, a backoff, or a ticker cannot be tested with real waiting: a real 5-second deadline makes the suite slow, and a shortened one (`10*time.Millisecond`) plus a wall-clock bound turns into a flaky test on a loaded CI runner. Control the clock instead.
+
+**Go 1.25+: `testing/synctest`.** Inside `synctest.Test` the `time` package runs on a fake clock that starts at 2000-01-01 UTC and advances only when every goroutine in the bubble is durably blocked — so a one-hour wait returns at once, and `time.Since` is exact. Measured on Go 1.26.1: the cases below run in 0.00s under `-race`.
+
+<!-- example: synctest/fetch.go -->
+```go
+package fetch
+
+import (
+	"context"
+	"time"
+)
+
+// Fetch gives fetch at most d before giving up with context.DeadlineExceeded.
+func Fetch(ctx context.Context, d time.Duration, fetch func(context.Context) (string, error)) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, d)
+	defer cancel()
+	return fetch(ctx)
+}
+```
+
+<!-- example: synctest/fetch_test.go -->
+```go
+package fetch
+
+import (
+	"context"
+	"errors"
+	"testing"
+	"testing/synctest"
+	"time"
+)
+
+func TestFetch(t *testing.T) {
+	tests := []struct {
+		name    string
+		latency time.Duration // how long the fake upstream takes
+		wantErr error
+	}{
+		{name: "answers before the deadline", latency: 4 * time.Second},
+		// Defect hypothesis: the deadline is never applied (WithCancel instead of WithTimeout).
+		{name: "killer: slow upstream is cut off at the deadline", latency: time.Hour, wantErr: context.DeadlineExceeded},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) { // one bubble per subtest: t.Run is not allowed inside
+				start := time.Now()
+				_, err := Fetch(t.Context(), 5*time.Second, func(ctx context.Context) (string, error) {
+					select {
+					case <-time.After(tt.latency):
+						return "ok", nil
+					case <-ctx.Done():
+						return "", ctx.Err()
+					}
+				})
+				if !errors.Is(err, tt.wantErr) {
+					t.Fatalf("err = %v, want %v", err, tt.wantErr)
+				}
+				want := min(tt.latency, 5*time.Second)
+				if got := time.Since(start); got != want { // exact: no wall-clock jitter in a bubble
+					t.Errorf("returned after %v, want %v", got, want)
+				}
+			})
+		})
+	}
+}
+```
+
+With the killer's defect injected (`context.WithCancel(ctx)` in place of `context.WithTimeout(ctx, d)`) the killer subtest fails in 0.00s with `err = <nil>, want context deadline exceeded`. If the fake upstream waits only on `ctx.Done()`, the same defect leaves nothing that can ever wake it, and `synctest.Test` fails with `deadlock: all goroutines in bubble are blocked` instead of hanging the suite.
+
+Rules for the bubble (from `go doc testing/synctest`):
+
+- **One bubble per subtest.** `T.Run`, `T.Parallel` and `T.Deadline` must not be called inside `synctest.Test`, so put `synctest.Test` inside each `t.Run`, not the loop inside the bubble.
+- **Use `t.Context()` there** (Go 1.24+): its `Done` channel belongs to the bubble.
+- **Keep I/O and mutex waits out of it.** Time advances only when every goroutine is *durably* blocked — on a bubble channel, a `select` over bubble channels, `time.Sleep`, `sync.Cond.Wait`, or a bubble `WaitGroup`. Blocking on a `sync.Mutex`, on network I/O, or in a system call does not count, so fake the dependency instead of dialling it.
+- **Go 1.24 had only an experiment** (`GOEXPERIMENT=synctest`, `synctest.Run` without the `*testing.T` argument). Do not write that form for a 1.24 module unless the build already sets the experiment.
+
+**Before Go 1.25: inject the wait.** Give the code a field or parameter for the timer call (`time.After` in production) and replace it in the test, so the test observes the requested waits instead of sleeping through them.
+
+<!-- example: injected/retry.go -->
+```go
+package retry
+
+import (
+	"context"
+	"time"
+)
+
+// Retrier retries op with exponential backoff. After is time.After in production;
+// a test replaces it to observe the requested waits without sleeping.
+type Retrier struct {
+	After func(time.Duration) <-chan time.Time
+}
+
+func (r Retrier) Do(ctx context.Context, attempts int, base time.Duration, op func() error) error {
+	var err error
+	for i := 0; i < attempts; i++ {
+		if err = op(); err == nil {
+			return nil
+		}
+		if i == attempts-1 {
+			break
+		}
+		select {
+		case <-r.After(base << i):
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	return err
+}
+```
+
+<!-- example: injected/retry_test.go -->
+```go
+package retry
+
+import (
+	"context"
+	"errors"
+	"slices" // Go 1.21+
+	"testing"
+	"time"
+)
+
+func TestRetrierBackoff(t *testing.T) {
+	var waits []time.Duration
+	r := Retrier{After: func(d time.Duration) <-chan time.Time {
+		waits = append(waits, d) // record the wait instead of sleeping
+		ch := make(chan time.Time, 1)
+		ch <- time.Time{}
+		return ch
+	}}
+	err := r.Do(context.Background(), 3, time.Second, func() error { return errors.New("down") })
+	if err == nil {
+		t.Fatal("want the last error after 3 attempts")
+	}
+	// Defect hypothesis: the backoff does not grow (base instead of base << i).
+	if want := []time.Duration{time.Second, 2 * time.Second}; !slices.Equal(waits, want) {
+		t.Errorf("waits = %v, want %v", waits, want)
+	}
+}
+```
+
+With `base << i` mutated to `base`, this fails with `waits = [1s 1s], want [1s 2s]`. The same seam works for `time.Now` (a `Now func() time.Time` field) and for tickers (inject the channel).
+
+Never assert on real elapsed time (`elapsed < 50*time.Millisecond`): it measures the machine, not the code.

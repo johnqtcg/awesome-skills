@@ -333,6 +333,12 @@ def _check_json_ranges(v: dict, rule: dict):
     for path in ("coverage.line_pct", "coverage.gate"):
         if path in v and not 0 <= v[path] <= 100:
             reasons.append(f"JSON: {path}={v[path]} is not a percentage in 0..100")
+    # SKILL.md § Coverage Gate Policy: the gate is applied either to each test target or,
+    # for a package-wide task, to the package total. Any other value leaves line_pct
+    # without a meaning, so `met` could not be checked against anything.
+    scope = v.get("coverage.scope")
+    if scope is not None and scope not in ("targets", "package"):
+        reasons.append(f"JSON: coverage.scope={scope!r} must be \"targets\" or \"package\"")
     for cases in v.get("targets[].cases", []):
         if cases < 1:
             reasons.append(f"JSON: targets[].cases={cases} — a tested target has >= 1 case")
@@ -1034,6 +1040,16 @@ class JsonSummaryContractTests(unittest.TestCase):
     def test_rejects_line_pct_outside_a_percentage(self):
         self._assert_rejected(self.good.replace('"line_pct": 100.0', '"line_pct": 140.0'),
                               "is not a percentage in 0..100")
+
+    def test_rejects_an_unknown_coverage_scope(self):
+        """`line_pct` means "lowest target" under `targets` and "package total" under
+        `package`; any other scope leaves the gated number without a meaning."""
+        self.assertIn('"scope": "targets"', self.good)
+        self._assert_rejected(self.good.replace('"scope": "targets"', '"scope": "everything"'),
+                              "coverage.scope")
+
+    def test_rejects_a_report_without_a_coverage_scope(self):
+        self._assert_rejected(self.good.replace('"scope": "targets", ', ''), "coverage.scope")
 
     def test_rejects_a_target_with_zero_cases(self):
         self._assert_rejected(self.good.replace('"cases": 4', '"cases": 0'),

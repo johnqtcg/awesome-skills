@@ -1,7 +1,7 @@
 ---
 name: unit-test
 description: 'Use when the user asks for unit tests (e.g, "单元测试", "unit test"), wants to add/fix Go tests, wants table-driven and subtest organization, or wants to enforce a minimum coverage gate (default 80% for logic packages). Prioritize bug discovery (especially boundary, mapping loss, and concurrency defects) over test volume. Do NOT use for benchmarks, fuzz tests, integration tests, E2E tests, load tests, or mock generation.'
-allowed-tools: Read, Write, Grep, Glob, Bash(dirname *)
+allowed-tools: Read, Write, Grep, Glob
 ---
 
 # Go Unit Test
@@ -30,6 +30,7 @@ Create and refine Go tests for this repository with table-driven cases and expli
   - **If project uses go-cmp**: use `cmp.Diff` for deep struct comparison. Prefer over field-by-field assertion for complex output.
   - **Detection**: Check existing `_test.go` files for `"github.com/stretchr/testify"` imports. Follow project convention.
 - Keep tests deterministic; isolate time, randomness, environment, and network.
+  - Timeouts, retries/backoff, tickers: control the clock — `testing/synctest` on Go 1.25+, an injected wait/`Now` below it — never real sleeps or wall-clock bounds. → `references/concurrency-testing.md` § Time-Dependent Code.
   - Prefer `t.Setenv` for env changes; avoid leaking global state between tests. Note: `t.Setenv` panics under `t.Parallel()` (see Go Version Gate) — for a parallel subtest that needs env isolation, inject config explicitly instead of mutating the process environment.
 - Prefer stable fakes/stubs over heavy mock chains.
   - Unit tests SHOULD NOT require real external services (DB/Redis/HTTP) unless explicitly requested; that belongs to integration tests.
@@ -71,6 +72,9 @@ When writing a killer case and you need concrete Go patterns or templates:
 ### Coverage Gate Policy (Default + Scope)
 
 - Coverage gate: **>= 80%** by default **for logic-heavy packages** (pure/domain/transform code).
+- **Gate scope = the code this task answers for.** By default every **test target** (the function or method under test) must reach the gate, read from its own line in `go tool cover -func=cover.out`. Report the package total beside it, but do not gate on it: a package carrying untested code nobody asked about would fail whatever the new tests' quality, and "add cases until 80%" would turn into testing code outside the task.
+- **Package scope** applies only when the task is package-wide — the user asks for package coverage, the Coverage-recovery flow, or `coverage.scope: package` in config. Then gate the package total (merged profile, below).
+- To see what a target still misses: `awk '$NF == 0' cover.out | grep '/target.go:'` lists its never-executed blocks (a profile line ends in its hit count).
 - For integration-heavy/IO-heavy packages (infra, clients, wiring, DB adapters):
   - Coverage may be lower (typical **60–80%**) **only with explicit rationale**.
   - Even when coverage is lower, **Boundary Checklist discipline remains mandatory** (full checklist in Standard + Strict; Light Boundary Check in Light mode). Failure Hypothesis and Killer Case discipline apply in Standard + Strict modes only.
@@ -86,7 +90,7 @@ go tool cover -func=cover.out    # per-function truth for every package in the p
 ```
 
 - Under `-coverpkg`, a package with no test binary of its own still prints `coverage: 0.0% of statements` **even when a sibling package's tests fully cover it**. That console line is not that package's coverage; the profile is.
-- **"Has no `_test.go` file" is NOT a valid exclusion reason.** The profile decides: covered by another package's tests → it counts toward the gate; genuinely uncovered → report it as a coverage gap (same rule as PR-Diff Scoped Testing), do not exclude it.
+- **"Has no `_test.go` file" is NOT a valid exclusion reason.** The profile decides: covered by another package's tests → it counts toward the gate; genuinely uncovered → report it as a coverage gap (same rule as `references/pr-diff-scoping.md`), do not exclude it.
 - Valid exclusions, each stated with its reason: generated code (see Generated Code Exclusion), `cmd/**` entry points held to a smoke test, packages the task explicitly puts out of scope, vendored third-party code.
 - Use one `coverprofile` per package (`go test -coverprofile=pkg_a.out -covermode=atomic ./pkg/a`) only for fine-grained analysis of that one package — its scope is that package alone, so it cannot answer the gate question for the set.
 
@@ -99,12 +103,14 @@ Before generating tests, check `go.mod` for the project's Go version. Adapt test
 | `t.Setenv` | 1.17 | Below 1.17: use `os.Setenv` + `t.Cleanup`. **Never** call it in a test that (or whose ancestor) calls `t.Parallel()` — it panics on **every** Go version, because it mutates process-wide env. This is not version-gated; there is no release where the combination became safe. |
 | Range var capture fix | 1.22 | Below 1.22: copy the loop variable (`tt := tt`) before any `t.Run` + `t.Parallel()` closure. On 1.22+ the per-iteration variable makes this redundant. |
 | `t.Chdir` | 1.24 | Added in Go 1.24 (below 1.24: `os.Chdir` + `t.Cleanup`). Like `t.Setenv`, it changes process-wide state and **cannot** be combined with `t.Parallel()` — it panics if the test has a parallel ancestor. |
+| `t.Context` | 1.24 | Context cancelled just before the test's cleanups run. Below 1.24: `context.WithCancel` + `t.Cleanup(cancel)`. |
+| `testing/synctest` | 1.25 | Fake clock for timeouts/backoff. Go 1.24 had only `GOEXPERIMENT=synctest` with `synctest.Run`; below 1.25 inject the wait instead (`references/concurrency-testing.md` § Time-Dependent Code). |
 
 If `go.mod` cannot be read, state the assumption and proceed with Go 1.21 defaults.
 
 ### Tool Approval and Sandbox
 
-- **No `go`, `git` or `sort` command is pre-approved**, because a prefix rule cannot exclude flags: `go test -exec <prog>` and `go vet -vettool=<prog>` run any program (and `go test -exec` still prints `ok` when the program exits 0), while `git diff --output=<file>` and `sort -o <file>` write any file — all four reproduced. Each such command asks once; that prompt is the review step.
+- **No shell command is pre-approved** — `go`, `git` and `sort` least of all, because a prefix rule cannot exclude flags: `go test -exec <prog>` and `go vet -vettool=<prog>` run any program (and `go test -exec` still prints `ok` when the program exits 0), while `git diff --output=<file>` and `sort -o <file>` write any file — all four reproduced. Each such command asks once; that prompt is the review step.
 - **Inside Claude Code's sandbox the default build cache is not writable**: `go test` fails with `open …/go-build/…: operation not permitted`. Prefix Go commands with `GOCACHE="${TMPDIR:-/tmp}/go-build"` — this skill's own test harness does the same.
 
 ### Test Execution Hardening
@@ -114,22 +120,7 @@ If `go.mod` cannot be read, state the assumption and proceed with Go 1.21 defaul
 
 ### PR-Diff Scoped Testing
 
-When testing in a CI / PR review context:
-
-- **Base ref is the PR's target branch, not a hardcoded name.** Use `BASE="${PR_BASE:-origin/main}"` with a merge-base three-dot range. Resolve changed files → package patterns with a `./` prefix: a bare `internal/foo` is read by `go` as an *import path* (`package internal/foo is not in std`); the `./` prefix makes it a directory.
-  ```bash
-  BASE="${PR_BASE:-origin/main}"
-  git diff --name-only "$BASE...HEAD" -- '*.go' \
-    | while IFS= read -r f; do printf './%s\n' "$(dirname "$f")"; done \
-    | sort -u \
-    | while IFS= read -r d; do go list "$d" 2>/dev/null; done
-  ```
-  Portable (no GNU-only `xargs -d`, which fails on BSD/macOS `xargs`); `IFS= read -r` keeps paths intact; empty diff yields no packages. Assumes gofmt-standard paths (no newlines in filenames).
-- **Changed packages ≠ their dependents.** `go list` resolves *forward* imports only — there is no flag for "who imports X". Testing changed packages alone can miss a regression in a caller. To include direct dependents, filter `go list -f '{{.ImportPath}} {{join .Imports " "}}' ./...` for each changed import path. If you skip that, run changed packages only and **state explicitly in the report that dependent packages were not covered** — do not imply the command above already includes them.
-- Run `go test -race` on the resulting package set; the coverage gate applies only to changed packages, not the whole repo.
-- If a changed package has no `_test.go` file, flag it as a gap.
-
-Discovery uses `git`, `dirname`, `sort`, and `go list`; only `dirname` is pre-approved (see §Tool Approval and Sandbox), so the others ask once. The optional dependents step also uses `grep`.
+In a CI / PR review context, scope the run to the packages the diff touches and the functions it adds or changes: base ref, a portable changed-file → package pipeline, direct dependents, and how the coverage gate applies are in `references/pr-diff-scoping.md`.
 
 ### Generated Code Exclusion
 
@@ -148,6 +139,7 @@ When present, load repository config from `.unit-test.yaml` (or `.unit-test.json
 Config keys:
 
 - `coverage.logic_min`: default minimum coverage for logic-heavy packages (default `80`)
+- `coverage.scope`: `targets|package` — what the gate is applied to (default `targets`; see Coverage Gate Policy)
 - `coverage.infra_min`: minimum coverage for infra-heavy packages when policy is stricter than default (optional)
 - `coverage.package_rules`: per-package overrides with explicit rationale
 - `assertion_style`: `auto|testify|stdlib|go-cmp` (prefer `auto`)
@@ -221,7 +213,7 @@ Mark each `Covered` or `N/A`:
 | L4 | Hygiene | Happy path covered |
 | L5 | Standard | Critical dependency error paths covered (or N/A) |
 | L6 | Standard | `-race` execution result reported (or N/A with rationale) |
-| L7 | **Critical** | Coverage meets gate (logic >= 80%) |
+| L7 | **Critical** | Coverage meets gate for its scope — each target by default (logic >= 80%) |
 
 **N/A handling**: Standard and Hygiene items marked N/A with explicit rationale count as PASS for tier and total calculations (same rule as the full scorecard). The two Critical items follow the full scorecard's restricted rule: **L3 (mutation-resistant assertions) is never N/A**; **L7 (coverage) is N/A only** for `cmd/**` smoke-tested entry points, generated code, or when coverage genuinely can't run and the exact commands are output.
 
@@ -401,8 +393,8 @@ When the task is fixing failing tests or adding tests to existing code, use thes
   - `go test ./path/to/pkg -race`
 10. Measure coverage (prefer atomic for concurrency safety):
   - `go test ./path/to/pkg -coverprofile=coverage.out -covermode=atomic -race`
-  - `go tool cover -func=coverage.out`
-11. If coverage < required gate OR key hypotheses untested, add targeted cases only.
+  - `go tool cover -func=coverage.out` — read each target's line; the package `total:` is reported, and gated only under package scope (§Coverage Gate Policy)
+11. If a target (or, under package scope, the package) is below the gate OR key hypotheses are untested, add targeted cases only.
 12. **(Standard + Strict only)** Verify each killer case *by executing it*: inject its named defect with `go test -overlay` — the source file is never edited — re-run the test and confirm it FAILS (recipe: `references/killer-case-patterns.md` § Verifying the Kill). Report `Kill: Verified` with the observed failure line, or `Kill: Unverified` + reason if the environment cannot run it.
 
 ### Reporting Integrity (Mandatory)
@@ -427,8 +419,9 @@ Applicability:
 
 - **Light mode**: Use Light Scorecard (7 checks); state `Light mode: standard scorecard not applicable`.
 - **Standard/Strict mode**: Full 13-check scorecard mandatory.
-- **Incremental mode (Standard/Strict targets)**: Simplified scorecard (items 5, 7, 8, 11); state `Incremental mode: full scorecard skipped`.
-- **Incremental mode (Light targets)**: Use Light Scorecard (items L3, L5, L7 only); PASS when all 3 items are PASS or N/A with rationale; state `Incremental + Light mode: minimal scorecard`.
+- **Incremental mode (Standard/Strict targets)**: Simplified scorecard (items 5, 7, 8, 11, plus 13 when the task adds tests); state `Incremental mode: full scorecard skipped`.
+- **Incremental mode (Light targets)**: Use Light Scorecard (items L3, L5, L7 only, L7 when the task adds tests); PASS when every scored item is PASS, or N/A under that item's own rule (L7: only the restricted coverage conditions); state `Incremental + Light mode: minimal scorecard`.
+- Both incremental variants gate coverage on the targets that gained tests. A fix-only task scores no coverage item: it adds no tests, and gating it would fail the fix on code it never touched.
 
 → Load `references/boundary-scorecard.md` for the full 13-item checklist and PASS criteria.
 
@@ -448,7 +441,7 @@ Include:
   - `Kill: Verified` (+ the observed failure line) or `Kill: Unverified` (+ reason)
   - `Assertion necessity` — include ONLY if the assertion-removal check was run; omit it otherwise
 - Boundary checklist per target (Covered/N/A + reason)
-- Coverage and race results (or N/A + exact commands)
+- Coverage per target and the package total, with the gate scope stated; race results (or N/A + exact commands)
 - Scorecard and final PASS/FAIL
 - Remaining untested risks (if any)
 
@@ -480,6 +473,7 @@ Also output a compact JSON block for CI/pipeline ingestion (skip for Light mode)
     }
   ],
   "coverage": {
+    "scope": "targets",
     "package": "internal/domain/order",
     "line_pct": 87.5,
     "gate": 80,
@@ -499,6 +493,8 @@ Also output a compact JSON block for CI/pipeline ingestion (skip for Light mode)
   }
 }
 ```
+
+`coverage.line_pct` is the gated number: the lowest target's coverage under `scope: "targets"`, the package total under `scope: "package"`.
 
 ## Skill Maintenance
 Regression checks: `bash "<path-to-skill>/scripts/run_regression.sh"`.

@@ -25,12 +25,14 @@ Skips (never fails) when `go` is absent or the environment denies a writable tem
 dir (e.g. a sandbox), matching the skip discipline used elsewhere in this repo.
 """
 
+import json
 import os
 import re
 import shutil
 import subprocess
 import tempfile
 import textwrap
+import time
 import unittest
 
 
@@ -233,6 +235,42 @@ def _bind_recipe(recipe: str) -> str:
     return "\n".join(out) + "\n"
 
 
+REFERENCES = os.path.abspath(os.path.join(os.path.dirname(__file__), os.pardir, os.pardir, "references"))
+
+
+def _reference_example(filename: str, name: str) -> str:
+    """The ```go block that follows `<!-- example: name -->` in references/<filename>.
+
+    The time-dependent examples are run as shipped: a re-typed copy here would keep
+    passing after the documented code drifted."""
+    with open(os.path.join(REFERENCES, filename), encoding="utf-8") as fh:
+        text = fh.read()
+    marker = f"<!-- example: {name} -->"
+    start = text.index(marker)
+    m = re.search(r"```go\s*\n(.*?)```", text[start:], re.S)
+    if m is None:
+        raise AssertionError(f"{filename}: no go block after {marker}")
+    return m.group(1)
+
+
+def _reference_recipe(filename: str) -> str:
+    """First ```bash block of a reference file."""
+    with open(os.path.join(REFERENCES, filename), encoding="utf-8") as fh:
+        m = re.search(r"```bash\s*\n(.*?)```", fh.read(), re.S)
+    if m is None:
+        raise AssertionError(f"{filename} ships no bash recipe")
+    return textwrap.dedent(m.group(1))
+
+
+def _skill_inline(pattern: str) -> str:
+    """An inline-code command from SKILL.md matching `pattern` (the first match)."""
+    with open(SKILL_MD, encoding="utf-8") as fh:
+        for code in re.findall(r"`([^`]+)`", fh.read()):
+            if re.search(pattern, code):
+                return code
+    raise AssertionError(f"SKILL.md has no inline command matching {pattern!r}")
+
+
 def _go_env(root: str) -> dict:
     """Isolate caches under `root`, pin the toolchain, and DROP any inherited
     GOROOT. A stale GOROOT — e.g. the shell exports one toolchain's stdlib while
@@ -347,36 +385,6 @@ class BehavioralKillerTests(unittest.TestCase):
             self.skipTest("race detector unsupported in this environment")
         self.assertNotEqual(res.returncode, 0, "-race should have flagged the data race")
         self.assertIn("DATA RACE", combined)
-
-    # 6. Executable PR-discovery fixture: the SKILL.md pipeline body must resolve a
-    #    changed file path to its package import path (guards the macOS `xargs -d`
-    #    failure and the bare-path-is-an-import-path `go list` trap for real).
-    def test_pr_discovery_pipeline_resolves_packages(self):
-        root = self._module({
-            "go.mod": "module prdisc\n\ngo 1.22\n",
-            "internal/foo/foo.go": "package foo\n\nfunc F() int { return 1 }\n",
-        })
-        self._preflight()
-        # Passed as one arg to `bash -c`, so inner quotes are NOT escaped — bash
-        # parses them. `\n` stays literal (raw string) for printf to interpret.
-        pipeline = (
-            r'''printf 'internal/foo/foo.go\n' '''
-            r'''| while IFS= read -r f; do printf './%s\n' "$(dirname "$f")"; done '''
-            r'''| sort -u '''
-            r'''| while IFS= read -r d; do go list "$d" 2>/dev/null; done'''
-        )
-        try:
-            res = subprocess.run(
-                ["bash", "-c", pipeline],
-                cwd=root, env=_go_env(root), capture_output=True, text=True, timeout=120,
-            )
-        except OSError as exc:
-            self.skipTest(f"cannot exec bash/go: {exc}")
-        self.assertIn(
-            "prdisc/internal/foo", res.stdout,
-            f"discovery pipeline failed to resolve the changed dir to its package "
-            f"(the ./-prefix / xargs-d bug would show here):\n{res.stdout}\n{res.stderr}",
-        )
 
     # 7. "The case kills the mutation" and "this assertion is indispensable" are DIFFERENT
     #    claims, and the skill used to treat injecting the defect and deleting the
@@ -511,6 +519,199 @@ class BehavioralKillerTests(unittest.TestCase):
             lib_lines[0], r"100\.0%",
             f"lib.Add is covered only through app's tests and must read 100% in the merged "
             f"profile — this is why 'no _test.go' is not a valid exclusion:\n{lib_lines[0]}")
+
+
+    # 11. Time-dependent code: the synctest and injected-wait examples in
+    #     references/concurrency-testing.md must run as shipped, and each must catch the
+    #     defect its comment names — quickly, never by hanging the suite.
+    def _go_minor(self) -> int:
+        probe = self._module({"go.mod": _PREFLIGHT_MOD})
+        res = self._go(probe, "env", "GOVERSION")
+        m = re.match(r"go1\.(\d+)", res.stdout.strip())
+        if not m:
+            self.skipTest(f"cannot read the go version: {res.stdout!r} {res.stderr!r}")
+        return int(m.group(1))
+
+    def _overlay_run(self, root: str, src: str, mutated: str) -> subprocess.CompletedProcess:
+        mut = os.path.join(root, ".mut")
+        os.makedirs(mut, exist_ok=True)
+        with open(os.path.join(mut, "src.go"), "w", encoding="utf-8") as fh:
+            fh.write(mutated)
+        overlay = os.path.join(mut, "overlay.json")
+        with open(overlay, "w", encoding="utf-8") as fh:
+            json.dump({"Replace": {os.path.join(root, src): os.path.join(mut, "src.go")}}, fh)
+        # The key is `root/<src>`, so go must see the directory as `root`: it takes the
+        # path from $PWD when that is valid, and the inherited $PWD belongs to the runner.
+        # Without this, a symlinked temp dir makes go use the resolved path, and the key
+        # is ignored without a word (see test_overlay_key_must_match_gos_view_of_the_path).
+        try:
+            return subprocess.run([GO, "test", "-overlay=" + overlay, "./..."], cwd=root,
+                                  env=dict(_go_env(root), PWD=root), capture_output=True,
+                                  text=True, timeout=180)
+        except OSError as exc:
+            self.skipTest(f"cannot exec go: {exc}")
+
+    def test_synctest_timeout_example_runs_and_kills_a_missing_deadline(self):
+        self._preflight()
+        if self._go_minor() < 25:
+            self.skipTest("testing/synctest needs Go 1.25+")
+        code = _reference_example("concurrency-testing.md", "synctest/fetch.go")
+        test = _reference_example("concurrency-testing.md", "synctest/fetch_test.go")
+        root = self._module({"go.mod": "module fetch\n\ngo 1.25\n", "fetch.go": code,
+                             "fetch_test.go": test})
+        started = time.monotonic()
+        res = self._go(root, "test", "-v", "./...")
+        self.assertEqual(0, res.returncode, res.stdout + res.stderr)
+        self.assertIn("--- PASS: TestFetch/killer:_slow_upstream_is_cut_off_at_the_deadline",
+                      res.stdout)
+        self.assertLess(time.monotonic() - started, 60,
+                        "a one-hour fake wait must not take real time")
+
+        mutated = code.replace("context.WithTimeout(ctx, d)", "context.WithCancel(ctx)")
+        self.assertNotEqual(code, mutated, "the documented defect no longer applies")
+        res = self._overlay_run(root, "fetch.go", mutated)
+        self.assertNotEqual(0, res.returncode, "the killer case missed the dropped deadline")
+        self.assertIn("err = <nil>, want context deadline exceeded", res.stdout + res.stderr)
+
+    def test_synctest_turns_a_hang_into_a_deadlock_failure(self):
+        """The doc claims an upstream that waits only on ctx.Done() fails fast when the
+        deadline is dropped. Without the bubble, that test would block forever."""
+        self._preflight()
+        if self._go_minor() < 25:
+            self.skipTest("testing/synctest needs Go 1.25+")
+        code = _reference_example("concurrency-testing.md", "synctest/fetch.go")
+        never_answers = textwrap.dedent("""\
+            package fetch
+
+            import (
+            \t"context"
+            \t"testing"
+            \t"testing/synctest"
+            \t"time"
+            )
+
+            func TestNeverAnswers(t *testing.T) {
+            \tsynctest.Test(t, func(t *testing.T) {
+            \t\t_, _ = Fetch(t.Context(), 5*time.Second, func(ctx context.Context) (string, error) {
+            \t\t\t<-ctx.Done()
+            \t\t\treturn "", ctx.Err()
+            \t\t})
+            \t})
+            }
+            """)
+        root = self._module({"go.mod": "module fetch\n\ngo 1.25\n", "fetch.go": code,
+                             "fetch_test.go": never_answers})
+        res = self._overlay_run(root, "fetch.go",
+                                code.replace("context.WithTimeout(ctx, d)", "context.WithCancel(ctx)"))
+        self.assertNotEqual(0, res.returncode)
+        self.assertIn("deadlock: all goroutines in bubble are blocked", res.stdout + res.stderr)
+
+    def test_injected_wait_example_runs_and_kills_a_flat_backoff(self):
+        self._preflight()
+        code = _reference_example("concurrency-testing.md", "injected/retry.go")
+        test = _reference_example("concurrency-testing.md", "injected/retry_test.go")
+        root = self._module({"go.mod": "module retry\n\ngo 1.22\n", "retry.go": code,
+                             "retry_test.go": test})
+        res = self._go(root, "test", "./...")
+        self.assertEqual(0, res.returncode, res.stdout + res.stderr)
+        mutated = code.replace("base << i", "base")
+        self.assertNotEqual(code, mutated, "the documented defect no longer applies")
+        res = self._overlay_run(root, "retry.go", mutated)
+        self.assertNotEqual(0, res.returncode)
+        self.assertIn("waits = [1s 1s], want [1s 2s]", res.stdout + res.stderr)
+
+    def test_overlay_key_must_match_gos_view_of_the_path(self):
+        """killer-case-patterns.md: a key built from `$(pwd -P)` behind a symlink is
+        skipped silently, while `$PWD` matches. Built with an explicit symlink so it
+        holds on any OS, not only where /tmp is one."""
+        self._preflight()
+        real = self._module({"go.mod": _PREFLIGHT_MOD,
+                             "main.go": "package main\n\nfunc main() {}\n",
+                             "main_test.go": 'package main\n\nimport "testing"\n\nfunc TestMain(t *testing.T) {}\n'})
+        holder = tempfile.mkdtemp(prefix="unittest-skill-link-")
+        self.addCleanup(shutil.rmtree, holder, ignore_errors=True)
+        link = os.path.join(holder, "link")
+        try:
+            os.symlink(real, link)
+        except OSError as exc:
+            self.skipTest(f"cannot create a symlink here: {exc}")
+        script = textwrap.dedent("""\
+            cd "$LINK"
+            printf 'package main\\n\\nthis does not compile\\n' > "$HOLDER/broken.go"
+            for key in "$PWD/main.go" "$(pwd -P)/main.go"; do
+              printf '{"Replace":{"%s":"%s"}}' "$key" "$HOLDER/broken.go" > "$HOLDER/o.json"
+              if go test -overlay="$HOLDER/o.json" ./... >/dev/null 2>&1; then echo IGNORED; else echo APPLIED; fi
+            done
+            """)
+        env = dict(_go_env(real), LINK=link, HOLDER=holder, PATH=os.path.dirname(GO) + os.pathsep + os.environ.get("PATH", ""))
+        try:
+            res = subprocess.run(["bash", "-c", script], env=env, capture_output=True, text=True, timeout=180)
+        except OSError as exc:
+            self.skipTest(f"cannot exec bash/go: {exc}")
+        self.assertEqual(["APPLIED", "IGNORED"], res.stdout.split(), res.stdout + res.stderr)
+
+    # 12. The PR-discovery pipeline, run as shipped in references/pr-diff-scoping.md. Only
+    #     its source of file names is swapped (there is no PR here); everything after the
+    #     first stage is the documented text.
+    def test_shipped_pr_discovery_pipeline_resolves_packages(self):
+        root = self._module({
+            "go.mod": "module prdisc\n\ngo 1.22\n",
+            "internal/foo/foo.go": "package foo\n\nfunc F() int { return 1 }\n",
+            "main.go": "package main\n\nfunc main() {}\n",
+        })
+        self._preflight()
+        recipe = _reference_recipe("pr-diff-scoping.md")
+        source = """git diff --name-only "$BASE...HEAD" -- '*.go' \\"""
+        self.assertEqual(1, recipe.count(source), f"the shipped source stage changed:\n{recipe}")
+        bound = recipe.replace(source, "printf 'internal/foo/foo.go\\nmain.go\\n' \\")
+        try:
+            res = subprocess.run(["bash", "-c", bound], cwd=root, env=_go_env(root),
+                                 capture_output=True, text=True, timeout=120)
+        except OSError as exc:
+            self.skipTest(f"cannot exec bash/go: {exc}")
+        self.assertEqual(["prdisc", "prdisc/internal/foo"], sorted(res.stdout.split()),
+                         f"{res.stdout}\n{res.stderr}")
+
+    # 13. The command SKILL.md gives for a target's missing blocks must list exactly the
+    #     never-executed ones of that file.
+    def test_uncovered_block_command_lists_only_the_missed_blocks(self):
+        root = self._module({
+            "go.mod": "module covblk\n\ngo 1.22\n",
+            "target.go": textwrap.dedent("""\
+                package covblk
+
+                func Sign(n int) string {
+                \tif n < 0 {
+                \t\treturn "negative"
+                \t}
+                \treturn "non-negative"
+                }
+                """),
+            "other.go": "package covblk\n\nfunc Other() int { return 1 }\n",
+            "target_test.go": textwrap.dedent("""\
+                package covblk
+
+                import "testing"
+
+                func TestSign(t *testing.T) {
+                \tif got := Sign(1); got != "non-negative" {
+                \t\tt.Fatalf("Sign(1) = %q", got)
+                \t}
+                }
+                """),
+        })
+        self._preflight()
+        res = self._go(root, "test", "-coverprofile=cover.out", "./...")
+        self.assertEqual(0, res.returncode, res.stdout + res.stderr)
+        cmd = _skill_inline(r"^awk .*cover\.out")
+        try:
+            out = subprocess.run(["bash", "-c", cmd], cwd=root, capture_output=True,
+                                 text=True, timeout=30)
+        except OSError as exc:
+            self.skipTest(f"cannot exec bash: {exc}")
+        lines = out.stdout.splitlines()
+        self.assertEqual(1, len(lines), f"expected the one missed block of target.go:\n{out.stdout}")
+        self.assertRegex(lines[0], r"/target\.go:4\.\d+,6\.\d+ 1 0$")
 
 
 if __name__ == "__main__":

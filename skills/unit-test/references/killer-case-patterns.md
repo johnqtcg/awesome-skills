@@ -209,6 +209,7 @@ which swaps a file's contents at build time and leaves the source on disk untouc
 ```bash
 SRC="$PWD/path/to/target.go"        # absolute path of the file under test
 MUT=$(mktemp -d "${TMPDIR:-/tmp}/kill.XXXXXX")
+echo "$MUT"   # shell variables do not survive between tool calls: reuse this literal path
 # Write the mutated copy to "$MUT/target.go" with the Write tool — ONLY the named defect,
 # e.g. H1: i < len(items)  ->  i < len(items)-1
 printf '{"Replace":{"%s":"%s"}}' "$SRC" "$MUT/target.go" > "$MUT/overlay.json"
@@ -238,6 +239,8 @@ then explicitly a hypothesis.
 
 Keep the defect injected, delete **only** the assertion in question, re-run. Use the same
 overlay: add the test file with that one assertion removed as a second `Replace` entry.
+Run check A first with the same keys: its FAIL is what proves the overlay applied. A B run
+that PASSES because the overlay was ignored would read as a necessity it is not.
 
 ```bash
 # "$MUT/target_test.go" = the test file with ONLY the named assertion removed
@@ -262,13 +265,14 @@ indispensable against a *reordering* defect that preserves length, and the lengt
 assertion is indispensable against a *duplication* defect that preserves identities.
 Keep both; just do not claim either is indispensable without the experiment.
 
-### Three ways a "kill" can be fake
+### Four ways a "kill" can be fake
 
 | Symptom | Meaning | Action |
 |---|---|---|
 | Mutated source does not compile | Not a kill — nothing ran | Narrow the mutation to a behavioral change |
 | Test fails on the mutation **and** on the original | The test is wrong, not the code | Fix the test first |
 | Test fails with a different assertion than the named one | The named assertion is not what fired | Re-bind the case, or drop the necessity claim |
+| Test passes on a mutant that should change its result — even one that does not compile | The overlay was **ignored**: its key is not the path `go` uses for the file, and an unmatched key is skipped without a word. `go` takes the directory from `$PWD` when that is valid, so behind a symlink (macOS `/tmp` → `/private/tmp`) a `$(pwd -P)` or resolved path never matches | Build the key from `$PWD` in the same shell that runs `go test`, as the recipe does; check A must FAIL before B is believed |
 
 With the overlay there is nothing to revert — confirm it anyway: `git diff` on the target
 and test files must show only the tests you meant to add. A mutation left in the tree is a
