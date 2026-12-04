@@ -87,7 +87,8 @@ run the same recipe under different shells.
 - `test` target uses `-race` by default (a race-free variant is provided for cgo-off / unsupported platforms).
 - `lint` target matches team standard.
 - Coverage target behavior is clear (`cover`, optional `cover-check` threshold).
-- `ci` target combines fmt-check + lint + test + cover-check and mirrors actual CI pipeline.
+- `ci` target combines fmt-check + vet + lint + cover-check (+ generate-check with codegen) and mirrors the actual CI pipeline; it does not also list `test` (cover-check already runs the suite) and does not include `vuln` (network).
+- `test-api-integration` (if present) sets `INTERNAL_API_INTEGRATION=1` and fails when no Integration test passed; `fuzz` (if present) fails on an empty target list.
 - `generate-check` target verifies generated code is not stale (if applicable).
 - `tidy` target runs `go mod tidy` + `go mod verify` (if present).
 

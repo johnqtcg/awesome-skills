@@ -55,11 +55,11 @@ Select a mode before starting and state it in the output report.
    - **detect workspace / multi-module layout via the toolchain first**: `go env GOWORK` — a real path means a `go.work` workspace (its modules are `go list -m`), while the literal string `off` means workspace mode was **disabled** and must be treated as "no workspace", not as a path. Only when there is no `go.work` fall back to a scoped `go.mod` search (`bash <skill-dir>/scripts/discover_go_entrypoints.sh --modules <project-root>`, which excludes `vendor/`, `testdata/`, `examples/`). See §Monorepo Support.
 
 2. **Plan** target set:
-   - core targets: `help`, `fmt`, `tidy`, `test`, `cover`, `lint`, `clean`
+   - core targets: `help`, `fmt`, `tidy`, `test`, `cover`, `vet`, `lint`, `clean`
    - version targets (**programs only**): `version` (print embedded version info)
-   - CI target: `ci` (fmt-check + lint + cover-check, plus generate-check when codegen exists). Do not also list `test`: `cover-check` depends on `cover`, which already runs the full `-race` suite, so `test` there runs every test twice
-   - agent gate target: `check-fast` (fmt-check + `go vet` + `go test -race -count=1` that must print at least one `ok` line). A coding agent's Stop hook runs it before the agent may declare work done, so it drops lint and coverage for speed but never accepts exit 0 alone as proof that a test ran. Copy it from the golden templates
-   - optional targets: `swagger`, `generate`, `install-tools`, `test-integration`, `bench`
+   - CI target: `ci` (fmt-check + vet + lint + cover-check, plus generate-check when codegen exists). Not `vuln`: govulncheck fetches the vulnerability database, so a local `make ci` would need network — CI runs `make vuln` on push and on a schedule. Do not also list `test`: `cover-check` depends on `cover`, which already runs the full `-race` suite, so `test` there runs every test twice
+   - agent gate target: `check-fast` (fmt-check + vet + `go test -race -count=1` that must print at least one `ok` line). A coding agent's Stop hook runs it before the agent may declare work done, so it drops lint and coverage for speed but never accepts exit 0 alone as proof that a test ran. Copy it from the golden templates
+   - optional targets: `swagger`, `generate`, `install-tools`, `bench`, `vuln`; `test-api-integration` (internal API integration tests — this exact name, shared with api-integration-test and go-ci-workflow; sets the run gate and fails when no Integration test passed); `fuzz` (only when the repo has `Fuzz*` tests — the scheduled lane; fails on an empty target list)
    - build targets (**programs only**): `build-all` plus per-binary targets, with `-ldflags` version injection unless the project already has a version mechanism
    - run targets: per-binary `run-*` targets
    - container targets (when Dockerfile present): `docker-build`, `docker-push`
@@ -338,8 +338,8 @@ Create — no existing Makefile found
 
 ### New targets
 help, build-api, build-all, run-api, fmt, fmt-check, tidy,
-test, cover, cover-check, lint, ci, version, install-tools,
-check-tools, clean
+test, cover, cover-check, vet, lint, vuln, ci, check-fast, version,
+install-tools, check-tools, clean
 
 ### Deprecated/aliased targets
 (none — new Makefile)

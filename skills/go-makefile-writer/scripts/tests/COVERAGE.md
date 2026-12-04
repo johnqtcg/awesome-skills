@@ -139,7 +139,9 @@ refuted. With the leg, all three copies went red and were fixed.
 | `generate-check` | rewritten tracked file; rewritten **untracked** file; further change to an already-dirty file; generator deletes a tracked file; generator itself fails | no-op generator; unrelated pre-existing dirt; unrelated pre-existing **deletion** |
 | `cover-check` | real module at 50%, threshold 90 | same module, threshold 10 |
 | `check-fast` | a failing test **next to a passing package** (so the `ok` check cannot mask an ignored exit status); **no test ran at all** (`go test` exits 0 — the reason the recipe requires an `ok` line); a `go vet` finding **outside `go test`'s built-in vet subset** (copylocks — a printf finding fails `go test` too and would hide a lost `go vet` line); an unformatted file (via the `fmt-check` prerequisite) | formatted, vet-clean module whose test passes |
-| `check-tools`, `lint`, `swagger` | the recipe's **own** first guarded tool absent, the rest present | every guarded tool present |
+| `check-tools`, `lint`, `swagger`, `vuln` | the recipe's **own** first guarded tool absent, the rest present | every guarded tool present |
+| `fuzz` | a crash in the **first** package's target while a later target passes (the loop must not forget it); **no Fuzz target at all** — and the output must say "no Fuzz targets found" (without the check an empty list still fails, but by accident, on `go test ""`); a listing failure in a package **other than** the target's (so the list is not empty and only the status check can catch it) | two clean targets, `FUZZTIME=20x` |
+| `test-api-integration` | every Integration test skipped (`go test` exits 0); `-run Integration` selects nothing; a failing Integration test **next to a passing one** (so only the exit-status check can catch it) | a gate-checking Integration test passes — it fails unless the target set `INTERNAL_API_INTEGRATION=1` itself |
 | any `for x in $(VAR)` loop | first item fails and a later one succeeds; empty list | every item succeeds |
 
 Prerequisites are pulled from the same document, so `cover-check: cover` runs
@@ -176,11 +178,23 @@ contains the construct that decides pass/fail, that every `go build` line uses
 `$(BUILD_FLAGS)` (a copy passing `-ldflags` alone drops `-trimpath`), and that no
 `cover-check` calls `bc` (absent on Alpine; its fallback fails with a false reason).
 For `check-fast` the deciding constructs are the `'^ok '` evidence check, `-count=1`
-and the `fmt-check` prerequisite; `test_evidence_reader_never_exits_early` also pins
+and the `fmt-check` + `vet` prerequisites (read from the prerequisite list, not the text: the
+`##` description also says "fmt-check, vet", so a substring check passed with both deleted); `test_evidence_reader_never_exits_early` also pins
 that the evidence check is `grep … >/dev/null`, never `grep -q` (under pipefail an
 early-exiting reader can SIGPIPE the writer and fail a passing run — too timing-bound
 to provoke in a fixture). The six `check-fast` guards were each seen failing on a
 one-edit mutant of the template, 2026-12-04.
+
+`CiRunsSuiteOnceTests` counts `go test` on recipe lines only — `vet`'s `##` description mentions
+`go test` and was miscounted as a second run. `TestToolPinsAgree` (contract tests) pins one
+golangci-lint and one govulncheck version across this skill and requires them to equal
+go-ci-workflow's pins when that skill sits alongside (skipped otherwise). M2 mutation check,
+2026-12-04: 12 one-edit mutants of the templates (ci running the suite twice, check-fast losing
+vet, fuzz forgetting an early failure / an empty list / the listing status, the integration
+target accepting all-skip / not setting the gate / ignoring go test's status, check-tools never
+setting its flag, two pin drifts), each applied exactly once — 12/12 killed by the test written
+for it (the empty-list mutant first SURVIVED: the list still failed by accident, so the test now
+also requires the "no Fuzz targets found" message).
 
 | Class | Verifies |
 |---|---|
@@ -193,11 +207,11 @@ one-edit mutant of the template, 2026-12-04.
 | Metric | Count |
 |--------|-------|
 | Total golden fixtures | 16 (12 TP defects + 4 FP) |
-| Contract tests (`test_skill_contract.py`) | 61 |
+| Contract tests (`test_skill_contract.py`) | 64 |
 | Golden-review tests (`test_golden_reviews.py`) | 24 |
 | Executable-asset tests (`test_executable_assets.py`) | 32 |
-| Shipped-recipe contract tests (`test_shipped_recipes.py`) | 52 |
-| **Total** | **169** |
+| Shipped-recipe contract tests (`test_shipped_recipes.py`) | 62 |
+| **Total** | **182** |
 
 These counts are checked against live discovery by
 `test_skill_contract.py::TestCoverageCountsAreNotStale`, so a stale figure

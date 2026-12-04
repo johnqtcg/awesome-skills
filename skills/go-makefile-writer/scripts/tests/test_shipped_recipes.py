@@ -642,7 +642,8 @@ class RecipeContractCoverageTests(unittest.TestCase):
     # although no test ever ran it. That copy is now judged as what it is — a
     # sequence of single commands, verified structurally below.
     CONTRACTED = {"fmt-check", "install-tools", "generate-check", "cover-check",
-                  "check-tools", "lint", "swagger", "test-all", "lint-all", "check-fast"}
+                  "check-tools", "lint", "swagger", "test-all", "lint-all", "check-fast",
+                  "vuln", "fuzz", "test-api-integration"}
 
     # Claimed to be exercised by a class elsewhere in the suite.
     COVERED_BY = {
@@ -655,7 +656,7 @@ class RecipeContractCoverageTests(unittest.TestCase):
     # No shell composition on any line, so make propagates each command's status
     # directly and there is no status to swallow. Verified structurally below.
     SINGLE_COMMAND_OK = {
-        "fmt", "tidy", "test", "test-norace", "test-short", "test-integration",
+        "fmt", "tidy", "test", "test-norace", "test-short", "vet",
         "bench", "generate", "build-consumer-sync", "build-consumer-notify",
         "build-cron-cleanup", "build-migrate", "run-api", "run-consumer-sync",
         "run-consumer-notify", "run-cron-cleanup", "run-migrate",
@@ -774,8 +775,13 @@ class DuplicatedCapabilityTests(unittest.TestCase):
         "install-tools": [("-o", "download to a file rather than piping into sh")],
         "bench": [("-run=", "without it every unit test runs before the benchmarks")],
         "check-fast": [("'^ok '", "exit 0 alone is not evidence that a test ran"),
-                       ("-count=1", "a cached PASS is not a run"),
-                       ("fmt-check", "formatting is part of the gate")],
+                       ("-count=1", "a cached PASS is not a run")],
+        "test-api-integration": [("INTERNAL_API_INTEGRATION=1", "invoking the target is the opt-in"),
+                                 ("--- PASS: [^ ]*Integration", "exit 0 when every test skipped is not a pass"),
+                                 ("-count=1", "a cached PASS is not an integration run")],
+        "fuzz": [("no Fuzz targets found", "an empty target list must fail"),
+                 ("|| exit 1", "a failing target must stop the loop, not be followed by a passing one"),
+                 ("-fuzztime=$(FUZZTIME)", "an unbounded fuzz run never ends in CI")],
     }
 
     def test_all_copies_share_the_deciding_construct(self):
@@ -841,7 +847,11 @@ class CiRunsSuiteOnceTests(unittest.TestCase):
         for r in cis:
             with self.subTest(origin=r.origin):
                 closure = [r.text] + r._resolved_prereqs("")
-                runs = sum(len(_GO_TEST_RE.findall(t)) for t in closure)
+                # Count recipe lines only: a target's `##` description that merely
+                # mentions `go test` (vet's does) is not a run.
+                runs = sum(len(_GO_TEST_RE.findall(line))
+                           for t in closure for line in t.split("\n")[1:]
+                           if not line.lstrip().startswith("#"))
                 self.assertEqual(1, runs,
                                  f"{r.origin} runs `go test` {runs} times: {r.text.splitlines()[0]}")
 
@@ -1029,6 +1039,15 @@ class CheckFastContractTests(_ContractCase):
             with self.subTest(origin=r.origin):
                 self.assert_fails(r, "check-fast", why="fmt-check is a prerequisite and the tree is unformatted")
 
+    def test_prerequisites_include_format_and_vet(self):
+        """Read the prerequisite list itself. The `##` description also says
+        "fmt-check, vet", so a substring check passed with both prerequisites
+        deleted."""
+        for r in self._copies():
+            with self.subTest(origin=r.origin):
+                self.assertTrue({"fmt-check", "vet"} <= set(r.prereqs),
+                                f"{r.origin}: prerequisites are {r.prereqs}")
+
     def test_evidence_reader_never_exits_early(self):
         """`grep -q` stops reading at the first match; under pipefail the writer
         then dies of SIGPIPE and a passing run reports failure. Too timing-bound
@@ -1037,6 +1056,154 @@ class CheckFastContractTests(_ContractCase):
             with self.subTest(origin=r.origin):
                 self.assertNotIn("grep -q", r.text,
                                  f"{r.origin}: use `grep ... >/dev/null`, not `grep -q`, behind a pipe")
+
+
+@unittest.skipUnless(GO, "requires the go toolchain")
+class FuzzContractTests(_ContractCase):
+    """`fuzz` is the scheduled lane that actually searches; seed corpora already
+    run in `test`. Two ways it can report success without fuzzing: a target list
+    that came back empty (discovery broke, zero iterations), and a loop whose
+    status is its LAST target's, so an early crash is followed by a clean target
+    and forgotten. The crashing target is placed in the first package on purpose.
+    """
+
+    PRELUDE = "FUZZTIME := 20x\n"
+    OK = ("package {pkg}\n\nimport \"testing\"\n\n"
+          "func FuzzOK(f *testing.F) {{\n\tf.Add(1)\n\tf.Fuzz(func(t *testing.T, n int) {{ _ = n }})\n}}\n")
+    BOOM = ("package {pkg}\n\nimport \"testing\"\n\n"
+            "func FuzzBoom(f *testing.F) {{\n\tf.Add(1)\n"
+            "\tf.Fuzz(func(t *testing.T, n int) {{\n\t\tt.Fatalf(\"boom on %d\", n)\n\t}})\n}}\n")
+
+    def setUp(self) -> None:
+        super().setUp()
+        (self.proj / "go.mod").write_text("module fixture\n\ngo 1.22\n")
+
+    def _pkg(self, name: str, test_src: str) -> None:
+        d = self.proj / name
+        d.mkdir(exist_ok=True)
+        (d / f"{name}.go").write_text(f"package {name}\n\nfunc V() int {{ return 1 }}\n")
+        (d / f"{name}_test.go").write_text(test_src.format(pkg=name))
+
+    def _copies(self) -> list[Recipe]:
+        copies = recipes_named("fuzz")
+        self.assertTrue(copies, "no shipped fuzz recipe — every case below would pass vacuously")
+        return copies
+
+    def test_clean_targets_pass(self):
+        self._pkg("a", self.OK)
+        self._pkg("b", self.OK)
+        for r in self._copies():
+            with self.subTest(origin=r.origin):
+                self.assert_passes(r, "fuzz", self.PRELUDE, why="both fuzz targets run clean")
+
+    def test_crash_in_first_target_fails_although_a_later_one_passes(self):
+        self._pkg("a", self.BOOM)
+        self._pkg("b", self.OK)
+        for r in self._copies():
+            with self.subTest(origin=r.origin):
+                self.assert_fails(r, "fuzz", self.PRELUDE,
+                                  why="FuzzBoom in the first package fails; FuzzOK after it passes")
+
+    def test_no_fuzz_targets_fails(self):
+        d = self.proj / "a"
+        d.mkdir()
+        (d / "a.go").write_text("package a\n\nfunc V() int { return 1 }\n")
+        (d / "a_test.go").write_text(
+            "package a\n\nimport \"testing\"\n\nfunc TestV(t *testing.T) {\n\tif V() != 1 {\n\t\tt.Fatal()\n\t}\n}\n")
+        for r in self._copies():
+            with self.subTest(origin=r.origin):
+                self.assert_fails(r, "fuzz", self.PRELUDE,
+                                  why="there is no Fuzz target to run — zero iterations is not a pass")
+
+    def test_no_fuzz_targets_names_the_reason(self):
+        """Without the explicit check the empty list still fails, by accident:
+        `printf '%s\\n' ""` feeds the loop one empty line and `go test ""` errors
+        out with a message about a malformed path. The user must be told that
+        discovery found nothing, not left to decode that."""
+        d = self.proj / "a"
+        d.mkdir()
+        (d / "a.go").write_text("package a\n\nfunc V() int { return 1 }\n")
+        for r in self._copies():
+            with self.subTest(origin=r.origin):
+                self._write(r, self.PRELUDE)
+                out = run_make(self.proj, "fuzz")
+                self.assertNotEqual(0, out.returncode, out.stdout + out.stderr)
+                self.assertIn("no Fuzz targets found", out.stdout + out.stderr,
+                              f"{r.origin}: an empty target list must say so")
+
+    def test_listing_failure_fails(self):
+        # The broken package is a DIFFERENT one from the fuzz target's, so the
+        # listing still names FuzzOK: a recipe that ignores the listing's exit
+        # status would fuzz it and pass. Breaking the target's own package would
+        # leave the list empty and let the empty-list check mask that defect.
+        self._pkg("a", self.OK)
+        b = self.proj / "b"
+        b.mkdir()
+        (b / "b.go").write_text("package b\n\nfunc Broken() int { return \"x\" }\n")
+        (b / "b_test.go").write_text("package b\n\nimport \"testing\"\n\nfunc TestB(t *testing.T) {}\n")
+        for r in self._copies():
+            with self.subTest(origin=r.origin):
+                self.assert_fails(r, "fuzz", self.PRELUDE, why="package b does not compile")
+
+
+@unittest.skipUnless(GO, "requires the go toolchain")
+class ApiIntegrationContractTests(_ContractCase):
+    """`test-api-integration` is the one name the Makefile templates, the
+    api-integration-test skill and the CI lane share. Invoking it is the opt-in,
+    so it must set the run gate itself; and because `go test` exits 0 when every
+    test skipped, it must also see a passing Integration test."""
+
+    TAG = "//go:build integration\n\n"
+    GATE_CHECKED = ("package fixture\n\nimport (\n\t\"os\"\n\t\"testing\"\n)\n\n"
+                    "func TestHealthIntegration(t *testing.T) {\n"
+                    "\tif os.Getenv(\"INTERNAL_API_INTEGRATION\") != \"1\" {\n"
+                    "\t\tt.Fatal(\"run gate not set by the target\")\n\t}\n}\n")
+
+    def setUp(self) -> None:
+        super().setUp()
+        (self.proj / "go.mod").write_text("module fixture\n\ngo 1.22\n")
+        (self.proj / "fixture.go").write_text("package fixture\n")
+
+    def _test_file(self, body: str) -> None:
+        (self.proj / "health_integration_test.go").write_text(self.TAG + body)
+
+    def _copies(self) -> list[Recipe]:
+        copies = recipes_named("test-api-integration")
+        self.assertTrue(copies, "no shipped test-api-integration recipe — every case would pass vacuously")
+        return copies
+
+    def test_passing_integration_test_passes(self):
+        self._test_file(self.GATE_CHECKED)
+        for r in self._copies():
+            with self.subTest(origin=r.origin):
+                self.assert_passes(r, "test-api-integration",
+                                   why="the target sets the gate and the Integration test passes")
+
+    def test_all_skipped_fails(self):
+        self._test_file("package fixture\n\nimport \"testing\"\n\n"
+                        "func TestHealthIntegration(t *testing.T) { t.Skip(\"target env not configured\") }\n")
+        for r in self._copies():
+            with self.subTest(origin=r.origin):
+                self.assert_fails(r, "test-api-integration",
+                                  why="every Integration test skipped; go test still exits 0")
+
+    def test_no_integration_test_selected_fails(self):
+        self._test_file("package fixture\n\nimport \"testing\"\n\nfunc TestHealth(t *testing.T) {}\n")
+        for r in self._copies():
+            with self.subTest(origin=r.origin):
+                self.assert_fails(r, "test-api-integration",
+                                  why="-run Integration matches nothing; go test still exits 0")
+
+    def test_failing_integration_test_fails(self):
+        # A passing Integration test sits next to the failing one, so the
+        # "an Integration test passed" check is satisfied: this case fails only
+        # if the recipe honours go test's exit status.
+        self._test_file(self.GATE_CHECKED + "\nfunc TestOrdersIntegration(t *testing.T) {\n"
+                        "\tt.Fatal(\"upstream returned 500\")\n}\n")
+        for r in self._copies():
+            with self.subTest(origin=r.origin):
+                self.assert_fails(r, "test-api-integration",
+                                  why="TestOrdersIntegration fails although TestHealthIntegration passes")
 
 
 class ToolPresenceGuardContractTests(_ContractCase):
@@ -1054,7 +1221,7 @@ class ToolPresenceGuardContractTests(_ContractCase):
     failure flag exits with the last iteration's status, which is success.
     """
 
-    GUARDED = ("check-tools", "lint", "swagger")
+    GUARDED = ("check-tools", "lint", "swagger", "vuln")
 
     @staticmethod
     def _tools(recipe: Recipe) -> list[str]:

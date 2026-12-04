@@ -8,8 +8,9 @@ Recommended baseline:
 - `tidy`
 - `test`
 - `cover`, `cover-check`
-- `lint`
-- `ci`
+- `vet`, `lint`
+- `ci` (`fmt-check vet lint cover-check`, plus `generate-check` with codegen)
+- `check-fast` (the agent Stop-hook gate: `fmt-check`, `vet`, race tests that must print an `ok` line)
 - `clean`
 - `swagger` (optional)
 - `generate`, `generate-check` (when `go generate` or protobuf/wire/mockgen detected)
@@ -21,7 +22,9 @@ Programs only — a library-only repo has no binary, so none of these apply:
 - per-binary `run-*` targets
 
 Optional high-value additions:
-- `test-integration` (integration tests with build tag)
+- `test-api-integration` (internal API integration tests: build tag `integration`, sets the `INTERNAL_API_INTEGRATION=1` run gate, fails when no Integration test passed — the name the api-integration-test skill and CI use)
+- `fuzz` (when the repo has `Fuzz*` tests: fuzz each target for `FUZZTIME` — the scheduled CI lane; seed corpora already run in `test`)
+- `vuln` (govulncheck; needs network for the vulnerability database, so it is not part of `ci` — CI runs it on push and on a schedule)
 - `bench` (benchmarks)
 - `docker-build`, `docker-push` (when Dockerfile present)
 - `build-linux`, `build-all-platforms` (when cross-platform deployment needed)
@@ -122,11 +125,58 @@ cover-check: cover ## Fail if coverage below threshold
 ## 6. Integration Tests and Benchmarks
 
 ```make
-test-integration: ## Run integration tests (requires build tag)
-	$(GO) test -race -tags=integration ./...
+# Invoking this target IS the opt-in, so it sets the run gate itself; the target
+# environment (API_BASE_URL, TEST_TENANT_ALLOWLIST, ...) comes from the caller.
+# `go test` exits 0 when every test skipped, so a passing Integration test is required.
+test-api-integration: ## Run internal API integration tests; fails if no Integration test passed
+	@status=0; out=$$(INTERNAL_API_INTEGRATION=1 $(GO) test -tags=integration -run Integration -v -count=1 -timeout=300s ./... 2>&1) || status=$$?; \
+	echo "$$out"; \
+	if [ $$status -ne 0 ]; then exit $$status; fi; \
+	if ! printf '%s\n' "$$out" | grep -E -- '--- PASS: [^ ]*Integration' >/dev/null; then \
+		echo "test-api-integration: go test exited 0 but no Integration test passed"; exit 1; \
+	fi
 
 bench: ## Run benchmarks (no race detector — intentionally excluded for performance accuracy)
 	$(GO) test -bench=. -benchmem -run='^$$' ./...
+
+# Seed corpora already run as ordinary tests in `test` / `cover`; this target is
+# the scheduled lane that actually searches. `-fuzz` accepts exactly one target
+# per invocation, so targets are listed first and fuzzed one at a time. An empty
+# list fails: zero targets fuzzed must not read as "every target was fuzzed".
+FUZZTIME ?= 30s
+fuzz: ## Fuzz each Fuzz target for FUZZTIME (scheduled CI lane; not part of ci)
+	@status=0; list=$$($(GO) test -list '^Fuzz' ./... 2>&1) || status=$$?; \
+	if [ $$status -ne 0 ]; then echo "$$list"; exit $$status; fi; \
+	pairs=$$(printf '%s\n' "$$list" | awk '/^Fuzz/ { n[++c] = $$1; next } /^ok / { for (i = 1; i <= c; i++) print $$2, n[i]; c = 0 }'); \
+	if [ -z "$$pairs" ]; then echo "fuzz: no Fuzz targets found"; exit 1; fi; \
+	printf '%s\n' "$$pairs" | while read -r pkg name; do \
+		echo "fuzz: $$name in $$pkg for $(FUZZTIME)"; \
+		$(GO) test -run='^$$' -fuzz="^$$name\$$" -fuzztime=$(FUZZTIME) "$$pkg" || exit 1; \
+	done
+
+cover: ## Run tests with coverage report
+	$(GO) test -race -coverprofile=coverage.out ./...
+	$(GO) tool cover -func=coverage.out | tail -n 1
+
+cover-check: cover ## Fail if coverage below threshold
+	@total=$$($(GO) tool cover -func=coverage.out | awk '/^total:/ {print $$3}' | tr -d '%'); \
+	if [ -z "$$total" ]; then echo "no total line in coverage.out"; exit 1; fi; \
+	awk -v c="$$total" -v min="$(COVER_MIN)" 'BEGIN { if (c + 0 < min + 0) { printf "coverage %s%% < %s%%\n", c, min; exit 1 } }'
+
+vet: ## Run go vet (analyzers beyond the subset `go test` already runs)
+	$(GO) vet ./...
+
+lint: ## Run golangci-lint
+	@command -v golangci-lint >/dev/null || \
+		(echo "golangci-lint not found on PATH; run 'make install-tools' and put $$(go env GOPATH)/bin on PATH" && exit 1)
+	golangci-lint run
+
+# Not part of `ci`: govulncheck downloads the vulnerability database, so a local
+# `make ci` would need network. CI runs it on push and on a schedule.
+vuln: ## Report known vulnerabilities reachable from this module (needs network)
+	@command -v govulncheck >/dev/null || \
+		(echo "govulncheck not found on PATH; run 'make install-tools' and put $$(go env GOPATH)/bin on PATH" && exit 1)
+	govulncheck ./...
 ```
 
 `-run='^$$'` matches no test name, so only benchmarks run; without it every unit
@@ -136,7 +186,7 @@ test runs first.
 
 ```make
 # No `test`: cover-check -> cover already runs the full -race suite once.
-ci: fmt-check lint cover-check ## Run full CI pipeline locally
+ci: fmt-check vet lint cover-check ## Run full CI pipeline locally
 
 fmt-check: ## Check formatting (no write); fails on unformatted OR unparsable files
 	@status=0; out=$$(gofmt -l . 2>&1) || status=$$?; \
@@ -316,7 +366,8 @@ Tool-version strategy, in order:
 
 ```make
 # Discover the repo's pin first; golangci-lint supports only the latest two Go minors.
-GOLANGCI_LINT_VERSION ?= v2.12.2
+GOLANGCI_LINT_VERSION ?= v2.13.2
+GOVULNCHECK_VERSION   ?= v1.8.0
 SWAG_VERSION          ?= v1.16.4
 
 install-tools: ## Install pinned dev tools (golangci-lint via its official installer)
@@ -326,10 +377,14 @@ install-tools: ## Install pinned dev tools (golangci-lint via its official insta
 	test -s "$$script" || { echo "installer download produced an empty file"; exit 1; }; \
 	sh "$$script" -b $$(go env GOPATH)/bin $(GOLANGCI_LINT_VERSION)
 	go install github.com/swaggo/swag/cmd/swag@$(SWAG_VERSION)
+	go install golang.org/x/vuln/cmd/govulncheck@$(GOVULNCHECK_VERSION)
 
 check-tools: ## Verify required tools are installed
-	@command -v golangci-lint >/dev/null || \
-		(echo "golangci-lint not found on PATH; run 'make install-tools' and put $$(go env GOPATH)/bin on PATH" && exit 1)
+	@failed=0; \
+	for tool in golangci-lint swag govulncheck; do \
+		command -v $$tool >/dev/null || { echo "$$tool not found"; failed=1; }; \
+	done; \
+	[ $$failed -eq 0 ] || { echo "run 'make install-tools' and put $$(go env GOPATH)/bin on PATH"; exit 1; }
 ```
 
 `install-tools` puts every tool in `$(go env GOPATH)/bin`. If that directory is

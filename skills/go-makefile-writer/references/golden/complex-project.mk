@@ -50,7 +50,8 @@ LINUX_ARCH ?= amd64
 # (CI workflow / .golangci.version / .tool-versions), then install via the official
 # binary installer below — its docs state `go install` from source is not guaranteed.
 # golangci-lint tracks only the two most recent Go minor releases; keep this current.
-GOLANGCI_LINT_VERSION ?= v2.12.2
+GOLANGCI_LINT_VERSION ?= v2.13.2
+GOVULNCHECK_VERSION   ?= v1.8.0
 SWAG_VERSION          ?= v1.16.4
 MOCKGEN_VERSION       ?= v0.5.0
 
@@ -137,11 +138,34 @@ test-norace: ## Run the full test suite without -race (cgo-off / platforms witho
 test-short: ## Run only quick tests (skips testing.Short()-gated cases; NOT a race-free equivalent)
 	$(GO) test -short ./...
 
-test-integration: ## Run integration tests (requires build tag)
-	$(GO) test -race -tags=integration ./...
+# Invoking this target IS the opt-in, so it sets the run gate itself; the target
+# environment (API_BASE_URL, TEST_TENANT_ALLOWLIST, ...) comes from the caller.
+# `go test` exits 0 when every test skipped, so a passing Integration test is required.
+test-api-integration: ## Run internal API integration tests; fails if no Integration test passed
+	@status=0; out=$$(INTERNAL_API_INTEGRATION=1 $(GO) test -tags=integration -run Integration -v -count=1 -timeout=300s ./... 2>&1) || status=$$?; \
+	echo "$$out"; \
+	if [ $$status -ne 0 ]; then exit $$status; fi; \
+	if ! printf '%s\n' "$$out" | grep -E -- '--- PASS: [^ ]*Integration' >/dev/null; then \
+		echo "test-api-integration: go test exited 0 but no Integration test passed"; exit 1; \
+	fi
 
 bench: ## Run benchmarks (no race detector — intentionally excluded for performance accuracy)
 	$(GO) test -bench=. -benchmem -run='^$$' ./...
+
+# Seed corpora already run as ordinary tests in `test` / `cover`; this target is
+# the scheduled lane that actually searches. `-fuzz` accepts exactly one target
+# per invocation, so targets are listed first and fuzzed one at a time. An empty
+# list fails: zero targets fuzzed must not read as "every target was fuzzed".
+FUZZTIME ?= 30s
+fuzz: ## Fuzz each Fuzz target for FUZZTIME (scheduled CI lane; not part of ci)
+	@status=0; list=$$($(GO) test -list '^Fuzz' ./... 2>&1) || status=$$?; \
+	if [ $$status -ne 0 ]; then echo "$$list"; exit $$status; fi; \
+	pairs=$$(printf '%s\n' "$$list" | awk '/^Fuzz/ { n[++c] = $$1; next } /^ok / { for (i = 1; i <= c; i++) print $$2, n[i]; c = 0 }'); \
+	if [ -z "$$pairs" ]; then echo "fuzz: no Fuzz targets found"; exit 1; fi; \
+	printf '%s\n' "$$pairs" | while read -r pkg name; do \
+		echo "fuzz: $$name in $$pkg for $(FUZZTIME)"; \
+		$(GO) test -run='^$$' -fuzz="^$$name\$$" -fuzztime=$(FUZZTIME) "$$pkg" || exit 1; \
+	done
 
 cover: ## Run tests with coverage report
 	$(GO) test -race -coverprofile=coverage.out ./...
@@ -152,10 +176,20 @@ cover-check: cover ## Fail if coverage below threshold
 	if [ -z "$$total" ]; then echo "no total line in coverage.out"; exit 1; fi; \
 	awk -v c="$$total" -v min="$(COVER_MIN)" 'BEGIN { if (c + 0 < min + 0) { printf "coverage %s%% < %s%%\n", c, min; exit 1 } }'
 
+vet: ## Run go vet (analyzers beyond the subset `go test` already runs)
+	$(GO) vet ./...
+
 lint: ## Run golangci-lint
 	@command -v golangci-lint >/dev/null || \
 		(echo "golangci-lint not found on PATH; run 'make install-tools' and put $$(go env GOPATH)/bin on PATH" && exit 1)
 	golangci-lint run
+
+# Not part of `ci`: govulncheck downloads the vulnerability database, so a local
+# `make ci` would need network. CI runs it on push and on a schedule.
+vuln: ## Report known vulnerabilities reachable from this module (needs network)
+	@command -v govulncheck >/dev/null || \
+		(echo "govulncheck not found on PATH; run 'make install-tools' and put $$(go env GOPATH)/bin on PATH" && exit 1)
+	govulncheck ./...
 
 # ---------- code generation ----------
 
@@ -197,15 +231,14 @@ generate-check: ## Verify generated code is up to date (fails on codegen error; 
 
 # No `test` here: cover-check -> cover already runs the full suite with -race,
 # so listing it too would run every test twice.
-ci: fmt-check lint cover-check generate-check ## Run full CI pipeline locally
+ci: fmt-check vet lint cover-check generate-check ## Run full CI pipeline locally
 
 # The gate a coding agent's Stop hook runs before the agent may declare work
 # done. Faster than `ci` (no lint, no coverage profile) but no weaker on
 # evidence: `go test` exits 0 when no test ran at all, so an `ok` line is
 # required too. `grep` without -q on purpose: under pipefail, `grep -q` exits
 # at the first match and can SIGPIPE `printf`, turning a pass into a failure.
-check-fast: fmt-check ## Fast gate for agent Stop hooks: fmt-check, vet, race tests that actually ran
-	$(GO) vet ./...
+check-fast: fmt-check vet ## Fast gate for agent Stop hooks: fmt-check, vet, race tests that actually ran
 	@status=0; out=$$($(GO) test -race -count=1 ./... 2>&1) || status=$$?; \
 	echo "$$out"; \
 	if [ $$status -ne 0 ]; then exit $$status; fi; \
@@ -237,10 +270,11 @@ install-tools: ## Install pinned dev tools (golangci-lint via its official insta
 	sh "$$script" -b $$(go env GOPATH)/bin $(GOLANGCI_LINT_VERSION)
 	$(GO) install github.com/swaggo/swag/cmd/swag@$(SWAG_VERSION)
 	$(GO) install go.uber.org/mock/mockgen@$(MOCKGEN_VERSION)
+	$(GO) install golang.org/x/vuln/cmd/govulncheck@$(GOVULNCHECK_VERSION)
 
 check-tools: ## Verify required tools are installed
 	@failed=0; \
-	for tool in golangci-lint swag mockgen; do \
+	for tool in golangci-lint swag mockgen govulncheck; do \
 		command -v $$tool >/dev/null || { echo "$$tool not found"; failed=1; }; \
 	done; \
 	[ $$failed -eq 0 ] || { echo "run 'make install-tools' and put $$(go env GOPATH)/bin on PATH"; exit 1; }
@@ -257,7 +291,7 @@ clean: ## Remove build artifacts (generated files only — never hand-written do
 	build-api build-consumer-sync build-consumer-notify build-cron-cleanup build-migrate build-all \
 	run-api run-consumer-sync run-consumer-notify run-cron-cleanup run-migrate \
 	build-linux \
-	fmt fmt-check tidy test test-norace test-integration bench cover cover-check lint \
+	fmt fmt-check tidy test test-norace test-api-integration bench fuzz cover cover-check vet lint vuln \
 	swagger generate generate-check \
 	ci check-fast docker-build docker-push \
 	version install-tools check-tools clean

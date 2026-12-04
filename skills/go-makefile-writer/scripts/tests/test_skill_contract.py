@@ -487,5 +487,62 @@ class TestRuleForceClasses(unittest.TestCase):
         self.assertIn("disabled", window,
                       "GOWORK=off must be described as disabling workspace mode")
 
+class TestToolPinsAgree(unittest.TestCase):
+    """One tool, one pinned version — across this skill's copies AND the CI skill.
+
+    The Makefile templates and go-ci-workflow both pin golangci-lint and
+    govulncheck. They had drifted to three golangci-lint versions (v2.12.2 here,
+    v2.13.2 in the CI skill, v2.6.2 in bestpractice), so `make lint` locally and
+    the CI lint job ran different linters over the same tree. The sibling check
+    skips when go-ci-workflow is not installed next to this skill.
+    """
+
+    LINT = re.compile(r"GOLANGCI_LINT_VERSION\s*\?=\s*(v\d+\.\d+\.\d+)")
+    VULN = re.compile(r"GOVULNCHECK_VERSION\s*\?=\s*(v\d+\.\d+\.\d+)")
+    CI_LINT = (re.compile(r"GOLANGCI_LINT_VERSION\s*\?=\s*(v\d+\.\d+\.\d+)"),
+               re.compile(r"golangci-lint-install\.sh\"\s+-b\s+\S+\s+(v\d+\.\d+\.\d+)"))
+    CI_VULN = re.compile(r"golang\.org/x/vuln/cmd/govulncheck@(v\d+\.\d+\.\d+)")
+
+    @staticmethod
+    def _sources(root):
+        root = pathlib.Path(root)
+        return [p for p in [root / "SKILL.md", *sorted((root / "references").rglob("*.md")),
+                            *sorted((root / "references").rglob("*.mk"))] if p.is_file()]
+
+    def _pins(self, root, *patterns):
+        found = {}
+        for path in self._sources(root):
+            text = path.read_text(encoding="utf-8")
+            for pat in patterns:
+                for m in pat.finditer(text):
+                    found.setdefault(m.group(1), []).append(path.name)
+        return found
+
+    def test_this_skill_pins_one_golangci_lint_version(self):
+        pins = self._pins(SKILL_DIR, self.LINT)
+        self.assertTrue(pins, "no GOLANGCI_LINT_VERSION pin found — the check would pass vacuously")
+        self.assertEqual(1, len(pins), f"golangci-lint pinned at several versions: {pins}")
+
+    def test_this_skill_pins_one_govulncheck_version(self):
+        pins = self._pins(SKILL_DIR, self.VULN)
+        self.assertTrue(pins, "no GOVULNCHECK_VERSION pin found — the check would pass vacuously")
+        self.assertEqual(1, len(pins), f"govulncheck pinned at several versions: {pins}")
+
+    def test_pins_match_go_ci_workflow(self):
+        sibling = pathlib.Path(SKILL_DIR).resolve().parent / "go-ci-workflow"
+        if not (sibling / "SKILL.md").is_file():
+            self.skipTest("go-ci-workflow is not installed next to this skill")
+        for name, ours_pat, theirs_pats in (
+                ("golangci-lint", self.LINT, self.CI_LINT),
+                ("govulncheck", self.VULN, (self.CI_VULN,))):
+            with self.subTest(tool=name):
+                ours = set(self._pins(SKILL_DIR, ours_pat))
+                theirs = set(self._pins(sibling, *theirs_pats))
+                self.assertTrue(theirs, f"no {name} pin found in go-ci-workflow — pattern is stale")
+                self.assertEqual(ours, theirs,
+                                 f"{name}: go-makefile-writer pins {sorted(ours)}, "
+                                 f"go-ci-workflow pins {sorted(theirs)}")
+
+
 if __name__ == '__main__':
     unittest.main()

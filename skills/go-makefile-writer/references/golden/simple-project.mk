@@ -39,7 +39,8 @@ BUILD_FLAGS := -trimpath -ldflags "$(LDFLAGS)"
 # .golangci.version / .tool-versions), then install via the official binary
 # installer below — its docs state `go install` from source is not guaranteed.
 # golangci-lint tracks only the two most recent Go minor releases; keep this current.
-GOLANGCI_LINT_VERSION ?= v2.12.2
+GOLANGCI_LINT_VERSION ?= v2.13.2
+GOVULNCHECK_VERSION   ?= v1.8.0
 
 # ---------- build ----------
 
@@ -93,24 +94,33 @@ cover-check: cover ## Fail if coverage below threshold
 	if [ -z "$$total" ]; then echo "no total line in coverage.out"; exit 1; fi; \
 	awk -v c="$$total" -v min="$(COVER_MIN)" 'BEGIN { if (c + 0 < min + 0) { printf "coverage %s%% < %s%%\n", c, min; exit 1 } }'
 
+vet: ## Run go vet (analyzers beyond the subset `go test` already runs)
+	$(GO) vet ./...
+
 lint: ## Run golangci-lint
 	@command -v golangci-lint >/dev/null || \
 		(echo "golangci-lint not found on PATH; run 'make install-tools' and put $$(go env GOPATH)/bin on PATH" && exit 1)
 	golangci-lint run
 
+# Not part of `ci`: govulncheck downloads the vulnerability database, so a local
+# `make ci` would need network. CI runs it on push and on a schedule.
+vuln: ## Report known vulnerabilities reachable from this module (needs network)
+	@command -v govulncheck >/dev/null || \
+		(echo "govulncheck not found on PATH; run 'make install-tools' and put $$(go env GOPATH)/bin on PATH" && exit 1)
+	govulncheck ./...
+
 # ---------- ci ----------
 
 # No `test` here: cover-check -> cover already runs the full suite with -race,
 # so listing it too would run every test twice.
-ci: fmt-check lint cover-check ## Run full CI pipeline locally
+ci: fmt-check vet lint cover-check ## Run full CI pipeline locally
 
 # The gate a coding agent's Stop hook runs before the agent may declare work
 # done. Faster than `ci` (no lint, no coverage profile) but no weaker on
 # evidence: `go test` exits 0 when no test ran at all, so an `ok` line is
 # required too. `grep` without -q on purpose: under pipefail, `grep -q` exits
 # at the first match and can SIGPIPE `printf`, turning a pass into a failure.
-check-fast: fmt-check ## Fast gate for agent Stop hooks: fmt-check, vet, race tests that actually ran
-	$(GO) vet ./...
+check-fast: fmt-check vet ## Fast gate for agent Stop hooks: fmt-check, vet, race tests that actually ran
 	@status=0; out=$$($(GO) test -race -count=1 ./... 2>&1) || status=$$?; \
 	echo "$$out"; \
 	if [ $$status -ne 0 ]; then exit $$status; fi; \
@@ -131,10 +141,14 @@ install-tools: ## Install pinned dev tools (golangci-lint via its official insta
 	curl -sSfL https://raw.githubusercontent.com/golangci/golangci-lint/HEAD/install.sh -o "$$script"; \
 	test -s "$$script" || { echo "installer download produced an empty file"; exit 1; }; \
 	sh "$$script" -b $$(go env GOPATH)/bin $(GOLANGCI_LINT_VERSION)
+	$(GO) install golang.org/x/vuln/cmd/govulncheck@$(GOVULNCHECK_VERSION)
 
 check-tools: ## Verify required tools are installed
-	@command -v golangci-lint >/dev/null || \
-		(echo "golangci-lint not found on PATH; run 'make install-tools' and put $$(go env GOPATH)/bin on PATH" && exit 1)
+	@failed=0; \
+	for tool in golangci-lint govulncheck; do \
+		command -v $$tool >/dev/null || { echo "$$tool not found"; failed=1; }; \
+	done; \
+	[ $$failed -eq 0 ] || { echo "run 'make install-tools' and put $$(go env GOPATH)/bin on PATH"; exit 1; }
 
 # ---------- clean ----------
 
@@ -144,7 +158,7 @@ clean: ## Remove build artifacts
 # ---------- phony ----------
 
 .PHONY: test-norace test-short help build-api build-all run-api \
-	fmt fmt-check tidy test cover cover-check lint \
+	fmt fmt-check tidy test cover cover-check vet lint vuln \
 	ci check-fast version install-tools check-tools clean
 
 help: ## Show available targets
