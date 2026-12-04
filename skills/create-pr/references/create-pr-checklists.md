@@ -47,6 +47,9 @@
 - [ ] Sensitive filename scan covers `.env*`, private-key names, `.pem`, `.key`, `.p12`, and `.pfx`
 - [ ] Added-line secret scan includes docs, comments, and extensionless files unless an explicit allow-pattern is justified
 - [ ] Scan covers every commit in `git rev-list origin/main..HEAD`, not only the net `origin/main...HEAD` diff (a secret added then deleted is still pushed)
+- [ ] Scan covers the commit messages in that range (structural patterns), since `git push` transmits them
+- [ ] Every armored private key is recognised (`-----BEGIN … PRIVATE KEY-----`, including RSA, EC, OPENSSH, ENCRYPTED, PGP), not only PKCS#8 `BEGIN PRIVATE KEY`
+- [ ] The secret-scan policy in effect comes from `origin/main` or an explicit `--config`, never from a config file the branch itself changed
 - [ ] File paths are enumerated with `--name-only -z --diff-filter=ACMR` and `-c core.quotePath=false`, not parsed from `+++` headers — binary patches, empty new files, and pure renames have no header, and non-ASCII paths arrive escaped
 - [ ] Incomplete range evidence (rev-list failure, commit cap exceeded) fails closed as a publication blocker
 - [ ] Allow patterns and placeholder checks are matched against the credential value/token itself, never against the whole added line

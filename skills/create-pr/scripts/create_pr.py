@@ -146,9 +146,14 @@ DEFAULT_CONFIG = {
 
 SECRET_PATTERNS = {
     "aws_access_key": re.compile(r"AKIA[0-9A-Z]{16}"),
-    "private_key": re.compile(r"-----BEGIN (RSA|EC|OPENSSH|PRIVATE) KEY-----"),
-    "github_pat": re.compile(r"gh[pousr]_[A-Za-z0-9]{20,}"),
+    # Any armored private key: PKCS#8 `PRIVATE KEY`, and the typed forms `RSA PRIVATE KEY`,
+    # `EC PRIVATE KEY`, `OPENSSH PRIVATE KEY`, `ENCRYPTED PRIVATE KEY`, `PGP PRIVATE KEY BLOCK`.
+    # The pattern this replaced, `BEGIN (RSA|EC|OPENSSH|PRIVATE) KEY`, matched only PKCS#8: the
+    # typed headers put PRIVATE between the type and KEY, so an RSA key pasted into a .txt passed.
+    "private_key": re.compile(r"-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----"),
+    "github_pat": re.compile(r"gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}"),
     "slack_token": re.compile(r"xox[baprs]-[A-Za-z0-9-]{10,}"),
+    "google_api_key": re.compile(r"AIza[0-9A-Za-z_-]{35}"),
     "generic_secret": re.compile(
         r"(?i)\b(password|passwd|secret|token|api[-_]?key|access[-_]?key|private[-_]?key)\b\s*[:=]\s*['\"]?[^'\"\s]{8,}"
     ),
@@ -232,6 +237,7 @@ class Settings:
     monitoring: str = ""
     migration_notes: str = ""
     confirm_self_review: bool = False
+    secret_policy_note: str = ""
 
 
 @dataclass
@@ -359,8 +365,11 @@ def match_any(regexes: Sequence[re.Pattern[str]], text: str) -> bool:
 def read_config_file(path: Path) -> Dict[str, Any]:
     if not path.exists():
         raise FileNotFoundError(str(path))
-    text = path.read_text()
-    if path.suffix.lower() == ".json":
+    return parse_config_text(path.read_text(), path.suffix)
+
+
+def parse_config_text(text: str, suffix: str) -> Dict[str, Any]:
+    if suffix.lower() == ".json":
         data = json.loads(text)
     else:
         if yaml is None:
@@ -371,6 +380,47 @@ def read_config_file(path: Path) -> Dict[str, Any]:
     if not isinstance(data, dict):
         raise ValueError("config root must be an object/map")
     return data
+
+
+def base_revision_secret_scan(
+    repo: Path,
+    base: str,
+    config_path: Path,
+    branch_section: Dict[str, Any],
+    timeout: int,
+) -> Tuple[Dict[str, Any], str]:
+    """The ``secret_scan`` section as ``origin/<base>`` has it, and a note when they differ.
+
+    An auto-discovered config is a file in the branch being pushed, so a commit in that branch
+    could disable the scan or allow-list everything for its own push. Measured 2026-12-04:
+    ``allow_patterns: [".*"]`` or ``exclude_paths: [".*"]`` turned a planted token into PASS, and
+    ``enabled: false`` pushed it as a draft. The secret policy is therefore read from the base
+    revision: a branch can propose a change, and it applies once merged. An explicit
+    ``--config`` or ``--no-secret-scan`` is the user's own decision and is not overridden.
+    """
+    try:
+        rel = config_path.resolve().relative_to(repo.resolve()).as_posix()
+    except ValueError:
+        return branch_section, ""
+    shown = run_cmd(["git", "show", f"origin/{base}:{rel}"], repo, timeout)
+    parse_errors = (ValueError, RuntimeError) + ((yaml.YAMLError,) if yaml is not None else ())
+    if shown.rc != 0:
+        base_section: Dict[str, Any] = {}
+        where = f"{rel} is not on origin/{base}"
+    else:
+        try:
+            base_section = parse_config_text(shown.stdout, config_path.suffix).get("secret_scan", {}) or {}
+            where = f"origin/{base}:{rel}"
+        except parse_errors as exc:
+            base_section, where = {}, f"origin/{base}:{rel} could not be parsed ({exc})"
+    if base_section == branch_section:
+        return base_section, ""
+    applied = f"the settings in {where}" if base_section else "built-in defaults"
+    return base_section, (
+        f"secret_scan in {rel} differs from {where}; this push is scanned with {applied}. "
+        "A branch cannot relax the scan of its own push -- the change applies once merged, "
+        "or pass --config explicitly"
+    )
 
 
 def find_config_path(repo: Path, explicit: str, no_config: bool) -> Optional[Path]:
@@ -450,7 +500,16 @@ def resolve_settings(args: argparse.Namespace, repo: Path, branch: str) -> Setti
     if args.update_existing_pr is not None:
         update_existing_pr = args.update_existing_pr
 
-    secret_cfg = config.get("secret_scan", {})
+    secret_cfg = config.get("secret_scan", {}) or {}
+    secret_policy_note = ""
+    if config_path and not args.config:
+        # Compare the raw sections: `config` already has the defaults merged in, and the base
+        # revision's copy does not, so comparing those would call identical files different.
+        base_raw, secret_policy_note = base_revision_secret_scan(
+            repo, base, config_path, loaded.get("secret_scan", {}) or {}, timeout
+        )
+        if secret_policy_note:
+            secret_cfg = deep_merge(DEFAULT_CONFIG["secret_scan"], base_raw)
     secret_scan_enabled = bool(secret_cfg.get("enabled", True))
     if args.secret_scan is not None:
         secret_scan_enabled = args.secret_scan
@@ -518,6 +577,7 @@ def resolve_settings(args: argparse.Namespace, repo: Path, branch: str) -> Setti
         monitoring=narrative("monitoring"),
         migration_notes=narrative("migration_notes"),
         confirm_self_review=bool(getattr(args, "confirm_self_review", False)),
+        secret_policy_note=secret_policy_note,
     )
 
 
@@ -837,6 +897,32 @@ def collect_pushed_range_evidence(
     return entries, paths, details, errors
 
 
+def collect_commit_message_entries(
+    repo: Path,
+    base: str,
+    timeout: int,
+) -> Tuple[List[AddedLine], List[str], List[str]]:
+    """Every line of every commit message in the push range, as scannable entries.
+
+    ``git push`` transmits commit messages along with the patches, and a token pasted into a
+    message ("debug: token=...") is as public as one in a file. Returns
+    ``(entries, details, errors)``; a non-empty ``errors`` means the caller must fail closed.
+    """
+    result = run_cmd(
+        ["git", "log", "--format=%H%x1f%B%x1e", f"origin/{base}..HEAD"], repo, timeout
+    )
+    details = [f"{result.cmd}: rc={result.rc} ({short_output(result, limit=200)})"]
+    if result.rc != 0:
+        return [], details, ["unable to read commit messages in the push range for secret scan"]
+    entries: List[AddedLine] = []
+    for sha, body in parse_commit_messages(result.stdout):
+        for line_no, text in enumerate(body.splitlines(), start=1):
+            entries.append(
+                AddedLine(path="commit message", line_no=line_no, text=text, commit=sha[:12])
+            )
+    return entries, details, []
+
+
 def dedupe_added_lines(entries: Sequence[AddedLine]) -> List[AddedLine]:
     """Collapse the same added text in the same file; earlier entries win.
 
@@ -855,7 +941,10 @@ def dedupe_added_lines(entries: Sequence[AddedLine]) -> List[AddedLine]:
 def scan_secrets_in_added_lines(
     entries: Sequence[AddedLine],
     allow_regex: Sequence[re.Pattern[str]],
+    structural_only: bool = False,
 ) -> List[str]:
+    """Findings for added lines. ``structural_only`` skips the generic ``key = value`` rule,
+    for prose such as commit messages where "password: reset flow" is a description."""
     def likely_real_secret_value(raw: str) -> bool:
         value = raw.strip().strip("'\"").strip()
         if len(value) < 12:
@@ -880,6 +969,8 @@ def scan_secrets_in_added_lines(
         matched = None
         matched_text = ""
         for name, pattern in SECRET_PATTERNS.items():
+            if structural_only and name == "generic_secret":
+                continue
             hit = pattern.search(line)
             if not hit:
                 continue
@@ -1957,6 +2048,9 @@ def gate_e_security(ctx: Context, settings: Settings) -> GateResult:
     blockers: List[str] = []
     suppressed = False
 
+    if settings.secret_policy_note:
+        details.append(f"NOTE: {settings.secret_policy_note}")
+
     if settings.secret_scan_enabled:
         scan_files, changed_cmd = list_changed_files(ctx.repo, ctx.base, settings.timeout)
         details.append(f"{changed_cmd.cmd}: rc={changed_cmd.rc} ({short_output(changed_cmd)})")
@@ -2012,6 +2106,18 @@ def gate_e_security(ctx: Context, settings: Settings) -> GateResult:
                     f"secret scan: no high-signal matches on {len(scoped)} added line(s) "
                     "across the net diff and every commit in the push range"
                 )
+
+        msg_entries, msg_details, msg_errors = collect_commit_message_entries(
+            ctx.repo, ctx.base, settings.timeout
+        )
+        details.extend(msg_details)
+        blockers.extend(msg_errors)
+        msg_findings = scan_secrets_in_added_lines(
+            msg_entries, settings.secret_allow_regex, structural_only=True
+        )
+        if msg_findings:
+            blockers.append(f"commit message secret scan matched {len(msg_findings)} line(s)")
+            details.extend(msg_findings[:10])
     else:
         suppressed = True
         add_uncovered(

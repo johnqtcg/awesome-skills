@@ -10,7 +10,9 @@ mapping are pure git + filesystem, which is exactly what makes this cheap.
 from __future__ import annotations
 
 import importlib.util
+import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -877,6 +879,126 @@ build:
         g = create_pr.gate_g_commit_hygiene(ctx, settings)
         self.assertEqual(create_pr.FAIL, g.status)
         self.assertIn("72", g.evidence)
+
+
+class SecretScanCoverageTests(unittest.TestCase):
+    """2026-12-04 review: credentials Gate E let through, each reproduced on a real repo first.
+
+    Before the fix every blocker case below returned PASS or SUPPRESSED with
+    ``blocks_publish=False``: the typed private-key headers, two token formats, a branch
+    that relaxes its own scan through `.create-pr.json`, and a token in a commit message.
+    The pass cases pin what must stay allowed, so the fixes cannot over-reach.
+    """
+
+    B64 = "MIIEpAIBAAKCAQEAu1SU1LfVLPHCozMxH2Mo4lgOEePzNm0tRgeLezV6ffAt0gun\n"
+    TOKEN = "ghp_abcdefghijklmnopqrstuvwxyz0123456789"
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.repo = build_repo(Path(self._tmp.name))
+
+    def branch_with(self, branch: str, files: dict, msg: str = "feat(deploy): add settings") -> None:
+        git(self.repo, "checkout", "-q", "main")
+        git(self.repo, "checkout", "-q", "-b", branch)
+        for name, content in files.items():
+            target = self.repo / name
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(content)
+        git(self.repo, "add", "-A")
+        git(self.repo, "commit", "-q", "-m", msg)
+
+    def gate_e(self, branch: str, **overrides):
+        settings = create_pr.resolve_settings(make_args(**overrides), self.repo, branch)
+        ctx = create_pr.Context(repo=self.repo, base=settings.base, branch=branch)
+        return create_pr.gate_e_security(ctx, settings)
+
+    def test_every_armored_private_key_is_a_blocker(self) -> None:
+        kinds = ("RSA PRIVATE KEY", "EC PRIVATE KEY", "DSA PRIVATE KEY", "OPENSSH PRIVATE KEY",
+                 "ENCRYPTED PRIVATE KEY", "PRIVATE KEY", "PGP PRIVATE KEY BLOCK")
+        for i, kind in enumerate(kinds):
+            with self.subTest(kind=kind):
+                branch = f"feature/key-{i}"
+                self.branch_with(branch, {
+                    "deploy/settings.txt": f"-----BEGIN {kind}-----\n{self.B64}-----END {kind}-----\n"})
+                e = self.gate_e(branch)
+                self.assertEqual(create_pr.FAIL, e.status, e.details)
+                self.assertTrue(e.blocks_publish)
+                self.assertTrue(any("[private_key]" in d for d in e.details), e.details)
+
+    def test_public_certificate_and_public_key_are_not_findings(self) -> None:
+        self.branch_with("feature/public", {"deploy/ca.txt": (
+            "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n"
+            "-----BEGIN PUBLIC KEY-----\nMIIB\n-----END PUBLIC KEY-----\n")})
+        e = self.gate_e("feature/public")
+        self.assertEqual(create_pr.PASS, e.status, e.details)
+
+    def test_google_api_key_and_fine_grained_github_token_are_blockers(self) -> None:
+        tokens = {
+            "google_api_key": "AIza" + "SyA1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q",
+            "github_pat": "github_pat_" + "11ABCDEFG0123456789_" + "a" * 59,
+        }
+        for i, (kind, token) in enumerate(tokens.items()):
+            with self.subTest(kind=kind):
+                branch = f"feature/token-{i}"
+                self.branch_with(branch, {"svc/client.go": f'package svc\n\nconst k = "{token}"\n'})
+                e = self.gate_e(branch)
+                self.assertEqual(create_pr.FAIL, e.status, e.details)
+                self.assertTrue(any(f"[{kind}]" in d for d in e.details), e.details)
+
+    def test_a_branch_cannot_relax_the_secret_scan_of_its_own_push(self) -> None:
+        sections = ({"enabled": False}, {"allow_patterns": [".*"]}, {"exclude_paths": [".*"]})
+        for i, section in enumerate(sections):
+            with self.subTest(section=section):
+                branch = f"feature/relax-{i}"
+                self.branch_with(branch, {
+                    "svc/client.go": f'package svc\n\nconst t = "{self.TOKEN}"\n',
+                    ".create-pr.json": json.dumps({"secret_scan": section}),
+                })
+                e = self.gate_e(branch, no_config=False)
+                self.assertEqual(create_pr.FAIL, e.status, e.details)
+                self.assertTrue(e.blocks_publish)
+                self.assertTrue(
+                    any(d.startswith("NOTE: secret_scan in .create-pr.json differs") for d in e.details),
+                    e.details)
+
+    def test_a_policy_already_on_the_base_branch_is_honoured(self) -> None:
+        (self.repo / ".create-pr.json").write_text(
+            json.dumps({"secret_scan": {"allow_patterns": [re.escape(self.TOKEN)]}}))
+        git(self.repo, "add", "-A")
+        git(self.repo, "commit", "-q", "-m", "chore: allow the fixture token")
+        git(self.repo, "push", "-q", "origin", "main")
+        self.branch_with("feature/fixture", {
+            "svc/fixture_test.go": f'package svc\n\nconst fixture = "{self.TOKEN}"\n'})
+        e = self.gate_e("feature/fixture", no_config=False)
+        self.assertEqual(create_pr.PASS, e.status, e.details)
+        self.assertFalse(any(d.startswith("NOTE:") for d in e.details), e.details)
+
+    def test_an_explicit_config_flag_is_the_users_decision(self) -> None:
+        """Naming the branch's own file with --config is a deliberate choice, unlike its
+        silent auto-discovery, so the base-revision rule does not apply to it."""
+        self.branch_with("feature/explicit", {
+            "svc/client.go": f'package svc\n\nconst t = "{self.TOKEN}"\n',
+            ".create-pr.json": json.dumps({"secret_scan": {"allow_patterns": [re.escape(self.TOKEN)]}}),
+        })
+        e = self.gate_e("feature/explicit", no_config=False,
+                        config=str(self.repo / ".create-pr.json"))
+        self.assertEqual(create_pr.PASS, e.status, e.details)
+        self.assertFalse(any(d.startswith("NOTE:") for d in e.details), e.details)
+
+    def test_a_credential_in_a_commit_message_is_a_blocker(self) -> None:
+        self.branch_with("feature/msg", {"svc/client.go": "package svc\n"},
+                         msg=f"feat(svc): add client\n\ndebug: token={self.TOKEN}")
+        e = self.gate_e("feature/msg")
+        self.assertEqual(create_pr.FAIL, e.status, e.details)
+        self.assertIn("commit message secret scan matched", e.evidence)
+
+    def test_a_description_in_a_commit_message_is_not_a_finding(self) -> None:
+        self.branch_with("feature/msg-ok", {"svc/client.go": "package svc\n"},
+                         msg="fix(auth): password: reset_flow_for_legacy_users\n\n"
+                             "secret: rotated_in_vault_quarterly_by_the_platform_team")
+        e = self.gate_e("feature/msg-ok")
+        self.assertEqual(create_pr.PASS, e.status, e.details)
 
 
 if __name__ == "__main__":

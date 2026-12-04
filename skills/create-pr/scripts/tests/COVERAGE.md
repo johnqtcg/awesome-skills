@@ -7,10 +7,10 @@ number that drifts from reality fails the suite instead of quietly misreporting.
 | Module | Tests |
 | --- | ---: |
 | `scripts/tests/test_create_pr.py` | 82 |
-| `scripts/tests/test_integration_repo.py` | 36 |
-| `scripts/tests/test_skill_contract.py` | 57 |
+| `scripts/tests/test_integration_repo.py` | 44 |
+| `scripts/tests/test_skill_contract.py` | 62 |
 | `scripts/tests/test_golden_scenarios.py` | 17 |
-| **Total** | **192** |
+| **Total** | **205** |
 
 ## Script Unit Tests (`test_create_pr.py`)
 
@@ -48,7 +48,8 @@ Real local Git repositories with a bare `origin`:
 - **paths needing quoting** (`a b.go`, `q"uote.go`, `back\slash.go`, and a filename containing a newline) — all four must be scanned, which requires both the NUL-separated name list and decoding the quoted `+++` header;
 - **a clean multi-commit branch records how much history the gate read** (`push range scan: N commit(s)`);
 - user-supplied invalid PR titles;
-- explicit commit-scope/full-diff self-review confirmation and 72-character commit-body enforcement.
+- explicit commit-scope/full-diff self-review confirmation and 72-character commit-body enforcement;
+- **credentials Gate E let through until 2026-12-04** (`SecretScanCoverageTests`, each reproduced on a real repository before the fix): all seven armored private-key headers in a plain `.txt` (RSA, EC, DSA, OPENSSH, ENCRYPTED, PKCS#8, PGP — only PKCS#8 was caught), a Google API key and a fine-grained `github_pat_` token, a branch whose own `.create-pr.json` disables, allow-lists or path-excludes the scan (FAIL plus a `NOTE:` naming the ignored change), and a token in a commit message. The pass side is pinned too: a public certificate and public key, an allow pattern already merged on `origin/main`, an explicit `--config`, and a commit message that merely says `password: reset_flow…`.
 
 ## Contract and Prose/Script Consistency Tests (`test_skill_contract.py`)
 
@@ -56,9 +57,11 @@ Real local Git repositories with a bare `origin`:
 - Gates A–H, hard-publication/readiness semantics, title/body rules, reference links, and output order;
 - size thresholds, gate statuses, confidence levels, secret-scan semantics, and prose/script consistency;
 - **push-range scan, fail-closed range failure, allow-pattern scope, push-URL verification, quality dimensions, and compatibility labels are pinned on both sides** (SKILL.md prose ⇄ `create_pr.py`);
-- **the SKILL.md fallback range-scan loop is executed** against a repository whose secret exists only in an intermediate commit — a documented recipe is untested code until it runs;
+- **the SKILL.md fallback range-scan loop is executed** against a repository whose secret exists only in an intermediate commit — a documented recipe is untested code until it runs — and again for a typed RSA key that exists only in history plus a token in a commit message;
+- **credential formats are checked by matching, not by keyword**: twelve real-shaped samples (seven private-key headers, AWS, GitHub classic/OAuth/fine-grained, Slack, Google) must match a script pattern *and* every Gate E `grep -En` pattern in SKILL.md, run through a real `grep -E`; a certificate and a public key must match none; the net-diff and per-commit patterns must be identical strings;
+- **allowed-tools pre-approves nothing that publishes or writes**: `npm publish`, `cargo publish`, `make release`, `make test release` and `Write`/`Edit` are rejected the way the permission layer matches, while `make test|lint|build` stay covered;
 - **GitHub squash-message rules are pinned to the documented behaviour** (1 commit → that commit's title and message; 2+ → PR title plus commit list; only "title and description" carries body text) and the previous over-claims are forbidden strings;
-- PR body/checklist/config/merge-guide contracts; conflict-marker command correctness;
+- PR body/checklist/config/merge-guide contracts; conflict-marker command correctness in both directions (markers match, a lone `=======` heading underline does not);
 - this coverage document's own counts.
 
 ## Golden Scenario Tests (`test_golden_scenarios.py`)

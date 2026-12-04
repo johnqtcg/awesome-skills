@@ -56,6 +56,9 @@ branch_protection:
     - unit-test
     - lint
 
+# Read from origin/main, not from the branch being pushed: a branch cannot relax the scan
+# of its own push. Changing this section takes effect once the change is merged (or pass
+# --config <path> explicitly). The script reports when the branch's copy differs.
 secret_scan:
   enabled: true
   # Empty lists are the secure defaults: scan all added text lines and paths.

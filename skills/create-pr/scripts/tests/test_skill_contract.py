@@ -152,7 +152,7 @@ class CreatePRSkillContractTests(unittest.TestCase):
         for phrase in (
             "branch name matches `<type>/<short-description>`",
             "git status --porcelain",
-            "grep -rnE '^(<<<<<<<|=======|>>>>>>>)' .",
+            "git grep -nE '^(<<<<<<<|>>>>>>>)( |$)'",
             "git fetch origin main",
             "git merge-base --is-ancestor origin/main HEAD",
             "Do NOT auto-rebase",
@@ -481,26 +481,39 @@ class CreatePRSkillContractTests(unittest.TestCase):
             "create_pr.py must define SIZE_THRESHOLD_STRONG = 800",
         )
 
-    def test_gate_b_conflict_marker_grep_regex_matches_all_three_markers(self) -> None:
-        """Verify the grep command in Gate B actually matches all three conflict markers.
+    def test_gate_b_conflict_marker_grep_matches_markers_not_headings(self) -> None:
+        """Run the Gate B pattern through a real ERE grep, in both directions.
 
         Guards against BRE vs ERE translation bugs where ( ) and | are literal in BRE,
-        causing <<<<<<< and >>>>>>> to be silently missed.
+        causing <<<<<<< and >>>>>>> to be silently missed. The other direction: a lone
+        ``=======`` is a Markdown/reStructuredText heading underline, and the previous
+        pattern blocked a PR on it; a real conflict always carries the ``<<<<<<<`` /
+        ``>>>>>>>`` pair, so those two are what the check needs.
         """
-        # Extract the grep command from SKILL.md
-        m = re.search(r"`(grep\s+-\S*E\S*\s+\S+\s+\.)`", self.skill_text)
-        self.assertIsNotNone(m, "SKILL.md must contain an ERE grep command for conflict markers")
-        cmd = m.group(1)  # type: ignore[union-attr]
-        for marker in ("<<<<<<< HEAD", "=======", ">>>>>>> branch"):
-            result = subprocess.run(
-                ["bash", "-c", f"echo '{marker}' | {cmd.replace(' .', '')}"],
-                capture_output=True,
-                text=True,
-            )
-            self.assertEqual(
-                result.returncode, 0,
-                f"grep command failed to match conflict marker: {marker!r}\ncmd: {cmd}",
-            )
+        m = re.search(r"`git grep -nE '([^']+)'`", self.skill_text)
+        self.assertIsNotNone(m, "SKILL.md must contain the ERE conflict-marker git grep")
+        pattern = m.group(1)  # type: ignore[union-attr]
+        cases = {
+            "<<<<<<< HEAD": True,
+            ">>>>>>> branch": True,
+            "<<<<<<<": True,
+            "=======": False,
+            "Title\n=======": False,
+            "see the <<<<<<< marker": False,
+            "<<<<<<<< eight": False,
+        }
+        for text, should_match in cases.items():
+            with self.subTest(text=text):
+                result = subprocess.run(
+                    ["grep", "-nE", "--", pattern],
+                    input=text + "\n",
+                    capture_output=True,
+                    text=True,
+                )
+                self.assertEqual(
+                    should_match, result.returncode == 0,
+                    f"pattern {pattern!r} on {text!r}: grep rc={result.returncode}",
+                )
 
 
 class ProseScriptConsistencyTests(unittest.TestCase):
@@ -592,6 +605,62 @@ class ProseScriptConsistencyTests(unittest.TestCase):
         self.assertContainsNormalized(
             "Scan scope is the push range, not the net diff", self.skill_text
         )
+
+    CREDENTIAL_SAMPLES = {
+        "aws": "AKIA" + "ABCDEFGHIJKLMNOP",
+        "rsa_key": "-----BEGIN RSA PRIVATE KEY-----",
+        "ec_key": "-----BEGIN EC PRIVATE KEY-----",
+        "openssh_key": "-----BEGIN OPENSSH PRIVATE KEY-----",
+        "pkcs8_key": "-----BEGIN PRIVATE KEY-----",
+        "encrypted_key": "-----BEGIN ENCRYPTED PRIVATE KEY-----",
+        "pgp_key": "-----BEGIN PGP PRIVATE KEY BLOCK-----",
+        "github_classic": "ghp_" + "abcdefghijklmnopqrstuvwxyz0123456789",
+        "github_oauth": "gho_" + "abcdefghijklmnopqrstuvwxyz0123456789",
+        "github_fine_grained": "github_pat_" + "11ABCDEFG0123456789_" + "a" * 59,
+        "slack": "xoxb-" + "1234567890-abcdefghij",
+        "google": "AIza" + "SyA1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q",
+    }
+    PUBLIC_MATERIAL = ("-----BEGIN CERTIFICATE-----", "-----BEGIN PUBLIC KEY-----")
+
+    def _prose_content_regexes(self) -> list:
+        """The three `grep -En` patterns of Gate E: net diff, per-commit patch, per-commit message."""
+        return re.findall(r"grep -En '(\([^']+\))'", self.skill_text)
+
+    def _grep_matches(self, regex: str, text: str) -> bool:
+        result = subprocess.run(["grep", "-E", "--", regex], input=text + "\n",
+                                capture_output=True, text=True)
+        return result.returncode == 0
+
+    def test_net_diff_and_per_commit_scans_share_one_pattern(self) -> None:
+        regexes = self._prose_content_regexes()
+        self.assertEqual(3, len(regexes), "expected net-diff, per-commit patch and message scans")
+        self.assertEqual(regexes[0], regexes[1],
+                         "the per-commit scan must use the net-diff pattern: a format missing "
+                         "from one of them is caught only when the secret survives to HEAD")
+
+    def test_every_credential_format_is_caught_by_script_and_prose(self) -> None:
+        """Run real samples through the script's patterns and through grep -E on the prose.
+
+        A keyword check cannot tell a pattern that matches a credential from one that only
+        looks like it should: `BEGIN (RSA|EC|OPENSSH|PRIVATE) KEY` passed review for months
+        and matched none of the typed private-key headers.
+        """
+        structural = {n: p for n, p in self.mod.SECRET_PATTERNS.items() if n != "generic_secret"}
+        regexes = self._prose_content_regexes()
+        for name, sample in self.CREDENTIAL_SAMPLES.items():
+            with self.subTest(credential=name):
+                self.assertTrue(any(p.search(sample) for p in structural.values()),
+                                f"script misses {name}")
+                for regex in regexes:
+                    self.assertTrue(self._grep_matches(regex, sample),
+                                    f"prose pattern misses {name}: {regex[:60]}...")
+
+    def test_public_material_is_not_read_as_a_private_key(self) -> None:
+        for text in self.PUBLIC_MATERIAL:
+            with self.subTest(text=text):
+                self.assertIsNone(self.mod.SECRET_PATTERNS["private_key"].search(text))
+                for regex in self._prose_content_regexes():
+                    self.assertFalse(self._grep_matches(regex, text), regex[:60])
 
     def test_secret_scan_range_failure_is_fail_closed_on_both_sides(self) -> None:
         self.assertIn("SECRET_SCAN_COMMIT_LIMIT", self.script_src)
@@ -876,6 +945,51 @@ class ProseScriptConsistencyTests(unittest.TestCase):
             self.assertIn("found in commit", result.stdout)
             self.assertIn(".env", result.stdout)
 
+    def test_prose_fallback_finds_a_private_key_and_a_message_token(self) -> None:
+        """The same fallback loop, on the two shapes it missed until 2026-12-04: a typed
+        private key that exists only in an intermediate commit, and a token in a message."""
+        m = re.search(
+            r"^(for sha in \$\(git rev-list origin/main\.\.HEAD\); do\n.*?^done)$",
+            self.skill_text,
+            re.DOTALL | re.MULTILINE,
+        )
+        self.assertIsNotNone(m, "SKILL.md must contain the push-range scan loop")
+        snippet = m.group(1)  # type: ignore[union-attr]
+        ident = ["-c", "user.name=contract", "-c", "user.email=contract@example.com"]
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            remote, work = root / "remote.git", root / "work"
+
+            def git(*args: str) -> None:
+                subprocess.run(["git", "-C", str(work), *ident, *args],
+                               check=True, capture_output=True, text=True)
+
+            subprocess.run(["git", "init", "--bare", "--initial-branch=main", str(remote)],
+                           check=True, capture_output=True)
+            subprocess.run(["git", "init", "--initial-branch=main", str(work)],
+                           check=True, capture_output=True)
+            (work / "README.md").write_text("# app\n")
+            git("add", "-A")
+            git("commit", "-m", "chore: init")
+            git("remote", "add", "origin", str(remote))
+            git("push", "-u", "origin", "main")
+
+            git("checkout", "-b", "feature/key")
+            (work / "notes.txt").write_text(
+                "-----BEGIN RSA PRIVATE KEY-----\nMIIEpAIBAAKCAQEAu1SU\n-----END RSA PRIVATE KEY-----\n")
+            git("add", "-A")
+            git("commit", "-m",
+                "feat: add notes\n\ndebug: ghp_abcdefghijklmnopqrstuvwxyz0123456789")
+            (work / "notes.txt").unlink()
+            git("add", "-A")
+            git("commit", "-m", "fix: drop notes")
+
+            result = subprocess.run(["bash", "-c", snippet], cwd=work,
+                                    capture_output=True, text=True)
+            self.assertIn("BEGIN RSA PRIVATE KEY", result.stdout)
+            self.assertIn("found in the message of commit", result.stdout)
+
     # --- frontmatter -----------------------------------------------------
     #
     # These replace an earlier `test_frontmatter_has_only_portable_skill_fields`,
@@ -915,6 +1029,15 @@ class ProseScriptConsistencyTests(unittest.TestCase):
         "gh api -X DELETE repos/o/r",
         "python3 scripts/create_pr.py --create-pr",
         "python3 /abs/path/skills/create-pr/scripts/create_pr.py --create-pr",
+        # Publishing through the Gate D tools: `Bash(npm*)` / `Bash(cargo*)` / `Bash(make*)`
+        # approved all of these until 2026-12-04, while this list named only git/gh.
+        "npm publish",
+        "npm version patch",
+        "cargo publish",
+        "make release",
+        "make deploy",
+        "make test release",
+        "make build deploy",
     )
 
     def _frontmatter_fields(self) -> dict:
@@ -951,11 +1074,19 @@ class ProseScriptConsistencyTests(unittest.TestCase):
         patterns = self._allowed_bash_patterns()
         self.assertTrue(patterns, "allowed-tools declares no Bash commands")
         # A sample of the read-only evidence the gates actually run.
-        for cmd in ("git diff --stat origin/main...HEAD", "gh repo view", "go test ./..."):
+        for cmd in ("git diff --stat origin/main...HEAD", "gh repo view", "go test ./...",
+                    "make test", "make lint", "make build"):
             self.assertTrue(
                 any(fnmatch.fnmatch(cmd, pat) for pat in patterns),
                 f"allowed-tools does not cover evidence command {cmd!r}",
             )
+
+    def test_no_file_writing_tool_is_auto_approved(self) -> None:
+        """allowed-tools pre-approves; it does not restrict. The gates read and run checks."""
+        tools = [t.strip() for t in re.split(r",(?![^(]*\))",
+                                             self._frontmatter_fields().get("allowed-tools", ""))]
+        for tool in ("Write", "Edit", "MultiEdit", "NotebookEdit"):
+            self.assertNotIn(tool, tools, f"{tool} would write files without a prompt")
 
     def test_publishing_commands_are_never_auto_approved(self) -> None:
         """Matched as globs, not substrings.

@@ -2,7 +2,7 @@
 name: create-pr
 description: Create evidence-backed pull requests to the GitHub main branch with strict preflight, quality, and security gates. Use when users ask to create/submit/open/update a PR to main (including private repos), decide draft vs ready state, and provide reviewer-ready context for team review.
 disable-model-invocation: true
-allowed-tools: Read, Grep, Glob, Write, Bash(git rev-parse*), Bash(git status*), Bash(git remote -v), Bash(git remote get-url*), Bash(git fetch*), Bash(git merge-base*), Bash(git diff*), Bash(git log*), Bash(git show*), Bash(git rev-list*), Bash(git ls-remote*), Bash(git config --get*), Bash(gh auth status*), Bash(gh repo view*), Bash(gh pr view*), Bash(gh pr list*), Bash(make*), Bash(go test*), Bash(go build*), Bash(go vet*), Bash(golangci-lint*), Bash(gosec*), Bash(govulncheck*), Bash(pytest*), Bash(npm*), Bash(cargo*)
+allowed-tools: Read, Grep, Glob, Bash(git rev-parse*), Bash(git status*), Bash(git remote -v), Bash(git remote get-url*), Bash(git fetch*), Bash(git merge-base*), Bash(git diff*), Bash(git log*), Bash(git show*), Bash(git rev-list*), Bash(git ls-remote*), Bash(git config --get*), Bash(gh auth status*), Bash(gh repo view*), Bash(gh pr view*), Bash(gh pr list*), Bash(make test), Bash(make lint), Bash(make build), Bash(go test*), Bash(go build*), Bash(go vet*), Bash(golangci-lint*), Bash(gosec*), Bash(govulncheck*), Bash(pytest*), Bash(npm test), Bash(npm run test), Bash(npm run lint), Bash(npm run build), Bash(cargo test*), Bash(cargo build*), Bash(cargo clippy*)
 ---
 
 # Create PR
@@ -46,7 +46,7 @@ The script distinguishes `blocks_publish` from `blocks_ready`. Repository identi
 - **Verify every write target, not just the read target.** `git push origin` uses `remote.origin.pushurl` when set, git keeps it independent of the fetch URL, and a remote may have more than one — a single push then writes to all of them. Every one must resolve to the repository `gh` reports.
 - **Secret evidence covers every commit being pushed**, not only the net diff. A credential added in one commit and deleted in a later commit still reaches the remote.
 - **A missing check is an uncovered risk, never a pass.** Test, lint, and build are graded separately; "every discovered command succeeded" is not evidence that all three ran.
-- **The publishing step is never auto-approved.** `allowed-tools` covers evidence gathering only — read-only `git`/`gh` queries and the Gate D/E tools. `git push`, `gh pr create`, `gh pr edit`, and `gh api` are deliberately absent, so the outward-facing write always reaches the user as a permission prompt. **`scripts/create_pr.py` is absent for the same reason**: with `--create-pr` it runs `git push` and `gh pr edit` itself, and an `allowed-tools` pattern is a prefix match that cannot require `--dry-run`, so auto-approving the script would auto-approve the publish it performs. Run the script explicitly; approve the prompt once you have read the gate report.
+- **The publishing step is never auto-approved.** `allowed-tools` covers evidence gathering only — read-only `git`/`gh` queries and the Gate D/E tools **in their check forms**: `make test`, not `make*`, which would also approve `make release`; `npm run lint`, not `npm*`, which would approve `npm publish`. It approves no file writes either. `git push`, `gh pr create`, `gh pr edit`, and `gh api` are deliberately absent, so the outward-facing write always reaches the user as a permission prompt. **`scripts/create_pr.py` is absent for the same reason**: with `--create-pr` it runs `git push` and `gh pr edit` itself, and an `allowed-tools` pattern is a prefix match that cannot require `--dry-run`, so auto-approving the script would auto-approve the publish it performs. Run the script explicitly; approve the prompt once you have read the gate report.
 
 ## PR Granularity Guidelines
 
@@ -120,7 +120,7 @@ If branch protection query fails (404/403), record in Uncovered Risk List and co
   - If the name does not match, report as a **warning** (non-blocking) suggesting the user rename with `git branch -m <new-name>`.
 - Ensure no unresolved conflicts or conflict markers:
   - `git status --porcelain`
-  - `grep -rnE '^(<<<<<<<|=======|>>>>>>>)' .`
+  - `git grep -nE '^(<<<<<<<|>>>>>>>)( |$)'` (tracked files only; a lone `=======` is not checked because Markdown and reStructuredText use it as a heading underline, and a real conflict always carries the `<<<<<<<` / `>>>>>>>` pair)
 - Sync with latest main:
   - `git fetch origin main`
   - `git merge-base --is-ancestor origin/main HEAD` to verify branch includes latest main.
@@ -216,13 +216,17 @@ Rules:
 git diff --name-only --diff-filter=ACMR origin/main...HEAD | grep -Ei '(^|/)(\.env(\..*)?|id_(rsa|dsa|ecdsa|ed25519)|[^/]+\.(pem|key|p12|pfx))$'
 # Content risk scan — ADDED LINES ONLY (same semantics as the bundled script:
 # removed lines are already in history and are a history-rewrite concern, not a PR gate)
-git diff origin/main...HEAD | grep '^+[^+]' | grep -En '(AKIA[0-9A-Z]{16}|-----BEGIN (RSA|EC|OPENSSH|PRIVATE) KEY-----|ghp_[A-Za-z0-9]{36}|gho_[A-Za-z0-9]{36}|xox[baprs]-|AIza[0-9A-Za-z_-]{35}|password[[:space:]]*[:=]|secret[[:space:]]*[:=]|token[[:space:]]*[:=])'
+git diff origin/main...HEAD | grep '^+[^+]' | grep -En '(AKIA[0-9A-Z]{16}|-----BEGIN ([A-Z0-9]+ )*PRIVATE KEY|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|xox[baprs]-|AIza[0-9A-Za-z_-]{35}|password[[:space:]]*[:=]|secret[[:space:]]*[:=]|token[[:space:]]*[:=])'
 # SAME content scan over every commit the push would transmit. The net diff above
 # cancels out a secret that one commit adds and a later commit deletes, but
 # `git push` still sends the first commit and the credential lands in remote history.
 for sha in $(git rev-list origin/main..HEAD); do
-  git show --format= --unified=0 "$sha" | grep '^+[^+]' | grep -En '(AKIA[0-9A-Z]{16}|-----BEGIN (RSA|EC|OPENSSH|PRIVATE) KEY-----|ghp_[A-Za-z0-9]{36}|xox[baprs]-|password[[:space:]]*[:=]|secret[[:space:]]*[:=]|token[[:space:]]*[:=])' \
+  git show --format= --unified=0 "$sha" | grep '^+[^+]' | grep -En '(AKIA[0-9A-Z]{16}|-----BEGIN ([A-Z0-9]+ )*PRIVATE KEY|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|xox[baprs]-|AIza[0-9A-Za-z_-]{35}|password[[:space:]]*[:=]|secret[[:space:]]*[:=]|token[[:space:]]*[:=])' \
     && echo "^ found in commit $sha"
+  # The message is pushed too. Structural patterns only: "password: reset flow" in a
+  # commit message is a description, not a credential.
+  git log -1 --format=%B "$sha" | grep -En '(AKIA[0-9A-Z]{16}|-----BEGIN ([A-Z0-9]+ )*PRIVATE KEY|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|xox[baprs]-|AIza[0-9A-Za-z_-]{35})' \
+    && echo "^ found in the message of commit $sha"
   # Filenames come from git's own path list, NOT from the patch text: a binary
   # patch, an empty new file, and a pure rename carry no +++ header at all.
   git -c core.quotePath=false show --name-only --format= -z --diff-filter=ACMR "$sha" \
@@ -233,9 +237,13 @@ gosec ./...
 govulncheck ./...
 ```
 
-The canonical script scans added lines in all changed text diffs by default, including docs, comments, extensionless files, `.env` variants, and `.pem`/`.key`/`.p12`/`.pfx` files. It does not skip alphabetic-only assigned values merely because they lack digits or symbols. Filename checks run independently of content-extension filtering.
+The canonical script scans added lines in all changed text diffs by default, including docs, comments, extensionless files, `.env` variants, and `.pem`/`.key`/`.p12`/`.pfx` files. Its structural patterns cover every armored private key (`-----BEGIN … PRIVATE KEY-----`: PKCS#8, RSA, EC, DSA, OPENSSH, ENCRYPTED, PGP), AWS access key IDs, GitHub classic (`ghp_`, `gho_`, …) and fine-grained (`github_pat_`) tokens, Slack tokens and Google API keys. The typed private-key headers put the type *before* `PRIVATE KEY`, so a pattern listing `RSA|EC|OPENSSH` in place of the word `PRIVATE` matches only PKCS#8 — that was this skill's pattern until 2026-12-04, and an RSA key pasted into a `.txt` passed. It does not skip alphabetic-only assigned values merely because they lack digits or symbols. Filename checks run independently of content-extension filtering.
 
 **Scan scope is the push range, not the net diff.** The union of (a) added lines and `ACMR` paths in `origin/main...HEAD` and (b) added lines and `ACMR` paths of every commit in `git rev-list origin/main..HEAD`.
+
+**Commit messages are part of the push.** Every message in `git rev-list origin/main..HEAD` is scanned with the structural patterns — not the generic `password=`/`token:` rule, which would flag ordinary descriptions — and a match is a hard publication blocker like any other.
+
+**The secret policy comes from the base branch.** `.create-pr.yaml` is a file in the branch being pushed, so a commit in that branch could disable the scan or allow-list everything for its own push. The script therefore reads the `secret_scan` section from `origin/main` (built-in defaults when the file is not there), reports when the branch's copy differs, and applies the branch's change only once it is merged. An explicit `--config <path>` or `--no-secret-scan` is the user's own decision and is honoured.
 
 **Enumerate paths with git, parse patches only for text.** Path lists come from `--name-only -z --diff-filter=ACMR` (NUL-separated, with `-c core.quotePath=false`); the patch body is read only to collect added *lines*. Deriving paths from `+++` headers loses every file whose patch has no header — binary blobs (`Binary files ... differ`), empty new files, and pure renames — which is exactly how a `.p12` or `id_rsa` slips through. `core.quotePath=false` matters for the same reason: git's default renders a non-ASCII path as an escaped display form (`"\351\205\215.go"`) that never matches the path parsed from the patch, so the file drops out of the content scan entirely. If the commit range cannot be enumerated or exceeds the script's commit cap, the secret evidence is incomplete — fail closed as a hard publication blocker; do not report a pass. A finding that exists only inside the history is reported with its commit, and remediation is a history rewrite (`git rebase -i` / filter-repo), not another deletion commit.
 
