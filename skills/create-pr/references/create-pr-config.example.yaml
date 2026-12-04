@@ -72,13 +72,10 @@ secret_scan:
 
 conflict_scan:
   enabled: true
+  # true: report markers only in files the branch changes; false: every tracked file.
   scan_changed_files_only: true
-  include_extensions:
-    - .go
-    - .py
-    - .yaml
-    - .yml
-    - .json
-    - .md
+  # Empty (the default) scans every tracked text file. A list narrows the scan to those
+  # extensions — and silently skips markers in every other file type.
+  include_extensions: []
   exclude_paths:
     - "^vendor/"

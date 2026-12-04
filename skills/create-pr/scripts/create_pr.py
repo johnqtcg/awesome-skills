@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import fnmatch
 import json
+import os
 import re
 import shlex
 import shutil
@@ -84,25 +85,6 @@ DEFAULT_SECRET_INCLUDE_EXTENSIONS = [
     ".pfx",
 ]
 
-DEFAULT_CONFLICT_INCLUDE_EXTENSIONS = [
-    ".go",
-    ".py",
-    ".js",
-    ".ts",
-    ".tsx",
-    ".java",
-    ".rb",
-    ".php",
-    ".yaml",
-    ".yml",
-    ".json",
-    ".toml",
-    ".ini",
-    ".env",
-    ".sh",
-    ".sql",
-    ".md",
-]
 
 DEFAULT_SECRET_ALLOW_PATTERNS = [
     r"(?i)(example|dummy|sample|placeholder|changeme|test(_|-)only)",
@@ -138,7 +120,9 @@ DEFAULT_CONFIG = {
     },
     "conflict_scan": {
         "enabled": True,
-        "include_extensions": DEFAULT_CONFLICT_INCLUDE_EXTENSIONS,
+        # Empty means every tracked text file, matching the SKILL.md git grep: an
+        # extension list silently skipped markers in .rs, .c, Dockerfile, .kt, ...
+        "include_extensions": [],
         "exclude_paths": [r"^vendor/", r"^third_party/"],
         "scan_changed_files_only": True,
     },
@@ -172,9 +156,13 @@ SECRET_REFERENCE_RE = re.compile(
 SENSITIVE_FILENAME_RE = re.compile(
     r"(?i)(^|/)(\.env(?:\..+)?|id_(?:rsa|dsa|ecdsa|ed25519)|[^/]+\.(?:pem|key|p12|pfx))$"
 )
-CONFLICT_START_RE = re.compile(r"^\s*<<<<<<<\s")
-CONFLICT_MID_RE = re.compile(r"^\s*=======$")
-CONFLICT_END_RE = re.compile(r"^\s*>>>>>>>\s")
+# Git writes conflict markers at column 0. A lone `=======` is not checked: it is a
+# Markdown/reStructuredText heading underline, while a real conflict always carries
+# `<<<<<<<` and `>>>>>>>` lines. Either of those alone is enough to block, as in the
+# SKILL.md command; a fixture that needs one belongs in conflict_scan.exclude_paths.
+CONFLICT_MARKER_ERE = r"^(<<<<<<<|>>>>>>>)( |$)"
+# `git grep -z -n` prints `path\0line\0text\n`; the path may hold any byte but NUL.
+GIT_GREP_Z_LINE_RE = re.compile(rb"([^\0]*)\0(\d+)\0([^\n]*)\n?")
 
 
 @dataclass
@@ -290,8 +278,18 @@ def run_cmd(cmd: Sequence[str], cwd: Path, timeout: int = 1200) -> CommandResult
         return CommandResult(" ".join(shlex.quote(x) for x in cmd), 124, "", f"timeout after {timeout}s")
 
 
+# Quality and security commands run under POSIX sh with the environment this script
+# inherited, which is what typing the command in the shell that started the script
+# gives. A non-interactive sh reads no startup file. zsh reads ~/.zshenv even under
+# `-c`, and a login shell re-reads the profile on top of the inherited variables: a
+# profile that put an older `go` first on PATH while the inherited GOROOT pointed at a
+# newer toolchain failed every build with "compile: version ... does not match go tool
+# version". /bin/zsh is also not part of a default Debian, Ubuntu, or Alpine install.
+CHECK_SHELL = ("/bin/sh", "-c")
+
+
 def run_shell(cmd: str, cwd: Path, timeout: int = 1800) -> CommandResult:
-    return run_cmd(["/bin/zsh", "-lc", cmd], cwd, timeout=timeout)
+    return run_cmd([*CHECK_SHELL, cmd], cwd, timeout=timeout)
 
 
 def git_paths_cmd(*args: str) -> List[str]:
@@ -523,7 +521,7 @@ def resolve_settings(args: argparse.Namespace, repo: Path, branch: str) -> Setti
     if args.conflict_scan is not None:
         conflict_scan_enabled = args.conflict_scan
 
-    conflict_include = as_list(conflict_cfg.get("include_extensions"), DEFAULT_CONFLICT_INCLUDE_EXTENSIONS)
+    conflict_include = as_list(conflict_cfg.get("include_extensions"), [])
     conflict_exclude_regex = compile_regexes(as_list(conflict_cfg.get("exclude_paths"), []))
     conflict_scan_changed_files_only = bool(conflict_cfg.get("scan_changed_files_only", True))
 
@@ -680,35 +678,39 @@ def detect_high_risk_areas(paths: Sequence[Path]) -> List[str]:
     return hits
 
 
-def scan_conflict_markers_in_files(repo: Path, files: Sequence[Path]) -> List[str]:
-    findings: List[str] = []
-    for rel in files:
-        full = repo / rel
-        if not full.exists() or not full.is_file():
-            continue
-        if full.stat().st_size > 1024 * 1024:
-            continue
-        try:
-            lines = full.read_text(errors="ignore").splitlines()
-        except OSError:
-            continue
-        start_line = 0
-        seen_mid = False
-        for idx, line in enumerate(lines, start=1):
-            if CONFLICT_START_RE.match(line):
-                start_line = idx
-                seen_mid = False
-                continue
-            if start_line and CONFLICT_MID_RE.match(line):
-                seen_mid = True
-                continue
-            if start_line and seen_mid and CONFLICT_END_RE.match(line):
-                findings.append(f"{rel}:{start_line} unresolved merge block ends at {idx}")
-                start_line = 0
-                seen_mid = False
-                if len(findings) >= 20:
-                    return findings
-    return findings
+def scan_conflict_markers(repo: Path, timeout: int) -> Tuple[List[Tuple[str, int, str]], CommandResult]:
+    """Every conflict-marker line in tracked files, as ``(path, line, text)``.
+
+    The same ``git grep`` as the SKILL.md fallback, so both see the same files: every
+    tracked file whatever its extension or size. git grep exits 1 when nothing matches;
+    any other non-zero exit means the scan failed. Each option closes a measured hole:
+
+    * ``--no-color``: under ``color.ui=always`` git wraps path and line number in
+      escapes even into a pipe, nothing parses, and the scan used to report zero hits.
+    * ``-a``: ``-I`` skips files marked ``-diff`` in .gitattributes (lockfiles), which
+      git treats as binary although merges write markers into them.
+    * Bytes, not text: a non-UTF-8 byte in any tracked file crashed the decode, and text
+      decoding also turns a lone CR into a line break and loses a leading space.
+    """
+    cmd = git_paths_cmd("grep", "--no-color", "-z", "-n", "-a", "-E", CONFLICT_MARKER_ERE)
+    display = " ".join(shlex.quote(x) for x in cmd)
+    try:
+        proc = subprocess.run(cmd, cwd=str(repo), capture_output=True, timeout=timeout, check=False)
+    except FileNotFoundError as exc:
+        return [], CommandResult(display, 127, "", str(exc))
+    except subprocess.TimeoutExpired:
+        return [], CommandResult(display, 124, "", f"timeout after {timeout}s")
+    result = CommandResult(display, proc.returncode, "", proc.stderr.decode("utf-8", "replace").strip())
+    if proc.returncode not in (0, 1):
+        return [], result
+    hits = [
+        (m.group(1).decode("utf-8", "replace"), int(m.group(2)), m.group(3).decode("utf-8", "replace"))
+        for m in GIT_GREP_Z_LINE_RE.finditer(proc.stdout)
+    ]
+    if proc.returncode == 0 and not hits:
+        # git reported a match this parser could not read: never a clean pass.
+        return [], CommandResult(display, 2, "", "git grep output could not be parsed")
+    return hits, result
 
 
 def classify_repo_slug(repo_meta: Dict[str, Any]) -> Tuple[str, str]:
@@ -1232,10 +1234,16 @@ def gate_b_branch_sync(ctx: Context, settings: Settings) -> GateResult:
     if r.rc != 0:
         blockers.append(f"fetch origin/{ctx.base} failed")
 
+    # Behind the base is a readiness problem, not a publication one: the three-dot diff
+    # and the pushed range origin/<base>..HEAD stay exact, and GitHub compares against
+    # the merge base. A draft is safe; ready waits for the rebase or merge.
+    ready_blockers: List[str] = []
     r = run_cmd(["git", "merge-base", "--is-ancestor", f"origin/{ctx.base}", "HEAD"], ctx.repo, settings.timeout)
     details.append(f"{r.cmd}: rc={r.rc} ({short_output(r)})")
-    if r.rc != 0:
-        blockers.append(f"branch is behind origin/{ctx.base}; rebase required")
+    if r.rc == 1:
+        ready_blockers.append(f"branch is behind origin/{ctx.base}; rebase or merge before ready")
+    elif r.rc != 0:
+        blockers.append(f"cannot compare HEAD with origin/{ctx.base}")
 
     unmerged = run_cmd(["git", "ls-files", "-u"], ctx.repo, settings.timeout)
     details.append(f"{unmerged.cmd}: rc={unmerged.rc} ({short_output(unmerged)})")
@@ -1243,35 +1251,50 @@ def gate_b_branch_sync(ctx: Context, settings: Settings) -> GateResult:
         blockers.append("unresolved merge entries detected")
 
     if settings.conflict_scan_enabled:
-        if not ctx.changed_files:
-            changed, changed_cmd = list_changed_files(ctx.repo, ctx.base, settings.timeout)
-            details.append(f"{changed_cmd.cmd}: rc={changed_cmd.rc} ({short_output(changed_cmd)})")
-            if changed_cmd.rc == 0:
-                ctx.changed_files = changed
+        blockers.extend(scan_branch_conflict_markers(ctx, settings, details))
 
-        files_to_scan = ctx.changed_files
-        if not settings.conflict_scan_changed_files_only:
-            tracked = run_cmd(["git", "ls-files"], ctx.repo, settings.timeout)
-            details.append(f"{tracked.cmd}: rc={tracked.rc} ({short_output(tracked, limit=280)})")
-            if tracked.rc == 0:
-                files_to_scan = [Path(x) for x in tracked.stdout.splitlines() if x.strip()]
-
-        candidates = filter_files(files_to_scan, settings.conflict_include_extensions, settings.conflict_exclude_regex)
-        conflict_hits = scan_conflict_markers_in_files(ctx.repo, candidates)
-        if conflict_hits:
-            blockers.append(f"conflict markers detected in {len(conflict_hits)} line(s)")
-            details.extend(conflict_hits[:8])
-
-    if blockers:
+    if blockers or ready_blockers:
         return GateResult(
             "Gate B",
             FAIL,
-            "; ".join(blockers),
+            "; ".join(blockers + ready_blockers),
             details,
             blocks_ready=True,
-            blocks_publish=True,
+            blocks_publish=bool(blockers),
         )
     return GateResult("Gate B", PASS, "branch hygiene and sync passed", details)
+
+
+def scan_branch_conflict_markers(ctx: Context, settings: Settings, details: List[str]) -> List[str]:
+    """Gate B's conflict-marker check; returns publication blockers."""
+    hits, grep = scan_conflict_markers(ctx.repo, settings.timeout)
+    details.append(f"{grep.cmd}: rc={grep.rc} ({len(hits)} marker line(s) in tracked files)")
+    if grep.rc not in (0, 1):
+        return [f"conflict-marker scan failed: {short_output(grep, limit=120)}"]
+
+    if settings.conflict_scan_changed_files_only:
+        if not ctx.changed_files:
+            changed, changed_cmd = list_changed_files(ctx.repo, ctx.base, settings.timeout)
+            details.append(f"{changed_cmd.cmd}: rc={changed_cmd.rc} ({short_output(changed_cmd)})")
+            if changed_cmd.rc != 0:
+                return ["unable to list changed files for the conflict-marker scan"]
+            ctx.changed_files = changed
+        changed_paths = {str(path) for path in ctx.changed_files}
+        hits = [hit for hit in hits if hit[0] in changed_paths]
+
+    kept = {
+        str(path)
+        for path in filter_files(
+            [Path(hit[0]) for hit in hits],
+            settings.conflict_include_extensions,
+            settings.conflict_exclude_regex,
+        )
+    }
+    hits = [hit for hit in hits if hit[0] in kept]
+    if not hits:
+        return []
+    details.extend(f"{path}:{line}: {text}" for path, line, text in hits[:8])
+    return [f"conflict markers detected in {len(hits)} line(s)"]
 
 
 def gate_c_change_risk(ctx: Context, settings: Settings) -> GateResult:
@@ -1484,6 +1507,9 @@ ALL_QUALITY_FLAG_ENV_VARS = tuple(
 # make treats a leading word without a dash as a bundle of single-letter switches, so
 # `MAKEFLAGS=n` means `-n` and `MAKEFLAGS=sn` means `-s -n`.
 QUALITY_BARE_LETTER_ENV_VARS = frozenset({"MAKEFLAGS", "GNUMAKEFLAGS"})
+# Variables the tool also reads from its own env file when the environment leaves them
+# empty: go's `go env -w GOFLAGS=...` file.
+ENV_FILE_FALLBACK_VARS = frozenset({"GOFLAGS"})
 
 SHELL_ASSIGNMENT_RE = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)=(.*)$", re.DOTALL)
 
@@ -1584,9 +1610,14 @@ def flag_variable_sources(
       arguments the last one wins.
 
     So both layers are returned and the caller must refuse if *either* blocks.
+
+    One exception to "a prefix replaces": go falls back to its env file when GOFLAGS is
+    empty, so `GOFLAGS= go build` keeps a `go env -w GOFLAGS=-n` setting (measured, go
+    1.26.1). An empty GOFLAGS prefix therefore leaves the inherited value in force.
     """
     sources: List[Tuple[str, str]] = []
-    if var in prefix_assignments:
+    clears_env_file_value = bool(prefix_assignments.get(var)) or var not in ENV_FILE_FALLBACK_VARS
+    if var in prefix_assignments and clears_env_file_value:
         sources.append(("in the command", prefix_assignments[var]))
     elif env and var in env:
         sources.append(("inherited", env[var]))
@@ -1595,28 +1626,28 @@ def flag_variable_sources(
     return sources
 
 
-def probe_flag_environment(
-    repo: Path, timeout: int, variables: Sequence[str] = ALL_QUALITY_FLAG_ENV_VARS
-) -> Tuple[Dict[str, str], str]:
-    """Effective values of the flag-carrying variables in the shell that runs the checks.
+def inherited_flag_environment(
+    variables: Sequence[str] = ALL_QUALITY_FLAG_ENV_VARS,
+) -> Dict[str, str]:
+    """Values of the flag-carrying variables the check commands will inherit.
 
-    Read from the same ``zsh -lc`` the quality commands use, because a login profile can
-    export one that this process never sees. Returns ``(values, error)``; a non-empty
-    error means the execution environment could not be determined, which the caller must
-    treat as uncovered rather than as clean.
+    The commands run under :data:`CHECK_SHELL`, which reads no startup file, so this
+    process's environment is what they see — except GOFLAGS, which go also reads from
+    its env file: `go env -w GOFLAGS=-n` makes `go build ./...` print its commands, build
+    nothing, and exit 0. When go is installed, `go env GOFLAGS` gives the value go will
+    use. It runs from the filesystem root, outside any module, so no go.mod can make it
+    switch toolchains; if it fails, the environment value stands.
     """
-    if not variables:
-        return {}, ""
-    quoted = " ".join(f'"{var}=${{{var}-}}"' for var in variables)
-    result = run_cmd(["/bin/zsh", "-lc", f"printf '%s\\n' {quoted}"], repo, min(timeout, 60))
-    if result.rc != 0:
-        return {}, f"cannot read the execution environment: {short_output(result, limit=120)}"
     values: Dict[str, str] = {}
-    for line in result.stdout.splitlines():
-        name, sep, value = line.partition("=")
-        if sep and name in set(variables) and value.strip():
-            values[name] = value.strip()
-    return values, ""
+    for var in variables:
+        value = os.environ.get(var, "").strip()
+        if var == "GOFLAGS" and shutil.which("go"):
+            reported = run_cmd(["go", "env", "GOFLAGS"], Path("/"), 30)
+            if reported.rc == 0:
+                value = reported.stdout.strip()
+        if value:
+            values[var] = value
+    return values
 
 
 def shell_segments(cmd: str) -> List[List[str]]:
@@ -1833,13 +1864,14 @@ def resolve_quality_checks(
     settings: Settings,
     repo: Path,
     changed_files: Sequence[Path],
-    timeout: int = 1200,
+    env: Dict[str, str],
 ) -> List[QualityCheck]:
     """Explicit per-dimension declarations first, then --check-cmd, then discovery.
 
     Dimension attribution and execution-mode validation are two separate steps: the
     first answers "what is this command for", the second "can this command run a check
-    at all". Every source passes through the second one.
+    at all". Every source passes through the second one. *env* holds the flag-carrying
+    variables the commands will inherit (:func:`inherited_flag_environment`).
     """
     checks: List[QualityCheck] = []
     for dimension in QUALITY_DIMENSIONS:
@@ -1851,13 +1883,7 @@ def resolve_quality_checks(
         checks = discover_quality_checks(repo, changed_files)
     checks = merge_quality_checks(checks)
 
-    # The run mode can come from the environment the commands will inherit, so read it
-    # from the same shell before deciding what the commands prove.
-    env: Dict[str, str] = {}
-    env_error = ""
-    if any(uses_flag_environment(check.cmd) for check in checks):
-        env, env_error = probe_flag_environment(repo, timeout)
-    return reject_non_executing_checks(checks, env=env, env_error=env_error)
+    return reject_non_executing_checks(checks, env=env)
 
 
 def uses_flag_environment(cmd: str) -> bool:
@@ -1882,24 +1908,185 @@ def uses_flag_environment(cmd: str) -> bool:
 def reject_non_executing_checks(
     checks: Sequence[QualityCheck],
     env: Optional[Dict[str, str]] = None,
-    env_error: str = "",
 ) -> List[QualityCheck]:
-    """Strip the dimensions of any command that cannot be shown to execute a check.
-
-    An undetermined execution environment counts as "cannot be shown": the dimension
-    stays uncovered with the reason, instead of passing on an unverified assumption.
-    """
+    """Strip the dimensions of any command that cannot be shown to execute a check."""
     for check in checks:
         if not check.dimensions:
             continue
         reason = find_non_executing_segment(check.cmd, env)
-        if not reason and env_error and uses_flag_environment(check.cmd):
-            reason = env_error
         if reason:
             check.rejected = reason
             check.rejected_dimensions = list(check.dimensions)
             check.dimensions = []
     return list(checks)
+
+
+# A test command that exits 0 may have run no test: in a repository whose only test
+# fails, `go test -run '^$' ./...` and `go test -skip . ./...` exit 0 and print
+# `ok <pkg> 0.1s [no tests to run]`. No argument list can rule that out (`-run` is an
+# ordinary flag), so the test dimension is also judged by the runner's own report.
+GO_PACKAGE_OK_RE = re.compile(r"^ok\s+\S+\s+(?:\(cached\)|\d+(?:\.\d+)?s)(?P<rest>.*)$")
+GO_NO_TEST_FILES_RE = re.compile(r"^\?\s+\S+\s+\[no test files\]")
+GO_VERBOSE_RESULT_RE = re.compile(r"^\s*--- (?P<status>PASS|FAIL|SKIP): ")
+# Flags under which go prints a plain `ok` line with no `[no tests to run]` although no
+# test ran, so that line stops being evidence and only -v / -json output can show a
+# test: -bench / -fuzz (`go test -run '^$' -bench XXX ./...`) and -exec, whose program
+# need not start the test binary at all (`go test -exec true ./...`). Measured, go 1.26.1.
+GO_UNMARKED_RUN_FLAG_RE = re.compile(r"^--?(?:test\.)?(?:bench|fuzz)(?:=.*)?$|^--?exec(?:=.*)?$")
+# Colour escapes split the summary words apart (`pytest --color=yes`, or FORCE_COLOR=1 for
+# unittest on Python 3.14 — measured), so they are removed before any summary is read.
+ANSI_ESCAPE_RE = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
+PYTEST_SUMMARY_RE = re.compile(
+    r"^=*\s*(?P<counts>\d+ (?:passed|failed|skipped|deselected|xfailed|xpassed|errors?|warnings?|rerun)"
+    r"(?:, \d+ (?:passed|failed|skipped|deselected|xfailed|xpassed|errors?|warnings?|rerun))*)"
+    r" in \d+(?:\.\d+)?s\b"
+)
+PYTEST_COUNT_RE = re.compile(r"(\d+) (passed|xfailed|xpassed)\b")
+UNITTEST_RAN_RE = re.compile(r"^Ran (\d+) tests? in ")
+UNITTEST_STATUS_RE = re.compile(r"^(?:OK|FAILED)(?: \((?P<detail>[^)]*)\))?$")
+# The cargo and ctest formats below come from their documented output; neither tool
+# was available where this was written, so they only ever withhold credit on an
+# explicit zero report and never demand a positive one.
+CARGO_RESULT_RE = re.compile(r"^test result: ok\. (\d+) passed;")
+CTEST_SUMMARY_RE = re.compile(r"tests passed, \d+ tests? failed out of (\d+)")
+CTEST_NONE_RE = re.compile(r"^No tests were found")
+
+
+def flatten_test_output(output: str) -> List[str]:
+    """Output lines without colour, `go test -json` events replaced by their text."""
+    lines: List[str] = []
+    for raw in ANSI_ESCAPE_RE.sub("", output).splitlines():
+        if raw.startswith("{") and '"Action"' in raw:
+            try:
+                event = json.loads(raw)
+            except ValueError:
+                event = None
+            if isinstance(event, dict):
+                lines.extend(str(event.get("Output", "")).splitlines())
+                continue
+        lines.append(raw)
+    return lines
+
+
+def summarize_test_run(output: str, go_args: Optional[Sequence[str]] = None) -> Tuple[str, str]:
+    """What a test runner's own output says about whether any test ran.
+
+    Returns ``("ran" | "none" | "unknown", explanation)``. "none" means a recognised
+    runner reported, in every summary it printed, that nothing executed — tests
+    deselected, filtered out, or all skipped. "unknown" means no recognised summary.
+
+    *go_args* are the arguments of the command's own ``go test`` segments, or None when
+    it runs none (a wrapper). For a direct ``go test``, ``[no test files]`` is a zero
+    report and a plain ``ok`` line is a test that ran unless a GO_UNMARKED_RUN_FLAG_RE
+    flag hid go's marker. Through a wrapper ``[no test files]`` is ignored: one package
+    without tests says nothing about the other runners the wrapper may call.
+    """
+    lines = flatten_test_output(output)
+    ran: List[str] = []
+    none: List[str] = []
+    direct_go = go_args is not None
+    plain_ok_is_evidence = not (
+        direct_go and any(GO_UNMARKED_RUN_FLAG_RE.match(arg) for arg in go_args or ())
+    )
+
+    verbose = [m.group("status") for m in map(GO_VERBOSE_RESULT_RE.match, lines) if m]
+    if verbose:
+        if "PASS" in verbose:
+            ran.append(f"go test: {verbose.count('PASS')} test(s) passed")
+        elif "FAIL" not in verbose:
+            none.append("go test: every test that started skipped itself")
+    else:
+        ok_rests = [m.group("rest") for m in map(GO_PACKAGE_OK_RE.match, lines) if m]
+        no_files = sum(1 for line in lines if GO_NO_TEST_FILES_RE.match(line)) if direct_go else 0
+        selected = [rest for rest in ok_rests if "[no tests to run]" not in rest]
+        if selected and plain_ok_is_evidence:
+            ran.append(f"go test: {len(selected)} package(s) ran tests")
+        elif (ok_rests or no_files) and not selected:
+            none.append(
+                "go test: every package reported [no tests to run] or [no test files]"
+            )
+
+    for line in lines:
+        match = PYTEST_SUMMARY_RE.match(line.strip())
+        if match:
+            executed = sum(int(n) for n, _ in PYTEST_COUNT_RE.findall(match.group("counts")))
+            (ran if executed else none).append(f"pytest: {match.group('counts')}")
+
+    for index, line in enumerate(lines):
+        match = UNITTEST_RAN_RE.match(line)
+        if not match:
+            continue
+        total = int(match.group(1))
+        skipped = 0
+        for status_line in lines[index + 1:index + 4]:
+            status = UNITTEST_STATUS_RE.match(status_line.strip())
+            if status:
+                skip = re.search(r"skipped=(\d+)", status.group("detail") or "")
+                skipped = int(skip.group(1)) if skip else 0
+                break
+        executed = total - skipped
+        (ran if executed > 0 else none).append(f"unittest: ran {total}, skipped {skipped}")
+
+    cargo = [int(m.group(1)) for m in map(CARGO_RESULT_RE.match, lines) if m]
+    if cargo:
+        (ran if any(cargo) else none).append(f"cargo test: {sum(cargo)} passed")
+
+    for line in lines:
+        match = CTEST_SUMMARY_RE.search(line)
+        if match:
+            (ran if int(match.group(1)) else none).append(f"ctest: {line.strip()}")
+        elif CTEST_NONE_RE.match(line):
+            none.append("ctest: No tests were found")
+
+    if ran:
+        return "ran", "; ".join(ran)
+    if none:
+        return "none", "; ".join(none)
+    return "unknown", "no recognised test summary in the output"
+
+
+def go_test_arguments(cmd: str, env: Optional[Dict[str, str]] = None) -> Optional[List[str]]:
+    """Arguments of every ``go test`` segment of the command, GOFLAGS words included.
+
+    None when no segment runs ``go test``. Any segment counts, so a redirection
+    (`go test ./... > /dev/null`) or a pipe still makes this a direct ``go test``: its
+    report must show a test, and a report sent elsewhere shows none. GOFLAGS comes from
+    a prefix in the command or, failing that, from the inherited *env*.
+    """
+    found: Optional[List[str]] = None
+    for argv in shell_segments(cmd.strip()):
+        prefix_assignments: Dict[str, str] = {}
+        while argv and SHELL_ASSIGNMENT_RE.match(argv[0]):
+            name, value = SHELL_ASSIGNMENT_RE.match(argv[0]).groups()  # type: ignore[union-attr]
+            prefix_assignments[name] = value
+            argv = argv[1:]
+        if len(argv) < 2 or PurePosixPath(argv[0]).name != "go" or argv[1] != "test":
+            continue
+        found = (found or []) + argv[2:]
+        for _origin, value in flag_variable_sources("GOFLAGS", prefix_assignments, {}, env):
+            found += value.split()
+    return found
+
+
+def withheld_test_credit(cmd: str, output: str, env: Optional[Dict[str, str]] = None) -> str:
+    """Why a test command that exited 0 still proves no test ran ("" when it does).
+
+    A direct ``go test`` reports every package it tested, so it must show at least one
+    test that ran. Other commands — pytest under ``-qq`` prints no summary, and a
+    wrapper may print anything — lose the credit only when their output reports zero.
+    """
+    go_args = go_test_arguments(cmd, env)
+    verdict, why = summarize_test_run(output, go_args=go_args)
+    if verdict == "none":
+        return f"exited 0 but its output reports that no test ran ({why})"
+    if verdict == "unknown" and go_args is not None:
+        if any(GO_UNMARKED_RUN_FLAG_RE.match(arg) for arg in go_args):
+            return (
+                "go test under -bench, -fuzz, or -exec prints no [no tests to run] marker, "
+                "so only -v or -json output can show that a test ran"
+            )
+        return f"go test exited 0 without reporting any package it tested ({why})"
+    return ""
 
 
 def default_quality_commands(repo: Path, changed_files: Optional[Sequence[Path]] = None) -> List[str]:
@@ -1928,13 +2115,17 @@ def gate_d_quality(ctx: Context, settings: Settings) -> GateResult:
             "ignored unknown quality.not_applicable entries: " + ", ".join(sorted(set(unknown_na)))
         )
 
-    checks = resolve_quality_checks(settings, ctx.repo, ctx.changed_files, settings.timeout)
+    # Read once: the run-mode check and the test-evidence check must see the same values.
+    flag_env = inherited_flag_environment()
+    checks = resolve_quality_checks(settings, ctx.repo, ctx.changed_files, flag_env)
     lint_tool_missing = (
         (ctx.repo / "go.mod").exists() and not shutil.which("golangci-lint")
     )
 
     failures: List[str] = []
+    failed_dimensions: set[str] = set()
     executed: Dict[str, str] = {}  # dimension -> command that produced passing evidence
+    ran_no_test: Dict[str, str] = {}  # test command that exited 0 -> why it proves nothing
     for check in checks:
         r = run_shell(check.cmd, ctx.repo, timeout=settings.timeout)
         ctx.test_results.append(r)
@@ -1944,8 +2135,15 @@ def gate_d_quality(ctx: Context, settings: Settings) -> GateResult:
         )
         if r.rc != 0:
             failures.append(check.cmd)
+            failed_dimensions.update(check.dimensions)
             continue
         for dimension in check.dimensions:
+            if dimension == "test":
+                withheld = withheld_test_credit(check.cmd, f"{r.stdout}\n{r.stderr}", flag_env)
+                if withheld:
+                    ran_no_test[check.cmd] = withheld
+                    details.append(f"{check.cmd}: test evidence withheld — {withheld}")
+                    continue
             executed.setdefault(dimension, check.cmd)
 
     unclassified = [check.cmd for check in checks if not check.dimensions and not check.rejected]
@@ -1972,11 +2170,21 @@ def gate_d_quality(ctx: Context, settings: Settings) -> GateResult:
         if dimension in declared_na:
             coverage[dimension] = "N/A (declared by quality.not_applicable)"
             continue
-        if dimension in {c for check in checks for c in check.dimensions}:
+        if dimension in failed_dimensions:
             coverage[dimension] = "FAILED (see failing command)"
             continue
 
-        if dimension in rejected_by_dimension:
+        action = (
+            f"add a {dimension} command via quality.{dimension}_cmd / --{dimension}-cmd, "
+            f"or declare it not applicable via quality.not_applicable"
+        )
+        if dimension == "test" and ran_no_test:
+            reason = "; ".join(f"{cmd} {why}" for cmd, why in ran_no_test.items())
+            action = (
+                "run a test command that executes the suite (no filter that selects "
+                "nothing), or declare test not applicable via quality.not_applicable"
+            )
+        elif dimension in rejected_by_dimension:
             check = rejected_by_dimension[dimension]
             reason = (
                 f"{dimension} was declared via {check.source} but the command runs no "
@@ -1998,8 +2206,7 @@ def gate_d_quality(ctx: Context, settings: Settings) -> GateResult:
             f"quality: {dimension}",
             reason,
             f"{dimension} regressions in this change are not detected by any executed command",
-            f"add a {dimension} command via quality.{dimension}_cmd / --{dimension}-cmd, "
-            f"or declare it not applicable via quality.not_applicable",
+            action,
             "change author",
         )
 

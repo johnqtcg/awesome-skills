@@ -11,9 +11,9 @@ Create a high-quality PR to `main` that is easy to review, safe to merge, and ex
 
 ## Canonical Implementation
 
-The bundled `scripts/create_pr.py` is the **preferred execution path** for Gates A–H: when Python 3 is available, run the gates through it (`references/bundled-script-guide.md`) instead of hand-executing the prose commands below. The prose workflow serves two roles — the **specification** the script must implement, and the **fallback** for environments without Python. If the two ever disagree, the prose specification wins and the script is the side to fix. Shared constants (size thresholds, confidence levels, gate statuses, secret-scan semantics) are consistency-tested in `scripts/tests/test_skill_contract.py` — update both sides together.
+The bundled `scripts/create_pr.py` is the **preferred execution path** for Gates A–H: when Python 3 is available, run the gates through it (`references/bundled-script-guide.md`) instead of hand-executing the prose commands below. The prose workflow — this file plus `references/quality-evidence-rules.md`, which carries Gate D's per-tool detail — serves two roles: the **specification** the script must implement, and the **fallback** for environments without Python. If the two ever disagree, the prose specification wins and the script is the side to fix. Shared constants (size thresholds, confidence levels, gate statuses, secret-scan semantics) are consistency-tested in `scripts/tests/test_skill_contract.py` — update both sides together.
 
-The script distinguishes `blocks_publish` from `blocks_ready`. Repository identity/auth failures, publishing from `main`, unsafe branch state, incomplete diff/security evidence, high-confidence secret findings, and invalid PR titles are hard publication blockers: stop before `git push`. Quality, documentation, narrative, or compatibility gaps may still publish a draft, but never a ready PR.
+The script distinguishes `blocks_publish` from `blocks_ready`. Repository identity/auth failures, publishing from `main`, unsafe branch state, incomplete diff/security evidence, high-confidence secret findings, and invalid PR titles are hard publication blockers: stop before `git push`. Quality, documentation, narrative, or compatibility gaps — and a branch that is behind `main` — may still publish a draft, but never a ready PR.
 
 ## Quick Reference
 
@@ -21,7 +21,7 @@ The script distinguishes `blocks_publish` from `blocks_ready`. Repository identi
 |------|------|---------------|----------|
 | 1 | — | Scope the change | — |
 | 2 | **A** | GitHub auth, remote, base branch, branch protection | Yes |
-| 3 | **B** | Not on `main`, branch naming, no conflicts, synced with `origin/main` | Yes |
+| 3 | **B** | Not on `main`, branch naming, no conflicts, synced with `origin/main` | Yes (behind `main`: draft only) |
 | 4 | **C** | High-risk areas, change size (≤400 / 401-800 / >800 lines) | Warn |
 | 5 | **D** | Tests, lint, build — graded per dimension | Yes |
 | 6 | **E** | Secret scan over the whole pushed range, gosec, govulncheck | Yes (high-confidence) |
@@ -120,20 +120,26 @@ If branch protection query fails (404/403), record in Uncovered Risk List and co
   - If the name does not match, report as a **warning** (non-blocking) suggesting the user rename with `git branch -m <new-name>`.
 - Ensure no unresolved conflicts or conflict markers:
   - `git status --porcelain`
-  - `git grep -nE '^(<<<<<<<|>>>>>>>)( |$)'` (tracked files only; a lone `=======` is not checked because Markdown and reStructuredText use it as a heading underline, and a real conflict always carries the `<<<<<<<` / `>>>>>>>` pair)
+  - `git diff --name-only -z --diff-filter=ACMR origin/main...HEAD | xargs -0 -r git grep --no-color -naE '^(<<<<<<<|>>>>>>>)( |$)' --`
+  - This reads every file the branch changes, whatever its extension or size. `-a` matters: `-I` would skip a file marked `-diff` in `.gitattributes` (a lockfile, say), which git treats as binary although a merge writes markers into it. `--no-color` keeps `color.ui=always` from wrapping paths in escapes. A lone `=======` is not checked because Markdown and reStructuredText use it as a heading underline, and a real conflict always carries the `<<<<<<<` / `>>>>>>>` pair. Keep `-r`: with no changed file, GNU `xargs` would otherwise run `git grep` once over the whole tree.
+  - `.create-pr.yaml` `conflict_scan.scan_changed_files_only: false` widens the scan to every tracked file (plain `git grep --no-color -naE …`); `conflict_scan.exclude_paths` (default `^vendor/`, `^third_party/`) drops matching paths.
 - Sync with latest main:
   - `git fetch origin main`
-  - `git merge-base --is-ancestor origin/main HEAD` to verify branch includes latest main.
-  - If behind, report as blocker — the user must rebase or merge manually.
+  - `git merge-base --is-ancestor origin/main HEAD` to verify branch includes latest main (exit 1 = behind; any other non-zero exit = the comparison failed).
+  - If behind, the PR may be opened only as a draft — the user must rebase or merge before it is marked ready.
     Do NOT auto-rebase; an unattended rebase can leave the tree in a conflicted state.
 
-Blocker conditions:
+Publication blockers (no push, no PR):
 
 - Current branch is `main`.
 - Requested head does not match the checked-out branch.
 - Working tree is not clean (uncommitted changes).
-- Branch is behind `origin/main` (rebase or merge required).
 - Unresolved merge entries or conflict markers detected.
+- `origin/main` cannot be fetched or compared with `HEAD`.
+
+Ready blocker (draft only):
+
+- Branch is behind `origin/main` (rebase or merge required). The PR diff and the pushed range `origin/main..HEAD` stay exact, so a draft is safe; the gate evidence, though, was produced against an older `main`.
 
 ### Gate C: Change-Risk Classification (Mandatory)
 
@@ -163,40 +169,13 @@ Preferred order:
 1. repo-defined check target (`make test`, `make lint`, etc.)
 2. language checks (for Go: `go test ./...`, `golangci-lint run`)
 
-Grade **test**, **lint**, and **build** as three independent dimensions. Two questions are answered separately for every command, whatever its source:
+Grade **test**, **lint**, and **build** as three independent dimensions. A command earns a dimension only when all three hold, whatever its source:
 
-1. **Which dimension is this command for?** Answered by explicit declaration or by classification.
-2. **Can this command execute a check at all?** Answered by run-mode inspection — and **applied to every source, including explicit per-dimension declarations**. A declaration states intent; it is never a substitute for execution. `quality.test_cmd: ["make -n test"]` is refused exactly like a classified dry run, with the reason reported against that dimension.
+1. **It is for that dimension.** Declared (`quality.<dimension>_cmd`, `--test-cmd` / `--lint-cmd` / `--build-cmd`), or recognised from its **argv** — never from its text: a known tool and subcommand (`go test`, `cargo clippy`, `golangci-lint run`) or a task-runner target (`make test`, `npm run lint`). Wrappers (`make ci`, `./scripts/verify.sh`) and shell chains stay unclassified and must be declared.
+2. **Its run mode executes a check.** Dry-run, list-only, skip, help, and version modes earn nothing, whether they arrive as arguments (`make -n`, `make -sn`, `pytest --collect-only`, `mvn -DskipTests`) or through the environment the checks inherit (`MAKEFLAGS=n`). This is **applied to every source, including explicit per-dimension declarations**: a declaration states intent; it is never a substitute for execution.
+3. **For test, its output shows that a test ran.** Exit status 0 is not enough: on a suite whose only test fails, `go test -run '^$' ./...` and `go test -skip . ./...` exit 0 with `[no tests to run]`. A direct `go test` must report at least one test that ran (under `-bench`, `-fuzz`, or `-exec` only `-v` / `-json` output counts); any other command loses the credit when its output reports zero (`1 skipped, 3 deselected`, `Ran 0 tests`).
 
-Discovery per dimension:
-
-1. explicit declaration: `quality.<dimension>_cmd` in config, or `--test-cmd` / `--lint-cmd` / `--build-cmd`
-2. `--check-cmd` / `check_cmd` entries, classified from the command's **argv** — never from its text
-3. repository discovery: a `Makefile` target of the same name, then language defaults (Go: `go test ./...`, `go build ./...`, `golangci-lint run` when installed)
-
-Automatic classification is deliberately narrow, and anything it does not recognise stays **unclassified** (credited to no dimension):
-
-- Recognised: a single simple command whose first word is a known tool — `go test|build|vet|fmt`, `golangci-lint run`, `staticcheck`, `gofmt`, `pytest`, `python -m pytest|unittest`, `cargo test|build|clippy`, `mvn`, `gradle`, `ruff check`, `eslint`, `flake8`, `pylint`, `shellcheck`, `mypy`, `tsc`, `ctest` — plus a task runner whose target names it (`make test`, `make unit-test`, `npm run lint`, `yarn build`). One compound shape is supported: `cd <dir> && <simple command>`.
-- Unclassified: wrappers (`make ci`, `./scripts/verify.sh`, `bash ci.sh`), anything chaining shell operators (`go test ./... && golangci-lint run`), and anything whose tool names appear only inside arguments. `printf '%s' 'go test ./...; golangci-lint run'` prints text and runs nothing; a text search would credit all three dimensions to a command that verified nothing, so only argv[0] and its subcommand/target are trusted. Quoted arguments are fine — `go test -run 'TestBuild;lint' ./...` is still a test command.
-- **Also refused (from any source): a recognised tool in a mode that executes no check.** The name being right is not evidence the check ran — `make -n test lint build` prints three recipes and runs none of them. Reject per tool: dry-run/print-only (`make -n|--dry-run|--just-print|-q|-t`, `go test|build -n`, `gradle --dry-run|-m`, `just -n`), list/collect-only (`pytest --collect-only`, `go test -list`, `ctest -N`, `cargo test --no-run`, `go test -c`), skip switches (`mvn -DskipTests`, `gradle -x test`, `npm run … --if-present`), and `--help` / `--version` / `--usage` anywhere. The sets are **per tool** because the spelling flips meaning: `make -n` is a dry run but `pytest -n 4` runs tests in parallel; `make -q` asks a question but `mvn -q` is only quiet; `cargo -V` prints a version but `ctest -V` is verbose.
-- **Bundled short options count, including bundles that carry a value.** `make -sn test lint build` is `-s -n` — a silent dry run — so whole-token matching misses it. For a tool that bundles, parse a single-dash token **left to right, letter by letter, over the raw token**:
-  - a non-executing letter (`n`, `q`, `t`, …) → refuse the command;
-  - a letter that takes a value (`make -f`, `-C`, `-I`, `-j`, `-l`, `-o`, `-O`, `-W`; `mvn -D`, `-P`, `-T`; `gradle -P`, `-b`; `ctest -R`, `-M`) → stop: the remainder of the token is that value;
-  - any non-letter → stop for the same reason.
-
-  **Do not require the token to be all letters.** `make -snj2` (`-s -n -j2`) and `make -nf./Makefile` (`-n -f ./Makefile`) execute nothing, and an all-letters precondition skips both while `-sj2` and `-fMakefile.test` must stay credited. Only genuinely value-taking letters belong in the stop set — listing one that takes no value (`mvn -o` is offline) ends the scan early and hides a later dry-run letter. **`go` is excluded from bundle expansion on purpose** — Go's flag package has no bundling, so `-run` is one flag and must never be read as `-r -u -n`.
-- **Shell expressions are scanned segment by segment.** A declared command is refused if *any* recognised segment is non-executing (`make lint && make -n test`), which is why an unrecognised wrapper (`make ci`, `bash ci.sh`) still stands: there is nothing in it to contradict the declaration.
-- **The run mode can arrive through the environment, not only the argument list.** `MAKEFLAGS=n` *is* `make -n`. Parse the flag-carrying variables of each tool — `MAKEFLAGS` / `GNUMAKEFLAGS` (make), `GOFLAGS` (go), `PYTEST_ADDOPTS` (pytest), `MAVEN_ARGS` (mvn) — from **both** sources and feed the result through the same argument check:
-  - assignments written in the command, whether as a shell prefix (`MAKEFLAGS=n make test`) or as a make-style argument (`make MAKEFLAGS=n test`);
-  - the value **actually inherited** by the shell that will run the checks — read it from that same shell, since a login profile can export one this process never sees. This is the entry point that needs no custom command at all: an exported `MAKEFLAGS=n` turns the auto-discovered `make test` / `make lint` / `make build` into three dry runs.
-
-  `MAKEFLAGS`-style values follow make's own rule that a leading bare word is a switch bundle (`MAKEFLAGS=sn` ≡ `-s -n`). An assignment of any other variable is not a run mode (`make TESTS=1 build`, `CGO_ENABLED=0 go test ./...` stay credited, and neither is misread as naming a target), and `VAR=value` counts as an assignment only for tools that accept one as an argument (make, just, task) — for `pytest`/`go` it is a path or package pattern.
-
-  **Assignment precedence — measured against the tool, not assumed:**
-  - **Duplicates: the last one wins**, in both layers. `MAKEFLAGS=s MAKEFLAGS=n make …` runs nothing; `MAKEFLAGS=n MAKEFLAGS=s make …` runs everything. (Keeping the *first* duplicate is the bug this rule replaces.)
-  - **A shell prefix replaces the inherited value.** `MAKEFLAGS=s make …` executes even with `MAKEFLAGS=n` exported, and `MAKEFLAGS= make …` deliberately clears it.
-  - **A command-line variable assignment is cumulative with the environment, not an override.** `MAKEFLAGS=n make MAKEFLAGS=s test` and `MAKEFLAGS=s make MAKEFLAGS=n test` both execute nothing, because whichever layer carries `n` still applies it. Evaluate both layers and refuse if **either** blocks.
-- **If the execution mode cannot be determined, the dimension stays uncovered.** When the environment cannot be read at all, a command that reads flags from the environment earns nothing and the reason is recorded — an unverified assumption is not evidence.
+The checks run under `/bin/sh -c` with the environment the script inherited, so what they see is what the run-mode check reads; no login profile is re-read. Per-tool detail — which flags are dry runs, bundled short options, `MAKEFLAGS` precedence, which runner summaries are read, and what they cannot tell — is in `references/quality-evidence-rules.md`, which is part of this specification. Load it before running Gate D by hand.
 
 Under-crediting is the safe direction: the dimension stays uncovered and the PR stays draft until the author declares the command per dimension, or declares the dimension not applicable with `quality.not_applicable` / `--quality-na`.
 
@@ -205,7 +184,7 @@ Rules:
 - Record exact command and pass/fail result.
 - Do not hide failures; include top failure cause.
 - If a command is unavailable, mark uncovered risk.
-- Report one verdict per dimension: `executed: <cmd>` / `N/A (declared)` / `uncovered: <reason>`. `executed` must mean a command whose documented purpose is that dimension actually ran and exited 0 — not that a command mentioning it was accepted.
+- Report one verdict per dimension: `executed: <cmd>` / `N/A (declared)` / `uncovered: <reason>`. `executed` must mean a command whose documented purpose is that dimension actually ran and exited 0 — and, for test, reported a test that ran — not that a command mentioning it was accepted.
 - A dimension with no executed evidence keeps Gate D at `SUPPRESSED` (draft), even when every command that did run passed. Never report `PASS` because the only discovered command succeeded.
 - The rendered PR body carries the same per-dimension coverage table, so reviewers see the gap instead of inferring coverage from the command list.
 
@@ -298,7 +277,7 @@ Keep `draft` when:
 - important evidence is missing,
 - unresolved design/security/performance questions remain.
 
-Do not publish at all when any gate has a hard publication blocker. A draft is not a safe destination for secrets, an invalid repository identity, `main` as the head, an unsafe/out-of-sync branch, an unavailable secret patch, or an invalid effective PR title.
+Do not publish at all when any gate has a hard publication blocker. A draft is not a safe destination for secrets, an invalid repository identity, `main` as the head, an unsafe branch state (dirty tree, conflicts, head mismatch, failed comparison with `origin/main`), an unavailable secret patch, or an invalid effective PR title. A branch that is merely behind `main` is the exception: it publishes as a draft.
 
 ## Required PR Body Structure
 
@@ -356,7 +335,10 @@ Return a concise report in this order:
 ## Load References Selectively
 
 When executing preflight, quality, or security gate checks:
-→ Load `references/create-pr-checklists.md` for the full 30-item gate checklist (preflight, quality, security, compatibility, docs gates with PASS/FAIL/SUPPRESSED/N/A verdicts).
+→ Load `references/create-pr-checklists.md` for the per-gate checklists (preflight, scope and risk, quality evidence, security, publication, compatibility) and the uncovered-risk entry format.
+
+When running Gate D by hand, or changing what counts as quality evidence:
+→ Load `references/quality-evidence-rules.md` for how commands are classified, which run modes execute nothing (per tool, including bundled short options and `MAKEFLAGS`), and which runner reports show that a test ran.
 
 When composing the PR body:
 → Load `references/pr-body-template.md` for the 8-section Markdown template (Problem/Context, What Changed, Why This Approach, Risk and Rollback, Test Evidence, Security Notes, Breaking Changes, Reviewer Checklist).

@@ -10,7 +10,8 @@
 - [ ] Fetch slug, every push slug, and the `gh` slug are compared in a single check, and the evidence line names every source compared
 - [ ] GitHub auth is valid (`gh auth status -h github.com`)
 - [ ] Base branch protection is validated (`gh api repos/{owner}/{repo}/branches/main/protection`)
-- [ ] No unresolved merge conflicts/conflict markers
+- [ ] No unresolved merge conflicts/conflict markers — every changed file is scanned whatever its extension or size, including files marked `-diff` (`git grep --no-color -naE`), not a fixed extension list
+- [ ] A branch behind `origin/main` is opened as a draft at most; a failed fetch or `merge-base` comparison blocks publication
 - [ ] `.create-pr.yaml/.json` exists or CLI overrides are explicitly provided
 
 ## Scope and Risk Checklist
@@ -38,7 +39,8 @@
 - [ ] Flag-carrying environment variables are parsed from the command text **and** from the environment the checks will actually inherit (`MAKEFLAGS`/`GNUMAKEFLAGS`, `GOFLAGS`, `PYTEST_ADDOPTS`, `MAVEN_ARGS`); `MAKEFLAGS=n` is `make -n`, `MAKEFLAGS=sn` is `-s -n`, and `MAKEFLAGS=` in the command clears an inherited value
 - [ ] Duplicate assignments resolve last-wins (`MAKEFLAGS=s MAKEFLAGS=n` is a dry run; `MAKEFLAGS=n MAKEFLAGS=s` is not), a shell prefix replaces the inherited value, and a command-line variable assignment is cumulative with the environment — refuse if **either** layer blocks
 - [ ] `VAR=value` is treated as an assignment only for tools that accept one (make/just/task), not as a path argument elsewhere
-- [ ] An environment that cannot be read leaves the affected dimensions uncovered with the reason, never credited
+- [ ] Checks run under `/bin/sh -c` with the inherited environment, and the run-mode check reads that same environment — no login profile or `~/.zshenv` adds variables the gate never saw
+- [ ] A test command that exits 0 but whose output reports that no test ran (`[no tests to run]`, `1 skipped, 3 deselected`, `Ran 0 tests`) earns no test credit; a direct `go test` must report at least one test that ran
 - [ ] Every command source (explicit declaration, `check_cmd`, discovery) goes through one execution-mode gate, and a refused declaration is reported against its dimension
 - [ ] Failures are included in PR body when present
 

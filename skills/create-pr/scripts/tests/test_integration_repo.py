@@ -13,6 +13,8 @@ import importlib.util
 import json
 import os
 import re
+import shlex
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -475,9 +477,9 @@ build:
 
         self.assertEqual("confirmed", create_pr.determine_confidence([b, c, e]))
 
-    # --- golden 003: branch behind main → Gate B blocker ---
+    # --- golden 003: branch behind main → draft only, never ready ---
 
-    def test_behind_main_is_blocker(self) -> None:
+    def _stale_branch(self) -> None:
         self.commit_on_feature(
             "feature/stale-branch", "feature.go",
             "package main\n\nfunc Feature() {}\n",
@@ -491,11 +493,26 @@ build:
         git(self.repo, "push", "origin", "main")
         git(self.repo, "checkout", "feature/stale-branch")
 
+    def test_behind_main_keeps_the_pr_draft_but_may_publish(self) -> None:
+        self._stale_branch()
         ctx, settings = gate_env(self.repo, "feature/stale-branch")
         b = create_pr.gate_b_branch_sync(ctx, settings)
         self.assertEqual(create_pr.FAIL, b.status)
         self.assertIn("behind", b.evidence)
+        self.assertTrue(b.blocks_ready)
+        self.assertFalse(b.blocks_publish, "a branch behind main is still safe to open as a draft")
+        self.assertTrue(create_pr.can_publish([b]))
+        self.assertEqual("draft", create_pr.determine_pr_mode([b]))
         self.assertEqual("suspected", create_pr.determine_confidence([b]))
+
+    def test_behind_main_does_not_hide_a_publication_blocker(self) -> None:
+        self._stale_branch()
+        (self.repo / "feature.go").write_text("package main\n\nfunc Feature() { _ = 1 }\n")
+        ctx, settings = gate_env(self.repo, "feature/stale-branch")
+        b = create_pr.gate_b_branch_sync(ctx, settings)
+        self.assertIn("working tree is not clean", b.evidence)
+        self.assertIn("behind", b.evidence)
+        self.assertTrue(b.blocks_publish)
 
     def test_requested_head_must_match_checked_out_branch(self) -> None:
         self.commit_on_feature(
@@ -823,6 +840,119 @@ build:
         b = create_pr.gate_b_branch_sync(ctx, settings)
         self.assertEqual(create_pr.FAIL, b.status)
         self.assertIn("conflict markers", b.evidence)
+        self.assertTrue(b.blocks_publish)
+
+    CONFLICT_BLOCK = "a\n<<<<<<< HEAD\nb = 1\n=======\nb = 2\n>>>>>>> other\n"
+
+    def test_conflict_marker_blocks_in_every_file_type(self) -> None:
+        """The scan once read only a fixed extension list and missed all of these."""
+        for name in ("src/lib.rs", "src/main.c", "Dockerfile", "web/app.kt", "notes.txt"):
+            with self.subTest(name=name):
+                repo = build_repo(Path(self._tmp.name) / name.replace("/", "_"))
+                git(repo, "checkout", "-b", "fix/bad-merge")
+                target = repo / name
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text(self.CONFLICT_BLOCK)
+                git(repo, "add", "-A")
+                git(repo, "commit", "-m", "fix: resolve merge")
+                ctx, settings = gate_env(repo, "fix/bad-merge")
+                b = create_pr.gate_b_branch_sync(ctx, settings)
+                self.assertEqual(create_pr.FAIL, b.status, b.details)
+                self.assertIn("conflict markers detected in 2 line(s)", b.evidence)
+                self.assertTrue(any(d.startswith(f"{name}:2: <<<<<<<") for d in b.details), b.details)
+
+    def test_conflict_scan_scope_follows_configuration(self) -> None:
+        # A marker already on main, in a file this branch does not touch.
+        (self.repo / "legacy.txt").write_text(self.CONFLICT_BLOCK)
+        git(self.repo, "add", "-A")
+        git(self.repo, "commit", "-m", "chore: legacy file")
+        git(self.repo, "push", "origin", "main")
+        self.commit_on_feature(
+            "feature/clean", "vendor/lib/x.go", self.CONFLICT_BLOCK, "feat: vendor a library",
+        )
+
+        ctx, settings = gate_env(self.repo, "feature/clean")
+        settings.conflict_exclude_regex = [re.compile(r"^vendor/")]
+        b = create_pr.gate_b_branch_sync(ctx, settings)
+        self.assertEqual(create_pr.PASS, b.status, b.evidence)
+
+        ctx, settings = gate_env(self.repo, "feature/clean")
+        settings.conflict_exclude_regex = [re.compile(r"^vendor/")]
+        settings.conflict_scan_changed_files_only = False
+        b = create_pr.gate_b_branch_sync(ctx, settings)
+        self.assertEqual(create_pr.FAIL, b.status)
+        self.assertTrue(any(d.startswith("legacy.txt:2:") for d in b.details), b.details)
+        self.assertFalse(any(d.startswith("vendor/") for d in b.details), b.details)
+
+    # --- Gate D: a test command that exits 0 but runs no test ---
+
+    def _failing_go_suite(self) -> Path:
+        git(self.repo, "checkout", "-b", "feature/go-suite")
+        (self.repo / "go.mod").write_text("module example.com/probe\n\ngo 1.22\n")
+        (self.repo / "probe_test.go").write_text(
+            'package main\n\nimport "testing"\n\n'
+            'func TestAlwaysFails(t *testing.T) { t.Fatal("broken") }\n'
+        )
+        (self.repo / "Makefile").write_text(".PHONY: test\ntest:\n\tgo test -run '^$$' ./...\n")
+        git(self.repo, "add", "-A")
+        git(self.repo, "commit", "-m", "test: add a failing test")
+        return self.repo
+
+    def _gate_d(self, **args):
+        settings = create_pr.resolve_settings(
+            make_args(quality_na=["lint", "build"], **args), self.repo, "feature/go-suite"
+        )
+        ctx = create_pr.Context(
+            repo=self.repo, base="main", branch="feature/go-suite",
+            changed_files=[Path("probe_test.go")],
+        )
+        # A private build cache keeps the run hermetic and writable in a sandbox.
+        with mock.patch.dict(os.environ, {"GOCACHE": str(Path(self._tmp.name) / "gocache")}):
+            result = create_pr.gate_d_quality(ctx, settings)
+        return result, ctx
+
+    @unittest.skipUnless(shutil.which("go"), "go toolchain not installed")
+    def test_go_test_that_selects_no_test_is_not_test_evidence(self) -> None:
+        """Measured on go 1.26.1: the suite fails, every command below exits 0."""
+        self._failing_go_suite()
+
+        result, ctx = self._gate_d(test_cmd=["go test ./..."])
+        self.assertEqual(create_pr.FAIL, result.status, result.details)
+
+        for cmd in ("go test -run '^$' ./...", "go test -skip . ./...",
+                    "go test -run '^$' -bench XXX ./...", "go test -exec true ./...",
+                    "GOFLAGS='-run=^$ -bench=XXX' go test ./...",
+                    "go test -run '^$' ./... > /dev/null"):
+            with self.subTest(cmd=cmd):
+                result, ctx = self._gate_d(test_cmd=[cmd])
+                self.assertEqual(create_pr.SUPPRESSED, result.status, result.details)
+                self.assertTrue(ctx.quality_coverage["test"].startswith("uncovered:"),
+                                ctx.quality_coverage)
+
+    @unittest.skipUnless(shutil.which("go") and shutil.which("make"), "go or make not installed")
+    def test_wrapper_whose_output_reports_no_test_is_not_test_evidence(self) -> None:
+        self._failing_go_suite()
+        result, ctx = self._gate_d(test_cmd=["make test"])
+        self.assertEqual(create_pr.SUPPRESSED, result.status, result.details)
+        self.assertIn("[no tests to run]", ctx.quality_coverage["test"])
+
+    @unittest.skipUnless(importlib.util.find_spec("pytest"), "pytest not installed")
+    def test_pytest_run_whose_tests_all_skip_is_not_test_evidence(self) -> None:
+        git(self.repo, "checkout", "-b", "feature/go-suite")
+        (self.repo / "test_probe.py").write_text(
+            "import pytest\n\n\ndef test_fails():\n    assert False\n\n\n"
+            "@pytest.mark.skip(reason='slow')\ndef test_slow():\n    pass\n"
+        )
+        git(self.repo, "add", "-A")
+        git(self.repo, "commit", "-m", "test: add tests")
+        pytest_cmd = f"{shlex.quote(sys.executable)} -m pytest -q -p no:cacheprovider"
+
+        result, ctx = self._gate_d(test_cmd=[f"{pytest_cmd} -k test_slow"])
+        self.assertEqual(create_pr.SUPPRESSED, result.status, result.details)
+        self.assertIn("1 skipped", ctx.quality_coverage["test"])
+
+        result, ctx = self._gate_d(test_cmd=[pytest_cmd])
+        self.assertEqual(create_pr.FAIL, result.status, result.details)
 
     def test_gate_g_rejects_user_supplied_non_conventional_title(self) -> None:
         self.commit_on_feature(

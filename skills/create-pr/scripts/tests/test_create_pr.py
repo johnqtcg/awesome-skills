@@ -16,6 +16,16 @@ sys.modules[spec.name] = create_pr
 spec.loader.exec_module(create_pr)
 
 
+def passing_shell(cmd, cwd, timeout=0):
+    """A command that succeeded, printing what the real tool prints on success.
+
+    A real `go test` names every package it tested; a bare "ok" is not its output, and
+    Gate D rightly refuses to read it as evidence that a test ran.
+    """
+    output = "ok  \texample.com/x\t0.012s" if "go test" in cmd else "ok"
+    return create_pr.CommandResult(cmd, 0, output, "")
+
+
 class CreatePRSkillTests(unittest.TestCase):
     def make_args(self, **overrides):
         base = {
@@ -267,21 +277,99 @@ index 111..222 100644
             self.assertEqual(create_pr.SUPPRESSED, result.status)
             self.assertTrue(any("branch protection" in u["area"] for u in ctx.uncovered_risks))
 
-    def test_scan_conflict_markers_requires_complete_block(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            repo = Path(tmp)
-            f = repo / "a.go"
-            f.write_text("<<<<<<< ours\nx:=1\n=======\nx:=2\n>>>>>>> theirs\n")
-            findings = create_pr.scan_conflict_markers_in_files(repo, [Path("a.go")])
-            self.assertEqual(1, len(findings))
+    def _tracked_repo(self, tmp, files):
+        repo = Path(tmp)
+        create_pr.run_cmd(["git", "init", "-q"], repo)
+        for name, content in files.items():
+            path = repo / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            if isinstance(content, bytes):
+                path.write_bytes(content)
+            else:
+                path.write_text(content)
+        create_pr.run_cmd(["git", "add", "-A"], repo)
+        return repo
 
-    def test_scan_conflict_markers_ignores_partial_marker(self):
+    def test_scan_conflict_markers_reads_every_tracked_text_file(self):
+        """No extension list and no size cap: a marker in any text file is found."""
+        block = "<<<<<<< ours\nx\n=======\ny\n>>>>>>> theirs\n"
         with tempfile.TemporaryDirectory() as tmp:
-            repo = Path(tmp)
-            f = repo / "README.zh-CN.md"
-            f.write_text("Example text with <<<<<<< marker only\n")
-            findings = create_pr.scan_conflict_markers_in_files(repo, [Path("README.zh-CN.md")])
-            self.assertEqual([], findings)
+            repo = self._tracked_repo(tmp, {
+                "src/lib.rs": block,
+                "Dockerfile": block,
+                "web/app.kt": block,
+                "big.txt": ("filler line\n" * 120_000) + block,  # > 1 MiB
+                "中文 name.go": block,
+            })
+            hits, result = create_pr.scan_conflict_markers(repo, 60)
+            self.assertEqual(0, result.rc, result.stderr)
+            self.assertEqual(
+                {"src/lib.rs", "Dockerfile", "web/app.kt", "big.txt", "中文 name.go"},
+                {path for path, _, _ in hits},
+            )
+            self.assertEqual(10, len(hits), hits)
+
+    def test_scan_conflict_markers_ignores_lines_that_are_not_markers(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = self._tracked_repo(tmp, {
+                "README.md": "Example text with <<<<<<< marker only\n\nTitle\n=======\n",
+                "indented.py": "    <<<<<<< not at column 0\n",
+                "eight.txt": "<<<<<<<< eight\n",
+                "blob.bin": b"\x00\x01<<<<<<< HEAD\n",  # binary, marker mid-line
+            })
+            hits, result = create_pr.scan_conflict_markers(repo, 60)
+            self.assertEqual(1, result.rc, "git grep exits 1 when nothing matches")
+            self.assertEqual([], hits)
+
+    BLOCK = b"<<<<<<< HEAD\na\n=======\nb\n>>>>>>> main\n"
+
+    def test_scan_conflict_markers_reads_diff_unset_files_and_odd_bytes(self):
+        """Measured holes in the first git grep version, each a missed or crashed scan."""
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = self._tracked_repo(tmp, {
+                # `-I` treated a `-diff` lockfile as binary and skipped it.
+                ".gitattributes": "package-lock.json -diff\n",
+                "package-lock.json": b"{\n" + self.BLOCK + b"}\n",
+                # A Latin-1 byte on a marker line crashed the UTF-8 decode.
+                "latin1.txt": b">>>>>>> caf\xe9\n",
+                # Text decoding turned a lone CR into a line break, shifting the parse.
+                "cr.txt": b"<<<<<<< HEAD\rstill the same line\n",
+                # .strip() on the output removed the leading space of the first path.
+                " lead.txt": b">>>>>>> x\n",
+            })
+            hits, result = create_pr.scan_conflict_markers(repo, 60)
+        self.assertEqual(0, result.rc, result.stderr)
+        self.assertEqual(
+            {("package-lock.json", 2), ("package-lock.json", 6), ("latin1.txt", 1),
+             ("cr.txt", 1), (" lead.txt", 1)},
+            {(path, line) for path, line, _ in hits},
+        )
+        self.assertIn("caf�", {text for _, _, text in hits if text.startswith(">>>>>>> caf")}.pop())
+
+    def test_scan_conflict_markers_ignores_a_forced_colour_setting(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = self._tracked_repo(tmp, {"app.py": self.BLOCK})
+            forced = {"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "color.ui",
+                      "GIT_CONFIG_VALUE_0": "always"}
+            with patch.dict(os.environ, forced):
+                hits, result = create_pr.scan_conflict_markers(repo, 60)
+        self.assertEqual(0, result.rc, result.stderr)
+        self.assertEqual([("app.py", 1), ("app.py", 5)], [(p, n) for p, n, _ in hits])
+
+    def test_an_unparseable_match_is_a_failed_scan_not_a_pass(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = self._tracked_repo(tmp, {"app.py": self.BLOCK})
+            with patch.object(create_pr, "GIT_GREP_Z_LINE_RE", create_pr.re.compile(rb"(?!)")):
+                hits, result = create_pr.scan_conflict_markers(repo, 60)
+        self.assertEqual([], hits)
+        self.assertNotIn(result.rc, (0, 1))
+        self.assertIn("could not be parsed", result.stderr)
+
+    def test_scan_conflict_markers_reports_a_failed_scan(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            hits, result = create_pr.scan_conflict_markers(Path(tmp), 60)  # not a repository
+            self.assertNotIn(result.rc, (0, 1))
+            self.assertEqual([], hits)
 
     def test_gate_a_branch_protection_missing_required_checks(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -605,11 +693,7 @@ index 111..222 100644
                 create_pr.shutil,
                 "which",
                 side_effect=lambda name: None if name == "golangci-lint" else real_which(name),
-            ), patch.object(
-                create_pr,
-                "run_shell",
-                side_effect=lambda cmd, cwd, timeout=0: create_pr.CommandResult(cmd, 0, "ok", ""),
-            ):
+            ), patch.object(create_pr, "run_shell", side_effect=passing_shell):
                 result = create_pr.gate_d_quality(ctx, settings)
 
             self.assertEqual(create_pr.SUPPRESSED, result.status, result.evidence)
@@ -637,15 +721,181 @@ index 111..222 100644
                 side_effect=lambda name: "/usr/bin/golangci-lint"
                 if name == "golangci-lint"
                 else real_which(name),
-            ), patch.object(
-                create_pr,
-                "run_shell",
-                side_effect=lambda cmd, cwd, timeout=0: create_pr.CommandResult(cmd, 0, "ok", ""),
-            ):
+            ), patch.object(create_pr, "run_shell", side_effect=passing_shell):
                 result = create_pr.gate_d_quality(ctx, settings)
 
             self.assertEqual(create_pr.PASS, result.status, result.evidence)
             self.assertEqual([], ctx.uncovered_risks)
+
+    # Outputs below were captured from real runs: go 1.26.1, pytest 8.4.2 on Python
+    # 3.9.6, unittest on Python 3.9.6. cargo and ctest were not available; their
+    # samples follow the documented formats and are labelled as such.
+    GO_RAN = "?   \texample.com/fix/notests\t[no test files]\nok  \texample.com/fix/withtests\t0.575s"
+    GO_RUN_NOTHING = (
+        "?   \texample.com/fix/notests\t[no test files]\n"
+        "ok  \texample.com/fix/withtests\t0.103s [no tests to run]"
+    )
+    GO_BENCH_NOTHING = (
+        "?   \texample.com/fix/notests\t[no test files]\nPASS\nok  \texample.com/fix/withtests\t0.102s"
+    )
+    GO_VERBOSE_ALL_SKIPPED = (
+        "=== RUN   TestSkip\n    w_test.go:7: s\n--- SKIP: TestSkip (0.00s)\nPASS\n"
+        "ok  \texample.com/fix/withtests\t0.107s"
+    )
+    GO_JSON_NOTHING = "\n".join([
+        '{"Time":"2026-12-04T11:00:16.91778+09:00","Action":"start","Package":"example.com/fix/withtests"}',
+        '{"Time":"2026-12-04T11:00:17.315229+09:00","Action":"output","Package":"example.com/fix/withtests","Output":"testing: warning: no tests to run\\n"}',
+        '{"Time":"2026-12-04T11:00:17.315421+09:00","Action":"output","Package":"example.com/fix/withtests","Output":"PASS\\n"}',
+        '{"Time":"2026-12-04T11:00:17.31593+09:00","Action":"output","Package":"example.com/fix/withtests","Output":"ok  \\texample.com/fix/withtests\\t0.398s [no tests to run]\\n"}',
+        '{"Time":"2026-12-04T11:00:17.31595+09:00","Action":"pass","Package":"example.com/fix/withtests","Elapsed":0.398}',
+    ])
+    GO_JSON_RAN = "\n".join([
+        '{"Action":"run","Package":"example.com/fix/withtests","Test":"TestOK"}',
+        '{"Action":"output","Package":"example.com/fix/withtests","Test":"TestOK","Output":"--- PASS: TestOK (0.00s)\\n"}',
+        '{"Action":"pass","Package":"example.com/fix/withtests","Test":"TestOK","Elapsed":0}',
+    ])
+    GO_COVER_NOTHING = "ok  \texample.com/fix/withtests\t0.274s\tcoverage: [no statements] [no tests to run]"
+    PYTEST_RAN = "test_a.py .s.s                                [100%]\n\n===== 2 passed, 2 skipped in 0.00s ====="
+    PYTEST_QUIET_ALL_SKIPPED = "s                                        [100%]\n1 skipped, 3 deselected in 0.00s"
+    PYTEST_QQ = ".s.s                                     [100%]"
+    UNITTEST_NOTHING = "\n----------------------------------------------------------------------\nRan 0 tests in 0.000s\n\nOK"
+    UNITTEST_ALL_SKIPPED = "s\n----------------------------------------------------------------------\nRan 1 test in 0.000s\n\nOK (skipped=1)"
+    UNITTEST_RAN = "Ran 2 tests in 0.000s\n\nOK (skipped=1)"
+    CARGO_FILTERED_OUT = (  # documented format, not captured here
+        "running 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; "
+        "5 filtered out; finished in 0.00s"
+    )
+    CARGO_RAN = "test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s"
+    CTEST_NONE = "No tests were found!!!"  # documented format, not captured here
+
+    # Captured with colour forced: pytest 8.4.2 `--color=yes`, unittest on Python 3.14
+    # under FORCE_COLOR=1. Both selections ran no test.
+    PYTEST_COLOR_ALL_SKIPPED = (
+        "\x1b[33m\x1b[33m\x1b[1m1 skipped\x1b[0m, \x1b[33m\x1b[1m5 deselected\x1b[0m"
+        "\x1b[33m in 0.00s\x1b[0m\x1b[0m"
+    )
+    UNITTEST_COLOR_ALL_SKIPPED = "Ran 1 test in 0.000s\n\n\x1b[32mOK\x1b[0m (\x1b[33mskipped=1\x1b[0m)"
+    GO_EXEC_TRUE = "ok  \texample.com/probe\t0.002s"
+    POLYGLOT_WRAPPER = "?   \texample.com/repo/tools\t[no test files]\nTests:       12 passed, 12 total"
+
+    def test_summarize_test_run_reads_each_runner_report(self):
+        direct = ["./..."]
+        bench = ["-run", "^$", "-bench", "XXX", "./..."]
+        cases = [
+            (self.GO_RAN, direct, "ran"),
+            (self.GO_RUN_NOTHING, direct, "none"),
+            (self.GO_RUN_NOTHING, None, "none"),
+            (self.GO_BENCH_NOTHING, bench, "unknown"),
+            (self.GO_EXEC_TRUE, ["-exec", "true", "./..."], "unknown"),
+            (self.GO_EXEC_TRUE, ["-exec=true", "./..."], "unknown"),
+            (self.GO_VERBOSE_ALL_SKIPPED, direct, "none"),
+            (self.GO_JSON_NOTHING, direct, "none"),
+            (self.GO_JSON_RAN, direct, "ran"),
+            (self.GO_COVER_NOTHING, direct, "none"),
+            ("ok  \texample.com/fix/withtests\t(cached)", direct, "ran"),
+            ("ok  \texample.com/fix/withtests\t(cached) [no tests to run]", direct, "none"),
+            # [no test files] is a zero report for a direct go test only.
+            ("?   \texample.com/fix/notests\t[no test files]", direct, "none"),
+            (self.POLYGLOT_WRAPPER, None, "unknown"),
+            (self.PYTEST_RAN, None, "ran"),
+            (self.PYTEST_QUIET_ALL_SKIPPED, None, "none"),
+            (self.PYTEST_COLOR_ALL_SKIPPED, None, "none"),
+            (self.PYTEST_QQ, None, "unknown"),
+            (self.UNITTEST_NOTHING, None, "none"),
+            (self.UNITTEST_ALL_SKIPPED, None, "none"),
+            (self.UNITTEST_COLOR_ALL_SKIPPED, None, "none"),
+            (self.UNITTEST_RAN, None, "ran"),
+            (self.CARGO_FILTERED_OUT, None, "none"),
+            (self.CARGO_RAN + "\n" + self.CARGO_FILTERED_OUT, None, "ran"),
+            (self.CTEST_NONE, None, "none"),
+            ("100% tests passed, 0 tests failed out of 4", None, "ran"),
+            ("Processed 3 files in 0.5s\nall good", None, "unknown"),
+        ]
+        for output, go_args, expected in cases:
+            with self.subTest(output=output[:60], go_args=go_args):
+                verdict, why = create_pr.summarize_test_run(output, go_args=go_args)
+                self.assertEqual(expected, verdict, why)
+
+    def test_direct_go_test_must_show_a_test_that_ran(self):
+        withheld = create_pr.withheld_test_credit
+        self.assertEqual("", withheld("go test ./...", self.GO_RAN))
+        self.assertIn("no test ran", withheld("go test -run '^$' ./...", self.GO_RUN_NOTHING))
+        self.assertIn("no test ran", withheld("go test -skip . ./...", self.GO_RUN_NOTHING))
+        unmarked = "-bench, -fuzz, or -exec"
+        self.assertIn(unmarked, withheld("go test -run '^$' -bench XXX ./...", self.GO_BENCH_NOTHING))
+        self.assertIn(unmarked, withheld("go test -bench=. ./...", self.GO_BENCH_NOTHING))
+        self.assertIn(unmarked, withheld("go test -exec true ./...", self.GO_EXEC_TRUE))
+        # -benchtime and -benchmem are not -bench; -exec under -v can show its tests.
+        self.assertEqual("", withheld("go test -benchmem ./...", self.GO_RAN))
+        self.assertEqual("", withheld("go test -exec sudo -v ./...", self.GO_JSON_RAN))
+        # The same flags arriving through GOFLAGS: in the command, or inherited.
+        self.assertIn(unmarked, withheld("GOFLAGS='-run=^$ -bench=XXX' go test ./...", self.GO_BENCH_NOTHING))
+        self.assertIn(unmarked, withheld("go test ./...", self.GO_BENCH_NOTHING, {"GOFLAGS": "-bench=XXX"}))
+        self.assertEqual("", withheld("GOFLAGS=-count=1 go test ./...", self.GO_RAN, {"GOFLAGS": "-bench=X"}))
+        # A report sent elsewhere shows no test; any go test segment makes it direct.
+        self.assertIn("go test", withheld("go test -run '^$' ./... > /dev/null", ""))
+        self.assertIn("go test", withheld("go test ./... | tail -0", ""))
+        # Monorepo discovery emits `cd <dir> && go test ./...`; env prefixes are not the tool.
+        self.assertIn("go test", withheld("cd svc && CGO_ENABLED=0 go test ./...", "ok"))
+        self.assertEqual("", withheld("cd svc && CGO_ENABLED=0 go test ./...", self.GO_RAN))
+
+    def test_other_commands_lose_credit_only_on_an_explicit_zero_report(self):
+        withheld = create_pr.withheld_test_credit
+        # pytest -qq prints no summary at all: unknown, so the exit status stands.
+        self.assertEqual("", withheld("pytest -qq", self.PYTEST_QQ))
+        self.assertIn("no test ran", withheld("pytest -q -k slow", self.PYTEST_QUIET_ALL_SKIPPED))
+        self.assertIn("no test ran", withheld("pytest --color=yes -k slow", self.PYTEST_COLOR_ALL_SKIPPED))
+        self.assertIn("no test ran", withheld("python3 -m unittest", self.UNITTEST_NOTHING))
+        self.assertIn("no test ran", withheld("python3 -m unittest", self.UNITTEST_COLOR_ALL_SKIPPED))
+        # A wrapper is judged by what it printed.
+        self.assertIn("no test ran", withheld("make test", self.GO_RUN_NOTHING))
+        self.assertEqual("", withheld("make test", self.GO_RAN))
+        self.assertEqual("", withheld("make test", "all checks passed"))
+        # One go package without tests says nothing about the jest run beside it.
+        self.assertEqual("", withheld("make test", self.POLYGLOT_WRAPPER))
+
+    def test_empty_goflags_prefix_does_not_clear_the_go_env_file(self):
+        """go reads its env file when GOFLAGS is empty (measured, go 1.26.1)."""
+        refuse = create_pr.find_non_executing_segment
+        self.assertTrue(refuse("GOFLAGS= go build ./...", {"GOFLAGS": "-n"}))
+        self.assertEqual("", refuse("GOFLAGS=-v go build ./...", {"GOFLAGS": "-n"}))
+        # make has no env file: an empty MAKEFLAGS prefix does clear the inherited value.
+        self.assertEqual("", refuse("MAKEFLAGS= make test", {"MAKEFLAGS": "n"}))
+
+    @unittest.skipUnless(create_pr.shutil.which("go"), "go toolchain not installed")
+    def test_goflags_set_with_go_env_w_is_read(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            goenv = Path(tmp) / "goenv"
+            goenv.write_text("GOFLAGS=-n\n")
+            with patch.dict(os.environ, {"GOENV": str(goenv)}):
+                os.environ.pop("GOFLAGS", None)
+                values = create_pr.inherited_flag_environment(("GOFLAGS",))
+        self.assertEqual({"GOFLAGS": "-n"}, values)
+        self.assertTrue(create_pr.find_non_executing_segment("go build ./...", values))
+
+    def test_gate_d_withholds_test_credit_when_no_test_ran(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            ctx, settings = self._quality_ctx(
+                repo, test_cmd=["go test -run '^$' ./..."], quality_na=["lint", "build"]
+            )
+            with patch.object(
+                create_pr,
+                "run_shell",
+                side_effect=lambda cmd, cwd, timeout=0: create_pr.CommandResult(
+                    cmd, 0, self.GO_RUN_NOTHING, ""
+                ),
+            ):
+                result = create_pr.gate_d_quality(ctx, settings)
+
+        self.assertEqual(create_pr.SUPPRESSED, result.status, result.evidence)
+        self.assertTrue(result.blocks_ready)
+        self.assertFalse(result.blocks_publish)
+        self.assertTrue(ctx.quality_coverage["test"].startswith("uncovered:"), ctx.quality_coverage)
+        self.assertIn("[no tests to run]", ctx.quality_coverage["test"])
+        risk = [u for u in ctx.uncovered_risks if u["area"] == "quality: test"]
+        self.assertEqual(1, len(risk), ctx.uncovered_risks)
+        self.assertIn("selects nothing", risk[0]["action"])
 
     def test_gate_d_does_not_credit_an_unclassifiable_command(self):
         """`make ci` may run everything or nothing; the script must not assume."""
@@ -977,24 +1227,13 @@ index 111..222 100644
         # MAKEFLAGS may also carry variable assignments; those are not switches.
         self.assertEqual(["-n"], create_pr.env_flag_arguments("MAKEFLAGS", "n FOO=bar"))
 
-    def test_undetermined_environment_keeps_the_dimension_uncovered(self):
-        """If the execution environment cannot be read, nothing may be credited."""
+    def test_inherited_makeflags_turn_a_discovered_make_test_into_a_dry_run(self):
         checks = create_pr.reject_non_executing_checks(
             [create_pr.QualityCheck("make test", ["test"], "makefile")],
-            env={},
-            env_error="cannot read the execution environment: boom",
+            env={"MAKEFLAGS": "n"},
         )
         self.assertEqual([], checks[0].dimensions)
         self.assertEqual(["test"], checks[0].rejected_dimensions)
-        self.assertIn("cannot read the execution environment", checks[0].rejected)
-
-        # A command that reads no flags from the environment is unaffected.
-        unaffected = create_pr.reject_non_executing_checks(
-            [create_pr.QualityCheck("golangci-lint run", ["lint"], "language-default")],
-            env={},
-            env_error="cannot read the execution environment: boom",
-        )
-        self.assertEqual(["lint"], unaffected[0].dimensions)
 
     def test_uses_flag_environment_detects_the_tools_that_read_flags(self):
         for cmd in ("make test", "MAKEFLAGS=s make test", "go test ./...", "pytest -q",
@@ -1003,26 +1242,37 @@ index 111..222 100644
         for cmd in ("golangci-lint run", "./verify.sh", "npm run lint", "cargo test"):
             self.assertFalse(create_pr.uses_flag_environment(cmd), cmd)
 
-    def test_probe_flag_environment_reads_the_execution_shell(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            repo = Path(tmp)
-            with patch.dict(os.environ, {"MAKEFLAGS": "n"}):
-                values, error = create_pr.probe_flag_environment(repo, 60, ("MAKEFLAGS",))
-            self.assertEqual("", error)
-            self.assertEqual({"MAKEFLAGS": "n"}, values)
+    def test_inherited_flag_environment_reads_what_the_checks_inherit(self):
+        # GOENV=off keeps a developer's own `go env -w GOFLAGS=...` out of this test.
+        with patch.dict(os.environ, {"MAKEFLAGS": "n", "GOFLAGS": "  ", "GOENV": "off"}):
+            values = create_pr.inherited_flag_environment(("MAKEFLAGS", "GOFLAGS", "MAVEN_ARGS"))
+        self.assertEqual({"MAKEFLAGS": "n"}, values)
 
-    def test_probe_flag_environment_reports_failure_instead_of_empty(self):
+    def test_checks_run_in_the_inherited_environment_not_a_reread_profile(self):
+        """The check shell must not source startup files on top of what it inherited.
+
+        `zsh -lc` reads $ZDOTDIR/.zshenv and .zprofile; a profile that exports
+        MAKEFLAGS=n would then dry-run the checks while the gate read a clean
+        environment. Under /bin/sh -c the inherited environment is the whole story.
+        """
         with tempfile.TemporaryDirectory() as tmp:
-            repo = Path(tmp)
-            with patch.object(
-                create_pr, "run_cmd",
-                side_effect=lambda cmd, cwd, timeout=1200: create_pr.CommandResult(
-                    " ".join(cmd), 127, "", "zsh: not found"
-                ),
-            ):
-                values, error = create_pr.probe_flag_environment(repo, 60, ("MAKEFLAGS",))
-            self.assertEqual({}, values)
-            self.assertIn("cannot read the execution environment", error)
+            home = Path(tmp)
+            for name in (".zshenv", ".zprofile", ".profile", ".bash_profile", "envfile"):
+                (home / name).write_text("export CREATE_PR_STARTUP_PROBE=from-startup-file\n")
+            overrides = {"HOME": tmp, "ZDOTDIR": tmp, "ENV": str(home / "envfile")}
+            with patch.dict(os.environ, overrides):
+                os.environ.pop("CREATE_PR_STARTUP_PROBE", None)
+                result = create_pr.run_shell(
+                    'printf %s "${CREATE_PR_STARTUP_PROBE-unset}"', home, timeout=30
+                )
+            self.assertEqual(0, result.rc, result.stderr)
+            self.assertEqual("unset", result.stdout)
+
+    def test_checks_run_under_posix_sh(self):
+        result = create_pr.run_shell('printf "%s" "$0"', Path.cwd(), timeout=30)
+        self.assertEqual(0, result.rc, result.stderr)
+        self.assertEqual(create_pr.CHECK_SHELL[0], result.stdout)
+        self.assertEqual("/bin/sh", create_pr.CHECK_SHELL[0])
 
     def test_bundled_short_options_with_values_are_still_expanded(self):
         """A bundle carrying a value must not switch the parser off.

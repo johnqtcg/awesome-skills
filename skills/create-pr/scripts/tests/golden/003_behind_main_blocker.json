@@ -1,17 +1,17 @@
 {
   "id": "003",
-  "description": "A branch behind origin/main must block PR creation until the user rebases or merges manually.",
+  "description": "A branch behind origin/main may be published only as a draft; it becomes ready after the user rebases or merges manually.",
   "scenario_type": "sync_blocker",
   "expected_confidence": "suspected",
   "expected_pr_mode": "draft",
-  "expected_publish": false,
+  "expected_publish": true,
   "gate_results": [
-    {"gate": "Gate B", "status": "FAIL", "evidence": "behind main", "blocks_ready": true, "blocks_publish": true}
+    {"gate": "Gate B", "status": "FAIL", "evidence": "behind main", "blocks_ready": true, "blocks_publish": false}
   ],
   "skill_rules_that_must_fire": [
-    "If behind, report as blocker — the user must rebase or merge manually.",
+    "If behind, the PR may be opened only as a draft — the user must rebase or merge before it is marked ready.",
     "Do NOT auto-rebase; an unattended rebase can leave the tree in a conflicted state.",
-    "Blocker conditions:",
+    "Ready blocker (draft only):",
     "Branch is behind `origin/main`"
   ],
   "reference_files": [

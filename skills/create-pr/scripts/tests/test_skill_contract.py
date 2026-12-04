@@ -6,6 +6,7 @@ import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 
 SKILL_DIR = Path(__file__).resolve().parents[2]
@@ -18,6 +19,7 @@ MERGE_STRATEGY = REF_DIR / "merge-strategy-guide.md"
 PR_BODY_TEMPLATE = REF_DIR / "pr-body-template.md"
 RUN_REGRESSION = SKILL_DIR / "scripts" / "run_regression.sh"
 SCRIPT = SKILL_DIR / "scripts" / "create_pr.py"
+QUALITY_RULES = REF_DIR / "quality-evidence-rules.md"
 
 
 def frontmatter(text: str) -> str:
@@ -152,7 +154,7 @@ class CreatePRSkillContractTests(unittest.TestCase):
         for phrase in (
             "branch name matches `<type>/<short-description>`",
             "git status --porcelain",
-            "git grep -nE '^(<<<<<<<|>>>>>>>)( |$)'",
+            "xargs -0 -r git grep --no-color -naE '^(<<<<<<<|>>>>>>>)( |$)' --",
             "git fetch origin main",
             "git merge-base --is-ancestor origin/main HEAD",
             "Do NOT auto-rebase",
@@ -490,7 +492,7 @@ class CreatePRSkillContractTests(unittest.TestCase):
         pattern blocked a PR on it; a real conflict always carries the ``<<<<<<<`` /
         ``>>>>>>>`` pair, so those two are what the check needs.
         """
-        m = re.search(r"`git grep -nE '([^']+)'`", self.skill_text)
+        m = re.search(r"git grep --no-color -naE '([^']+)'", self.skill_text)
         self.assertIsNotNone(m, "SKILL.md must contain the ERE conflict-marker git grep")
         pattern = m.group(1)  # type: ignore[union-attr]
         cases = {
@@ -539,9 +541,120 @@ class ProseScriptConsistencyTests(unittest.TestCase):
         cls.skill_text = SKILL_MD.read_text()
         cls.script_src = SCRIPT.read_text()
         cls.bundled_text = BUNDLED_SCRIPT_GUIDE.read_text()
+        # Gate D's specification is SKILL.md's three conditions plus the per-tool detail
+        # in references/quality-evidence-rules.md; a rule may live in either.
+        cls.quality_text = QUALITY_RULES.read_text()
+        cls.gate_d_spec = cls.skill_text + "\n" + cls.quality_text
 
     def assertContainsNormalized(self, needle: str, haystack: str, message: str = "") -> None:
         self.assertIn(normalize(needle), normalize(haystack), message or f"missing: {needle}")
+
+    def test_skill_md_states_the_three_gate_d_conditions_and_names_the_rules(self) -> None:
+        """The summary stays in SKILL.md; only the per-tool detail moved out."""
+        for phrase in (
+            "A command earns a dimension only when all three hold",
+            "It is for that dimension",
+            "Its run mode executes a check",
+            "For test, its output shows that a test ran",
+            "references/quality-evidence-rules.md",
+            "which is part of this specification",
+        ):
+            self.assertContainsNormalized(phrase, self.skill_text)
+        # The per-tool tables must not grow back into SKILL.md.
+        for detail in ("letter by letter", "Assignment precedence", "QUALITY_VALUE_SHORTS"):
+            self.assertNotIn(detail, self.skill_text)
+
+    def test_check_shell_matches_the_documented_shell(self) -> None:
+        shell = " ".join(self.mod.CHECK_SHELL)
+        self.assertEqual("/bin/sh -c", shell)
+        for text in (self.skill_text, self.quality_text, self.bundled_text):
+            self.assertIn("`/bin/sh -c`", text)
+        self.assertNotIn("zsh", self.mod.CHECK_SHELL[0])
+        # The script must not reach for zsh anywhere else either.
+        self.assertNotIn('"/bin/zsh"', self.script_src)
+
+    def test_zero_test_rules_match(self) -> None:
+        """Every runner report the Gate D rules name is one the script reads."""
+        for marker in ("[no tests to run]", "[no test files]", "-bench", "-fuzz", "-exec",
+                       "go env GOFLAGS", "--color=yes",
+                       "Ran 0 tests", "No tests were found", "test result: ok. 0 passed"):
+            self.assertIn(marker, self.quality_text, marker)
+        report = self.mod.summarize_test_run
+        self.assertEqual("none", report("ok  \tpkg\t0.1s [no tests to run]")[0])
+        self.assertEqual("none", report("?   \tpkg\t[no test files]", go_args=["./..."])[0])
+        self.assertEqual("none", report("Ran 0 tests in 0.000s\n\nOK")[0])
+        self.assertEqual("none", report("No tests were found!!!")[0])
+        self.assertEqual("none", report("test result: ok. 0 passed; 0 failed; 0 ignored; "
+                                        "0 measured; 2 filtered out; finished in 0.00s")[0])
+        self.assertEqual("none", report("1 skipped, 3 deselected in 0.00s")[0])
+        self.assertEqual("unknown", report("ok  \tpkg\t0.1s", go_args=["-bench=X"])[0])
+        for cmd in ("go test -run '^$' -bench XXX ./...", "go test -exec true ./..."):
+            self.assertIn("-bench, -fuzz, or -exec",
+                          self.mod.withheld_test_credit(cmd, "PASS\nok  \tpkg\t0.1s"), cmd)
+
+    def test_gate_b_prose_command_and_script_find_the_same_markers(self) -> None:
+        """Run the SKILL.md conflict-marker command and the script on one real repository.
+
+        The script once read a fixed extension list while the prose used git grep, so
+        a marker in a .rs, .c, Dockerfile, or .kt file passed the script's Gate B, and
+        the first git grep version skipped files marked `-diff`.
+        """
+        m = re.search(r"`(git diff --name-only -z [^`]*?xargs -0 -r git grep [^`]*)`", self.skill_text)
+        self.assertIsNotNone(m, "SKILL.md must carry the Gate B conflict-marker command")
+        prose_cmd = m.group(1)  # type: ignore[union-attr]
+        self.assertIn(f"'{self.mod.CONFLICT_MARKER_ERE}'", prose_cmd)
+
+        block = "a\n<<<<<<< HEAD\nb = 1\n=======\nb = 2\n>>>>>>> other\n"
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            remote, work = root / "remote.git", root / "work"
+            ident = ["-c", "user.name=contract", "-c", "user.email=contract@example.com"]
+
+            def git(*args: str) -> None:
+                subprocess.run(["git", "-C", str(work), *ident, *args],
+                               check=True, capture_output=True, text=True)
+
+            subprocess.run(["git", "init", "--bare", "--initial-branch=main", str(remote)],
+                           check=True, capture_output=True)
+            subprocess.run(["git", "init", "--initial-branch=main", str(work)],
+                           check=True, capture_output=True)
+            (work / "legacy.txt").write_text(block)  # on main, untouched by the branch
+            git("add", "-A")
+            git("commit", "-m", "chore: init")
+            git("remote", "add", "origin", str(remote))
+            git("push", "-u", "origin", "main")
+            git("checkout", "-b", "fix/bad-merge")
+            # The gate's details list at most 8 hits, so this repository holds exactly 8.
+            for name in ("src/lib.rs", "src/main.c", "Dockerfile", "ok.go"):
+                (work / name).parent.mkdir(parents=True, exist_ok=True)
+                (work / name).write_text("package x\n" if name == "ok.go" else block)
+            (work / "README.md").write_text("Title\n=======\n\nsee the <<<<<<< marker\n")
+            # git treats a `-diff` file as binary; `git grep -I` used to skip it.
+            (work / ".gitattributes").write_text("package-lock.json -diff\n")
+            (work / "package-lock.json").write_text("{\n" + block + "}\n")
+            git("add", "-A")
+            git("commit", "-m", "fix: resolve merge")
+
+            prose = subprocess.run(["/bin/sh", "-c", prose_cmd], cwd=work,
+                                   capture_output=True, text=True)
+            self.assertEqual(0, prose.returncode, prose.stderr)
+            prose_hits = {tuple(line.split(":", 2)[:2]) for line in prose.stdout.splitlines()}
+
+            with mock.patch.object(sys, "argv", ["create_pr.py", "--repo", str(work), "--no-config"]):
+                args = self.mod.parse_args()
+            settings = self.mod.resolve_settings(args, work, "fix/bad-merge")
+            ctx = self.mod.Context(repo=work, base="main", branch="fix/bad-merge")
+            details: list = []
+            blockers = self.mod.scan_branch_conflict_markers(ctx, settings, details)
+            script_hits = {
+                tuple(d.split(":", 2)[:2]) for d in details if re.match(r"^[^:]+:\d+: ", d)
+            }
+
+        expected = {(name, line) for name in ("src/lib.rs", "src/main.c", "Dockerfile")
+                    for line in ("2", "6")} | {("package-lock.json", "3"), ("package-lock.json", "7")}
+        self.assertEqual(expected, prose_hits)
+        self.assertEqual(expected, script_hits)
+        self.assertEqual(["conflict markers detected in 8 line(s)"], blockers)
 
     def test_canonical_implementation_declared(self) -> None:
         self.assertIn("Canonical Implementation", self.skill_text)
@@ -712,15 +825,15 @@ class ProseScriptConsistencyTests(unittest.TestCase):
 
     def test_quality_dimensions_match(self) -> None:
         for dimension in self.mod.QUALITY_DIMENSIONS:
-            self.assertIn(dimension, self.skill_text.lower())
+            self.assertIn(dimension, self.gate_d_spec.lower())
         self.assertContainsNormalized(
-            "Grade test, lint, and build as three independent dimensions", self.skill_text
+            "Grade test, lint, and build as three independent dimensions", self.gate_d_spec
         )
         self.assertContainsNormalized(
-            "A dimension with no executed evidence keeps Gate D at `SUPPRESSED`", self.skill_text
+            "A dimension with no executed evidence keeps Gate D at `SUPPRESSED`", self.gate_d_spec
         )
         for flag in ("--test-cmd", "--lint-cmd", "--build-cmd", "--quality-na"):
-            self.assertIn(flag, self.skill_text + self.bundled_text)
+            self.assertIn(flag, self.gate_d_spec + self.bundled_text)
             self.assertIn(flag.lstrip("-"), self.script_src)
 
     def test_non_executing_run_modes_match(self) -> None:
@@ -732,11 +845,11 @@ class ProseScriptConsistencyTests(unittest.TestCase):
         self.assertIn("runs_the_check", self.script_src)
         self.assertIn("QUALITY_NON_EXECUTING_ARGS", self.script_src)
         self.assertContainsNormalized(
-            "a recognised tool in a mode that executes no check", self.skill_text
+            "a recognised tool in a mode that executes no check", self.gate_d_spec
         )
 
         span = re.search(
-            r"Reject per tool:(.*?)The sets are", self.skill_text, re.DOTALL
+            r"Reject per tool:(.*?)The sets are", self.gate_d_spec, re.DOTALL
         )
         self.assertIsNotNone(span, "SKILL.md must list the rejected run modes")
         cited = set()
@@ -766,16 +879,16 @@ class ProseScriptConsistencyTests(unittest.TestCase):
         self.assertIn("find_non_executing_segment", self.script_src)
         # The reject pass runs inside command resolution, so no source can skip it.
         self.assertIn(
-            "return reject_non_executing_checks(checks, env=env, env_error=env_error)",
+            "return reject_non_executing_checks(checks, env=env)",
             self.script_src,
         )
         self.assertContainsNormalized(
             "applied to every source, including explicit per-dimension declarations",
-            self.skill_text,
+            self.gate_d_spec,
         )
         self.assertContainsNormalized(
             "A declaration states intent; it is never a substitute for execution",
-            self.skill_text,
+            self.gate_d_spec,
         )
         checks = self.mod.reject_non_executing_checks(
             [self.mod.QualityCheck("make -n test", ["test"], "config:test_cmd")]
@@ -785,21 +898,13 @@ class ProseScriptConsistencyTests(unittest.TestCase):
     def test_environment_run_modes_match(self) -> None:
         """Prose and script must agree that MAKEFLAGS-style variables are run modes."""
         self.assertIn("QUALITY_FLAG_ENV_VARS", self.script_src)
-        self.assertIn("probe_flag_environment", self.script_src)
+        self.assertIn("inherited_flag_environment", self.script_src)
         for var in ("MAKEFLAGS", "GNUMAKEFLAGS", "GOFLAGS", "PYTEST_ADDOPTS", "MAVEN_ARGS"):
-            self.assertIn(var, self.skill_text, f"{var} missing from SKILL.md")
+            self.assertIn(var, self.quality_text, f"{var} missing from the Gate D rules")
             self.assertIn(var, self.script_src)
+        self.assertContainsNormalized("Run modes that arrive through the environment", self.quality_text)
         self.assertContainsNormalized(
-            "The run mode can arrive through the environment, not only the argument list",
-            self.skill_text,
-        )
-        self.assertContainsNormalized(
-            "the value actually inherited by the shell that will run the checks",
-            self.skill_text,
-        )
-        self.assertContainsNormalized(
-            "If the execution mode cannot be determined, the dimension stays uncovered",
-            self.skill_text,
+            "the value inherited by the shell that will run the checks", self.quality_text
         )
         self.assertTrue(self.mod.find_non_executing_segment("make MAKEFLAGS=n test"))
         self.assertTrue(self.mod.find_non_executing_segment("make test", {"MAKEFLAGS": "n"}))
@@ -817,7 +922,7 @@ class ProseScriptConsistencyTests(unittest.TestCase):
             "cumulative with the environment, not an override",
             "refuse if either blocks",
         ):
-            self.assertContainsNormalized(phrase, self.skill_text)
+            self.assertContainsNormalized(phrase, self.gate_d_spec)
         self.assertTrue(
             self.mod.find_non_executing_segment("MAKEFLAGS=s MAKEFLAGS=n make test")
         )
@@ -834,17 +939,17 @@ class ProseScriptConsistencyTests(unittest.TestCase):
     def test_bundled_short_option_rule_matches(self) -> None:
         self.assertIn("QUALITY_NON_EXECUTING_SHORTS", self.script_src)
         self.assertIn("QUALITY_VALUE_SHORTS", self.script_src)
-        self.assertContainsNormalized("Bundled short options count", self.skill_text)
+        self.assertContainsNormalized("Bundled short options count", self.gate_d_spec)
         self.assertContainsNormalized(
             "parse a single-dash token left to right, letter by letter, over the raw token",
-            self.skill_text,
+            self.gate_d_spec,
         )
         self.assertContainsNormalized(
-            "Do not require the token to be all letters", self.skill_text
+            "Do not require the token to be all letters", self.gate_d_spec
         )
         # go must stay out of bundle expansion, or `-run` reads as `-r -u -n`.
         self.assertNotIn("go", self.mod.QUALITY_NON_EXECUTING_SHORTS)
-        self.assertContainsNormalized("go is excluded from bundle expansion", self.skill_text)
+        self.assertContainsNormalized("go is excluded from bundle expansion", self.gate_d_spec)
         for cmd in ("make -sn test", "make -snj2 test", "make -nf./Makefile test"):
             self.assertEqual([], self.mod.classify_quality_dimensions(cmd), cmd)
         for cmd in ("make -sj2 test", "go test -run TestNoop ./...", "mvn -Vq test"):
@@ -854,9 +959,9 @@ class ProseScriptConsistencyTests(unittest.TestCase):
 
     def test_documented_run_mode_traps_stay_credited(self) -> None:
         """The prose names three spellings that only LOOK like dry runs."""
-        self.assertContainsNormalized("pytest -n 4", self.skill_text)
-        self.assertContainsNormalized("mvn -q", self.skill_text)
-        self.assertContainsNormalized("ctest -V", self.skill_text)
+        self.assertContainsNormalized("pytest -n 4", self.gate_d_spec)
+        self.assertContainsNormalized("mvn -q", self.gate_d_spec)
+        self.assertContainsNormalized("ctest -V", self.gate_d_spec)
         self.assertEqual(["test"], self.mod.classify_quality_dimensions("pytest -n 4"))
         self.assertEqual(["test"], self.mod.classify_quality_dimensions("mvn -q test"))
         self.assertEqual(["test"], self.mod.classify_quality_dimensions("ctest -V"))
