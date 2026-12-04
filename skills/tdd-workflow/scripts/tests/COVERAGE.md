@@ -9,7 +9,7 @@
 | 3 | TestCoreGates | test_six_gates_exist | 6 mandatory gates |
 | 4 | TestCoreGates | test_defect_hypothesis_gate_has_substance | Hypothesis depth |
 | 5 | TestCoreGates | test_killer_case_gate_has_substance | Killer case depth |
-| 6 | TestCoreGates | test_coverage_gate_threshold | 80% threshold |
+| 6 | TestCoreGates | test_coverage_gate_threshold | `>=80%` inside the Coverage Gate section (not anywhere in the file) |
 | 7 | TestCoreGates | test_concurrency_gate_race_detection | -race flag |
 | 8 | TestAntiExamples | test_anti_examples_section_exists | Anti-Examples section |
 | 9 | TestAntiExamples | test_at_least_6_anti_examples | ≥6 Mistakes |
@@ -48,7 +48,7 @@
 | 42 | TestBoundaryChecklist | test_12_items | ≥12 items |
 | 43 | TestBoundaryChecklist | test_key_boundary_types | nil/empty/dep err |
 | 44 | TestBoundaryChecklist | test_defect_hypothesis_patterns | Hypothesis patterns |
-| 45 | TestBoundaryChecklist | test_killer_case_design_internalized | 4 killer elements |
+| 45 | TestBoundaryChecklist | test_killer_case_design_internalized | 4 killer elements (4th = Kill verification) |
 | 46 | TestBoundaryChecklist | test_concrete_killer_case_code | Code example |
 | 50 | TestGoldenFixtures | test_golden_dir_exists | Directory exists |
 | 51 | TestGoldenFixtures | test_at_least_8_fixtures | ≥8 fixtures |
@@ -56,8 +56,25 @@
 | 53 | TestGoldenFixtures | test_change_sizes_covered | S/M/L coverage |
 | 54 | TestGoldenFixtures | test_change_types_covered | bugfix/feature/refactor |
 | 55 | TestOutputContract | test_output_contract_section | Output section |
+| 56 | TestEvidenceRulesAgreeWithUnitTest | test_red_for_existing_code_is_an_overlay_run | Workflow step 4: Red for pre-existing code = `go test -overlay` run, never edit the file under test, `-count=1`, `$PWD` key, recipe pointer |
+| 57 | TestEvidenceRulesAgreeWithUnitTest | test_unexecuted_red_is_labelled_unverified | `Red: Unverified` in step 4, Execution Integrity Gate and Output Contract |
+| 58 | TestEvidenceRulesAgreeWithUnitTest | test_killer_gate_reports_kill_labels | `Kill: Verified` / `Kill: Unverified` in the Killer Case Gate and the contract's `Killer cases` line |
+| 59 | TestEvidenceRulesAgreeWithUnitTest | test_coverage_gate_is_per_test_target | per test target, `go tool cover -func`, package scope opt-in, `cover-check` is a different question; no "changed package" |
+| 60 | TestEvidenceRulesAgreeWithUnitTest | test_scorecard_c1_requires_an_executed_failing_run | C1 row: executed failing run; hypothesis alone FAIL; Unverified never PASS |
+| 61 | TestEvidenceRulesAgreeWithUnitTest | test_scorecard_s4_is_per_test_target | S4 row per test target |
+| 62 | TestEvidenceRulesAgreeWithUnitTest | test_golden_characterization_example_uses_an_overlay | golden example: overlay, quoted `--- FAIL`, no revert step, C1 row |
+| 63 | TestEvidenceRulesAgreeWithUnitTest | test_boundary_checklist_killer_design_has_kill_verification | boundary checklist element 4 |
+| 64 | TestEvidenceRulesAgreeWithUnitTest | test_retired_rules_do_not_reappear_anywhere | every .md and golden .json: no source-editing Red, no hypothesis-as-Red, no changed-package coverage gate, no Removal risk |
 
-**Total contract tests: 55**
+**Total contract tests: 61** (row numbers skip 47–49; the previous total of 55 over-counted the 52 tests that existed)
+
+### Evidence rules aligned with unit-test (2026-12-04)
+
+`TestEvidenceRulesAgreeWithUnitTest` reads each rule from the section that owns it (`md_section`,
+`table_row`, `workflow_step`), so a phrase that survives elsewhere in the file cannot satisfy it.
+All 9 guards were seen failing on one-edit mutants of a scratch copy (16 mutants, each applied
+exactly once, 16/16 killed by the intended test), including three scope mutants that delete a
+phrase from its owning section while it still appears in another one.
 
 ## Golden Scenario Tests (`test_golden_scenarios.py`)
 

@@ -12,11 +12,57 @@ BOUNDARY_REF = SKILL_DIR / "references" / "boundary-checklist.md"
 GOLDEN_DIR = SKILL_DIR / "scripts" / "tests" / "golden"
 
 
+GOLDEN_CHAR_REF = SKILL_DIR / "references" / "golden-characterization-example.md"
+
+
 def frontmatter(text: str) -> str:
     match = re.match(r"^---\n(.*?)\n---\n", text, re.DOTALL)
     if not match:
         raise AssertionError("missing yaml frontmatter")
     return match.group(1)
+
+
+def md_section(text: str, heading: str) -> str:
+    """Body of the first heading whose text starts with `heading`, up to the next
+    heading of the same or a higher level. Assertions read this, not the whole
+    document, so a phrase that also appears in another section cannot satisfy them."""
+    lines = text.split("\n")
+    for i, line in enumerate(lines):
+        m = re.match(r"^(#{1,6})\s+(.*)$", line)
+        if m and m.group(2).startswith(heading):
+            level = len(m.group(1))
+            body = []
+            for nxt in lines[i + 1:]:
+                n = re.match(r"^(#{1,6})\s", nxt)
+                if n and len(n.group(1)) <= level:
+                    break
+                body.append(nxt)
+            return "\n".join(body)
+    raise AssertionError(f"section not found: {heading!r}")
+
+
+def table_row(section: str, key: str) -> str:
+    """The markdown table row whose first cell is `key`."""
+    for line in section.split("\n"):
+        cells = [c.strip() for c in line.strip().strip("|").split("|")]
+        if cells and cells[0] == key:
+            return line
+    raise AssertionError(f"table row not found: {key!r}")
+
+
+def workflow_step(section: str, number: int) -> str:
+    """Numbered workflow step `number` and its indented sub-bullets."""
+    m = re.search(rf"^{number}\. .*?(?=^\d+\. |\Z)", section, re.M | re.S)
+    if not m:
+        raise AssertionError(f"workflow step {number} not found")
+    return m.group(0)
+
+
+def all_skill_text() -> dict[str, str]:
+    """Every prose and fixture file the skill ships, keyed by path."""
+    files = list(SKILL_DIR.glob("*.md")) + list((SKILL_DIR / "references").glob("*.md"))
+    files += list(GOLDEN_DIR.glob("*.json"))
+    return {str(p.relative_to(SKILL_DIR)): p.read_text() for p in files}
 
 
 class TestFrontmatter(unittest.TestCase):
@@ -60,8 +106,8 @@ class TestCoreGates(unittest.TestCase):
         self.assertIn("defect", content.lower())
 
     def test_coverage_gate_threshold(self) -> None:
-        content = SKILL_MD.read_text()
-        self.assertIn("80%", content)
+        section = md_section(SKILL_MD.read_text(), "3) Coverage Gate")
+        self.assertIn(">=80%", section)
 
     def test_concurrency_gate_race_detection(self) -> None:
         content = SKILL_MD.read_text()
@@ -295,7 +341,7 @@ class TestBoundaryChecklist(unittest.TestCase):
         self.assertIn("Defect hypothesis", content)
         self.assertIn("Fault injection", content)
         self.assertIn("Critical assertion", content)
-        self.assertIn("Removal risk", content)
+        self.assertIn("Kill verification", content)
 
     def test_concrete_killer_case_code(self) -> None:
         content = BOUNDARY_REF.read_text()
@@ -342,6 +388,92 @@ class TestOutputContract(unittest.TestCase):
     def test_output_contract_section(self) -> None:
         content = SKILL_MD.read_text()
         self.assertIn("## Output Contract", content)
+
+
+class TestEvidenceRulesAgreeWithUnitTest(unittest.TestCase):
+    """tdd-workflow sends readers to the unit-test skill's killer-case references,
+    so its own evidence rules must not contradict them. Each assertion reads the
+    section that owns the rule: a phrase elsewhere in the document cannot satisfy it.
+    """
+
+    def setUp(self) -> None:
+        self.skill = SKILL_MD.read_text()
+
+    def test_red_for_existing_code_is_an_overlay_run(self) -> None:
+        step = workflow_step(md_section(self.skill, "Workflow"), 4)
+        self.assertIn("go test -overlay", step)
+        self.assertIn("never edit the file under test", step)
+        self.assertIn("-count=1", step)
+        self.assertIn("killer-case-patterns.md", step)
+        self.assertIn("Verifying the Kill", step)
+        self.assertIn("$PWD", step, "the overlay-key trap must be named where the recipe is given")
+
+    def test_unexecuted_red_is_labelled_unverified(self) -> None:
+        step = workflow_step(md_section(self.skill, "Workflow"), 4)
+        self.assertIn("Red: Unverified", step)
+        integrity = md_section(self.skill, "4) Execution Integrity Gate")
+        self.assertIn("Red: Unverified", integrity)
+        self.assertIn("Kill: Unverified", integrity)
+        contract = md_section(self.skill, "Output Contract")
+        self.assertIn("Red: Unverified", contract)
+
+    def test_killer_gate_reports_kill_labels(self) -> None:
+        gate = md_section(self.skill, "2) Killer Case Gate")
+        self.assertIn("Kill: Verified", gate)
+        self.assertIn("Kill: Unverified", gate)
+        self.assertIn("go test -overlay", gate)
+        contract_line = next(l for l in md_section(self.skill, "Output Contract").split("\n")
+                             if l.startswith("- `Killer cases`"))
+        self.assertIn("Kill: Verified", contract_line)
+        self.assertIn("Kill: Unverified", contract_line)
+
+    def test_coverage_gate_is_per_test_target(self) -> None:
+        gate = md_section(self.skill, "3) Coverage Gate")
+        self.assertIn("per test target", gate)
+        self.assertIn("go tool cover -func", gate)
+        self.assertIn("package-wide", gate, "package scope must be the opt-in exception")
+        self.assertIn("cover-check", gate, "the CI floor must be told apart from the task gate")
+        self.assertNotIn("changed package", gate.lower())
+
+    def test_scorecard_c1_requires_an_executed_failing_run(self) -> None:
+        row = table_row(md_section(self.skill, "Critical (all must pass"), "C1")
+        self.assertIn("executed failing run", row)
+        self.assertIn("hypothesis alone is FAIL", row)
+        self.assertIn("never PASS", row, "Red: Unverified must not score as PASS")
+
+    def test_scorecard_s4_is_per_test_target(self) -> None:
+        row = table_row(md_section(self.skill, "Standard (≥4/5"), "S4")
+        self.assertIn("Each test target", row)
+        self.assertNotIn("Changed package", row)
+
+    def test_golden_characterization_example_uses_an_overlay(self) -> None:
+        text = GOLDEN_CHAR_REF.read_text()
+        red = md_section(text, "Red → Green evidence")
+        self.assertIn("-overlay", red)
+        self.assertIn("--- FAIL", red, "Red evidence is a quoted failing line")
+        self.assertNotIn("Revert mutation", red)
+        self.assertIn("overlay", table_row(md_section(text, "Scorecard"), "C1"))
+
+    def test_boundary_checklist_killer_design_has_kill_verification(self) -> None:
+        design = md_section(BOUNDARY_REF.read_text(), "Killer Case Design")
+        element4 = next(l for l in design.split("\n") if l.startswith("4. "))
+        self.assertIn("Kill verification", element4)
+        self.assertIn("Kill: Verified", element4)
+        self.assertIn("Kill: Unverified", element4)
+
+    def test_retired_rules_do_not_reappear_anywhere(self) -> None:
+        retired = {
+            "editing the source to get Red": re.compile(r"temporarily break the production code", re.I),
+            "a hypothesis counted as Red": re.compile(
+                r"hypothesis[^.\n]*serves as[^.\n]*Red evidence", re.I),
+            "coverage gated on changed packages": re.compile(
+                r"changed package\(?s?\)?\s*(>=|≥)\s*80", re.I),
+            "removal-risk element": re.compile(r"\bRemoval risk\b", re.I),
+        }
+        for path, text in all_skill_text().items():
+            for why, pattern in retired.items():
+                with self.subTest(path=path, rule=why):
+                    self.assertIsNone(pattern.search(text), f"{path} reintroduces {why}")
 
 
 if __name__ == "__main__":

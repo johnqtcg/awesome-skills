@@ -42,11 +42,13 @@ Per changed method/use-case, add at least one **killer case** that:
 
 - targets a high-risk defect hypothesis
 - includes assertion(s) that must fail on known bad mutation/path
-- is explicitly marked in report
+- is explicitly marked in report, with its kill result: **`Kill: Verified`** — the named defect was injected with `go test -overlay` (the file under test is never edited), the case was re-run and FAILED, and the failure line is quoted — or **`Kill: Unverified`** plus why it could not be run. An unverified kill is a hypothesis, not a result. Same labels and recipe as the unit-test skill: `references/killer-case-patterns.md` § Verifying the Kill.
 
 ### 3) Coverage Gate (Line + Risk Path)
 
-- Line coverage gate: changed package(s) >=80% by default.
+- Line coverage gate: **>=80% per test target** by default — each function or method under test, read from its own line in `go tool cover -func=coverage.out`. Report the package total beside it, but do not gate on it: untested code the task never touched would fail a good change, and chasing 80% would mean testing code outside the task.
+- Package scope (gate the package total instead) applies only when the task is package-wide — the user asks for package coverage, or the repository config says so. This is the unit-test skill's rule (§ Coverage Gate Policy), so the two skills give the same verdict on the same tests.
+- A Makefile `cover-check` (the total over `./...`) is the CI regression floor and answers a different question — whether the repository as a whole slipped — so its number is not expected to match the per-target one.
 - Risk-path gate: all high-risk branches/hypotheses must be covered even if line coverage already passes.
 - If gate waived, require explicit user approval and documented risk.
 
@@ -56,6 +58,7 @@ Never claim tests/coverage were run unless actually executed.
 
 - If executed: report exact commands and key result lines.
 - If not executable in current environment: report `Not run in this environment` and provide exact run commands.
+- A Red step or a kill check that was not executed is reported as `Red: Unverified` / `Kill: Unverified`, with the reason and the exact command — never written as if it had been observed.
 
 ### 5) Concurrency Determinism Gate
 
@@ -83,9 +86,8 @@ If exceeding range, justify by distinct logic paths. For security-sensitive code
 2. Write behavior contract (Given/When/Then bullets).
 3. Build defect hypothesis list and map each to tests.
 4. Red: write failing tests first (include killer case).
-   - **Characterization testing** (for pre-existing code): when adding tests AFTER implementation already exists, satisfy the Red evidence gate via one of:
-     - *Mutation*: temporarily break the production code, verify new tests fail, then revert.
-     - *Hypothesis*: document the specific defect hypothesis each test targets — the hypothesis itself serves as Red evidence that the test guards a real risk.
+   - **Characterization testing** (for pre-existing code): when adding tests AFTER implementation already exists, Red evidence is still an **executed failing run**. Inject the defect each new test targets with `go test -overlay` — never edit the file under test — re-run with `-count=1`, see the test FAIL and quote the failing line. Recipe and traps: unit-test `references/killer-case-patterns.md` § Verifying the Kill (build the overlay key from `$PWD` in the shell that runs `go test`; an unmatched key is ignored silently and the "kill" is fake).
+   - The written defect hypothesis is what the experiment tests, not its result. If the run cannot happen here, report `Red: Unverified` with the reason and the exact command.
 5. Green: implement minimal code to pass failing tests.
 6. Refactor: improve structure without behavior change.
 7. Validate quality gates:
@@ -100,10 +102,15 @@ If exceeding range, justify by distinct logic paths. For security-sensitive code
 # Red phase (expect at least one fail)
 go test ./path/to/pkg -run TestXxx -v
 
+# Red for pre-existing code: inject the defect through an overlay, never edit the source.
+# overlay.json maps "$PWD/path/to/target.go" to the mutated copy (recipe: unit-test
+# references/killer-case-patterns.md § Verifying the Kill).
+go test -count=1 -overlay="$MUT/overlay.json" ./path/to/pkg -run TestXxx -v   # MUST fail
+
 # Green phase
 go test ./path/to/pkg -v
 
-# Coverage (line)
+# Coverage (line): read each test target's own line, not only `total:`
 go test ./path/to/pkg -coverprofile=coverage.out
 go tool cover -func=coverage.out
 
@@ -197,7 +204,7 @@ Mark each as `PASS` / `FAIL` / `N/A (reason)`.
 
 | # | Check | Criteria |
 |---|-------|----------|
-| C1 | Red evidence exists | Failing test demonstrated before implementation |
+| C1 | Red evidence exists | An executed failing run with its failing line quoted — before implementation, or on an overlay-injected defect for pre-existing code. A written hypothesis alone is FAIL; `Red: Unverified` (not runnable here, reason + command given) is `N/A`, never PASS |
 | C2 | Killer case present | Each changed method/use-case has at least one killer case |
 | C3 | Risk-path coverage | All high-risk hypotheses have test coverage |
 
@@ -208,7 +215,7 @@ Mark each as `PASS` / `FAIL` / `N/A (reason)`.
 | S1 | Defect hypothesis list | Exists and maps to test case names |
 | S2 | Success + error + boundary paths | All three path categories covered |
 | S3 | High-signal assertions | Business fields asserted, not just nil/not-nil |
-| S4 | Coverage ≥80% | Changed package(s) meet line coverage gate |
+| S4 | Coverage ≥80% | Each test target meets the line coverage gate on its own `go tool cover -func` line (the package total only under package scope) |
 | S5 | Execution integrity | Run evidence provided, or explicit not-run note |
 
 ### Hygiene (≥3/4 must pass)
@@ -223,15 +230,16 @@ Mark each as `PASS` / `FAIL` / `N/A (reason)`.
 Scoring:
 - **PASS**: All Critical pass AND ≥4/5 Standard AND ≥3/4 Hygiene
 - **FAIL**: Any Critical fails → overall FAIL regardless of other scores
+- An `N/A` Critical item (e.g. C1 as `Red: Unverified`) does not count as passed: the verdict must name it, e.g. `PASS (C1 unverified: no Go toolchain)`
 
 ## Output Contract
 
 - `Changed files`
 - `Change size`: `S/M/L` with reason
 - `Defect hypotheses -> test mapping`
-- `Killer cases`
-- `Red -> Green evidence` (or `Not run in this environment`)
-- `Coverage` (line + risk-path)
+- `Killer cases` — each with `Kill: Verified` (failure line quoted) or `Kill: Unverified` (+ reason)
+- `Red -> Green evidence` — the executed failing line quoted; or `Red: Unverified` + reason + exact command (or `Not run in this environment`)
+- `Coverage` (line per test target + package total, scope stated; risk-path)
 - `Scorecard` (3-tier: Critical / Standard / Hygiene)
 - `Residual risks / follow-ups` — must include:
   - untested edge cases beyond budget
@@ -255,7 +263,7 @@ Scoring:
 - `references/anti-examples.md` — 5 additional TDD mistakes with BAD/GOOD examples
 
 **Read for characterization testing (adding tests to pre-existing code)**:
-- `references/golden-characterization-example.md` — full output contract with mutation-based Red evidence for a security-sensitive function
+- `references/golden-characterization-example.md` — full output contract with overlay-injected Red evidence for a security-sensitive function
 
 ## Skill Maintenance
 

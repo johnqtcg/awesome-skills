@@ -1,4 +1,4 @@
-# Golden Example: Characterization Testing with Mutation-Based Red Evidence
+# Golden Example: Characterization Testing with Overlay-Injected Red Evidence
 
 This example demonstrates TDD for **pre-existing, untested code** — adding tests to `IsPrivateIPLiteral`, a security-sensitive SSRF guard function.
 
@@ -44,28 +44,33 @@ Single function, ≤10 LOC, but security-sensitive (SSRF guard) — budget doubl
 
 ### Killer cases
 
-1. **`killer_ipv4_mapped_ipv6_loopback`** — If `netip.ParseAddr` normalizes `::ffff:127.0.0.1` and `IsLoopback()` returns true, this must return true. A naive implementation that only checks IPv4 format would miss this.
-2. **`killer_unspecified_ipv6`** — `::` (all zeros) must return true; a function that only checks `IsPrivate()` would miss this.
+1. **`killer_ipv4_mapped_ipv6_loopback`** — If `netip.ParseAddr` normalizes `::ffff:127.0.0.1` and `IsLoopback()` returns true, this must return true. A naive implementation that only checks IPv4 format would miss this. **`Kill: Verified`** — `IsLoopback` removed via overlay, quoted failure below.
+2. **`killer_unspecified_ipv6`** — `::` (all zeros) must return true; a function that only checks `IsPrivate()` would miss this. **`Kill: Unverified`** — its own defect (`IsUnspecified` removed) was not injected in this example; it stays a hypothesis until that overlay run FAILs.
 
-### Red → Green evidence (Characterization via Mutation)
+### Red → Green evidence (Characterization via an overlay-injected defect)
 
-Since the implementation already exists, Red evidence is obtained by mutation:
+Since the implementation already exists, Red evidence comes from injecting the defect the tests
+target — through `go test -overlay`, so `urlutil.go` itself is never edited and there is nothing
+to revert (recipe: unit-test `references/killer-case-patterns.md` § Verifying the Kill):
 
 ```
-Step 1: Write tests → go test → PASS (characterizes existing behavior)
-Step 2: Mutate production code (comment out IsLoopback check):
-        // return addr.IsPrivate() ||
-        //     addr.IsLoopback() ||   <-- REMOVED
-        //     ...
-        go test → FAIL:
+Step 1: Write tests → go test -count=1 ./internal/urlutil → PASS (characterizes existing behavior)
+Step 2: Write a mutated copy of urlutil.go to $MUT/urlutil.go with ONLY the IsLoopback check removed:
+            return addr.IsPrivate() ||
+                addr.IsLinkLocalUnicast() ||   // addr.IsLoopback() removed
+                ...
+        Map "$PWD/internal/urlutil/urlutil.go" to it in $MUT/overlay.json, then:
+        go test -count=1 -overlay="$MUT/overlay.json" ./internal/urlutil -v → FAIL:
           --- FAIL: TestIsPrivateIPLiteral/killer_ipv4_mapped_ipv6_loopback
-              got false, want true
+              IsPrivateIPLiteral("::ffff:127.0.0.1") = false, want true
           --- FAIL: TestIsPrivateIPLiteral/loopback_127_0_0_1
-              got false, want true
-Step 3: Revert mutation → go test → PASS
+              IsPrivateIPLiteral("127.0.0.1") = false, want true
+Step 3: go test -count=1 ./internal/urlutil → PASS (the source on disk was never changed)
 ```
 
-This proves the tests actually guard the loopback behavior and are not trivially passing.
+This proves the tests actually guard the loopback behavior and are not trivially passing. The
+overlay run in Step 2 must FAIL: a mutant that "passes" usually means the overlay key did not match
+the path `go` uses, and nothing was injected.
 
 ### Test code
 
@@ -121,8 +126,14 @@ func TestIsPrivateIPLiteral(t *testing.T) {
 ### Coverage
 
 ```
+$ go test -count=1 -coverprofile=coverage.out ./internal/urlutil
 ok   internal/urlutil   0.003s  coverage: 100.0% of statements
+$ go tool cover -func=coverage.out
+internal/urlutil/urlutil.go:9:   IsPrivateIPLiteral   100.0%
+total:                           (statements)         100.0%
 ```
+
+Gate scope: the test target `IsPrivateIPLiteral` (its own line); the package total is reported beside it.
 
 Risk-path coverage: all 6 branches of the `return` expression + parse error path verified.
 
@@ -130,13 +141,13 @@ Risk-path coverage: all 6 branches of the `return` expression + parse error path
 
 | # | Check | Result |
 |---|-------|--------|
-| C1 | Red evidence exists | PASS (mutation-based: removed IsLoopback → 2 tests fail) |
+| C1 | Red evidence exists | PASS (overlay-injected: IsLoopback removed → 2 tests fail, quoted) |
 | C2 | Killer case present | PASS (ipv4_mapped_ipv6_loopback, unspecified_ipv6) |
 | C3 | Risk-path coverage | PASS (all 6 branches + error path) |
 | S1 | Defect hypothesis list | PASS (5 hypotheses mapped) |
 | S2 | Success + error + boundary | PASS |
 | S3 | High-signal assertions | PASS (exact bool values, not just nil) |
-| S4 | Coverage ≥80% | PASS (100%) |
+| S4 | Coverage ≥80% | PASS (target `IsPrivateIPLiteral` 100%) |
 | S5 | Execution integrity | PASS (commands shown) |
 | H1 | File naming | PASS (`urlutil_test.go`) |
 | H2 | Subtest hierarchy | PASS (`t.Run`) |

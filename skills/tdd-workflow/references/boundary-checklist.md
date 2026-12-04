@@ -37,7 +37,7 @@ A killer case must have four elements:
 1. **Defect hypothesis** — which specific bug it catches
 2. **Fault injection** — how to trigger the defect (fake returning wrong data, boundary input)
 3. **Critical assertion** — the assertion that fails if the bug exists
-4. **Removal risk** — what breaks if this test is deleted
+4. **Kill verification** — inject the named defect with `go test -overlay` (never edit the file under test), re-run, and report `Kill: Verified` with the quoted failure line, or `Kill: Unverified` + reason when it could not be run (same labels as the unit-test skill's `references/killer-case-patterns.md` § Verifying the Kill)
 
 ```go
 // Example killer case with all 4 elements:
@@ -51,6 +51,7 @@ t.Run("killer: wrong user ID propagated from repo", func(t *testing.T) {
 	require.NoError(t, err)
 	// 3. Critical assertion: ID must match requested ID
 	assert.Equal(t, "u-1", user.ID, "KILLER: ID must match request")
-	// 4. Removal risk: without this test, service silently returns wrong user's data
+	// 4. Kill verification (in the report, not the code): overlay GetUser without its
+	//    ID check → this assertion must FAIL → `Kill: Verified` + quoted failure line
 })
 ```
