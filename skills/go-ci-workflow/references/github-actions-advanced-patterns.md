@@ -90,7 +90,7 @@ api-integration:
   timeout-minutes: 20
   steps:
     - name: Run integration tests
-      run: make ci-api-integration
+      run: make test-api-integration
       env:
         API_TOKEN: ${{ secrets.API_TOKEN }}
 ```
@@ -331,7 +331,7 @@ Recommended timeouts:
 
 | Job Type | Timeout |
 |---------|---------|
-| Core gate (fmt + test + lint + build) | 15 min |
+| Core gate (`make ci`: fmt + vet + lint + cover) | 15 min |
 | Docker build | 10 min |
 | Integration tests | 20 min |
 | E2E tests | 30 min |
@@ -374,7 +374,7 @@ api-integration:
         go-version-file: go.mod
         cache: true
     - name: Run integration tests
-      run: make ci-api-integration
+      run: make test-api-integration
       env:
         DB_HOST: 127.0.0.1
         DB_PORT: 5432

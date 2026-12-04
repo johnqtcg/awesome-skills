@@ -95,7 +95,7 @@ jobs:
         run: go install golang.org/x/vuln/cmd/govulncheck@v1.8.0
 
       - name: Run govulncheck
-        run: govulncheck ./...
+        run: make vuln
 ```
 
 ### Output Summary

@@ -932,5 +932,55 @@ class FormatGateExecutionTests(unittest.TestCase):
                             self.assertIn(named, combined, f"failed without naming {named}")
 
 
+@unittest.skipIf(yaml is None, "PyYAML not installed")
+class CrossSkillLaneTests(unittest.TestCase):
+    """The CI lanes call the Makefile targets go-makefile-writer ships, by the
+    names the test skills use. Parsed from every job in every reference block,
+    so a copy that drifts back to an inline command or a retired target name
+    fails wherever it lives."""
+
+    @staticmethod
+    def _runs(job: dict) -> list:
+        return [str(s.get("run", "")).strip() for s in job.get("steps", []) if isinstance(s, dict)]
+
+    @staticmethod
+    def _jobs(job_id: str) -> list:
+        return [(block, job) for block, jid, job in job_definitions() if jid == job_id]
+
+    def test_integration_jobs_call_test_api_integration(self):
+        jobs = self._jobs("api-integration")
+        self.assertTrue(jobs, "no api-integration job found — the check would pass vacuously")
+        for block, job in jobs:
+            with self.subTest(block=block):
+                self.assertTrue(any(r.startswith("make test-api-integration") for r in self._runs(job)),
+                                f"{block}: the integration lane must run `make test-api-integration` "
+                                f"(the target that fails when every test skipped); runs: {self._runs(job)}")
+
+    def test_vulnerability_jobs_call_make_vuln(self):
+        jobs = self._jobs("govulncheck")
+        self.assertTrue(jobs, "no govulncheck job found — the check would pass vacuously")
+        for block, job in jobs:
+            runs = self._runs(job)
+            with self.subTest(block=block):
+                self.assertIn("make vuln", runs, f"{block}: runs {runs}")
+                self.assertFalse([r for r in runs if r.startswith("govulncheck ")],
+                                 f"{block}: calls govulncheck inline instead of `make vuln`")
+
+    def test_fuzz_job_is_scheduled_and_keeps_crashers(self):
+        jobs = self._jobs("fuzz")
+        self.assertTrue(jobs, "no fuzz job in the references")
+        for block, job in jobs:
+            with self.subTest(block=block):
+                self.assertEqual("github.event_name == 'schedule'", str(job.get("if", "")).strip(),
+                                 f"{block}: fuzzing searches for minutes per target — schedule only")
+                self.assertTrue(any(r.startswith("make fuzz") for r in self._runs(job)),
+                                f"{block}: must delegate to `make fuzz`")
+                uploads = [s for s in job.get("steps", []) if isinstance(s, dict)
+                           and str(s.get("uses", "")).startswith("actions/upload-artifact@")]
+                self.assertTrue(uploads, f"{block}: crashers must be uploaded, or the finding is lost")
+                self.assertTrue(all(str(s.get("if", "")) == "failure()" for s in uploads),
+                                f"{block}: upload the crashers when the job fails")
+
+
 if __name__ == "__main__":
     unittest.main()

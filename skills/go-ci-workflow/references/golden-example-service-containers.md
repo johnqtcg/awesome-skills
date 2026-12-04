@@ -3,7 +3,7 @@
 Load this file only when the repository uses service containers (databases, caches) for integration tests.
 
 - **Repository shape**: single-module service
-- **Execution path**: `make ci` for core gate, `make ci-api-integration` for integration
+- **Execution path**: `make ci` for core gate, `make test-api-integration` for integration
 - **Service containers**: MySQL and Redis for integration tests
 
 ## Complete Workflow
@@ -83,7 +83,7 @@ jobs:
           cache: true
 
       - name: Run integration tests
-        run: make ci-api-integration
+        run: make test-api-integration
         env:
           DB_HOST: 127.0.0.1
           DB_PORT: 3306
@@ -100,7 +100,7 @@ jobs:
 | Repository shape | single-module service |
 | Jobs | ci, api-integration |
 | ci execution path | `make target` → `make ci COVER_MIN=80` |
-| api-integration execution path | `make target` → `make ci-api-integration` |
+| api-integration execution path | `make target` → `make test-api-integration` |
 | Service containers | mysql:8.0, redis:7-alpine |
 | Trigger | PR: ci only; push: ci + api-integration |
 | Permissions | `contents: read` |

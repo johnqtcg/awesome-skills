@@ -1194,5 +1194,44 @@ class TestCrossReferences(unittest.TestCase):
 # `python3 test_skill_contract.py` exited before defining them and silently ran
 # 78 of the module's tests; only `unittest discover` (which imports the module)
 # saw the rest.
+
+
+class TestSharedTargetContract(unittest.TestCase):
+    """What the CI skill says `make ci` and the lanes run must match what
+    go-makefile-writer actually generates. They had drifted three ways: CI docs
+    said `make ci` builds and re-runs the suite, the integration lane called a
+    target (`ci-api-integration`) neither the Makefile skill nor the
+    api-integration-test skill ships."""
+
+    RETIRED = re.compile(r"ci-api-integration")
+    WRONG_CI_CLAIMS = (re.compile(r"cover-check \+ build"), re.compile(r"format \+ test \+ lint"),
+                       re.compile(r"fmt \+ test \+ lint"), re.compile(r"cover \+ build"))
+
+    @staticmethod
+    def _shipped():
+        paths = [SKILL_MD, DISCOVER_SCRIPT, *sorted(REF_DIR.glob("*.md")),
+                 *sorted((SKILL_DIR / "scripts" / "tests" / "golden").glob("*.json"))]
+        return [(p, p.read_text(encoding="utf-8")) for p in paths]
+
+    def test_retired_integration_target_name_is_gone(self):
+        hits = [p.name for p, t in self._shipped() if self.RETIRED.search(t)]
+        self.assertFalse(hits, f"`ci-api-integration` still shipped in {hits}; the shared name is "
+                               "`test-api-integration`")
+
+    def test_core_gate_section_names_what_make_ci_runs(self):
+        section = numbered_sections(WORKFLOW_GUIDE.read_text(encoding="utf-8"))["core gate job"]
+        line = next((l for l in section.splitlines() if l.lstrip().startswith("- Delegate to `make ci`")), "")
+        self.assertTrue(line, "§4 lost its `Delegate to make ci` rule")
+        for part in ("fmt-check", "vet", "lint", "cover-check"):
+            self.assertIn(part, line, f"§4 must name {part} as part of `make ci`")
+        self.assertNotRegex(line, r"\+ build", "§4 claims `make ci` builds binaries; it does not")
+
+    def test_no_reference_claims_ci_builds_or_reruns_the_suite(self):
+        for p, t in self._shipped():
+            for pat in self.WRONG_CI_CLAIMS:
+                with self.subTest(file=p.name, claim=pat.pattern):
+                    self.assertIsNone(pat.search(t), f"{p.name} still describes the old `make ci`")
+
+
 if __name__ == "__main__":
     unittest.main()

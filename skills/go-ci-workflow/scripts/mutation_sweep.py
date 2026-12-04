@@ -302,6 +302,37 @@ MUTATIONS: tuple[Mutation, ...] = (
              "the Execution Integrity Gate inverts: validation may be reported "
              "without having been executed",
              expected=SURVIVE),
+    # ---- cross-skill contract with go-makefile-writer / api-integration-test (M2) ----
+    Mutation("integration_lane_retired_name", one(GUIDE),
+             "      run: make test-api-integration\n```",
+             "      run: make ci-api-integration\n```",
+             "the integration lane calls a target neither go-makefile-writer nor "
+             "api-integration-test ships, so the job fails or a hand-made target "
+             "without the all-skip check gets written"),
+    Mutation("vuln_job_bypasses_make", one(GOLDEN_EXAMPLES),
+             "        run: make vuln",
+             "        run: govulncheck ./...",
+             "the vulnerability job stops going through the Makefile, so local and "
+             "CI runs can diverge (Local Parity)"),
+    Mutation("fuzz_job_runs_on_every_pr", one(GUIDE),
+             "  if: github.event_name == 'schedule'\n  steps:\n    - uses: actions/checkout@v7\n\n"
+             "    - name: Set up Go\n      uses: actions/setup-go@v7\n      with:\n"
+             "        go-version-file: go.mod\n        cache: true\n\n    - name: Fuzz every target",
+             "  steps:\n    - uses: actions/checkout@v7\n\n"
+             "    - name: Set up Go\n      uses: actions/setup-go@v7\n      with:\n"
+             "        go-version-file: go.mod\n        cache: true\n\n    - name: Fuzz every target",
+             "the fuzz job loses its schedule gate and searches for minutes per "
+             "target on every PR"),
+    Mutation("probe_misses_lane_targets", one(DISCOVER),
+             "|docker-build|test-api-integration|fuzz|vuln):",
+             "|docker-build):",
+             "discovery stops reporting the integration/fuzz/vuln entrypoints, so a "
+             "repo that has them is planned as if it did not"),
+    Mutation("core_gate_claims_build", one(GUIDE),
+             "- Delegate to `make ci` — fmt-check + vet + lint + cover-check",
+             "- Delegate to `make ci` — fmt-check + test + lint + cover-check + build",
+             "§4 goes back to describing a `make ci` that go-makefile-writer does "
+             "not generate"),
 )
 
 

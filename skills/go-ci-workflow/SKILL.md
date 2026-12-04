@@ -26,7 +26,7 @@ Do not use this skill for:
 
 Use the strongest repo-native execution path available:
 
-1. Prefer Makefile targets such as `ci`, `ci-e2e`, `ci-api-integration`, `docker-build`.
+1. Prefer Makefile targets such as `ci`, `ci-e2e`, `test-api-integration`, `docker-build`.
 2. Fall back to other committed task runners or scripts when Makefile targets do not exist:
    - `Taskfile.yml`
    - `mage`

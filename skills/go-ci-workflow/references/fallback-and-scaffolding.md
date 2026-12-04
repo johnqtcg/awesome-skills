@@ -48,6 +48,6 @@ Do not call inline steps "local parity" unless developers can run the same entry
 Typical follow-up work:
 
 - add root `make ci`
-- add `make ci-e2e` or `make ci-api-integration`
+- add `make ci-e2e` or `make test-api-integration`
 - centralize tool installation
 - add wrapper scripts for multi-module orchestration

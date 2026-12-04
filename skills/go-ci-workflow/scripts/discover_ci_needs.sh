@@ -94,10 +94,11 @@ CDPATH= cd -- "$root" >/dev/null || {
 
 has_nested_go_mod=0
 
-# 1. Root and nested make targets (a Makefile without ci targets is normal)
+# 1. Root and nested make targets (a Makefile without ci targets is normal).
+#    test-api-integration / fuzz / vuln are the CI lane entrypoints go-makefile-writer ships.
 while IFS= read -r -d '' makefile; do
   rel="${makefile#./}"
-  grep -E '^(ci|ci-[a-zA-Z0-9_-]+|docker-build):' "$makefile" 2>>"$ERRLOG" | while IFS=: read -r target _; do
+  grep -E '^(ci|ci-[a-zA-Z0-9_-]+|docker-build|test-api-integration|fuzz|vuln):' "$makefile" 2>>"$ERRLOG" | while IFS=: read -r target _; do
     printf "makefile-target\t%s\t%s\n" "$target" "$rel"
   done
 done < <(find . \( "${MAKEFILE_NAMES[@]}" \) -type f "${PRUNE[@]}" -print0 2>>"$ERRLOG" | sort -z)

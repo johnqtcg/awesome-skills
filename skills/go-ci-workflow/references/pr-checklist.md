@@ -42,7 +42,7 @@ Use this checklist for quick and reliable review of GitHub Actions CI workflow P
 - Tools are installed only in the jobs that need them.
 
 ## 6) Job Architecture
-- Core gate job is fast and comprehensive (fmt + test + lint + cover + build).
+- Core gate job is fast and comprehensive: `make ci` (fmt-check + vet + lint + cover-check); `vuln` and fuzzing run in their own push/schedule jobs.
 - Expensive jobs (e2e, integration) are separate from core gate.
 - Conditional execution (`if:`) used for expensive/optional jobs.
 - Jobs are independent unless explicitly linked with `needs:`.

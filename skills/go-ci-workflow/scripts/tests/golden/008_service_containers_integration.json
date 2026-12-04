@@ -7,7 +7,7 @@
     "has_makefile": true,
     "makefile_targets": [
       "ci",
-      "ci-api-integration"
+      "test-api-integration"
     ],
     "has_dockerfile": true,
     "has_golangci_lint_config": true,
@@ -46,7 +46,7 @@
     "Local Parity Gate",
     "service container",
     "integration",
-    "ci-api-integration",
+    "test-api-integration",
     "permissions",
     "concurrency",
     "--health-cmd",

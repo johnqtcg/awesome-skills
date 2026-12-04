@@ -22,13 +22,14 @@
 ## 1. Job Set
 
 Recommended baseline:
-- `ci` — core gate (format-check + test + lint + cover-check + build)
+- `ci` — core gate: `make ci` = fmt-check + vet + lint + cover-check (+ generate-check with codegen); cover-check runs the `-race` suite once
 - `docker-build` — container image verification (when Dockerfile present)
 
 Optional high-value additions:
 - `api-integration` — API/service integration tests
 - `e2e` — end-to-end journey tests (conditional: push/schedule)
-- `govulncheck` — dependency vulnerability scanning
+- `govulncheck` — dependency vulnerability scanning via `make vuln` (not part of `make ci`: it needs network)
+- `fuzz` — scheduled fuzzing of every `Fuzz*` target via `make fuzz` (schedule only; seed corpora already run in `make ci`)
 - `fieldalignment` — struct field alignment check
 - `release` — automated release (tags only)
 
@@ -48,7 +49,7 @@ on:
 Guidelines:
 - `push` to main: run all jobs.
 - `pull_request`: run core gate + docker-build. Skip expensive jobs (e2e) unless critical.
-- `schedule`: nightly comprehensive sweep (govulncheck, e2e, full suite).
+- `schedule`: nightly comprehensive sweep (govulncheck, e2e, fuzz, full suite).
 - Tag-based triggers (`on: push: tags: ['v*']`) for release jobs only.
 
 Add concurrency control to cancel redundant PR runs:
@@ -138,7 +139,7 @@ ci:
 Key principles:
 - Install tools through the repository's own `make install-tools` when it has one: the Makefile then holds the only copy of every pin, and CI cannot drift from it. Pin tools in the workflow only when there is no such entrypoint (§11).
 - Install only the tools this job needs.
-- Delegate to `make ci` which combines fmt-check + test + lint + cover-check + build.
+- Delegate to `make ci` — fmt-check + vet + lint + cover-check (+ generate-check with codegen), go-makefile-writer's `ci` target. It runs the `-race` suite once, inside cover-check; it does not run `vuln` (network) or build release binaries — give those their own jobs.
 - Pass configuration overrides (like `COVER_MIN`) as Make variables.
 - If the repository does not have `make ci`, either use another committed task entrypoint or mark the job as fallback.
 
@@ -223,13 +224,13 @@ api-integration:
         cache: true
 
     - name: Run API integration tests
-      run: make ci-api-integration
+      run: make test-api-integration
 ```
 
 Integration tests should be:
-- Opt-in via environment variable (e.g., `MYAPP_API_INTEGRATION=1`).
+- Opt-in via the run gate `INTERNAL_API_INTEGRATION=1`, which the `test-api-integration` target sets itself: invoking the target is the opt-in. The target environment (`API_BASE_URL`, `TEST_TENANT_ALLOWLIST`, ...) comes from the job's `env:`.
 - In a separate `tests/integration/` directory.
-- Controlled by a dedicated `make ci-api-integration` target.
+- Run through `make test-api-integration` — the one name go-makefile-writer and api-integration-test also use. The target fails when no Integration test passed, so a job whose tests all skipped (target env missing) is red, not green.
 
 ## 7. E2E Test Job
 
@@ -260,6 +261,47 @@ Key principles:
 - Consider running E2E only on nightly schedule for maximum efficiency.
 - For fork PRs, keep secret-dependent e2e off by default.
 
+### Scheduled Fuzz Job
+
+`make ci` already replays every `Fuzz*` target's seed corpus — `go test` runs seeds as
+ordinary tests. What a PR run never does is *search*. That belongs on the schedule:
+
+```yaml
+fuzz:
+  name: Scheduled Fuzz
+  runs-on: ubuntu-latest
+  timeout-minutes: 30
+  if: github.event_name == 'schedule'
+  steps:
+    - uses: actions/checkout@v7
+
+    - name: Set up Go
+      uses: actions/setup-go@v7
+      with:
+        go-version-file: go.mod
+        cache: true
+
+    - name: Fuzz every target
+      run: make fuzz FUZZTIME=60s
+
+    - name: Upload crashers
+      if: failure()
+      uses: actions/upload-artifact@v7
+      with:
+        name: fuzz-crashers
+        path: '**/testdata/fuzz/**'
+```
+
+Key principles:
+- Delegate to `make fuzz` (go-makefile-writer): `-fuzz` accepts one target per
+  invocation, so the target lists the `Fuzz*` targets and fuzzes them one at a time,
+  and it fails on an empty list rather than reporting zero targets as success.
+- Budget the job: `FUZZTIME` × number of targets must fit inside `timeout-minutes`.
+- Upload the crashers. Go writes each failing input to `testdata/fuzz/<Target>/`;
+  committed, it becomes a seed that every later `make ci` replays.
+- A PR-time fuzz lane (short, non-blocking) is the fuzzing-test skill's call; see its
+  CI strategy reference.
+
 ## 8. Vulnerability Scanning Job
 
 ```yaml
@@ -280,10 +322,10 @@ govulncheck:
       run: go install golang.org/x/vuln/cmd/govulncheck@v1.8.0
 
     - name: Run govulncheck
-      run: govulncheck ./...
+      run: make vuln
 ```
 
-Always pin the `govulncheck` version. This job can run on every push or nightly only.
+Always pin the `govulncheck` version, and keep the pin equal to the Makefile's `GOVULNCHECK_VERSION` (go-makefile-writer's tests check the two agree). The job runs `make vuln`, the same entrypoint as a local run; it is deliberately not part of `make ci`, because govulncheck downloads the vulnerability database. Run it on every push or nightly.
 
 ## 9. Static Analysis Extras
 
@@ -402,7 +444,7 @@ For jobs that need secrets (deploy, push, API keys):
 
 ```yaml
 - name: Run integration tests
-  run: make ci-api-integration
+  run: make test-api-integration
   env:
     API_TOKEN: ${{ secrets.API_TOKEN }}
 ```

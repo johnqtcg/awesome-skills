@@ -8,12 +8,12 @@ change and update the table.
 
 | File | Tests | What it validates |
 |------|------:|-------------------|
-| `test_skill_contract.py` | 87 | Frontmatter **and its auto-approval surface in both directions**, SKILL.md structure, per-gate body content, all reference-file contracts, action/tool/Go-version currency (incl. the golangci-lint **installer** pin), cross-document timeout consistency, cross-reference integrity, run-regression fail-closed **and success-path** behaviour, discovery-script surface |
-| `test_golden_yaml.py` | 28 | Structural + semantic validation of **every** YAML block in **every** reference; fork guards **evaluated** per event; the fallback format gate **executed** (+ actionlint when installed) |
-| `test_discover_script.py` | 20 | `discover_ci_needs.sh` behaviour against real fixture repos, including the silent-corruption paths: apostrophes, unreadable directories, `.git` leakage, bad roots, GNUmakefile |
+| `test_skill_contract.py` | 90 | Frontmatter **and its auto-approval surface in both directions**, SKILL.md structure, per-gate body content, all reference-file contracts, action/tool/Go-version currency (incl. the golangci-lint **installer** pin), cross-document timeout consistency, cross-reference integrity, run-regression fail-closed **and success-path** behaviour, discovery-script surface; the shared-target contract with go-makefile-writer (`make ci` content, retired `ci-api-integration`) |
+| `test_golden_yaml.py` | 31 | Structural + semantic validation of **every** YAML block in **every** reference; fork guards **evaluated** per event; the fallback format gate **executed** (+ actionlint when installed); every integration / vulnerability / fuzz job parsed and checked to call `make test-api-integration` / `make vuln` / `make fuzz` (fuzz: schedule only, crashers uploaded) |
+| `test_discover_script.py` | 21 | `discover_ci_needs.sh` behaviour against real fixture repos, including the silent-corruption paths: apostrophes, unreadable directories, `.git` leakage, bad roots, GNUmakefile, the CI-lane targets (`test-api-integration`, `fuzz`, `vuln`) |
 | `test_golden_scenarios.py` | 12 | 12 golden fixtures, each bound to the SKILL.md section and the scenario-scoped references that must honour it |
 | `test_live_eval_harness.py` | 27 | The live A/B harness and its grader — offline: scenario derivation, treatment assertion, good-vs-bad discrimination, control axes |
-| **Total** | **174** | Two tests are environment-gated, and `run_regression.sh` derives the allowed skip count from what it found: `test_actionlint_when_available` (no `actionlint`) and `test_format_gate_decides_correctly_on_every_shell` (no `go`) |
+| **Total** | **181** | Two tests are environment-gated, and `run_regression.sh` derives the allowed skip count from what it found: `test_actionlint_when_available` (no `actionlint`) and `test_format_gate_decides_correctly_on_every_shell` (no `go`) |
 
 ## Discriminating Power — Measured, Not Claimed
 
@@ -26,8 +26,11 @@ python3 scripts/mutation_sweep.py --verify   # anchors only
 python3 scripts/mutation_sweep.py            # full sweep
 ```
 
-Measured 2026-12-04: **33 of 35 killed, 2 expected survivors, 0 errored**, every
-outcome matching its registered expectation (2026-09-17: 27 of 29). The six
+Measured 2026-12-04: **38 of 40 killed, 2 expected survivors, 0 errored**, every
+outcome matching its registered expectation (earlier the same day: 33 of 35; 2026-09-17:
+27 of 29). The five newest pin the contract with go-makefile-writer: the integration lane's
+target name, `make vuln`, the fuzz job's schedule gate, discovery of the lane targets, and
+what §4 says `make ci` runs. The six
 added mutations reproduce the defects fixed that day — see *Copyable-YAML
 semantics* below — and `stale_tool_pin` was re-anchored on govulncheck after
 golangci-lint stopped being a `go install`.

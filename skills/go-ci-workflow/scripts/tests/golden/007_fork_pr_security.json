@@ -7,12 +7,12 @@
     "has_makefile": true,
     "makefile_targets": [
       "ci",
-      "ci-api-integration"
+      "test-api-integration"
     ],
     "has_dockerfile": false,
     "accepts_fork_prs": true,
     "secret_dependent_jobs": [
-      "ci-api-integration"
+      "test-api-integration"
     ],
     "secrets_needed": [
       "API_TOKEN",

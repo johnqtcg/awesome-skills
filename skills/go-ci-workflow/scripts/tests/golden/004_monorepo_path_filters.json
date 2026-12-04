@@ -12,7 +12,7 @@
     "has_makefile": true,
     "makefile_targets": [
       "ci",
-      "ci-api-integration",
+      "test-api-integration",
       "docker-build"
     ],
     "has_dockerfile": true,

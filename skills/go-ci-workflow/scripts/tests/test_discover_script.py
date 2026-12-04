@@ -171,6 +171,19 @@ class DiscoverScriptTests(unittest.TestCase):
         self.assertIn(("makefile-target", "ci", "GNUmakefile"), rows)
         self.assertIn(("tool", "gosec", "repo-scan"), rows)
 
+    def test_ci_lane_targets_are_found(self) -> None:
+        """The lanes call `test-api-integration`, `fuzz` and `vuln` — names
+        outside the old `ci|ci-*|docker-build` filter, so discovery reported a
+        repo that has them as having no integration/fuzz/vuln entrypoint."""
+        (self.repo / "go.mod").write_text("module x\n\ngo 1.23\n")
+        (self.repo / "Makefile").write_text(
+            "test-api-integration:\n\t@true\nfuzz:\n\t@true\nvuln:\n\t@true\nlint:\n\t@true\n")
+        rows = tsv_rows(run_discovery(self.repo))
+        for target in ("test-api-integration", "fuzz", "vuln"):
+            self.assertIn(("makefile-target", target, "Makefile"), rows)
+        self.assertNotIn(("makefile-target", "lint", "Makefile"), rows,
+                         "only CI entrypoints are reported, not every target")
+
     def test_vendored_go_mod_does_not_trigger_multi_module(self) -> None:
         """A vendored dependency's go.mod must not read as a nested module."""
         (self.repo / "go.mod").write_text("module app\n\ngo 1.23\n")

@@ -301,7 +301,7 @@ When using inline fallback, mark each step clearly:
 
 Recommend specific targets in the output:
 
-- `make ci` — combined format + test + lint + cover + build
+- `make ci` — fmt-check + vet + lint + cover-check (the suite runs once, inside cover-check)
 - `make lint` — golangci-lint wrapper
 - `make test` — `go test -race -cover ./...`
 - `make docker-build` — container image build
