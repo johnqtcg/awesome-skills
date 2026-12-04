@@ -45,14 +45,14 @@ A CI workflow should be a thin wrapper around Makefile targets. Using the `issue
 jobs:
   ci:
     steps:
-       - name: Install golangci-lint
-        run: go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.6.2
-       - name: Run CI gate
+      - name: Install pinned tools
+        run: make install-tools   # the Makefile holds the only copy of every pin (GOLANGCI_LINT_VERSION, ...)
+      - name: Run CI gate
         run: make ci COVER_MIN=80
 
   docker-build:
     steps:
-       - name: Build image
+      - name: Build image
         run: make docker-build
 ```
 
@@ -77,7 +77,7 @@ on:
 jobs:
   review:
     steps:
-       - uses: anthropics/claude-code-action@v1.0.3
+      - uses: anthropics/claude-code-action@v1.0.3
         with:
           prompt: |
             Read .claude/skills/go-code-reviewer/SKILL.md,
