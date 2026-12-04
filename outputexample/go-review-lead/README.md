@@ -83,6 +83,14 @@ done
 
 Claude Code discovers agents in `~/.claude/agents/` automatically — no further configuration is needed.
 
+The installed copies are not kept in step with this repository. After pulling changes, check them —
+an out-of-date agent still runs, but go-review-lead then cannot parse its findings and silently falls
+back to reading prose:
+
+```bash
+bash skills/go-review-lead/scripts/check_installed_agents.sh   # 0 = all current, 1 = names the stale ones
+```
+
 ### Verify
 
 List installed agents to confirm:
