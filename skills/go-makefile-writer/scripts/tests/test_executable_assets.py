@@ -638,7 +638,7 @@ class LibraryOnlyProjectTests(unittest.TestCase):
             "\t@grep -hE '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | sort | "
             "awk 'BEGIN {FS = \":.*?## \"}; {printf \"  %-14s %s\\n\", $$1, $$2}'\n\n"
             "fmt-check: ## Check formatting\n"
-            "\t@out=$$(gofmt -l . 2>&1); status=$$?; \\\n"
+            "\t@status=0; out=$$(gofmt -l . 2>&1) || status=$$?; \\\n"
             "\tif [ $$status -ne 0 ]; then echo \"$$out\"; exit $$status; fi; \\\n"
             "\tif [ -n \"$$out\" ]; then echo \"$$out\"; exit 1; fi\n\n"
             "test: ## Run tests\n"

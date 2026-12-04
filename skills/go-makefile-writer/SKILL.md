@@ -1,8 +1,7 @@
 ---
 name: go-makefile-writer
-description: Canonical skill for Go Makefiles. Create/refactor root Makefiles for Go repositories with standardized build/test/lint/run targets, self-documenting help output, predictable artifacts, and maintainable target naming.
-disable-model-invocation: true
-allowed-tools: Read, Write, Grep, Glob, Bash(make*), Bash(go version*), Bash(go env*), Bash(go list*), Bash(go test*), Bash(go generate*), Bash(go install*), Bash(go get*), Bash(go build*), Bash(go mod*), Bash(go run*), Bash(go fmt*), Bash(git diff*), Bash(git status*), Bash(*discover_go_entrypoints.sh*)
+description: Canonical skill for Go Makefiles. Create/refactor root Makefiles for Go repositories with standardized build/test/lint/run targets, self-documenting help output, predictable artifacts, and maintainable target naming. Use when asked to write, fix, refactor or review a Makefile in a Go repository.
+allowed-tools: Read, Write, Edit, Grep, Glob, Bash(make*), Bash(go version*), Bash(go env*), Bash(go list*), Bash(go test*), Bash(go generate*), Bash(go install*), Bash(go build*), Bash(go mod*), Bash(go fmt*), Bash(git diff*), Bash(git status*)
 ---
 
 # Go Makefile Writer
@@ -58,7 +57,7 @@ Select a mode before starting and state it in the output report.
 2. **Plan** target set:
    - core targets: `help`, `fmt`, `tidy`, `test`, `cover`, `lint`, `clean`
    - version targets (**programs only**): `version` (print embedded version info)
-   - CI target: `ci` (fmt-check + lint + test + cover-check in one pass)
+   - CI target: `ci` (fmt-check + lint + cover-check, plus generate-check when codegen exists). Do not also list `test`: `cover-check` depends on `cover`, which already runs the full `-race` suite, so `test` there runs every test twice
    - optional targets: `swagger`, `generate`, `install-tools`, `test-integration`, `bench`
    - build targets (**programs only**): `build-all` plus per-binary targets, with `-ldflags` version injection unless the project already has a version mechanism
    - run targets: per-binary `run-*` targets
@@ -98,18 +97,28 @@ should not be argued about on the same terms:
 ### Error Propagation — every rule here is [C]
 
 A build script whose targets exit 0 on internal failure is worse than no script:
-CI goes green on a broken tree. These are the shapes that leak, all of which
-shipped in this skill's own templates until 2026-09-09:
+CI goes green on a broken tree. These are the shapes that leak:
 
+- **[C] Know which shell your recipe meets — there are two.** `SHELL := bash` +
+  `.SHELLFLAGS := -euo pipefail -c` takes effect only on GNU make **>= 3.82**.
+  macOS's `/usr/bin/make` is **3.81** and ignores `.SHELLFLAGS` silently. So the
+  same Makefile runs under `bash -euo pipefail` on Linux CI and under plain
+  `bash` on a Mac. Keep the header, but write every recipe to be correct under
+  both, and when validating, run a failure case on both (or force the flags
+  with a wrapper `SHELL` that execs `bash -euo pipefail "$@"`).
 - **[C] Branch on a tool's exit status, not only on its output.** `gofmt -l` on a
   file that does not parse prints the error to **stderr**, prints **nothing** on
   stdout, and exits **2** — so `test -z "$(gofmt -l .)"` passes a tree that does
   not compile. Capture both and check the status first.
+- **[C] Capture a status with `|| status=$$?`, never `; status=$$?`.** Under
+  `-e`, a failing `out=$$(cmd)` exits the shell on the spot: the target still
+  fails, but the output it captured is never printed and the user gets a bare
+  `Error 2`. `status=0; out=$$(cmd 2>&1) || status=$$?` is correct with and
+  without `-e`.
 - **[C] A pipeline reports only its last command's status.** `curl … | sh` succeeds
-  when the download fails, because `sh` given no input exits 0. Either set
-  `SHELL := bash` with `.SHELLFLAGS := -euo pipefail -c`, or download to a temp
-  file and check before executing. Prefer both: the recipe stays correct if the
-  template is copied somewhere without bash.
+  when the download fails, because `sh` given no input exits 0. `pipefail` fixes
+  this only where `.SHELLFLAGS` is honoured, so do not rely on it: download to a
+  temp file and check it before executing.
 - **[C] A `for` loop's status is its last iteration's.** Put `|| exit 1` in the
   body, or a broken first binary is masked by a working second one.
 - **[C] A staleness check must compare content, not status strings.**
@@ -154,7 +163,7 @@ rule, that is a defect in the project, and worth saying so.
 - **[D]** Prefer explicit targets over complex metaprogramming unless the user asks for DRY-heavy style.
 - **[C]** Keep artifact output paths deterministic — a target whose output location varies per invocation cannot be cached or cleaned reliably.
 - **[T]** Put them under `bin/`. Match an existing repo's choice (`build/`, `dist/`, `out/`) over this one.
-- **[T]** Keep `help` output self-documenting via `##` comments with `.DEFAULT_GOAL := help`. A repo with its own help format is not defective — fixture `009_custom_help_format_fp.json` exists to stop that being reported as one. What *is* [C]: `make help` must work and must list the targets.
+- **[T]** Keep `help` output self-documenting via `##` comments with `.DEFAULT_GOAL := help`. A repo with its own help format is not defective. What *is* [C]: `make help` must work and must list the targets.
 - **[T]** Map target names to `cmd/` path semantics: `cmd/<name>` → `build-<name>`, `cmd/<kind>/<name>` → `build-<kind>-<name>`. Match an existing repo's naming first.
 - **[C]** Declare all non-file targets in `.PHONY` — otherwise a same-named file silently disables the target.
 - **[C]** Output executable bare `Makefile` (tabs for recipes, not spaces) — spaces produce "missing separator" and the file simply does not run.

@@ -20,11 +20,18 @@ that must fail. A new copy of a recipe pasted into any document is picked up
 automatically; a new recipe with no contract is caught by the coverage test at
 the bottom, which derives what is uncovered rather than counting what is.
 
-Every negative case is additionally run under a plain POSIX `/bin/sh` with the
-template's own `SHELL`/`.SHELLFLAGS` overridden. The templates exist to be
-copied, and a recipe that only propagates failure because `pipefail` happens to
-be set stops doing so the moment someone lifts it into a Makefile without the
-header.
+Every case runs on more than one shell, because the same recipe meets three:
+
+- **as shipped** — the template's own `SHELL := bash` + `.SHELLFLAGS`. What that
+  means depends on the make running it: GNU make < 3.82 (macOS's /usr/bin/make
+  is 3.81) ignores `.SHELLFLAGS`, so there it is bash with NO `-e`/`pipefail`.
+- **strict** — a real `bash -euo pipefail`, forced through a wrapper `SHELL` so
+  it holds on every make version. This is what a Linux user (make 4.x) gets.
+  Without this leg a suite run on macOS never sees `-e`, and once declared a
+  diagnostic "measured to survive" that `-e` in fact swallows.
+- **posix** (negative cases only) — plain `/bin/sh`. The templates exist to be
+  copied, and a recipe that only propagates failure because `pipefail` happens
+  to be set stops doing so the moment someone lifts it out of the header.
 
 Requires `make`, `bash` and `git`; `go` for the cases that compile.
 """
@@ -76,6 +83,25 @@ IMAGE_TAG ?= test
 # Forces the recipe out of bash and into a plain POSIX shell.
 POSIX_SHELL_OVERRIDE = "\nSHELL := /bin/sh\n.SHELLFLAGS := -c\n"
 
+BASH = shutil.which("bash")
+
+
+def write_strict_shell(directory: Path) -> Path:
+    """A SHELL that is `bash -euo pipefail` on every make version.
+
+    `.SHELLFLAGS := -euo pipefail -c` alone does nothing on GNU make 3.81, so a
+    wrapper that bakes the flags in is the only way to get the configuration a
+    make 4.x user runs while the suite itself runs on macOS.
+    """
+    path = directory / "strict-bash"
+    path.write_text(f'#!/bin/sh\nexec "{BASH}" -euo pipefail "$@"\n')
+    path.chmod(0o755)
+    return path
+
+
+def strict_shell_override(wrapper: Path) -> str:
+    return f"\nSHELL := {wrapper}\n.SHELLFLAGS := -c\n"
+
 
 class Recipe:
     """One target's recipe, and where in the shipped assets it came from."""
@@ -97,10 +123,8 @@ class Recipe:
         head = self.text.split("\n", 1)[0].split("##", 1)[0]
         return head.split(":", 1)[1].split()
 
-    def makefile(self, prelude: str = "", posix_shell: bool = False) -> str:
-        parts = [self.header, FALLBACK_PRELUDE, prelude]
-        if posix_shell:
-            parts.append(POSIX_SHELL_OVERRIDE)
+    def makefile(self, prelude: str = "", shell_override: str = "") -> str:
+        parts = [self.header, FALLBACK_PRELUDE, prelude, shell_override]
         # Pull in prerequisites from the SAME document. `cover-check: cover` is
         # only half a contract without the target that produces the profile it
         # reads, and hand-writing a stand-in for it would be the hand-copied
@@ -231,42 +255,57 @@ class RecipeExtractionTests(unittest.TestCase):
 class _ContractCase(unittest.TestCase):
     """Shared fixture plumbing for the behavioural contracts."""
 
+    NEGATIVE_LEGS = ("as shipped", "strict", "posix")
+    POSITIVE_LEGS = ("as shipped", "strict")
+
     def setUp(self) -> None:
         self._tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self._tmp.cleanup)
         self.proj = Path(self._tmp.name)
+        # Outside the project, so generate-check's git snapshots never see it.
+        shell_dir = tempfile.TemporaryDirectory()
+        self.addCleanup(shell_dir.cleanup)
+        self.strict_shell = write_strict_shell(Path(shell_dir.name))
 
-    def _write(self, recipe: Recipe, prelude: str = "", posix_shell: bool = False) -> None:
-        (self.proj / "Makefile").write_text(recipe.makefile(prelude, posix_shell))
+    def _override(self, leg: str) -> str:
+        return {"as shipped": "",
+                "strict": strict_shell_override(self.strict_shell),
+                "posix": POSIX_SHELL_OVERRIDE}[leg]
+
+    def _write(self, recipe: Recipe, prelude: str = "", leg: str = "as shipped") -> None:
+        (self.proj / "Makefile").write_text(recipe.makefile(prelude, self._override(leg)))
 
     def assert_fails(self, recipe: Recipe, target: str, prelude: str = "",
                      env: dict | None = None, why: str = "", reset=None) -> None:
-        """The negative case, run twice: as shipped, and under a plain POSIX sh.
+        """The negative case, run on every leg (see the module docstring).
 
         `reset` re-arms a fixture that its own first run consumes — a
         generate-check trigger, for instance, is a file the generator rewrites,
-        so after one run the tree is already regenerated and the second run has
-        nothing to detect. Without this the POSIX pass silently measured a
+        so after one run the tree is already regenerated and the next run has
+        nothing to detect. Without this the later legs silently measured a
         different, already-clean fixture.
         """
-        for posix in (False, True):
+        for leg in self.NEGATIVE_LEGS:
             if reset is not None:
                 reset()
-            self._write(recipe, prelude, posix_shell=posix)
-            shell = "/bin/sh" if posix else "as shipped"
+            self._write(recipe, prelude, leg)
             out = run_make(self.proj, target, env)
             self.assertNotEqual(
                 0, out.returncode,
-                f"{recipe.origin} [{shell}] exited 0 although {why}\n"
+                f"{recipe.origin} [{leg}] exited 0 although {why}\n"
                 f"stdout: {out.stdout}\nstderr: {out.stderr}")
 
     def assert_passes(self, recipe: Recipe, target: str, prelude: str = "",
                       env: dict | None = None, why: str = "") -> None:
-        self._write(recipe, prelude)
-        out = run_make(self.proj, target, env)
-        self.assertEqual(
-            0, out.returncode,
-            f"{recipe.origin} failed although {why}\nstdout: {out.stdout}\nstderr: {out.stderr}")
+        """The positive case, as shipped and under strict bash: a recipe that
+        works only without `-e`/`-u`/`pipefail` fails every make 4.x user."""
+        for leg in self.POSITIVE_LEGS:
+            self._write(recipe, prelude, leg)
+            out = run_make(self.proj, target, env)
+            self.assertEqual(
+                0, out.returncode,
+                f"{recipe.origin} [{leg}] failed although {why}\n"
+                f"stdout: {out.stdout}\nstderr: {out.stderr}")
 
 
 @unittest.skipUnless(GO, "requires the go toolchain")
@@ -301,22 +340,25 @@ class FmtCheckContractTests(_ContractCase):
                     why="a file does not parse (gofmt exits 2 with empty stdout)")
 
     def test_unparsable_source_reports_which_file(self):
-        """Exit code alone is not the whole contract.
+        """Exit code alone is not the whole contract — on EVERY shell.
 
         A live task run flagged this recipe as losing its diagnostic under
-        `set -e` (the theory being that `out=$(gofmt …)` aborts before
-        `status=$?` runs). Measured, it does not — the message survives. But the
-        only assertion here was on the exit code, so the claim was unfalsifiable
-        either way. Now it is checked.
+        `set -e`: `out=$(gofmt …); status=$?` aborts at the failing assignment,
+        before `status=$?` runs, and the captured parse error is never printed.
+        This test once "refuted" that by measuring on macOS, where GNU make 3.81
+        ignores `.SHELLFLAGS` and `-e` was never on. The theory was right. The
+        strict leg is what makes the claim falsifiable on any host.
         """
         (self.proj / "broken.go").write_text("package fixture\nfunc broken( { }\n")
         for r in recipes_named("fmt-check"):
-            with self.subTest(origin=r.origin):
-                self._write(r)
-                out = run_make(self.proj, "fmt-check")
-                combined = out.stdout + out.stderr
-                self.assertIn("broken.go", combined,
-                              f"{r.origin} failed without naming the file: {combined!r}")
+            for leg in self.NEGATIVE_LEGS:
+                with self.subTest(origin=r.origin, leg=leg):
+                    self._write(r, leg=leg)
+                    out = run_make(self.proj, "fmt-check")
+                    combined = out.stdout + out.stderr
+                    self.assertNotEqual(0, out.returncode, combined)
+                    self.assertIn("broken.go", combined,
+                                  f"{r.origin} [{leg}] failed without naming the file: {combined!r}")
 
 
 class InstallToolsContractTests(_ContractCase):
@@ -594,9 +636,13 @@ class RecipeContractCoverageTests(unittest.TestCase):
     """
 
     # Run against a positive and a negative fixture, every copy, in this module.
+    # `build-linux` / `build-all-platforms` are NOT listed: their loop copies are
+    # categorised (and run) as loop contracts first, and listing the names here
+    # used to file complex-project.mk's non-loop `build-linux` as "contract"
+    # although no test ever ran it. That copy is now judged as what it is — a
+    # sequence of single commands, verified structurally below.
     CONTRACTED = {"fmt-check", "install-tools", "generate-check", "cover-check",
-                  "check-tools", "lint", "swagger", "build-all-platforms",
-                  "build-linux", "test-all", "lint-all"}
+                  "check-tools", "lint", "swagger", "test-all", "lint-all"}
 
     # Claimed to be exercised by a class elsewhere in the suite.
     COVERED_BY = {
@@ -726,6 +772,7 @@ class DuplicatedCapabilityTests(unittest.TestCase):
         "generate-check": [("hash-object", "porcelain cannot see untracked content"),
                            ("--others", "untracked files must be in the snapshot")],
         "install-tools": [("-o", "download to a file rather than piping into sh")],
+        "bench": [("-run=", "without it every unit test runs before the benchmarks")],
     }
 
     def test_all_copies_share_the_deciding_construct(self):
@@ -736,6 +783,137 @@ class DuplicatedCapabilityTests(unittest.TestCase):
                 for needle, why in invariants:
                     with self.subTest(origin=r.origin, needle=needle):
                         self.assertIn(needle, r.text, f"{r.origin} is missing {needle!r} — {why}")
+
+    def test_every_go_build_uses_build_flags(self):
+        """`-trimpath` lives in BUILD_FLAGS. A copy that passes
+        `-ldflags "$(LDFLAGS)"` on its own builds fine and silently drops it, so
+        the binary it ships is not checkout-location-independent."""
+        seen = 0
+        for r in ALL_RECIPES:
+            for line in r.text.split("\n")[1:]:
+                if re.search(r"(\$\(GO\)|\bgo)\s+build\b", line):
+                    seen += 1
+                    with self.subTest(origin=r.origin, line=line.strip()):
+                        self.assertIn("$(BUILD_FLAGS)", line,
+                                      f"{r.origin} builds without $(BUILD_FLAGS)")
+        self.assertGreater(seen, 0, "no `go build` lines found — the matcher matched nothing")
+
+    def test_cover_check_needs_no_bc(self):
+        """`bc` is absent from Alpine and distroless CI images. With it missing,
+        `… | bc -l || echo 1` fails the gate with a FALSE message
+        ("coverage 85% < 80%") — closed, but lying about why."""
+        copies = recipes_named("cover-check")
+        self.assertTrue(copies)
+        for r in copies:
+            with self.subTest(origin=r.origin):
+                self.assertIsNone(re.search(r"\bbc\b", r.text), f"{r.origin} still calls bc")
+
+
+_GO_TEST_RE = re.compile(r"(\$\(GO\)|\bgo)\s+test\b")
+
+
+def aggregate_targets(name: str) -> list[Recipe]:
+    """Targets declared with prerequisites and NO recipe (`ci: a b c`). The
+    extractor skips them — there is no body — so they are found here and given
+    an empty body, which lets `_resolved_prereqs` walk them like any recipe."""
+    out = []
+    for source in SHIPPED_SOURCES:
+        for bi, block in enumerate(_blocks(source)):
+            header, _ = _split_block(block)
+            for line in block.split("\n"):
+                if re.match(rf"^{re.escape(name)}[ \t]*:(?!=)", line):
+                    out.append(Recipe(source, bi, name, header, line + "\n\t@true"))
+    return out
+
+
+class CiRunsSuiteOnceTests(unittest.TestCase):
+    """`ci: fmt-check lint test cover-check` with `cover-check: cover` runs the
+    whole `-race` suite twice — once for `test`, again inside `cover`. Make runs
+    each prerequisite once per invocation, so counting `go test` lines over
+    `ci`'s prerequisite closure is what `make ci` executes."""
+
+    def test_every_shipped_ci_runs_the_suite_once(self):
+        cis = aggregate_targets("ci")
+        self.assertGreaterEqual(len(cis), 3, "expected ci in both goldens and the guide")
+        for r in cis:
+            with self.subTest(origin=r.origin):
+                closure = [r.text] + r._resolved_prereqs("")
+                runs = sum(len(_GO_TEST_RE.findall(t)) for t in closure)
+                self.assertEqual(1, runs,
+                                 f"{r.origin} runs `go test` {runs} times: {r.text.splitlines()[0]}")
+
+    def test_static_count_agrees_with_make(self):
+        """The closure walk above is a model of make; check it against make once."""
+        with tempfile.TemporaryDirectory() as d:
+            shutil.copy(SKILL_DIR / "references/golden/simple-project.mk", Path(d) / "Makefile")
+            out = subprocess.run(["make", "-n", "ci"], cwd=d, capture_output=True, text=True,
+                                 timeout=60)
+            self.assertEqual(0, out.returncode, out.stderr)
+            self.assertEqual(1, len(_GO_TEST_RE.findall(out.stdout)), out.stdout)
+
+
+class GoldenVariablesAreUsedTests(unittest.TestCase):
+    """A variable a golden template defines and never reads is a promise the
+    template does not keep — `PLATFORMS` sat in complex-project.mk with no
+    target using it, so overriding it on the command line did nothing."""
+
+    def test_every_defined_variable_is_referenced(self):
+        for name in ("simple-project.mk", "complex-project.mk"):
+            text = (SKILL_DIR / "references" / "golden" / name).read_text()
+            defined = set(re.findall(r"^([A-Z][A-Z0-9_]*)\s*(?::=|\?=|\+=|=)", text, re.M))
+            defined.discard("SHELL")  # read by make itself
+            self.assertTrue(defined, f"{name}: no variables found — the matcher matched nothing")
+            for var in sorted(defined):
+                with self.subTest(golden=name, var=var):
+                    self.assertRegex(text, rf"\$[({{]{var}[)}}]",
+                                     f"{name} defines {var} but nothing reads it")
+
+
+def gnu_make_version() -> tuple[int, int]:
+    out = subprocess.run(["make", "--version"], capture_output=True, text=True).stdout
+    m = re.search(r"GNU Make (\d+)\.(\d+)", out)
+    return (int(m.group(1)), int(m.group(2))) if m else (0, 0)
+
+
+class ShellFlagsFactTests(unittest.TestCase):
+    """SKILL.md says `.SHELLFLAGS` needs GNU make >= 3.82 and that 3.81 — the
+    /usr/bin/make on every Mac — ignores it. That sentence decides how much of
+    the error-propagation defence is real on a developer's laptop, so it is
+    measured here against whatever make this host has, and the strict leg the
+    contracts above rely on is checked to really switch pipefail on."""
+
+    PROBE = "\nprobe:\n\t@false | true; echo pipefail-inactive\n"
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.dir = Path(self._tmp.name)
+
+    def _probe(self, header: str) -> subprocess.CompletedProcess:
+        (self.dir / "Makefile").write_text(header + self.PROBE)
+        return subprocess.run(["make", "probe"], cwd=self.dir, capture_output=True,
+                              text=True, timeout=60)
+
+    def test_shellflags_effect_matches_the_documented_version_rule(self):
+        version = gnu_make_version()
+        self.assertNotEqual((0, 0), version, "could not read the GNU make version")
+        out = self._probe("SHELL := bash\n.SHELLFLAGS := -euo pipefail -c\n")
+        if version >= (3, 82):
+            self.assertNotEqual(0, out.returncode,
+                                f"make {version} should honour .SHELLFLAGS: {out.stdout}")
+        else:
+            self.assertEqual(0, out.returncode, out.stderr)
+            self.assertIn("pipefail-inactive", out.stdout,
+                          f"make {version} unexpectedly honoured .SHELLFLAGS")
+
+    def test_strict_leg_enables_pipefail_on_this_make(self):
+        out = self._probe(strict_shell_override(write_strict_shell(self.dir)))
+        self.assertNotEqual(0, out.returncode, out.stdout)
+        self.assertNotIn("pipefail-inactive", out.stdout)
+
+    def test_skill_md_states_the_version_requirement(self):
+        text = (SKILL_DIR / "SKILL.md").read_text()
+        self.assertIn("3.82", text, "SKILL.md must say .SHELLFLAGS needs GNU make >= 3.82")
 
 
 @unittest.skipUnless(GO, "requires the go toolchain")

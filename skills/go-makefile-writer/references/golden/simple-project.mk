@@ -13,9 +13,11 @@
 # Make runs each recipe line in /bin/sh, where a pipeline's exit status is only
 # its LAST command's — so `curl ... | sh` reports success even when the download
 # failed with nothing to pipe. `pipefail` makes the pipeline fail if any stage
-# does; `-u` catches typo'd variables. Recipes below are also written to be
-# correct under a plain POSIX sh, so copying one into a bash-less environment
-# degrades diagnostics rather than silently passing.
+# does; `-u` catches typo'd variables. `.SHELLFLAGS` needs GNU make >= 3.82:
+# macOS's /usr/bin/make is 3.81 and ignores it silently (no -e, no pipefail).
+# So every recipe below is written to be correct both WITHOUT these flags (a
+# Mac, or a recipe copied into a bash-less Makefile) and WITH them (make 4.x on
+# Linux) — `-e` changes what a recipe can safely write; see fmt-check.
 SHELL       := bash
 .SHELLFLAGS := -euo pipefail -c
 
@@ -57,8 +59,10 @@ run-api: build-api ## Run API server
 fmt: ## Format Go source files
 	$(GO) fmt ./...
 
+# `|| status=$$?`, not `; status=$$?`: under -e a failing `out=$$(...)` exits
+# the shell on the spot, and the captured parse error is never printed.
 fmt-check: ## Check formatting (no write); fails on unformatted OR unparsable files
-	@out=$$(gofmt -l . 2>&1); status=$$?; \
+	@status=0; out=$$(gofmt -l . 2>&1) || status=$$?; \
 	if [ $$status -ne 0 ]; then \
 		echo "gofmt could not parse the tree (exit $$status):"; echo "$$out"; exit $$status; \
 	fi; \
@@ -86,18 +90,19 @@ cover: ## Run tests with coverage report
 
 cover-check: cover ## Fail if coverage below threshold
 	@total=$$($(GO) tool cover -func=coverage.out | awk '/^total:/ {print $$3}' | tr -d '%'); \
-	if [ "$$(echo "$$total < $(COVER_MIN)" | bc -l 2>/dev/null || echo 1)" = "1" ]; then \
-		echo "coverage $${total}% < $(COVER_MIN)%"; exit 1; \
-	fi
+	if [ -z "$$total" ]; then echo "no total line in coverage.out"; exit 1; fi; \
+	awk -v c="$$total" -v min="$(COVER_MIN)" 'BEGIN { if (c + 0 < min + 0) { printf "coverage %s%% < %s%%\n", c, min; exit 1 } }'
 
 lint: ## Run golangci-lint
 	@command -v golangci-lint >/dev/null || \
-		(echo "golangci-lint not found; run 'make install-tools'" && exit 1)
+		(echo "golangci-lint not found on PATH; run 'make install-tools' and put $$(go env GOPATH)/bin on PATH" && exit 1)
 	golangci-lint run
 
 # ---------- ci ----------
 
-ci: fmt-check lint test cover-check ## Run full CI pipeline locally
+# No `test` here: cover-check -> cover already runs the full suite with -race,
+# so listing it too would run every test twice.
+ci: fmt-check lint cover-check ## Run full CI pipeline locally
 
 # ---------- version ----------
 
@@ -115,7 +120,7 @@ install-tools: ## Install pinned dev tools (golangci-lint via its official insta
 
 check-tools: ## Verify required tools are installed
 	@command -v golangci-lint >/dev/null || \
-		(echo "golangci-lint not found; run 'make install-tools'" && exit 1)
+		(echo "golangci-lint not found on PATH; run 'make install-tools' and put $$(go env GOPATH)/bin on PATH" && exit 1)
 
 # ---------- clean ----------
 

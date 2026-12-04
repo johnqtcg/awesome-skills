@@ -60,7 +60,19 @@ Covers the 6 SKILL.md sections that previously had no independent contract tests
 | `test_monorepo_support_section_exists` | `## Monorepo Support` | Section header exists |
 | `test_monorepo_support_has_aggregate_targets` | `## Monorepo Support` | test-all, lint-all, build-all documented |
 | `test_load_references_section_exists` | `## Load References Selectively` | Section + both reference files mentioned |
-| `test_disable_model_invocation_in_frontmatter` | frontmatter | `disable-model-invocation: true` |
+| `test_skill_is_model_invocable` | frontmatter | `disable-model-invocation` is **absent** — it hid the skill from the model (inverted 2026-12-04; it used to be required with no stated reason) |
+
+### `TestAllowedTools` (5 tests)
+
+`allowed-tools` is an auto-approval list, not a denylist, so it is checked in both directions.
+
+| Test | Verifies |
+|------|----------|
+| `test_patterns_were_parsed` | the frontmatter parser found the patterns (guards the other four) |
+| `test_no_pattern_starts_with_a_wildcard` | no `Bash(*…)` — `*` matches separators, so a leading one approves any chained command |
+| `test_workflow_commands_are_approved` | every command SKILL.md tells the agent to run is approved |
+| `test_dangerous_commands_are_not_approved` | chained commands riding on an approved substring, `go get`, `go run` |
+| `test_refactor_mode_can_edit_in_place` | `Edit` is approved, so minimal-diff refactors are not pushed toward whole-file `Write` |
 
 ## Golden Fixtures (`golden/*.json`)
 
@@ -107,14 +119,22 @@ carries it — both golden templates, `SKILL.md`, the quality guide, the PR
 checklist — built into a Makefile, and run against fixtures where the right
 answer is known. Both halves are asserted: the negative case must fail and the
 positive case must pass, so a recipe that always fails cannot satisfy the
-contract. Every negative case runs twice, once as shipped and once with
-`SHELL`/`.SHELLFLAGS` forced to a plain POSIX `/bin/sh`, because the templates
-exist to be copied and a recipe that only propagates failure under `pipefail`
-stops doing so on arrival.
+contract. Cases run on several shells, because one recipe meets several:
+
+| Leg | Shell | Who gets it | Negative | Positive |
+|---|---|---|:-:|:-:|
+| as shipped | the template's `SHELL := bash` + `.SHELLFLAGS` — **flags ignored on GNU make 3.81** | a Mac | yes | yes |
+| strict | a wrapper `SHELL` that execs `bash -euo pipefail` on any make | Linux, make 4.x | yes | yes |
+| posix | plain `/bin/sh`, flags off | a recipe copied out of the header | yes | — |
+
+The strict leg was added 2026-12-04. Before it, a suite run on macOS never saw
+`-e`, and `fmt-check`'s `out=$$(…); status=$$?` — which under `-e` exits before
+printing the parse error — passed a test whose docstring declared the theory
+refuted. With the leg, all three copies went red and were fixed.
 
 | Capability | Negative cases (must fail) | Positive cases (must pass) |
 |---|---|---|
-| `fmt-check` | unformatted file; file that does not parse | gofmt-clean tree |
+| `fmt-check` | unformatted file; file that does not parse — which must also be **named** in the output, on every leg | gofmt-clean tree |
 | `install-tools` | download fails (curl exit 22); download is empty | installer downloads and runs |
 | `generate-check` | rewritten tracked file; rewritten **untracked** file; further change to an already-dirty file; generator deletes a tracked file; generator itself fails | no-op generator; unrelated pre-existing dirt; unrelated pre-existing **deletion** |
 | `cover-check` | real module at 50%, threshold 90 | same module, threshold 10 |
@@ -151,23 +171,30 @@ repo and must stand alone) — to the same answer on five repo shapes, including
 `GOWORK=off`, which is where they had silently diverged.
 
 `DuplicatedCapabilityTests` asserts that every copy of a multi-copy recipe still
-contains the construct that decides pass/fail.
+contains the construct that decides pass/fail, that every `go build` line uses
+`$(BUILD_FLAGS)` (a copy passing `-ldflags` alone drops `-trimpath`), and that no
+`cover-check` calls `bc` (absent on Alpine; its fallback fails with a false reason).
+
+| Class | Verifies |
+|---|---|
+| `CiRunsSuiteOnceTests` | every shipped `ci` runs `go test` exactly once over its prerequisite closure (`test` + `cover` ran it twice); the static count is cross-checked against `make -n ci` |
+| `GoldenVariablesAreUsedTests` | every variable a golden template defines is read somewhere (`PLATFORMS` was not) |
+| `ShellFlagsFactTests` | `.SHELLFLAGS` is honoured or ignored as SKILL.md says for this host's make version; the strict leg really enables `pipefail`; SKILL.md states the 3.82 requirement |
 
 ## Coverage Summary
 
 | Metric | Count |
 |--------|-------|
 | Total golden fixtures | 16 (12 TP defects + 4 FP) |
-| Contract tests (`test_skill_contract.py`) | 56 |
+| Contract tests (`test_skill_contract.py`) | 61 |
 | Golden-review tests (`test_golden_reviews.py`) | 24 |
 | Executable-asset tests (`test_executable_assets.py`) | 32 |
-| Shipped-recipe contract tests (`test_shipped_recipes.py`) | 38 |
-| **Total** | **150** |
+| Shipped-recipe contract tests (`test_shipped_recipes.py`) | 46 |
+| **Total** | **163** |
 
 These counts are checked against live discovery by
 `test_skill_contract.py::TestCoverageCountsAreNotStale`, so a stale figure
 fails the regression instead of quietly misreporting coverage.
-| SKILL.md lines | 264 (budget: ≤ 400) |
 
 Executable-asset tests run real `make` / `go` / `git` (skipped when a toolchain is
 absent). Coverage:

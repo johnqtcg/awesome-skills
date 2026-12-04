@@ -34,17 +34,24 @@ Use this checklist for quick and reliable review of Makefile PRs.
 
 ## 4b) Error propagation — check these by running them, not by reading them
 
-A target that exits 0 when its work failed turns CI green on a broken tree, and
-every item below shipped in this skill's own templates until 2026-09-09. Verify
-each by making it fail on purpose:
+A target that exits 0 when its work failed turns CI green on a broken tree.
+Verify each item by making it fail on purpose — and run the failure on GNU make
+4.x as well as on a Mac: macOS's make 3.81 ignores `.SHELLFLAGS`, so the two
+run the same recipe under different shells.
 
 - **Checks branch on exit status, not just output.** Put a file that does not
-  parse in the tree and run `make fmt-check`: it must fail. `gofmt -l` prints
-  the parse error to stderr, nothing to stdout, and exits 2, so an
-  output-only check passes a tree that does not compile.
-- **No unguarded pipelines.** Either `SHELL := bash` with
-  `.SHELLFLAGS := -euo pipefail -c`, or no recipe pipes a fallible producer into
-  a consumer. `curl … | sh` reports only `sh`'s status.
+  parse in the tree and run `make fmt-check`: it must fail **and name the
+  file**. `gofmt -l` prints the parse error to stderr, nothing to stdout, and
+  exits 2, so an output-only check passes a tree that does not compile.
+- **A status is captured with `|| status=$$?`, not `; status=$$?`.** Under `-e`
+  (make 4.x with `.SHELLFLAGS := -euo pipefail -c`) a failing `out=$$(…)` exits
+  the shell before the next statement; the target fails with only
+  `Error 2` and the captured message is lost.
+- **No unguarded pipelines — without relying on `pipefail`.** `curl … | sh`
+  reports only `sh`'s status. `.SHELLFLAGS := -euo pipefail -c` fixes that on
+  make >= 3.82 only, so a recipe must not pipe a fallible producer into a
+  consumer unless it checks the producer itself (download to a file, test it,
+  then run it).
 - **Loops stop at the first failure.** `|| exit 1` in the body, or an
   accumulator checked after the loop. Break the *first* item and confirm the
   target fails.

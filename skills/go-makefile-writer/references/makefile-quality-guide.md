@@ -9,14 +9,16 @@ Recommended baseline:
 - `test`
 - `cover`, `cover-check`
 - `lint`
-- `version`
 - `ci`
 - `clean`
 - `swagger` (optional)
 - `generate`, `generate-check` (when `go generate` or protobuf/wire/mockgen detected)
-- `build-all` plus per-binary build targets (with `-ldflags` version injection)
-- per-binary `run-*` targets
 - `install-tools`, `check-tools`
+
+Programs only — a library-only repo has no binary, so none of these apply:
+- `version`
+- `build-all` plus per-binary build targets (with `-ldflags` version injection, unless the program already has its own version mechanism)
+- per-binary `run-*` targets
 
 Optional high-value additions:
 - `test-integration` (integration tests with build tag)
@@ -93,7 +95,7 @@ cover: ## Run tests with coverage report
 	$(GO) tool cover -func=coverage.out | tail -n 1
 
 lint: ## Run golangci-lint
-	@command -v golangci-lint >/dev/null || (echo "golangci-lint not found; run 'make install-tools'" && exit 1)
+	@command -v golangci-lint >/dev/null || (echo "golangci-lint not found on PATH; run 'make install-tools' and put $$(go env GOPATH)/bin on PATH" && exit 1)
 	golangci-lint run
 ```
 
@@ -107,15 +109,15 @@ Coverage gate example:
 COVER_MIN ?= 80
 cover-check: cover ## Fail if coverage below threshold
 	@total=$$($(GO) tool cover -func=coverage.out | awk '/^total:/ {print $$3}' | tr -d '%'); \
-	if [ "$$(echo "$$total < $(COVER_MIN)" | bc -l 2>/dev/null || echo 1)" = "1" ]; then \
-		echo "coverage $${total}% < $(COVER_MIN)%"; exit 1; \
-	fi
+	if [ -z "$$total" ]; then echo "no total line in coverage.out"; exit 1; fi; \
+	awk -v c="$$total" -v min="$(COVER_MIN)" 'BEGIN { if (c + 0 < min + 0) { printf "coverage %s%% < %s%%\n", c, min; exit 1 } }'
 ```
 
-> **Compatibility note**: The `bc` command is available on Linux and macOS. For Alpine-based CI images, install `bc` or use an awk-only variant:
-> ```make
-> @awk -v p="$$total" -v m="$(COVER_MIN)" 'BEGIN { if (p+0 < m+0) { printf "coverage %.1f%% < %d%%\n", p, m; exit 1 } }'
-> ```
+> **Compatibility note — compare in awk, not `bc`.** `bc` is missing from Alpine and distroless CI
+> images, and the usual `… | bc -l || echo 1` fallback then fails the gate with
+> a false reason ("coverage 85% < 80%"). awk is already in the pipeline. The
+> `-z` guard covers a shell without `pipefail`, where a failed `go tool cover`
+> leaves `total` empty instead of stopping the recipe.
 
 ## 6. Integration Tests and Benchmarks
 
@@ -123,17 +125,21 @@ cover-check: cover ## Fail if coverage below threshold
 test-integration: ## Run integration tests (requires build tag)
 	$(GO) test -race -tags=integration ./...
 
-bench: ## Run benchmarks
-	$(GO) test -bench=. -benchmem ./...
+bench: ## Run benchmarks (no race detector — intentionally excluded for performance accuracy)
+	$(GO) test -bench=. -benchmem -run='^$$' ./...
 ```
+
+`-run='^$$'` matches no test name, so only benchmarks run; without it every unit
+test runs first.
 
 ## 7. CI and Formatting Gate
 
 ```make
-ci: fmt-check lint test cover-check ## Run full CI pipeline locally
+# No `test`: cover-check -> cover already runs the full -race suite once.
+ci: fmt-check lint cover-check ## Run full CI pipeline locally
 
 fmt-check: ## Check formatting (no write); fails on unformatted OR unparsable files
-	@out=$$(gofmt -l . 2>&1); status=$$?; \
+	@status=0; out=$$(gofmt -l . 2>&1) || status=$$?; \
 	if [ $$status -ne 0 ]; then \
 		echo "gofmt could not parse the tree (exit $$status):"; echo "$$out"; exit $$status; \
 	fi; \
@@ -151,6 +157,13 @@ fmt-check: ## Check formatting (no write); fails on unformatted OR unparsable fi
 > reads as "everything is formatted". Capture both, and branch on the status
 > first. This is the general shape — any check that inspects a tool's output must
 > also check whether the tool succeeded.
+>
+> **Capture the status with `|| status=$$?`, never `; status=$$?`.** Under
+> `-e` — which `.SHELLFLAGS := -euo pipefail -c` turns on under GNU make 4.x — a
+> failing `out=$$(…)` exits the shell on the spot. The recipe still fails, but
+> the parse error it captured is never printed: the user sees only
+> `make: *** [fmt-check] Error 2`. On macOS's make 3.81, which ignores
+> `.SHELLFLAGS`, the `;` form looks fine, which is how it survives review there.
 
 The `ci` target should mirror CI exactly so developers catch issues before push.
 
@@ -201,7 +214,14 @@ generate-check: ## Verify generated code is up to date (fails on codegen error; 
 > `sha1sum`/`shasum` because those two are not both present on every platform,
 > while git already is (this target cannot run without it).
 
-Add `generate` as a prerequisite of `build-all` when generated code exists.
+**Whether a build should run `generate` depends on whether the output is committed:**
+
+- **Committed** (the common case, and what the complex golden assumes): do **not**
+  make `build-all` depend on `generate`. Every build would then need the
+  generators installed, and could rewrite tracked files as a side effect. Gate
+  staleness with `generate-check` in `ci` instead.
+- **Gitignored**: the tree does not build without it, so `build-all: generate`
+  is correct — and `generate-check` has nothing committed to compare against.
 
 ## 9. Container Targets
 
@@ -228,7 +248,7 @@ PLATFORMS ?= linux/amd64 linux/arm64 darwin/amd64 darwin/arm64
 
 build-linux: ## Build for Linux amd64 (static)
 	@mkdir -p $(BIN_DIR)
-	CGO_ENABLED=0 GOOS=linux GOARCH=amd64 $(GO) build -ldflags "$(LDFLAGS)" \
+	CGO_ENABLED=0 GOOS=linux GOARCH=amd64 $(GO) build $(BUILD_FLAGS) \
 		-o $(BIN_DIR)/api-linux-amd64 ./cmd/api
 
 build-all-platforms: ## Build for all target platforms
@@ -236,7 +256,7 @@ build-all-platforms: ## Build for all target platforms
 	@for platform in $(PLATFORMS); do \
 		os=$${platform%/*}; arch=$${platform#*/}; \
 		echo "Building $$os/$$arch..."; \
-		CGO_ENABLED=0 GOOS=$$os GOARCH=$$arch $(GO) build -ldflags "$(LDFLAGS)" \
+		CGO_ENABLED=0 GOOS=$$os GOARCH=$$arch $(GO) build $(BUILD_FLAGS) \
 			-o $(BIN_DIR)/api-$$os-$$arch ./cmd/api || exit 1; \
 	done
 ```
@@ -255,7 +275,7 @@ the loop stop at the first failure:
 
 ```make
 # name:dir pairs — one token per binary keeps the two halves in lockstep.
-# `scripts/discover_go_entrypoints.sh` emits this list.
+# Built from the discovery script's confirmed rows (see below the block).
 BINARIES := api:cmd/api consumer-sync:cmd/consumer/sync cron-cleanup:cmd/cron/cleanup migrate:cmd/migrate
 
 build-linux: ## Build all binaries for Linux amd64 (static)
@@ -263,7 +283,7 @@ build-linux: ## Build all binaries for Linux amd64 (static)
 	@for pair in $(BINARIES); do \
 		name=$${pair%%:*}; dir=$${pair#*:}; \
 		echo "Building $$name from $$dir..."; \
-		CGO_ENABLED=0 GOOS=linux GOARCH=amd64 $(GO) build -ldflags "$(LDFLAGS)" \
+		CGO_ENABLED=0 GOOS=linux GOARCH=amd64 $(GO) build $(BUILD_FLAGS) \
 			-o $(BIN_DIR)/$$name-linux-amd64 "./$$dir" || exit 1; \
 	done
 ```
@@ -275,7 +295,15 @@ one. **Paired tokens**: two parallel lists (`ENTRYPOINTS` + `ENTRYPOINT_DIRS`)
 have to be indexed in step, which POSIX `sh` cannot do cleanly — attempts to
 fake it with `head -n 1` silently build the same directory every time.
 
-Use `scripts/discover_go_entrypoints.sh` to auto-discover entrypoints and generate the target list.
+Build `BINARIES` from `scripts/discover_go_entrypoints.sh`. It prints five tab-separated
+columns (`kind name target_name dir confidence`), not the list itself; take only
+`confirmed` rows, since a `candidate` is a filename guess:
+
+```sh
+bash <skill-dir>/scripts/discover_go_entrypoints.sh . \
+  | awk -F'\t' '$5 == "confirmed" {printf "%s%s:%s", sep, $3, $4; sep=" "} END {print ""}'
+# → api:cmd/api consumer-sync:cmd/consumer/sync migrate:cmd/migrate
+```
 
 ## 11. Tool Installation
 
@@ -301,11 +329,21 @@ install-tools: ## Install pinned dev tools (golangci-lint via its official insta
 
 check-tools: ## Verify required tools are installed
 	@command -v golangci-lint >/dev/null || \
-		(echo "golangci-lint not found; run 'make install-tools'" && exit 1)
+		(echo "golangci-lint not found on PATH; run 'make install-tools' and put $$(go env GOPATH)/bin on PATH" && exit 1)
 ```
+
+`install-tools` puts every tool in `$(go env GOPATH)/bin`. If that directory is
+not on `PATH`, a fresh install still reads as "not found" — the messages above
+say so instead of sending the user back to `install-tools` in a loop.
 
 ## 12. Robustness Rules
 
+- `SHELL := bash` + `.SHELLFLAGS := -euo pipefail -c` takes effect only on GNU
+  make >= 3.82. macOS's `/usr/bin/make` is 3.81 and ignores `.SHELLFLAGS`
+  without a warning. Write every recipe to be correct **both** without the flags
+  (no `pipefail`: check each stage's status yourself) **and** with them (`-e`:
+  capture a status with `|| status=$$?`, never `; status=$$?`). Test on both, or
+  force the flags with a wrapper `SHELL` that execs `bash -euo pipefail "$@"`.
 - Define `.PHONY` for non-file targets.
 - Use variables for repeated commands and paths.
 - Check optional tool presence with clear errors.
@@ -319,7 +357,7 @@ check-tools: ## Verify required tools are installed
 - Hidden assumptions about local paths or OS-specific tools.
 - Overly dynamic Make metaprogramming that reduces readability.
 - Missing `help` descriptions.
-- Build targets without `-ldflags` version injection.
+- Build targets without `-ldflags` version injection — in a program that has no version mechanism of its own (a library has no build targets; a repo that stamps versions another way is not missing anything).
 - `ci` target that diverges from actual CI pipeline.
 - Generated code not checked for staleness before build.
 - Hardcoded `GOOS/GOARCH` without variable override.
@@ -332,7 +370,7 @@ check-tools: ## Verify required tools are installed
 Minimum:
 - `make help`
 - `make test`
-- one `build-*`, then run the built binary's `--version` to confirm the `-X` values reached the artifact (`make version` only echoes the Make variables, not what the binary embeds)
+- programs only: one `build-*`, then run the built binary's `--version` to confirm the `-X` values reached the artifact (`make version` only echoes the Make variables, not what the binary embeds)
 
 Recommended:
 - `make lint`

@@ -17,9 +17,11 @@
 # Make runs each recipe line in /bin/sh, where a pipeline's exit status is only
 # its LAST command's — so `curl ... | sh` reports success even when the download
 # failed with nothing to pipe. `pipefail` makes the pipeline fail if any stage
-# does; `-u` catches typo'd variables. Recipes below are also written to be
-# correct under a plain POSIX sh, so copying one into a bash-less environment
-# degrades diagnostics rather than silently passing.
+# does; `-u` catches typo'd variables. `.SHELLFLAGS` needs GNU make >= 3.82:
+# macOS's /usr/bin/make is 3.81 and ignores it silently (no -e, no pipefail).
+# So every recipe below is written to be correct both WITHOUT these flags (a
+# Mac, or a recipe copied into a bash-less Makefile) and WITH them (make 4.x on
+# Linux) — `-e` changes what a recipe can safely write; see fmt-check.
 SHELL       := bash
 .SHELLFLAGS := -euo pipefail -c
 
@@ -41,8 +43,8 @@ BUILD_FLAGS := -trimpath -ldflags "$(LDFLAGS)"
 IMAGE_NAME  ?= $(shell basename $(CURDIR))
 IMAGE_TAG   ?= $(VERSION)
 
-# Cross-compilation
-PLATFORMS ?= linux/amd64 linux/arm64
+# Cross-compilation target for build-linux: `make build-linux LINUX_ARCH=arm64`.
+LINUX_ARCH ?= amd64
 
 # Pinned tool versions. golangci-lint: discover the repo's existing pin first
 # (CI workflow / .golangci.version / .tool-versions), then install via the official
@@ -98,21 +100,23 @@ run-migrate: build-migrate ## Run database migration
 
 # ---------- cross-compile ----------
 
-build-linux: ## Build all binaries for Linux amd64 (static)
+build-linux: ## Build all binaries for Linux, LINUX_ARCH (default amd64), static
 	@mkdir -p $(BIN_DIR)
-	CGO_ENABLED=0 GOOS=linux GOARCH=amd64 $(GO) build $(BUILD_FLAGS) -o $(BIN_DIR)/api-linux-amd64 ./cmd/api
-	CGO_ENABLED=0 GOOS=linux GOARCH=amd64 $(GO) build $(BUILD_FLAGS) -o $(BIN_DIR)/consumer-sync-linux-amd64 ./cmd/consumer/sync
-	CGO_ENABLED=0 GOOS=linux GOARCH=amd64 $(GO) build $(BUILD_FLAGS) -o $(BIN_DIR)/consumer-notify-linux-amd64 ./cmd/consumer/notify
-	CGO_ENABLED=0 GOOS=linux GOARCH=amd64 $(GO) build $(BUILD_FLAGS) -o $(BIN_DIR)/cron-cleanup-linux-amd64 ./cmd/cron/cleanup
-	CGO_ENABLED=0 GOOS=linux GOARCH=amd64 $(GO) build $(BUILD_FLAGS) -o $(BIN_DIR)/migrate-linux-amd64 ./cmd/migrate
+	CGO_ENABLED=0 GOOS=linux GOARCH=$(LINUX_ARCH) $(GO) build $(BUILD_FLAGS) -o $(BIN_DIR)/api-linux-$(LINUX_ARCH) ./cmd/api
+	CGO_ENABLED=0 GOOS=linux GOARCH=$(LINUX_ARCH) $(GO) build $(BUILD_FLAGS) -o $(BIN_DIR)/consumer-sync-linux-$(LINUX_ARCH) ./cmd/consumer/sync
+	CGO_ENABLED=0 GOOS=linux GOARCH=$(LINUX_ARCH) $(GO) build $(BUILD_FLAGS) -o $(BIN_DIR)/consumer-notify-linux-$(LINUX_ARCH) ./cmd/consumer/notify
+	CGO_ENABLED=0 GOOS=linux GOARCH=$(LINUX_ARCH) $(GO) build $(BUILD_FLAGS) -o $(BIN_DIR)/cron-cleanup-linux-$(LINUX_ARCH) ./cmd/cron/cleanup
+	CGO_ENABLED=0 GOOS=linux GOARCH=$(LINUX_ARCH) $(GO) build $(BUILD_FLAGS) -o $(BIN_DIR)/migrate-linux-$(LINUX_ARCH) ./cmd/migrate
 
 # ---------- quality ----------
 
 fmt: ## Format Go source files
 	$(GO) fmt ./...
 
+# `|| status=$$?`, not `; status=$$?`: under -e a failing `out=$$(...)` exits
+# the shell on the spot, and the captured parse error is never printed.
 fmt-check: ## Check formatting (no write); fails on unformatted OR unparsable files
-	@out=$$(gofmt -l . 2>&1); status=$$?; \
+	@status=0; out=$$(gofmt -l . 2>&1) || status=$$?; \
 	if [ $$status -ne 0 ]; then \
 		echo "gofmt could not parse the tree (exit $$status):"; echo "$$out"; exit $$status; \
 	fi; \
@@ -145,19 +149,18 @@ cover: ## Run tests with coverage report
 
 cover-check: cover ## Fail if coverage below threshold
 	@total=$$($(GO) tool cover -func=coverage.out | awk '/^total:/ {print $$3}' | tr -d '%'); \
-	if [ "$$(echo "$$total < $(COVER_MIN)" | bc -l 2>/dev/null || echo 1)" = "1" ]; then \
-		echo "coverage $${total}% < $(COVER_MIN)%"; exit 1; \
-	fi
+	if [ -z "$$total" ]; then echo "no total line in coverage.out"; exit 1; fi; \
+	awk -v c="$$total" -v min="$(COVER_MIN)" 'BEGIN { if (c + 0 < min + 0) { printf "coverage %s%% < %s%%\n", c, min; exit 1 } }'
 
 lint: ## Run golangci-lint
 	@command -v golangci-lint >/dev/null || \
-		(echo "golangci-lint not found; run 'make install-tools'" && exit 1)
+		(echo "golangci-lint not found on PATH; run 'make install-tools' and put $$(go env GOPATH)/bin on PATH" && exit 1)
 	golangci-lint run
 
 # ---------- code generation ----------
 
 swagger: ## Generate Swagger docs
-	@command -v swag >/dev/null || (echo "swag not found; run 'make install-tools'" && exit 1)
+	@command -v swag >/dev/null || (echo "swag not found on PATH; run 'make install-tools' and put $$(go env GOPATH)/bin on PATH" && exit 1)
 	swag init -g cmd/api/main.go -o docs
 
 generate: ## Run all code generation (go generate + swagger)
@@ -192,7 +195,9 @@ generate-check: ## Verify generated code is up to date (fails on codegen error; 
 
 # ---------- ci ----------
 
-ci: fmt-check lint test cover-check generate-check ## Run full CI pipeline locally
+# No `test` here: cover-check -> cover already runs the full suite with -race,
+# so listing it too would run every test twice.
+ci: fmt-check lint cover-check generate-check ## Run full CI pipeline locally
 
 # ---------- container ----------
 
@@ -224,7 +229,7 @@ check-tools: ## Verify required tools are installed
 	for tool in golangci-lint swag mockgen; do \
 		command -v $$tool >/dev/null || { echo "$$tool not found"; failed=1; }; \
 	done; \
-	[ $$failed -eq 0 ] || { echo "run 'make install-tools' to install missing tools"; exit 1; }
+	[ $$failed -eq 0 ] || { echo "run 'make install-tools' and put $$(go env GOPATH)/bin on PATH"; exit 1; }
 
 # ---------- clean ----------
 
