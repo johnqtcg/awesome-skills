@@ -19,6 +19,11 @@ from pathlib import Path
 def load(name: str, path: Path):
     spec = importlib.util.spec_from_file_location(name, path)
     mod = importlib.util.module_from_spec(spec)
+    # bench.py defines a @dataclass under `from __future__ import annotations`; dataclasses
+    # resolves the string annotations through sys.modules[cls.__module__], which is None for
+    # an unregistered module. Python 3.9-3.14 then raise AttributeError at import (CI pins
+    # 3.12); 3.15 tolerates it, so a local 3.15 run stays green while CI fails collection.
+    sys.modules[name] = mod
     spec.loader.exec_module(mod)
     return mod
 
