@@ -12,7 +12,7 @@ A complete `Standard`-mode report from a real-shaped investigation. Use this as 
 
 ### Window & Source
 - `Window: 2026-04-28T08:00:00Z → 2026-04-28T09:00:00Z`
-- `Source:` `kubectl logs -n prod -l app=checkout-svc --since=1h --timestamps` (15 pods) + `kubectl logs -n prod -l app=inventory-svc --since=1h --timestamps` (8 pods)
+- `Source:` `kubectl logs -n prod -l app=checkout-svc --since=1h --tail=-1 --timestamps` (15 pods) + `kubectl logs -n prod -l app=inventory-svc --since=1h --tail=-1 --timestamps` (8 pods)
 - `Coverage: partial — both in-scope services fully covered (no rotation events), but the request path continues into the api-gateway and the change origin into the deploy event log, neither of which was scanned. Coverage is judged against the incident, not against the sources chosen.`
 - `Format: slog JSON (both services)`
 
@@ -56,7 +56,7 @@ Checkout 502 ratio reached 4.2% from 08:14:30. Cause cluster: gRPC `reserveStock
   labelling the whole finding a hypothesis invites a reader to discount the
   measurement too.
 - **Category:** `observability`
-- **Location:** `kubectl logs -n prod -l app=inventory-svc --since=1h` @ `2026-04-28T08:00:00Z → 09:00:00Z`, 1011 of 7234 lines. *(The suspected code site — gRPC interceptor registration in `server.go` — is a lead for the fix, not a log source. Location must be where the evidence was read.)*
+- **Location:** `kubectl logs -n prod -l app=inventory-svc --since=1h --tail=-1` @ `2026-04-28T08:00:00Z → 09:00:00Z`, 1011 of 7234 lines. *(The suspected code site — gRPC interceptor registration in `server.go` — is a lead for the fix, not a log source. Location must be where the evidence was read.)*
 - **Evidence:** 1011 of 7234 inventory-svc lines (14%) carry an empty `trace_id`. Representative line:
   ```
   {"time":"2026-04-28T08:22:10.318Z","level":"INFO","msg":"stock reconciliation tick","trace_id":"","worker":"reconciler","batch":250}
@@ -140,7 +140,7 @@ incident_id: TBD
 impact_summary: Checkout 4.2% error rate for ≥45 min beginning 2026-04-28T08:14:30Z
 window_utc: 2026-04-28T08:00:00Z → 2026-04-28T09:00:00Z
 affected_services: checkout-svc, inventory-svc, api-gateway (downstream)
-data_sources: kubectl logs prod -l app=checkout-svc; kubectl logs prod -l app=inventory-svc
+data_sources: kubectl logs -n prod -l app=checkout-svc --tail=-1; kubectl logs -n prod -l app=inventory-svc --tail=-1
 top_findings: [LOG-001, LOG-002]
 leading_hypothesis: inventory-svc deploy v823 introduced a gRPC server concurrency cap; Reserve calls hit the 3-second deadline; downstream cascaded into 502s at gateway. The deploy link is unverified — the deploy event log was not scanned.
 blameless_framing: The inventory service began exceeding its Reserve deadline under normal production traffic, and the checkout path had no fallback for a slow dependency. A deploy is the leading suspected trigger but is NOT established from the scanned logs — do not write the mechanism as fact in the post-mortem until the deploy diff is read.

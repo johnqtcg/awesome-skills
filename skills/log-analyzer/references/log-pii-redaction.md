@@ -19,7 +19,9 @@ These categories are **always** redacted in any quoted log line, regardless of c
 | Class | Pattern (illustrative) | Replacement |
 |---|---|---|
 | Bearer tokens / JWTs | `Bearer\s+[A-Za-z0-9._-]+={0,2}` | `Bearer ***REDACTED***` |
-| OAuth / API keys | `sk-[A-Za-z0-9]{20,}`, `AKIA[0-9A-Z]{16}`, `xox[bpasr]-[A-Za-z0-9-]+`, `ghp_[A-Za-z0-9]{30,}`, `glpat-[A-Za-z0-9_-]{20,}` | `***REDACTED-API-KEY***` |
+| OAuth / API keys | `sk-…`, `AKIA…`/`ASIA…`, `xox[bpasr]-…`, GitHub `gh[pousr]_…` / `github_pat_…`, `glpat-…`, Stripe `[sr]k_(live\|test)_…`, Google `AIza…` | `***REDACTED-API-KEY***` |
+| JWT outside a header | `eyJ….eyJ….<sig>` (signature may be empty) | `***REDACTED-JWT***` |
+| Values of secret-named keys | last name segment is `password`, `passwd`, `passphrase`, `pwd`, `pass`, `secret`, `token`, `signature`, `credential(s)`, `authorization`, `cookie`, `session(_id)` or `api`/`private`/`secret`/`access`/`signing`/`client` + `key` — segments split on `_ - .` and camelCase, so `DB_PASSWORD`, `accessToken`, `X-Auth-Token`, `aws_secret_access_key` qualify and `mypassword`, `max_tokens`, `token_type` do not | key kept, value `***REDACTED***` |
 | Generic high-entropy keys (40+ chars, alphanum) | (manual judgement) | `***REDACTED-KEY***` |
 | Passwords in URLs | `://[^:]+:[^@/]+@` | `://user:***@` |
 | Cookies / session IDs | `Cookie:\s*[^;\n]+` | `Cookie: ***REDACTED***` |
@@ -32,9 +34,9 @@ These categories are **always** redacted in any quoted log line, regardless of c
 | Class | Pattern (illustrative) | Replacement |
 |---|---|---|
 | Email | `[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}` | first char + `***@<domain>` |
-| Phone | `\+?\d[\d\s().-]{7,}\d` (country-aware preferred) | mask middle digits |
+| Phone | `+<country>…` international, NANP `555-123-4567`, CN mobile `1[3-9]` + 9 digits | mask all but the last four |
 | Credit card / PAN | 13–19 digits, optionally grouped, passing Luhn | `***REDACTED-PAN***` |
-| Government IDs (SSN-shape) | `\b\d{3}-\d{2}-\d{4}\b` | `***REDACTED-ID***` |
+| Government IDs | US SSN `\d{3}-\d{2}-\d{4}`; CN resident ID (18 chars, valid birth date + MOD 11-2 check) | `***REDACTED-ID***` |
 | Postal addresses (free-form) | (manual judgement) | `***REDACTED-ADDR***` |
 | IP addresses (only when reporting to an external party) | `\b(\d{1,3}\.){3}\d{1,3}\b` | `<masked-ip>` |
 
@@ -63,18 +65,23 @@ When in doubt, redact and add `(redacted by analyst — uncertainty)` to the sid
 `scripts/tests/test_redact_log.py` against both directions — each category is
 redacted, and the over-redaction cases that break an investigation are not.
 
-**It does not automate the whole hard list.** Three entries above are
-manual-judgement and the script deliberately does not guess at them:
+**It does not automate everything above.** Three hard-list entries are
+manual-judgement and the script deliberately does not guess at them; the last two
+rows are shapes it does not implement:
 
 | Not automated | Why | What you must do |
 |---|---|---|
 | Generic high-entropy keys (40+ chars) | No pattern separates a secret from a 32-hex `trace_id` or a content hash. Guessing would eat correlation IDs. | Eyeball long opaque values; redact by hand and note it |
 | AWS account IDs (12 digits) | Only sensitive *in AWS context*; a bare 12-digit run is usually an ordinary ID | Redact by hand when the surrounding text is AWS |
 | Free-form postal addresses | No reliable shape across locales | Redact by hand |
+| Phones and national IDs in other formats | Only the shapes in the PII table are implemented (no UK `07700 900123`, no passport numbers) | Redact by hand |
+| Secrets in prose or under neutral names | `password is hunter2`, `key=…`, `value=…` carry no name or shape to match | Read the lines around auth / connection failures |
 
 So `verify: clean` means "none of the **automated** categories survived", not "this
-file is safe to publish". The 20-line spot-check below is not optional, and it is
-specifically looking for these three.
+file is safe to publish". `verify` runs the redactor's own rules, so on a file that
+`write` produced it can only confirm the rules are idempotent — it cannot find what
+the rules miss. The 20-line spot-check below is not optional, and it is looking for
+the rows of this table.
 
 Three subcommands, split by **capability** rather than by task:
 

@@ -39,6 +39,7 @@ class TestFrontmatter:
             "syslog",
             "kubernetes",
             "incident-postmortem",
+            "分析日志",  # this repo's users ask in Chinese
         ):
             assert kw in desc, f"description missing trigger keyword: {kw}"
 

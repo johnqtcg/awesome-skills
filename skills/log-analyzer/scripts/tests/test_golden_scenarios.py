@@ -10,7 +10,9 @@ not "the guidance is correct", "the commands run", or "a model given this skill
 behaves better". Those are three different claims and need three different
 instruments:
 
-  - do the shipped commands actually work?  -> test_redact_log.py (executes them)
+  - do the shipped commands actually work?  -> test_redact_log.py (executes them);
+                                               test_reference_recipes.py (runs the
+                                               reference recipes on real output)
   - is the granted tool surface safe?       -> test_allowed_tools.py (attack corpus)
   - is the worked example self-consistent?  -> test_example_output.py (parses it)
   - does a model behave better with it?     -> NOT MEASURED. There is no forward

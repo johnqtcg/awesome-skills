@@ -273,6 +273,8 @@ class TestVerifyMode:
             "secret_kv": "password=hunter2", "govt_id": "123-45-6789",
             "pan": "4111111111111111", "phone": "+1-555-123-4567",
             "email": "alice@example.com", "iban": "GB82WEST12345698765432",
+            "jwt": "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.c2ln",
+            "cn_id": "11010519491231002X",
         }
         # Rules only active under a policy flag are probed in their own tests.
         rule_names -= {"ip", "external_kv"}
@@ -719,6 +721,9 @@ class TestDocTableMatchesImplementation:
         ("iban=GB82WEST12345698765432", "***REDACTED-IBAN***"),
         ("kyc 123-45-6789", "***REDACTED-ID***"),
         ("req Cookie: session=abc123", "Cookie: ***REDACTED***"),
+        ("cb eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.c2ln", "***REDACTED-JWT***"),
+        ("sms 13812345678", "***-***-5678"),
+        ("kyc 11010519491231002X", "***REDACTED-ID***"),
     ]
 
     @pytest.mark.parametrize("sample,promised", CASES)
@@ -753,3 +758,204 @@ class TestDecliningCallbacksDoNotReportResidue:
         assert r.text(line) == line, "nothing should change"
         assert not r.counts, f"declined match was counted: {dict(r.counts)}"
         assert R.verify([line]) == {}, "verify reported residue on a clean line"
+
+
+# ──────────────────────────────────────────────────────────────────────
+class TestSecretKeyNames:
+    """A secret is identified by its key name far more often than by its shape.
+
+    Measured 2026-12-05: the JSON walker matched SENSITIVE_KEYS by exact name, so
+    `x-api-key`, `X-Auth-Token`, `accessToken`, `clientSecret`, `db_password`, `pass`
+    and `aws_secret_access_key` all survived `scan --json` with the summary
+    "none detected", and `verify --json` called the file clean. Text mode missed the
+    `_`-prefixed forms because `\\b` does not fire between `_` and a letter.
+    Both modes must use ONE definition of a secret key name."""
+
+    # (key, value) -- the value must disappear, the key must survive.
+    SECRET = [
+        ("DB_PASSWORD", "hunter2xyz"),
+        ("user_password", "hunter2xyz"),
+        ("dbPassword", "hunter2xyz"),
+        ("pass", "hunter2xyz"),
+        ("aws_secret_access_key", "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY"),
+        ("accessToken", "9f8e7d6c5b4a39281706f5e4d3c2b1a0"),
+        ("X-Auth-Token", "tok123secretvalue"),
+        ("x-api-key", "9f8e7d6c5b4a39281706f5e4d3c2b1a0"),
+        ("clientSecret", "cs9f8e7d6c5b4a3928"),
+        ("X-Amz-Signature", "abcdef0123456789abcdef0123456789"),
+        ("private_key", "MIIEvQIBADANBgkqhkiG9w0BAQEFAASC"),
+    ]
+    # Keys that merely contain a secret-ish word, and must be left alone.
+    NOT_SECRET = [
+        ("mypassword", "x"), ("max_tokens", "512"), ("tokens", "5"),
+        ("token_type", "bearer"), ("bypass", "1"), ("passenger", "bob"),
+        ("token_count", "12"),
+    ]
+
+    @pytest.mark.parametrize("key,value", SECRET)
+    @pytest.mark.parametrize("sep", ["=", ": "])
+    def test_text_mode(self, key, value, sep):
+        out = red(f"req failed {key}{sep}{value} trace_id=4bf92f35")
+        assert value not in out, f"{key}{sep}{value} survived: {out!r}"
+        assert key in out, f"key name lost: {out!r}"
+        assert "trace_id=4bf92f35" in out
+
+    @pytest.mark.parametrize("key,value", SECRET)
+    def test_json_mode(self, key, value):
+        line = json.dumps({"msg": "req failed", "headers": {key: value}, "trace_id": "t1"})
+        out = R.Redactor().line(line, json_mode=True)
+        assert value not in out, f"{key} survived --json: {out}"
+        obj = json.loads(out)
+        assert obj["headers"][key] == R.REDACTED
+        assert obj["trace_id"] == "t1"
+
+    @pytest.mark.parametrize("key,value", SECRET)
+    def test_quoted_json_key_in_text_fallback(self, key, value):
+        """A JSON line that fell back to text handling (mixed stream)."""
+        out = red(f'{{"{key}":"{value}","level":"ERROR"}}')
+        assert value not in out
+        assert f'"{key}=' not in out, f"dangling quote left behind: {out!r}"
+
+    @pytest.mark.parametrize("key,value", SECRET)
+    def test_verify_flags_raw_and_passes_redacted(self, key, value):
+        raw_text = f"{key}={value}"
+        raw_json = json.dumps({key: value})
+        assert R.verify([raw_text]), f"verify called {raw_text!r} clean"
+        assert R.verify([raw_json], json_mode=True), f"verify --json called {raw_json} clean"
+        assert R.verify([red(raw_text)]) == {}
+        once = R.Redactor().line(raw_json, json_mode=True)
+        assert R.verify([once], json_mode=True) == {}
+
+    @pytest.mark.parametrize("key,value", NOT_SECRET)
+    def test_lookalike_keys_survive(self, key, value):
+        line = f"{key}={value}"
+        assert red(line) == line, f"over-redacted {line!r} -> {red(line)!r}"
+        obj = red_json(json.dumps({key: value}))
+        assert obj[key] == value, f"over-redacted JSON key {key!r}"
+
+    def test_boolean_and_null_under_secret_key_survive(self):
+        """A flag or a null cannot carry a secret; erasing it only hides state."""
+        obj = red_json('{"has_secret": true, "password": null, "token": "abc"}')
+        assert obj["has_secret"] is True and obj["password"] is None
+        assert obj["token"] == R.REDACTED
+
+    def test_secret_key_inside_free_text_value(self):
+        out = red('msg="login failed db_password=hunter2xyz for svc"')
+        assert "hunter2xyz" not in out
+
+    def test_one_definition_for_both_modes(self):
+        """Every key the text rule redacts is also redacted by the JSON walker."""
+        for key, value in self.SECRET:
+            assert R.is_secret_key(key), key
+        for key, _ in self.NOT_SECRET:
+            assert not R.is_secret_key(key), key
+
+
+# ──────────────────────────────────────────────────────────────────────
+class TestTokenAndIdShapes:
+    """Value-shaped secrets and identifiers that survived the 2026-12-05 probe."""
+
+    # Assembled at run time. A contiguous Stripe-shaped literal in the source is fake,
+    # but GitHub push protection rejects the push anyway (GH013, "Stripe API Key").
+    STRIPE_SK = "sk_" + "live_" + "51H8abcdefghijklmnopqrstuvwx"
+    STRIPE_RK = "rk_" + "live_" + "51H8abcdefghijklmnopqrstuvwx"
+
+    @pytest.mark.parametrize("secret", [
+        STRIPE_SK,                                # Stripe secret key
+        STRIPE_RK,                                # Stripe restricted key
+        "ghs_16C7e42F292c6912E7710c838347Ae178B4a",  # GitHub App installation token
+        "ghu_16C7e42F292c6912E7710c838347Ae178B4a",  # GitHub user-to-server token
+        "ghr_16C7e42F292c6912E7710c838347Ae178B4a",  # GitHub refresh token
+    ])
+    def test_more_api_key_prefixes(self, secret):
+        out = red(f"stripe call failed with {secret} status=401")
+        assert secret not in out
+        assert "***REDACTED-API-KEY***" in out
+
+    JWT = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0In0.dBjftJeZ4CVPmB92K27uhbUJU1p1r_wW1gFWFOEjXk"
+
+    def test_bare_jwt(self):
+        out = red(f"callback jwt={self.JWT} ok")
+        assert "eyJzdWIiOiIxMjM0In0" not in out
+        assert "***REDACTED-JWT***" in out
+
+    def test_unsigned_jwt(self):
+        out = red("token eyJhbGciOiJub25lIn0.eyJzdWIiOiIxMjM0In0. accepted")
+        assert "eyJzdWIiOiIxMjM0In0" not in out
+
+    def test_jwt_parked_in_a_correlation_field_is_still_redacted(self):
+        obj = red_json(json.dumps({"trace_id": self.JWT}))
+        assert obj["trace_id"] != self.JWT
+
+    def test_bearer_jwt_still_uses_the_bearer_form(self):
+        assert "Bearer ***REDACTED***" in red(f"Bearer {self.JWT}")
+
+    @pytest.mark.parametrize("line,number", [
+        ("sms sent to 13812345678 ok", "13812345678"),
+        ("phone=15900001234", "15900001234"),
+        ('{"mobile":"18612345678"}', "18612345678"),
+    ])
+    def test_cn_mobile_masked_last_four_kept(self, line, number):
+        out = red(line)
+        assert "***-***-" + number[-4:] in out, out
+        assert number[:7] not in out, f"leading digits survived: {out!r}"
+
+    @pytest.mark.parametrize("line", [
+        "order_id=13812345678 shipped",      # numeric key: an identifier, not a phone
+        "seq=13812345678",
+        "build 213812345678 done",           # 12 digits
+        "v1.3812345678",                     # not delimited
+    ])
+    def test_cn_mobile_lookalikes_survive(self, line):
+        assert red(line) == line
+
+    @pytest.mark.parametrize("cid", ["11010519491231002X", "310115200002294567",
+                                     "44030419900307123x"])  # lower-case x is legal input
+    def test_cn_resident_id_with_valid_checksum(self, cid):
+        out = red(f"kyc id_card={cid} verified")
+        assert cid not in out
+        assert "***REDACTED-ID***" in out
+
+    @pytest.mark.parametrize("cid", [
+        "310115200002294568",   # checksum wrong
+        "123456789012345677",   # checksum right, birth date 5678-90-12 impossible
+        "310115200013294561",   # month 13
+    ])
+    def test_cn_id_lookalikes_survive(self, cid):
+        line = f"ref={cid}"
+        assert red(line) == line
+
+    @pytest.mark.parametrize("line", [
+        "sms sent to 13812345678 ok", "kyc 11010519491231002X",
+        "callback jwt=" + JWT, "key " + STRIPE_SK,
+    ])
+    def test_new_shapes_are_counter_idempotent(self, line):
+        once = red(line)
+        assert once != line
+        assert R.verify([once]) == {}, f"{once!r} still flagged"
+
+    @pytest.mark.parametrize("url,want", [
+        ("redis://:s3cretpass@cache.internal:6379/0", "redis://:***@cache.internal:6379/0"),
+        ("amqp://:guestpw@mq:5672", "amqp://:***@mq:5672"),
+    ])
+    def test_url_password_with_empty_user(self, url, want):
+        """Redis and AMQP URLs commonly carry a password with no user name. The
+        old rule required a user, so only the e-mail rule touched it -- by accident,
+        leaking the first character."""
+        out = red(f"connect {url} failed")
+        assert want in out, out
+        assert R.verify([out]) == {}
+
+    @pytest.mark.parametrize("key,value", [
+        ("order_id", "13812345678"),        # CN-mobile shape
+        ("seq", "4111111111111111"),        # Luhn-valid card shape
+    ])
+    def test_numeric_key_guard_holds_in_json_mode(self, key, value):
+        """Text mode lets the key veto the card / phone rules through the captured
+        `key=` prefix. The JSON walker hands the rules only the value, so without
+        passing the key along, the same ID was masked in JSON and kept in text."""
+        assert red(f"{key}={value}") == f"{key}={value}"
+        assert red_json(json.dumps({key: value}))[key] == value
+
+    def test_numeric_key_does_not_shield_a_phone_field(self):
+        assert red_json('{"mobile":"13812345678"}')["mobile"] == "***-***-5678"

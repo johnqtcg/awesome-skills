@@ -4,10 +4,16 @@ When logs live in an aggregator instead of files, the choice of query language m
 
 Always state the **query string and time bounds** in the report so others can re-run.
 
+These queries cannot be executed in this skill's test suite (each needs a running
+service). They were checked against each product's documentation on 2026-12-05;
+`scripts/tests/test_reference_recipes.py` pins the classes of mistake that silently
+return wrong or empty results (`logcli` without `--limit`, LogQL metric queries
+without an `__error__` filter, Elasticsearch `term` on an analysed field).
+
 ## Contents
 
 - [Loki / Grafana (LogQL)](#loki--grafana-logql)
-- [Elasticsearch / OpenSearch (KQL or Query DSL)](#elasticsearch--opensearch-kql-or-query-dsl)
+- [Elasticsearch / OpenSearch (KQL, DQL or Query DSL)](#elasticsearch--opensearch-kql-dql-or-query-dsl)
 - [Datadog (Logs Search)](#datadog-logs-search)
 - [CloudWatch Logs Insights](#cloudwatch-logs-insights)
 - [Splunk (SPL)](#splunk-spl)
@@ -26,29 +32,50 @@ Loki separates **stream selectors** (label-based, fast) from **filters** (line-c
 # JSON: parse then filter
 {app="checkout-svc"} | json | level="ERROR"
 
-# By trace_id (powerful: no service needed)
-{env="prod"} | json | trace_id="4bf92f3577b34da6a3ce929d0e0e4736"
+# By trace_id (no service needed). Line-filter on the ID BEFORE parsing: the
+# documented order is selector -> line filter -> parser -> label filter
+{env="prod"} |= "4bf92f3577b34da6a3ce929d0e0e4736" | json | trace_id="4bf92f3577b34da6a3ce929d0e0e4736"
 
 # Rate over time — feed into a graph or alert
-sum by (path) (rate({app="checkout-svc"} | json | level="ERROR" [5m]))
+sum by (path) (rate({app="checkout-svc"} | json | __error__="" | level="ERROR" [5m]))
 
-# Error ratio (the right number to alert on)
-sum(rate({app="checkout-svc"} | json | level="ERROR" [5m]))
+# Error ratio over parseable log lines
+sum(rate({app="checkout-svc"} | json | __error__="" | level="ERROR" [5m]))
   /
-sum(rate({app="checkout-svc"} | json [5m]))
+sum(rate({app="checkout-svc"} | json | __error__="" [5m]))
 ```
 
 Tips:
-- Stream selectors must include at least one `=` matcher; `{}` alone is rejected.
-- Avoid `|~ ".*"` — it scans all log content; cripples performance.
-- For multi-tenant systems, always include the tenant label in the selector.
+- **`| __error__=""` is not optional in a metric query.** A line that `| json` cannot
+  parse (a panic trace, a startup banner) is kept with an `__error__` label, and
+  *"Metric queries cannot contain errors, in case errors are found during execution,
+  Loki will return an error"* (LogQL query reference, *Pipeline Errors*). Without the
+  filter, one non-JSON line in the window fails the whole ratio.
+- The ratio above is error **log lines** over parseable log lines, not a request error
+  rate. A request counter from metrics is the better denominator when it exists
+  (`log-statistical-methods.md`).
+- A stream selector needs at least one matcher that cannot match the empty string:
+  `{}` and `{namespace=""}` are rejected, `{app=~".+"}` is accepted.
+- `|~ ".*"` matches every line and therefore filters nothing; what a query costs is
+  decided by the stream selector, so narrow that instead.
+- Multi-tenant Loki selects the tenant with the `X-Scope-OrgID` header (`logcli
+  --org-id`), not with a label.
+- Do not expect `trace_id` to be a label (unbounded cardinality is why it is not one);
+  line-filter for it as above.
+- **A log query returns at most `limit` lines** — HTTP API default 100, `logcli` 30,
+  server cap `max_entries_limit_per_query` (default 5000). A result count equal to one
+  of these is a truncated result, not a quota drop.
 
-## Elasticsearch / OpenSearch (KQL or Query DSL)
+## Elasticsearch / OpenSearch (KQL, DQL or Query DSL)
 
-KQL (Discover) for ad-hoc:
+KQL in Kibana Discover (OpenSearch Dashboards calls its equivalent DQL; the syntax
+below is valid in both):
 ```
 service: "checkout-svc" and level: "ERROR" and @timestamp >= "2026-04-28T08:00:00Z"
 ```
+
+The time picker (Kibana default: last 15 minutes) applies **as well as** the range in
+the query — widen it to the window, or the query returns nothing outside it.
 
 By trace ID:
 ```
@@ -61,8 +88,8 @@ Query DSL (programmatic):
   "query": {
     "bool": {
       "filter": [
-        { "term":  { "service": "checkout-svc" } },
-        { "term":  { "level":   "ERROR" } },
+        { "term":  { "service.keyword": "checkout-svc" } },
+        { "term":  { "level.keyword":   "ERROR" } },
         { "range": { "@timestamp": { "gte": "2026-04-28T08:00:00Z", "lt": "2026-04-28T09:00:00Z" } } }
       ]
     }
@@ -75,24 +102,39 @@ Query DSL (programmatic):
 ```
 
 Tips:
-- Use `term` for exact-match fields (`.keyword`); use `match` only when you want analysis.
+- **`term` does not analyse its input, so it only works on `keyword` fields.** Under
+  the default dynamic mapping every string is a `text` field (lower-cased, split into
+  tokens) with a `.keyword` sub-field; `term` on `service` or `level` compares
+  `"ERROR"` against the token `error` and matches nothing. Use the `.keyword`
+  sub-field, or the mapping's own keyword fields (ECS declares `service.name` and
+  `log.level` as `keyword`). Use `match` only when you want analysis.
+- `.keyword` sub-fields default to `ignore_above: 256`: a message longer than 256
+  characters is not indexed there and is **silently absent** from a `terms` top-N.
+- `terms` counts are approximate across shards (`doc_count_error_upper_bound` in the
+  response); raise `shard_size` before quoting a close ranking.
 - Always pin a time range — the index can be huge.
-- For top-N error patterns, an `aggs.terms` over `msg.keyword` is usually what the user wants.
 
 ## Datadog (Logs Search)
 
 ```
-service:checkout-svc env:prod status:error @http.url:/v1/checkout
+service:checkout-svc env:prod status:error @http.url_details.path:/v1/checkout
 ```
+
+`@http.url` holds the full URL including the (obfuscated) query string, so an exact
+match on a bare path misses; the parsed path is `@http.url_details.path`.
 
 By trace:
 ```
-service:* @trace_id:4bf92f3577b34da6a3ce929d0e0e4736
+trace_id:4bf92f3577b34da6a3ce929d0e0e4736
 ```
 
-Datadog auto-correlates traces and logs via `@trace_id`; the request flame graph is one click from any matching log.
+`trace_id` is a reserved attribute and is searched **without** `@`. It is populated
+only when the service injects trace IDs into its logs and a Trace ID remapper maps
+them; Datadog-SDK pipelines may store the ID in decimal, so a 32-hex W3C ID can fail
+to match a correctly correlated log.
 
-For "is this a spike?" use the **Logs Analytics** tab with `count by status` over the window vs the previous window.
+For "is this a spike?" group by `status` in Log Analytics over the window, then run the
+same query over an equal-length baseline window and compare the two.
 
 ## CloudWatch Logs Insights
 
@@ -114,9 +156,14 @@ fields @timestamp, msg
 ```
 
 Tips:
-- Only one log group per query unless you use cross-log-group queries (paid feature).
-- The query language is its own dialect — not SQL, not LogQL.
-- For long windows, sample (`| limit`) and acknowledge the sampling in the report.
+- One query can name up to 50 log groups (or select them by prefix, or all log
+  groups). Every query is billed per GB scanned; there is no separate cross-group fee.
+- The queries above are in Logs Insights QL, the default; CloudWatch also accepts
+  OpenSearch PPL and SQL.
+- **`| limit N` truncates; it does not sample** and does not reduce the data scanned.
+  After `sort @timestamp desc` it returns the newest N rows — a biased slice of a long
+  window. Without `limit`, results stop at 10,000 rows. For long windows aggregate with
+  `stats`, and record any truncation as `Coverage: partial`.
 
 ## Splunk (SPL)
 
@@ -126,14 +173,17 @@ index=prod sourcetype=checkout-svc level=ERROR earliest=-1h@h latest=@h
 | sort -count
 ```
 
-By trace:
+By trace (`sort 0` keeps every event; plain `sort` stops at 10,000):
 ```
 index=prod trace_id="4bf92f3577b34da6a3ce929d0e0e4736"
-| sort _time
+| sort 0 _time
 ```
 
 Tips:
-- Always pin `earliest=` / `latest=`; SPL silently scans the entire retention if omitted.
+- Always pin `earliest=` / `latest=` in the search string. The Search & Reporting UI
+  defaults to *Last 24 hours*, but REST API and CLI searches default to **all time**.
+- `earliest=-1h@h latest=@h` is the previous whole clock hour, not the last 60
+  minutes; say which one the report used.
 - `stats count by ...` is the right primitive for "top-N by some field".
 
 ## Cross-Aggregator Concepts to Always State
@@ -143,40 +193,54 @@ When the report quotes an aggregator query, include all four:
 1. **Aggregator + index/dataset**: `Loki / prod`, `Elasticsearch index logs-*`, `Datadog`.
 2. **Time bounds**: absolute UTC, not "last hour". Aggregator UI defaults shift; absolute times are reproducible.
 3. **The query itself**: literal, copy-pasteable.
-4. **Result count**: hits, log volume scanned, sampling rate (if any).
+4. **Result count**: hits, log volume scanned, sampling rate (if any), and whether the count equals a result limit.
 
 Without these, "the aggregator showed errors" is not auditable.
 
 ## Sampling, Rollups, and the Truth-in-Logs Problem
 
-High-volume aggregators sometimes:
+What you can search is not always what was emitted:
 
-- **Sample at ingest** (e.g., Datadog logs sampling rules) — your error count is a multiple of what you see.
-- **Roll up older data** — older windows have lower resolution.
-- **Quota-drop** — once a tier limit is hit, lines are silently discarded.
+- **Index exclusion / sampling** (Datadog index exclusion filters) — excluded logs are
+  not searchable, but still flow to Live Tail, archives and log-based metrics. A
+  log-based metric therefore counts 100% of ingested logs: use it for the true count.
+- **Result limits** — see each section above (Loki 30/100/5000 lines, CloudWatch 10,000
+  rows, Splunk `sort` 10,000). The most common "round number" in an investigation.
+- **Retention** — an index whose ILM delete phase has run, or a Loki retention period,
+  removes the start of a long window. (Elasticsearch *downsampling* applies to
+  time-series data streams, not to log indices.)
+- **Quotas** — Datadog's daily quota stops *indexing* (Live Tail, archives and metrics
+  continue, and an event is emitted when it trips). Loki answers an over-limit push
+  with HTTP 429 and the client retries; lines are lost only when the client gives up.
 
 Before building a hypothesis on aggregator counts, check:
 
 ```bash
-# Loki: is the result count suspiciously round? Possible quota drop.
-# Datadog: check Logs > Configuration > Indexes for sampling rules.
-# Elasticsearch: check ILM / hot-warm-cold rollups for the index.
+# Loki: does the count equal a limit (logcli 30, API 100, server 5000)? Raise it and re-run.
+# Loki ingest: the shipping client's dropped-entry counters and 429s on push.
+# Datadog: Logs > Configuration > Indexes for exclusion filters, and daily-quota events.
+# Elasticsearch: the index's ILM delete phase (retention).
 ```
 
-State sampling explicitly in `Execution Status: Coverage`. "I got 10000 ERROR lines" is meaningless if 90% were dropped at ingest.
+State sampling explicitly in `Execution Status: Coverage`. "I got 10000 ERROR lines" is meaningless if 90% were excluded or the query stopped at a limit.
 
 ## Cost-Conscious Querying
 
 Aggregator queries cost money or quota. For each investigation:
 
 - Build the **smallest selector that bounds correctly** (service + env + time).
-- Filter on indexed fields (`service`, `level`, `trace_id`) before unindexed fields (`msg`, free text).
+- Loki: selector → line filter (`|=`) → parser → label filter, in that order. Elasticsearch
+  / Splunk: indexed fields (`service`, `level`) before free text (`msg`).
 - For repeated queries during an investigation, pipe the result straight into the
   pivot rather than caching it to a file — the aggregator query is the expensive
-  part, and shell redirection is forbidden by §Command Safety Contract:
+  part, and shell redirection is forbidden by §Command Safety Contract. `--output=jsonl`
+  wraps each entry as `{"timestamp", "line", "labels"}` with the log body as the
+  **string** in `line`, so parse it before filtering; `--limit=0` lifts the default
+  of 30 entries:
+  <!-- recipe: logcli-jq -->
   ```bash
-  logcli query '{app="checkout-svc"} |= "ERROR"' --since=1h --output=jsonl \
-    | jq -c 'select(.path=="/v1/checkout")'
+  logcli query '{app="checkout-svc"} |= "ERROR"' --since=1h --limit=0 --output=jsonl \
+    | jq -c '.line | fromjson? | select(.path=="/v1/checkout")'
   ```
   If a genuinely repeated re-pivot makes a local copy worth it, ask the user to
   run the query and save it themselves; do not issue a redirect yourself.

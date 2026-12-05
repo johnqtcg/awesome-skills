@@ -77,7 +77,14 @@ If logs do not carry a `trace_id`, `request_id`, or any cross-service correlatio
 Recommend, in order of effort:
 
 1. **Edge-injected request_id** (cheapest): the gateway / ingress sets `X-Request-ID` if absent, propagates via header, and every service logs it. Most frameworks have a one-line middleware for this.
-2. **OTel auto-instrumentation**: enables `trace_id` / `span_id` on all logs without per-service code changes when the language SDK supports it (Go: `otelhttp`, `otelgrpc`; Java: `opentelemetry-java-instrumentation`).
+2. **OTel instrumentation**: how much it does for *logs* depends on the language.
+   - Java: the `opentelemetry-java-instrumentation` agent injects `trace_id` / `span_id`
+     into the logging MDC (Logback, Log4j) with no code change.
+   - Go: there is no log auto-instrumentation. `otelhttp` / `otelgrpc` wrap handlers
+     (a code change) and create **spans**; a log line carries `trace_id` only if the
+     logger reads it from the request context — a log bridge such as `otelslog`, or a
+     middleware that binds it — and the call sites use `slog.*Context` methods, since
+     plain `slog.Info` passes no context to the handler.
 3. **Structured logger with context-bound fields**: `slog` supports a context-derived handler; `zap` supports `With(...)`; standardise the field name (`trace_id`) repo-wide.
 
 ## Fallback: Pivot by `request_id` Within One Service

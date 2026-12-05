@@ -7,6 +7,7 @@ A focused reference for the unix toolset most useful in log analysis. The point 
 - [Forbidden Forms](#forbidden-forms)
 - [`jq` — JSON Logs](#jq--json-logs)
 - [`rg` (ripgrep) — Fast Scanning](#rg-ripgrep--fast-scanning)
+- [slog text format (`key=value`)](#slog-text-format-keyvalue)
 - [`awk` — Field-Aware Filtering](#awk--field-aware-filtering)
 - [`journalctl` — systemd Journal](#journalctl--systemd-journal)
 - [`kubectl logs` — Container Logs](#kubectl-logs--container-logs)
@@ -97,8 +98,7 @@ jq -c 'select(.level=="ERROR")' app.log
 # Multi-condition filter
 jq -c 'select(.level=="ERROR" and .path=="/v1/checkout")' app.log
 
-# Time-bound (ISO-8601 string compare works lexicographically)
-jq -c 'select(.time>="2026-04-28T08:00:00Z" and .time<"2026-04-28T09:00:00Z")' app.log
+# Time-bound: see "Time windows on offset timestamps" below -- not a string compare
 
 # Project a subset of fields
 jq -c '{time, level, msg, trace_id}' app.log
@@ -127,38 +127,90 @@ Notes:
 - `-r` = raw (no JSON quoting); use when feeding to `sort`/`uniq`.
 - `--arg` injects a shell variable safely (no quoting issues).
 
+### Time windows on offset timestamps
+
+slog's `JSONHandler` writes **local time with its offset** (`2026-04-28T17:14:00.12+09:00`)
+unless the process runs with `TZ=UTC`. A string comparison against `…Z` bounds then
+selects the wrong hour, silently: measured on such a file, the lexicographic filter
+missed both in-window events carrying an offset and kept one *after* the bound
+(`09:00:00.5Z` sorts before `09:00:00Z`, because `.` < `Z`). Convert to epoch first:
+
+<!-- recipe: utc-window -->
+```bash
+jq -c --arg from "2026-04-28T08:00:00Z" --arg to "2026-04-28T09:00:00Z" '
+  def utc: (.[0:19] + "Z" | fromdateiso8601)
+    - ((capture("(?<s>[+-])(?<h>[0-9]{2}):(?<m>[0-9]{2})$")
+        | (if .s == "+" then 1 else -1 end) * ((.h | tonumber) * 3600 + (.m | tonumber) * 60)) // 0);
+  select((.time | utc) >= ($from | fromdateiso8601) and (.time | utc) < ($to | fromdateiso8601))' app.log
+```
+
+`utc` drops fractional seconds, which is exact for whole-second bounds. A string
+compare is safe only when every line uses the same offset **and** the same precision.
+
 ## `rg` (ripgrep) — Fast Scanning
 
 ```bash
 # Grep with context, all files
 rg -A 2 -B 2 "context deadline exceeded" /var/log/
 
-# Multi-line patterns (Go panics)
-rg --multiline --multiline-dotall '^panic:.*?(?=^\S|\z)' app.log
-
 # Count matches by file
 rg -c "ERROR" /var/log/
 
-# JSON-aware grep (respects field boundaries)
+# Machine-readable match records (path, line number, submatches) for jq
 rg --json "ERROR" app.log | jq 'select(.type=="match")'
+```
+
+Go panic / `fatal error:` block, multi-line. ripgrep's default engine has no
+look-around (`(?=…)` is a parse error without `--pcre2`), so the block is described
+by what its lines look like rather than by where it stops:
+
+<!-- recipe: go-panic-rg -->
+```bash
+rg -U '^(panic|fatal error): .*\n(\n|goroutine [0-9]+ \[.*\n|\t.*\n|[^\s{(][^\s(]*\(.*\)\n|created by .*\n|\[signal .*\n|\.\.\..*\n)*' app.log
 ```
 
 `rg` defaults: respects `.gitignore`, recursive, faster than grep on big trees.
 
+## slog text format (`key=value`)
+
+slog's `TextHandler` writes `time=… level=ERROR msg="…" k=v`. The level is the field
+`level=ERROR`, never a bare `ERROR` — an `awk '$2=="ERROR"'` filter prints nothing and
+reads as "no errors". Anchor on the line shape so a `level=ERROR` quoted inside a
+`msg` does not match:
+
+<!-- recipe: slog-text-errors -->
+```bash
+grep -E '^time=[^ ]+ level=ERROR ' app.log | tail -100
+```
+
+Top messages. `msg` values are quoted when they contain a space, so splitting on
+whitespace cuts them in half; extract the field instead:
+
+<!-- recipe: slog-text-top-msgs -->
+```bash
+grep -E '^time=[^ ]+ level=ERROR ' app.log | grep -oE 'msg=("[^"]*"|[^ ]+)' | sort | uniq -c | sort -rn
+```
+
 ## `awk` — Field-Aware Filtering
 
 ```bash
-# Last 100 lines whose level field is ERROR (slog text format)
-awk -F' ' '$2=="ERROR"' app.log | tail -100
-
-# Aggregate counts of a field
-awk -F' ' '$2=="ERROR" {print $4}' app.log | sort | uniq -c | sort -rn
-
-# Print lines between two timestamps
+# Print lines between two timestamp prefixes. Runs to end of file if no line
+# matches the second pattern -- check the last line printed.
 awk '/2026-04-28T08:00/,/2026-04-28T09:00/' app.log
+```
 
-# Multi-line block (Go panic)
-awk '/^panic:/{flag=1} flag{print} /^[[:space:]]*$/{flag=0}' app.log
+Go panic / `fatal error:` block. A panic is `panic: …`, a **blank line**, then one
+`goroutine N […]:` section per goroutine (blank-line separated), each a function line
+ending in `)` followed by a tab-indented `file:line`. Stopping at the first blank line
+keeps only the message and loses the stack. Keep going while lines look like a stack;
+stop at the first line that does not (a JSON record, a timestamped text line):
+
+<!-- recipe: go-panic-awk -->
+```bash
+awk '
+  /^(panic: |fatal error: )/ { f = 1 }
+  f && !/^(panic: |fatal error: |goroutine [0-9]+ \[|created by |\[signal |\.\.\.|[[:space:]]|$)/ && !/^[^{ \t(][^ \t(]*\(.*\)$/ { f = 0 }
+  f' app.log
 ```
 
 ## `journalctl` — systemd Journal
@@ -187,8 +239,10 @@ Priority numbers: `0=emerg, 1=alert, 2=crit, 3=err, 4=warning, 5=notice, 6=info,
 # One pod, last 30 min, with kubelet timestamp prefix
 kubectl logs <pod> -c <container> --since=30m --timestamps
 
-# All replicas of a deployment
-kubectl logs -l app=order-svc --all-containers=true --since=15m -f
+# All replicas of a deployment. With a selector, --tail DEFAULTS TO 10 lines per
+# container (kubectl logs --help); without --tail=-1 the window is silently truncated.
+# -f across more than 5 pods also needs --max-log-requests.
+kubectl logs -l app=order-svc --all-containers=true --since=15m --tail=-1
 
 # Previous instance (after a crash)
 kubectl logs <pod> --previous
@@ -200,7 +254,9 @@ kubectl logs <pod> --since=15m | jq -c 'select(.level=="ERROR")'
 kubectl logs <pod> --tail=200
 ```
 
-When pods are too many to specify, switch to a label selector or use `stern` (third-party tool for multi-pod streaming).
+When pods are too many to specify, switch to a label selector (always with `--tail=-1`,
+and record `Coverage: partial` if you capped it) or use `stern` (third-party tool for
+multi-pod streaming).
 
 ## Streaming / Large Files
 
@@ -210,7 +266,8 @@ For files > 1 GB, never `cat` to memory.
 # Stream a gzip'd log
 zcat app.log.gz | jq -c 'select(.level=="ERROR")'
 
-# In-place sort by size with split
+# Sort on the first field in byte order (LC_ALL=C: much faster than a locale-aware
+# sort, and sort spills to temp files itself -- no need to load the file)
 LC_ALL=C sort -k1,1 app.log | head -100
 
 # Parallel jq on a directory (to stdout; pipe onward rather than redirecting)
@@ -231,26 +288,43 @@ jq -r 'select(.level=="ERROR") | .time[0:16]' app.log | sort | uniq -c
 # Per-second
 jq -r '.time[0:19]' app.log | sort | uniq -c
 
-# Per-15-minute bucket (trim more digits)
+# Per-hour
 jq -r '.time[0:13]' app.log | sort | uniq -c
 ```
+
+Per-15-minute — trimming digits cannot express it (`[0:13]` is the hour); floor the
+minutes instead:
+
+<!-- recipe: bucket-15min -->
+```bash
+jq -r 'select(.level=="ERROR") | .time | .[0:14] + ((.[14:16] | tonumber / 15 | floor * 15) | tostring | if length < 2 then "0" + . else . end)' app.log | sort | uniq -c
+```
+
+Buckets are in each timestamp's own offset. If lines carry different offsets, convert
+with the `utc` definition above before bucketing.
 
 The shape of the output (step / ramp / spike) often reveals what kind of failure you are looking at — see `log-statistical-methods.md`.
 
 ## Identifier Stripping (Pre-Counting)
 
+<!-- recipe: strip-ids -->
 ```bash
-# Strip common ID shapes before grouping
 jq -r 'select(.level=="ERROR") | .msg' app.log \
   | sed -E '
       s/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/<UUID>/g;
-      s/\b[0-9]{8,}\b/<NUM>/g;
-      s/(order|user|tenant)[-_]?[a-z0-9-]+/\1_<ID>/g;
+      s/[0-9]{8,}/<NUM>/g;
+      s/(order|user|tenant)[-_][a-z0-9-]+/\1_<ID>/g;
     ' \
   | sort | uniq -c | sort -rn | head -20
 ```
 
 This collapses cardinality before counting. The full identifier value is still available in the original lines for trace walking.
+
+Portability, measured on macOS: `\b` inside `sed -E` is a GNU extension that BSD sed
+treats as no match, so a `\b[0-9]{8,}\b` rule replaces nothing there and the counts
+stay uncollapsed. The UUID runs first, so `[0-9]{8,}` needs no word boundary. The
+`[-_]` separator is required, not optional: `[-_]?` also turned `users` into
+`user_<ID>`.
 
 ## Diff Two Windows
 
@@ -273,3 +347,10 @@ comm -13 <(now) <(was)   # error classes that disappeared (also interesting)
 - **Reading a JSON log with awk on whitespace** — JSON values with embedded spaces break field counting. Use `jq`.
 - **Forgetting `LC_ALL=C` on sort** for very large files — locale-aware sort is dramatically slower.
 - **Quoting in shell**: prefer `--arg` (jq) and double-quoting variables. Single quotes in a `--arg` value are common bugs.
+- **String-comparing timestamps** — wrong whenever lines carry an offset (slog's
+  default) or mixed precision. Use the `utc` window above.
+- **`kubectl logs -l` without `--tail=-1`** — 10 lines per container, silently.
+- **GNU-only regex in `sed`/`grep` on macOS** — `\b`, `\s` in BSD `sed -E` do not do
+  what GNU does. Prefer `jq` (identical everywhere) or patterns without them.
+- **Empty output is not "no errors"** until the filter has matched a known-positive
+  line. Run it once on a line you know should match.

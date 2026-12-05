@@ -16,9 +16,9 @@ Detect the format **before** parsing. Picking the wrong tool (e.g., `grep` again
 |---|---|---|
 | `{"time":"2026-…","level":"INFO",…}` | Go `slog` JSON | Stdlib `slog.NewJSONHandler` |
 | `{"@timestamp":"2026-…","level":"info",…}` | Bunyan / pino / Logstash | Common in Node services |
-| `{"ts":"2026-…","level":"info","caller":…,"msg":…}` | Go `zap` (production preset) | `caller` and `msg` are zap defaults |
-| `<14>2026-04-28T08:14:00Z host kube-apiserver[1234]: …` | RFC 5424 syslog | Priority `<NN>` is the giveaway |
-| `Apr 28 08:14:00 host kube-apiserver[1234]: …` | RFC 3164 syslog | No priority byte; older format |
+| `{"level":"info","ts":1714291200.123,"caller":…,"msg":…}` | Go `zap` (production preset) | `ts` is an epoch **float** (`EpochTimeEncoder`); `caller` and `msg` are zap defaults |
+| `<14>1 2026-04-28T08:14:00Z host kube-apiserver 1234 - - …` | RFC 5424 syslog | `<PRI>` then version `1`; severity is `PRI % 8` |
+| `Apr 28 08:14:00 host kube-apiserver[1234]: …` | BSD / RFC 3164 syslog as written to disk | On the wire it starts `<PRI>`; rsyslog's default file format drops it, so the file has no severity |
 | `2026-04-28T08:14:00.123Z INFO  com.acme.OrderSvc - …` | JVM (Logback / Log4j) | Level keyword + dash separator |
 | `[2026-04-28 08:14:00,123] {dag.py:142} INFO - …` | Python (Airflow / stdlib) | `[level=...]` square brackets common |
 | `time="2026-04-28T08:14:00Z" level=info msg=…` | Go `logrus` / Docker daemon | key=value pairs (`logfmt`) |
@@ -32,9 +32,10 @@ When piped through `kubectl logs` you may get **mixed** formats (one container p
 
 ### slog JSON (Go ≥1.21 stdlib)
 
-Schema (default):
+Schema (default). `time` is **local time with its offset** unless the process runs
+with `TZ=UTC` — containers usually are, laptops and VMs often are not:
 ```json
-{"time":"2026-04-28T08:14:00.123Z","level":"ERROR","msg":"db query failed","err":"context deadline exceeded","trace_id":"4b…"}
+{"time":"2026-04-28T17:14:00.123+09:00","level":"ERROR","msg":"db query failed","err":"context deadline exceeded","trace_id":"4b…"}
 ```
 
 Recipes:
@@ -47,10 +48,11 @@ jq -r 'select(.level=="ERROR") | .msg' app.log | sort | uniq -c | sort -rn
 
 # All log lines for one trace
 jq -c --arg t "4bf92f3577b34da6a3ce929d0e0e4736" 'select(.trace_id==$t)' app.log
-
-# Time-bound by ISO timestamp
-jq -c 'select(.time>="2026-04-28T08:00:00Z" and .time<"2026-04-28T09:00:00Z")' app.log
 ```
+
+Time-bound: use the `utc` window in `log-tooling-commands.md` → *Time windows on
+offset timestamps*. Comparing `.time` as a string against `…Z` bounds selects the
+wrong hour whenever the offset above is not `Z`.
 
 ### zap JSON
 
@@ -70,11 +72,17 @@ jq -c '.ts |= todate' app.log
 # All ERROR rows
 grep -F 'level=error' app.log
 
-# Pull out msg= values
-grep -oP 'msg="[^"]+"' app.log | sort | uniq -c | sort -rn
+# Pull out msg= values (quoted or bare)
+grep -oE 'msg=("[^"]*"|[^ ]+)' app.log | sort | uniq -c | sort -rn
+```
 
-# Logfmt → JSON (then use jq) via `lfmt`-style awk one-liner
-awk '{ printf "{"; for (i=1;i<=NF;i++){ split($i,a,"="); printf "%s\"%s\":%s", (i>1?",":""), a[1], a[2] }; print "}" }' app.log
+Logfmt → JSON, then use every `jq` recipe. Splitting on spaces breaks quoted values
+(`msg="db timeout after 3s"`) and an unquoted value is not valid JSON; parse the pairs
+instead — quoted values are decoded, escapes included, all values stay strings:
+
+<!-- recipe: logfmt-to-json -->
+```bash
+jq -cR '[scan("([A-Za-z0-9_.-]+)=(\"(?:[^\"\\\\]|\\\\.)*\"|[^ ]*)")] | map({(.[0]): (.[1] | if startswith("\"") then fromjson else . end)}) | add' app.log
 ```
 
 ### syslog (RFC 5424)
@@ -87,10 +95,22 @@ journalctl -u my-service.service --since "2026-04-28 08:00:00" --until "2026-04-
 Plain syslog files:
 ```bash
 # Filter by program / unit
-awk '/kube-apiserver\[/' /var/log/syslog
-# Filter by severity using priority byte (<8>=ERR, <11>=WARN, <14>=INFO)
-awk '/^<(0|1|2|3)>/' /var/log/syslog   # emerg..err
+grep -F 'kube-apiserver[' /var/log/syslog
 ```
+
+Severity lives in the priority byte as **PRI = facility × 8 + severity** (RFC 5424
+§6.2.1): `<11>` is user.err, `<12>` user.warning, `<14>` user.info, `<3>` kern.err,
+`<27>` daemon.err. A regex on the literal number (`/^<(0|1|2|3)>/`) matches only the
+kernel facility and misses every application error. Take `PRI % 8`
+(0 emerg … 3 err, 4 warning, 6 info, 7 debug):
+
+<!-- recipe: syslog-severity -->
+```bash
+jq -rR 'select((capture("^<(?<pri>[0-9]{1,3})>")? | .pri | tonumber % 8) <= 3)' syslog
+```
+
+Lines without a priority byte (most files under `/var/log` written by rsyslog) carry
+no severity at all; use `journalctl -p err` for those.
 
 ### Container / Kubernetes
 
@@ -98,8 +118,8 @@ awk '/^<(0|1|2|3)>/' /var/log/syslog   # emerg..err
 # Single pod, last 30 min, only the app container
 kubectl logs <pod> -c app --since=30m --timestamps
 
-# All replicas of a deployment, follow
-kubectl logs -l app=order-svc --all-containers=true --since=15m -f
+# All replicas of a deployment. A selector makes --tail default to 10 per container.
+kubectl logs -l app=order-svc --all-containers=true --since=15m --tail=-1
 
 # Previous-instance logs (after a crash)
 kubectl logs <pod> --previous
@@ -114,17 +134,22 @@ kubectl logs <pod> --since=15m | jq -c 'select(.level=="ERROR")'
 
 Treat a stack trace as **one logical record**. Dumb line-counting will overstate severity by counting every `at com.acme…` frame.
 
-Go panic block detection:
+Go panic block detection: `log-tooling-commands.md` → `go-panic-awk` / `go-panic-rg`.
+A panic has a blank line right after `panic: …`, so "stop at the first blank line"
+keeps the message and drops the whole stack.
+
+Python traceback block detection. The block ends at the first line after the header
+that is not indented — the exception line, whatever its class is called
+(`requests.exceptions.ConnectionError`, `KeyboardInterrupt`); a `…Error:` pattern
+never closes on those and prints the rest of the file:
+
+<!-- recipe: python-traceback -->
 ```bash
-awk '/^panic:/{flag=1} flag{print} /^[[:space:]]*$/{flag=0}' app.log
+awk '/^Traceback \(most recent call last\):/ { f = 1; print; next } f { print; if ($0 !~ /^[ \t]/) f = 0 }' app.log
 ```
 
-Python traceback block detection:
-```bash
-awk '/^Traceback/{flag=1} flag{print} /^[A-Z][A-Za-z]*Error:/{flag=0; print ""}' app.log
-```
-
-When using `rg` (ripgrep), prefer `--multiline --multiline-dotall` with anchored start patterns; this is dramatically faster than `grep -A` chains on large files.
+A chained exception (`During handling of the above exception…`) starts a new
+`Traceback` header and is extracted as a second block.
 
 ## Mixed-Format Sources
 
@@ -145,7 +170,12 @@ Record both formats in `Execution Status: Format`.
 
 ## When Format Detection Fails
 
-If the first 1000 lines do not match any pattern above:
+If the first 1000 lines do not match any pattern above, apply Gate 1's DEGRADE — do
+not stop, and do not guess a format:
 
-- Print the first 5 non-blank lines and ask the user what generated them.
-- State `Format: unknown — analysis paused pending source identification` and stop. Drawing conclusions from a guessed format is a Causation Discipline Gate violation.
+- State `Format: undetermined — field-level claims withheld`.
+- Treat the input as opaque text: counting lines and quoting (redacted) lines is still
+  valid; claims that depend on parsing fields (`level=`, `trace_id=`, structured
+  counts) are not.
+- Print the first 5 non-blank lines and ask the user what generated them, in Open
+  Questions. Once the format is known, the withheld claims can be made.

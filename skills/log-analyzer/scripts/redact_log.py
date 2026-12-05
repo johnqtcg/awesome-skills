@@ -29,19 +29,45 @@ A per-category count is written to stderr so the analyst can fill in
 from __future__ import annotations
 
 import argparse
+import datetime
 import json
 import os
 import re
 import sys
 from typing import Callable, Iterable
 
-# Keys whose *value* is sensitive regardless of what the value looks like.
+# Keys whose *value* is sensitive regardless of what the value looks like. Exact
+# names only; the family of derived names (db_password, accessToken, X-Auth-Token)
+# is recognised by _SECRET_KEY_NAME below.
 SENSITIVE_KEYS = frozenset({
     "access_token", "api_key", "apikey", "auth", "authorization", "client_secret",
     "cookie", "credit_card", "id_token", "passwd", "password", "private_key",
     "pwd", "refresh_token", "secret", "session", "session_id", "sessionid",
     "set-cookie", "ssn", "token",
 })
+
+# A key name is secret when its LAST segment names a secret. Segments split on `_`,
+# `-`, `.` and camelCase humps, so DB_PASSWORD, dbPassword, X-Auth-Token and
+# aws_secret_access_key all qualify, while mypassword, max_tokens and token_type do
+# not. Matching the exact name only (the earlier JSON walker) let all of the former
+# through `scan --json` with "none detected"; `\b` before the term (the earlier text
+# rule) missed every `_`-prefixed name, because `_` is a word character.
+#
+# ONE definition, used by the text rule and by the JSON walker alike: a key the text
+# rule redacts must not survive when the same line is parsed as JSON.
+_SECRET_TERM = (
+    r"(?:password|passwd|passphrase|pwd|pass|secret|token|signature|credentials?"
+    r"|authorization|cookie|session|session[_-]?id|sessionid|apikey"
+    r"|(?:api|private|secret|access|signing|client)[_-]?key)"
+)
+_CAMEL = r"(?-i:(?<=[a-z0-9])(?=[A-Z]))"
+_KEY_NAME = r"(?:[A-Za-z0-9]+?(?:[_.-]|" + _CAMEL + r"))*?" + _SECRET_TERM
+_SECRET_KEY_NAME = re.compile(_KEY_NAME, re.IGNORECASE)
+
+
+def is_secret_key(name: str) -> bool:
+    """True when a field called NAME carries a secret, whatever its value looks like."""
+    return name.lower() in SENSITIVE_KEYS or _SECRET_KEY_NAME.fullmatch(name) is not None
 
 # Keys that must survive untouched: the analysis is built on them.
 PRESERVED_KEYS = frozenset({
@@ -144,6 +170,42 @@ def _email_sub(m: re.Match[str]) -> str:
     return f"{m.group(1)[0]}***@{m.group(2)}"
 
 
+def _cn_mobile_sub(m: re.Match[str]) -> str:
+    """Mainland-China mobile (11 digits, 1[3-9]…). No `+` prefix and no dashes, so
+    neither phone rule above sees it. Same key guard as the card rule: an 11-digit
+    value under `order_id=` / `seq=` is an identifier, not a phone."""
+    raw = m.group(0)
+    prefix = m.group(1) or ""
+    if prefix:
+        key = prefix.strip().rstrip(":=").strip().strip("\"'")
+        if _NUMERIC_KEY.search(key):
+            return raw
+    return prefix + "***-***-" + m.group(2)[-4:]
+
+
+_CN_ID_WEIGHTS = (7, 9, 10, 5, 8, 4, 2, 1, 6, 3, 7, 9, 10, 5, 8, 4, 2)
+
+
+def _cn_id_ok(s: str) -> bool:
+    """GB 11643 resident ID: a real birth date at positions 7-14 AND the ISO 7064
+    MOD 11-2 check character. Either test alone lets build numbers and snowflake IDs
+    through; together a random 18-digit run passes well under 0.1% of the time."""
+    y, mo, d = int(s[6:10]), int(s[10:12]), int(s[12:14])
+    if not 1900 <= y <= 2099:
+        return False
+    try:
+        datetime.date(y, mo, d)
+    except ValueError:
+        return False
+    total = sum(int(c) * w for c, w in zip(s[:17], _CN_ID_WEIGHTS))
+    return "10X98765432"[total % 11] == s[17].upper()
+
+
+def _cn_id_sub(m: re.Match[str]) -> str:
+    raw = m.group(0)
+    return "***REDACTED-ID***" if _cn_id_ok(raw) else raw
+
+
 # Order matters. Broad structural secrets (private keys, headers) are redacted
 # before narrow value-shaped ones, so a token inside a header is not partially
 # rewritten by an earlier rule.
@@ -180,8 +242,9 @@ _RULES: list[tuple[str, re.Pattern[str], Callable[[re.Match[str]], str] | str]] 
                 + _KEY_SEP + _VALUE),
      r"\1=" + REDACTED),
 
+    # The user part may be empty: `redis://:pw@host` is the normal Redis/AMQP form.
     ("url_password",
-     re.compile(r"://([^:/@\s]+):(?!\*\*\*@)[^@/\s]+@"),
+     re.compile(r"://([^:/@\s]*):(?!\*\*\*@)[^@/\s]+@"),
      r"://\1:***@"),
 
     ("api_key",
@@ -189,22 +252,41 @@ _RULES: list[tuple[str, re.Pattern[str], Callable[[re.Match[str]], str] | str]] 
                 r"|AKIA[0-9A-Z]{16}"
                 r"|ASIA[0-9A-Z]{16}"
                 r"|xox[bpasr]-[A-Za-z0-9-]{10,}"
-                r"|ghp_[A-Za-z0-9]{30,}"
-                r"|gho_[A-Za-z0-9]{30,}"
+                # GitHub: personal (ghp), OAuth (gho), user-to-server (ghu),
+                # app installation (ghs), refresh (ghr).
+                r"|gh[pousr]_[A-Za-z0-9]{30,}"
                 r"|github_pat_[A-Za-z0-9_]{20,}"
                 r"|glpat-[A-Za-z0-9_-]{20,}"
+                # Stripe secret and restricted keys. `pk_` is publishable by design.
+                r"|[sr]k_(?:live|test)_[A-Za-z0-9]{10,}"
                 r"|AIza[A-Za-z0-9_-]{30,})"),
      "***REDACTED-API-KEY***"),
 
-    # Values of sensitive keys in text logs (password=hunter2, token: "abc def").
+    # A JWT outside an Authorization header (`jwt=…`, a callback URL, a message).
+    # Header and payload are base64url JSON, so both start `eyJ`; the signature may
+    # be empty (alg=none). Runs after `bearer`, which keeps its own form.
+    ("jwt",
+     re.compile(r"\beyJ[A-Za-z0-9_-]{5,}\.eyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]*"),
+     "***REDACTED-JWT***"),
+
+    # Values of secret-named keys in text logs (password=hunter2, db_password: "a b",
+    # X-Auth-Token: abc). The key name is matched whole -- the lookbehind forbids
+    # starting inside a name -- and decided by the same _KEY_NAME as the JSON walker.
+    # The optional quotes are consumed with the key so a JSON line that fell back to
+    # text handling does not keep a dangling `"`.
     ("secret_kv",
-     re.compile(r"(?i)" + _KEY_OPEN + r"\b(password|passwd|pwd|secret|client_secret|api[_-]?key|"
-                r"access_token|refresh_token|id_token|token)" + _KEY_SEP + _VALUE),
+     re.compile(r"(?i)(?<![A-Za-z0-9_.-])[\"']?(" + _KEY_NAME + r")" + _KEY_SEP + _VALUE),
      r"\1=" + REDACTED),
 
     ("govt_id",
      re.compile(r"\b\d{3}-\d{2}-\d{4}\b"),
      "***REDACTED-ID***"),
+
+    # Mainland-China resident ID: 17 digits + a check character. Runs before the
+    # card rules, which would otherwise eat an all-digit ID that happens to pass Luhn.
+    ("cn_id",
+     re.compile(r"(?<![\w.-])\d{17}[\dXx](?![\w.-])"),
+     _cn_id_sub),
 
     # IBAN: shape first, MOD-97 checksum decides. Runs before the PAN rules so a
     # numeric IBAN body is not partially eaten as a card number.
@@ -238,6 +320,9 @@ _RULES: list[tuple[str, re.Pattern[str], Callable[[re.Match[str]], str] | str]] 
     ("phone",
      re.compile(r"(?<![\w.-])\d{3}-\d{3}-(\d{4})(?![\w.-])"),
      r"***-***-\1"),
+    ("phone",
+     re.compile(r"(?<![\w.+-])" + _KEY_PREFIX + r"(1[3-9]\d{9})(?![\w.-])"),
+     _cn_mobile_sub),
 
     ("email",
      re.compile(r"\b([A-Za-z0-9._%+-]+)@([A-Za-z0-9.-]+\.[A-Za-z]{2,})\b"),
@@ -263,13 +348,18 @@ _EXTERNAL_KV_RULE = (
 # field is still a leak.
 _SECRET_RULE_NAMES = frozenset({
     "private_key", "bearer", "authorization", "cookie", "session",
-    "url_password", "api_key", "secret_kv", "email", "govt_id",
+    "url_password", "api_key", "jwt", "secret_kv", "email", "govt_id",
     # IBAN belongs here even though it is value-shaped: MOD-97 makes a false
     # positive very unlikely, so it is safe to run over preserved correlation
     # fields. Without it, a valid IBAN misfiled into trace_id survived verbatim.
     # `pan` and `phone` stay out: a decimal trace_id can pass Luhn.
     "iban",
 })
+
+# Numeric-shape rules that a numeric field name (order_id, ts, seq) vetoes. Text
+# mode applies the veto inside the callbacks via the captured key; the JSON walker
+# has the key separately and passes it as numeric_field.
+_NUMERIC_SHAPE_RULES = frozenset({"pan", "phone"})
 
 # A private key spans many lines, but the CLI reads one line at a time, so the
 # DOTALL rule above can never match through a stream. These anchors drive a
@@ -309,7 +399,7 @@ class Redactor:
         if n:
             self.counts[name] = self.counts.get(name, 0) + n
 
-    def text(self, s: str, secrets_only: bool = False) -> str:
+    def text(self, s: str, secrets_only: bool = False, numeric_field: bool = False) -> str:
         """Apply the rule set. secrets_only skips the numeric-shape PII rules
         (card, phone), which produce false positives on identifier values.
 
@@ -322,6 +412,8 @@ class Redactor:
         """
         for name, pattern, repl in self.rules:
             if secrets_only and name not in _SECRET_RULE_NAMES:
+                continue
+            if numeric_field and name in _NUMERIC_SHAPE_RULES:
                 continue
             if callable(repl):
                 changed = 0
@@ -368,11 +460,13 @@ class Redactor:
                     # Numeric-shape rules stay off so a decimal trace_id is not
                     # eaten as a card number.
                     out[k] = self.text(v, secrets_only=True) if isinstance(v, str) else v
-                elif lk in SENSITIVE_KEYS or (self.redact_user_id and lk in EXTERNAL_ONLY_KEYS):
+                elif is_secret_key(k) or (self.redact_user_id and lk in EXTERNAL_ONLY_KEYS):
                     # Skip when already redacted: verify() defines residue as
                     # "the redactor would still act here", so re-firing on the
                     # sentinel reports a permanent false leak.
-                    if v == REDACTED:
+                    # A bool or null cannot carry a secret; erasing it only hides
+                    # state (`"has_secret": true`).
+                    if v == REDACTED or isinstance(v, bool) or v is None:
                         out[k] = v
                     else:
                         out[k] = REDACTED
@@ -383,7 +477,9 @@ class Redactor:
         if isinstance(node, list):
             return [self._walk(v, key) for v in node]
         if isinstance(node, str):
-            return self.text(node)
+            # The text rules see only the value, so the key guard that keeps
+            # `order_id=4111…` out of the card rule in text mode is applied here.
+            return self.text(node, numeric_field=bool(key and _NUMERIC_KEY.search(key)))
         return node
 
     def line(self, raw: str, json_mode: bool) -> str:

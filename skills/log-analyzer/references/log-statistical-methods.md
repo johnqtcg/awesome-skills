@@ -49,7 +49,7 @@ Heuristic anchors:
 
 ## The 1-in-N-Million Trap
 
-A 0.0001% error rate in a service handling 50 M requests/hour is **5000 errors/hour**. The absolute count looks scary in isolation; the rate is healthy.
+A 0.01% error rate in a service handling 50 M requests/hour is **5000 errors/hour**. The absolute count looks scary in isolation; the rate is healthy. (An earlier revision said 0.0001%, which is 50/hour — `test_reference_recipes.py` now recomputes the example.)
 
 Rule: **if the error ratio is less than your error budget, the count is rarely the story** — unless the errors cluster (one tenant, one endpoint) or the *class* of error is new.
 
@@ -119,13 +119,10 @@ Don't count `msg` strings literally — they often embed identifiers that explod
 "failed to fetch order order-2987183 for user user_19 retry 1"
 ```
 
-Both should count as one error class. Strip identifiers before grouping:
-
-```bash
-jq -r 'select(.level=="ERROR") | .msg' app.log \
-  | sed -E 's/(order|user)[-_][a-z0-9-]+/\1_<ID>/g' \
-  | sort | uniq -c | sort -rn | head -20
-```
+Both should count as one error class. Strip identifiers (UUIDs, long numbers,
+`order-…` / `user_…` IDs) before grouping — the executed recipe is
+`log-tooling-commands.md` → *Identifier Stripping*; it also works with macOS's BSD
+`sed`, where `\b` silently matches nothing.
 
 This collapses cardinality and gives you the real top-N. Use the full identifier value only for **trace walking**, not for counting.
 

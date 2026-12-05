@@ -1,6 +1,6 @@
 ---
 name: log-analyzer
-description: Senior-SRE log analysis specialist. Use when investigating incidents from logs, triaging error spikes, extracting timelines, correlating distributed traces, or separating signal from noise across plain-text, JSON (slog/zap), syslog, journald, container, and Kubernetes logs. ALWAYS use when the user asks to "analyze logs", "find the error", "what went wrong", "investigate this outage", "correlate request_id/trace_id", "look at the log file", or hands over log dumps / aggregator queries / kubectl logs output. Hands off to incident-postmortem when a blameless post-mortem document is requested.
+description: Senior-SRE log analysis specialist. Use when investigating incidents from logs, triaging error spikes, extracting timelines, correlating distributed traces, or separating signal from noise across plain-text, JSON (slog/zap), syslog, journald, container, and Kubernetes logs. ALWAYS use when the user asks to "analyze logs", "find the error", "what went wrong", "investigate this outage", "correlate request_id/trace_id", "look at the log file", or hands over log dumps / aggregator queries / kubectl logs output — including Chinese requests such as "分析日志", "排查报错", "看看日志哪里出错", "按 trace_id 串一下调用链". Hands off to incident-postmortem when a blameless post-mortem document is requested.
 allowed-tools: Read, Grep, Glob, Bash(grep *), Bash(jq *), Bash(wc *), Bash(cut *), Bash(head *), Bash(tail *), Bash(zcat *), Bash(stat *), Bash(kubectl logs *), Bash(python3 ${CLAUDE_SKILL_DIR}/scripts/redact_log.py scan *), Bash(python3 ${CLAUDE_SKILL_DIR}/scripts/redact_log.py verify *)
 ---
 
@@ -123,7 +123,7 @@ legitimate but will prompt (§Command Safety Contract).
 | First non-blank line starts with `{` and parses as JSON | JSON (likely `slog`, `zap`, `pino`, `bunyan`) | `jq` |
 | Lines start with RFC 3164/5424 priority `<NN>` or `<DATE> HOST PROC[PID]:` | syslog | `grep`, `cut` *(`awk`, `journalctl -p`)* |
 | Lines start with ISO-8601 + level keyword (`INFO`, `ERROR`) | text-structured | `grep`, `cut` *(`awk`)* |
-| Output of `kubectl logs ...` (optional `-c`) | container stdout | `kubectl logs --since=… --tail=…`, then treat per inner format |
+| Output of `kubectl logs ...` (optional `-c`) | container stdout | `kubectl logs --since=… --tail=…` (`-l` needs `--tail=-1`: default 10), then per inner format |
 | Output of `journalctl -o json` | systemd journal JSON | `jq` *(`journalctl --since … --until …`)* |
 | Multi-line stack traces (Go panic, Java exception, Python traceback) | mixed — needs aggregation | `grep -A/-B` *(block-aware `awk`, `rg --multiline`)* |
 
@@ -142,19 +142,20 @@ Always redact before quoting:
 
 | Class | Examples | Redaction |
 |---|---|---|
-| Bearer tokens / JWTs | bare `Bearer eyJhbGc…` | `Bearer ***REDACTED***` |
+| Bearer tokens / JWTs | `Bearer eyJhbGc…`; a JWT anywhere else (`eyJ….eyJ….sig`) | `Bearer ***REDACTED***`; `***REDACTED-JWT***` |
 | Authorization header (any scheme) | `Authorization: Bearer …`, `Basic …` | `Authorization: ***REDACTED***` |
-| API keys | `sk-…`, `AKIA…`, `xoxb-…`, `ghp_…` | `***REDACTED-API-KEY***` |
+| API keys | `sk-…`, `AKIA…`, `xoxb-…`, `gh[pousr]_…`, Stripe `sk_live_…` | `***REDACTED-API-KEY***` |
 | Passwords / secrets in URLs | `postgres://user:hunter2@host/db` | `postgres://user:***@host/db` |
 | Email addresses | `alice@example.com` | `a***@example.com` |
-| Phone numbers | `+1-555-123-4567` | `+***-***-4567` (last four kept) |
+| Phone numbers | `+1-555-123-4567`; CN mobile `13812345678` | `+***-***-4567`; `***-***-5678` (last four kept) |
 | Credit card | 13–19 digits passing Luhn | `***REDACTED-PAN***` |
 | IBAN | `GB82WEST…` passing MOD-97 | `***REDACTED-IBAN***` |
-| Government IDs | SSN `123-45-6789`, others | `***REDACTED-ID***` |
+| Government IDs | SSN `123-45-6789`; CN resident ID (birth date + check digit) | `***REDACTED-ID***` |
 | Cookies / session IDs | `Cookie: session=…` | `Cookie: ***REDACTED***` |
 
-Quoted values count: `password="hunter 2"` is redacted in single quotes, double
-quotes and bare form. The replacements above are what the script actually emits —
+Secret-named keys are matched by name, identically in text and `--json` mode —
+`db_password`, `accessToken`, `X-Auth-Token` (rule: `references/log-pii-redaction.md`);
+quoted values count too. The replacements above are what the script actually emits —
 `test_redact_log.py` asserts each, so the table cannot drift.
 
 Quoting rule: when including a sample log line in the report, present it as a fenced code block with the redaction already applied. Never paste raw lines verbatim if they contain any of the above.
