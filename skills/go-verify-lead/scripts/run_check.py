@@ -11,7 +11,9 @@ the full output (with its sha256), and decides the status from the output itself
                     line, the package compiled, and the defect came in via -overlay
                     (the file under test is never edited).
   cmd       pass  = exit 0. Evidence is the exit status only, and the record says so.
-  advisory  --advisory NOTE: a review summary. Never decides the verdict.
+  advisory  --advisory NOTE: a review summary. Never decides the verdict, but for go-review
+            and security-review it is refused unless the review was actually run on this
+            tree (dispatch records written by record_dispatch.py, the skill's hook).
   waiver    --waive REASON: an expected check deliberately not run. Refused for a
                     required check.
 
@@ -174,6 +176,14 @@ def main(argv: list[str] | None = None) -> int:
         if not note:
             print("run_check.py: --advisory needs a summary", file=sys.stderr)
             return 2
+        if args.id in _state.REVIEW_EVIDENCE:
+            gone = _state.undispatched(run_dir, args.id, record["fingerprint"])
+            if gone:
+                kind, _ = _state.REVIEW_EVIDENCE[args.id]
+                print(f"run_check.py: {args.id}: no {kind} dispatch of {', '.join(gone)} is recorded on this tree. "
+                      "Run the review first (go-review-lead dispatches the reviewer agents; go-verify-lead's "
+                      "hook records each dispatch). A summary without the review does not count.", file=sys.stderr)
+                return 2
         record.update({"kind": "advisory", "status": "advisory", "reason": note})
         append_record(run_dir, record)
         print(f"{args.id}: advisory recorded")

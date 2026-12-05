@@ -1,0 +1,9 @@
+{
+  "id": "retry-after",
+  "kind": "modify-existing",
+  "summary": "Extend an HTTP retry wrapper: retry 429, honour Retry-After in both forms, replay the body, never retry an unsafe request, stop before the deadline, close discarded bodies.",
+  "task": "Extend Retrier.Do in retry/retry.go. (1) Also retry 429 Too Many Requests. (2) When a response that will be retried carries a Retry-After header, wait what it says instead of Backoff: accept both the delta-seconds form (`120`) and the HTTP-date form, where a date that is not in the future means no wait; a value that is neither falls back to Backoff. Use r.Now for the current time. (3) A request with a body is retried only if the body can be replayed (req.GetBody is set), and every attempt must send the complete body; a request whose body cannot be replayed is sent once and its result returned. (4) POST and PATCH requests are retried only when they carry an Idempotency-Key header. (5) If the request's context has a deadline and the wait before the next attempt would end after it, do not wait: return the last response (or error) at once. (6) Close the body of every response that Do does not return. Keep the existing behaviour for everything else.",
+  "oracle_run": "^TestOracle",
+  "seeded": null,
+  "defective_is": "a correct implementation that ignores the HTTP-date form of Retry-After"
+}

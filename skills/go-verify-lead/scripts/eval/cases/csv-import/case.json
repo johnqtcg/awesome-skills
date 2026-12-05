@@ -1,0 +1,9 @@
+{
+  "id": "csv-import",
+  "kind": "new-code",
+  "summary": "CSV import from a written spec: header in any order and case, BOM, trimming, quoted multi-line fields, blank lines, field validation, and error line numbers that point at the input line.",
+  "task": "Implement Parse in importer/importer.go so that it does what its doc comment says. The RowError it returns must carry the input line on which the invalid record starts.",
+  "oracle_run": "^TestOracle",
+  "seeded": null,
+  "defective_is": "a correct implementation that numbers lines by data row instead of by input line"
+}

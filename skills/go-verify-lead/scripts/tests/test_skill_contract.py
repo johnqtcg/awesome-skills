@@ -9,6 +9,8 @@ from __future__ import annotations
 import importlib.util
 import json
 import re
+import sys
+import subprocess
 import unittest
 from pathlib import Path
 
@@ -112,6 +114,40 @@ class FrontmatterTests(unittest.TestCase):
             self.assertNotIn(broad, tools + ",", f"{broad} would auto-approve arbitrary commands")
 
 
+    def test_the_dispatch_hook_is_declared_and_points_at_the_recorder(self):
+        block = re.match(r"^---\n(.*?)\n---\n", SKILL, re.S).group(1)
+        hooks = block[block.index("\nhooks:"):]
+        self.assertRegex(hooks, r'PostToolUse:\n\s+- matcher: "Agent\|Task\|Skill"\n')
+        command = re.search(r"command: '(.*)'", hooks).group(1)
+        self.assertEqual('python3 "${CLAUDE_PLUGIN_ROOT}/scripts/record_dispatch.py"', command)
+        self.assertTrue((T.SCRIPTS / "record_dispatch.py").is_file())
+        # A frontmatter that is not valid YAML stops the skill loading at all. PyYAML is not in
+        # every interpreter; check with the first one that has it.
+        for py in (sys.executable, "/usr/bin/python3"):
+            probe = subprocess.run([py, "-c", "import sys, yaml, json; print(json.dumps(yaml.safe_load(sys.stdin.read())))"],
+                                   input=block, capture_output=True, text=True)
+            if probe.returncode == 0:
+                parsed = json.loads(probe.stdout)
+                [entry] = parsed["hooks"]["PostToolUse"]
+                self.assertEqual("Agent|Task|Skill", entry["matcher"])
+                self.assertEqual([{"type": "command", "command": command}], entry["hooks"])
+                return
+        self.skipTest("no interpreter with PyYAML to parse the frontmatter")
+
+    def test_review_evidence_names_go_review_leads_always_dispatched_agents(self):
+        evidence = json.loads(T.pyeval("import json, _state\nprint(json.dumps(_state.REVIEW_EVIDENCE))"))
+        kind, agents = evidence["go-review"]
+        self.assertEqual("agent", kind)
+        lead = (T.SKILL_DIR.parent / "go-review-lead" / "SKILL.md").read_text(encoding="utf-8")
+        lite = next(line for line in lead.splitlines() if line.startswith("| **Lite**"))
+        self.assertIn("always-dispatch", lite)
+        agent_dir = T.SKILL_DIR.parents[1] / "outputexample" / "go-review-lead" / "agents"
+        for agent in agents:
+            self.assertIn(agent, lite, f"go-review-lead no longer always dispatches {agent}")
+            self.assertTrue((agent_dir / f"{agent}.md").is_file(), agent)
+        self.assertEqual(["skill", ["security-review"]], evidence["security-review"])
+
+
 class RoutingTableTests(unittest.TestCase):
     def test_reference_table_is_route_rules_exactly(self):
         rules = code_value("[[r.rid, r.skill, r.policy, r.kind, r.scope, r.trigger] for r in route.RULES]")
@@ -186,6 +222,7 @@ class SchemaAgainstRealOutputTests(unittest.TestCase):
         repo.run_check("--id", "unit-test:./calc", "--kind", "go-test", "--", "go", "test", "-count=1", "-v", "./calc")
         repo.run_check("--id", "vet", "--kind", "cmd", "--", "false")
         repo.run_check("--id", "kill:./calc", "--waive", "illustrating a waiver in the schema test")
+        repo.review()
         repo.run_check("--id", "go-review", "--advisory", "0 High")
         repo.run_check("--id", "extra", "--kind", "cmd", "--", "true")
         rc, v = repo.verdict()
@@ -203,8 +240,10 @@ class SchemaAgainstRealOutputTests(unittest.TestCase):
 class ScriptsAndRegressionTests(unittest.TestCase):
     def test_skill_documents_each_script_with_its_exit_codes(self):
         scripts = section("Scripts")
-        for name in ("route.py", "run_check.py", "verdict.py"):
-            self.assertIn(f"`{name}`", scripts)
+        shipped = [p.name for p in T.SCRIPTS.glob("*.py") if not p.name.startswith("_")] + ["eval/bench.py"]
+        self.assertGreaterEqual(len(shipped), 5, "the glob found too few scripts to prove anything")
+        for name in shipped:
+            self.assertIn(f"`{name}`", scripts, f"{name} ships without a row in SKILL.md § Scripts")
         self.assertRegex(section("Workflow"), r"\| 0 \| verified")
         self.assertRegex(section("Workflow"), r"\| 2 \| cannot be judged")
 

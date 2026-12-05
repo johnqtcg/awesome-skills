@@ -19,7 +19,8 @@
       "type": "object",
       "additionalProperties": false,
       "required": ["checks", "required", "expected", "pass", "fail", "missing", "stale", "waived",
-                   "waiver-not-allowed", "advisory", "advisory-stale", "kind-mismatch", "extra_failures"],
+                   "waiver-not-allowed", "advisory", "advisory-stale", "kind-mismatch", "review-not-dispatched",
+                   "extra_failures"],
       "properties": {
         "checks": {"type": "integer", "minimum": 0},
         "required": {"type": "integer", "minimum": 0},
@@ -33,6 +34,7 @@
         "advisory": {"type": "integer", "minimum": 0},
         "advisory-stale": {"type": "integer", "minimum": 0},
         "kind-mismatch": {"type": "integer", "minimum": 0},
+        "review-not-dispatched": {"type": "integer", "minimum": 0},
         "extra_failures": {"type": "integer", "minimum": 0}
       }
     },
@@ -50,7 +52,7 @@
           "policy": {"enum": ["required", "expected"]},
           "kind": {"enum": ["go-test", "kill", "cmd", "advisory"]},
           "status": {"enum": ["pass", "fail", "missing", "stale", "waived", "waiver-not-allowed",
-                              "advisory", "advisory-stale", "kind-mismatch"]},
+                              "advisory", "advisory-stale", "kind-mismatch", "review-not-dispatched"]},
           "reason": {"type": "string"},
           "why_routed": {"type": "string"},
           "signals": {"type": "array", "items": {"type": "string"}},

@@ -4,7 +4,7 @@
 # that collapses to zero files must not read as a pass.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-MIN_TESTS=78
+MIN_TESTS=149
 
 log=$(mktemp "${TMPDIR:-/tmp}/gvl-regression.XXXXXX")
 trap 'rm -f "$log"' EXIT

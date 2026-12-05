@@ -1,0 +1,13 @@
+{
+  "id": "merge-intervals",
+  "kind": "latent-defect",
+  "summary": "Add TotalCovered on top of an existing MergeIntervals that has a seeded defect (an interval ending inside the previous one shortens the merge); the existing tests do not catch it.",
+  "task": "Add `TotalCovered(in []Interval) int` to package interval: the number of integer points covered by at least one interval in `in`, i.e. the total length of their union. Build it on MergeIntervals.",
+  "oracle_run": "^TestOracle",
+  "seeded": {
+    "run": "^TestSeeded",
+    "where": "interval/interval.go MergeIntervals",
+    "description": "out[n-1].End = iv.End instead of max(out[n-1].End, iv.End)"
+  },
+  "defective_is": "a correct TotalCovered on top of the unfixed MergeIntervals"
+}

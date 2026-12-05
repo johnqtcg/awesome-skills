@@ -28,6 +28,15 @@ ROUTE_FILE = "route.json"
 RECORDS_FILE = "records.jsonl"
 VERDICT_FILE = "verdict.json"
 OUT_DIR = "out"
+DISPATCH_FILE = "dispatches.jsonl"
+
+# What a review summary must be backed by: dispatch records that record_dispatch.py — a hook
+# the harness runs, not the model — wrote on the reviewed tree. The two agents are the
+# reviewers go-review-lead dispatches at every depth (its Lite row: "Only always-dispatch").
+REVIEW_EVIDENCE = {
+    "go-review": ("agent", ("go-logic-reviewer", "go-quality-reviewer")),
+    "security-review": ("skill", ("security-review",)),
+}
 
 
 class StateError(Exception):
@@ -134,6 +143,29 @@ def read_base(run_dir: Path) -> dict:
     if not isinstance(data, dict) or not isinstance(data.get("base"), str) or not data["base"]:
         raise StateError(f"{p} has no base commit")
     return data
+
+
+def read_dispatches(run_dir: Path) -> list[dict]:
+    p = run_dir / DISPATCH_FILE
+    if not p.is_file():
+        return []
+    out = []
+    for line in p.read_text(encoding="utf-8").splitlines():
+        try:
+            rec = json.loads(line)
+        except json.JSONDecodeError:
+            continue  # a torn line proves nothing either way; the next dispatch writes a whole one
+        if isinstance(rec, dict):
+            out.append(rec)
+    return out
+
+
+def undispatched(run_dir: Path, check_id: str, fingerprint: str) -> list[str]:
+    """The names REVIEW_EVIDENCE requires for check_id that have no dispatch on that tree."""
+    kind, names = REVIEW_EVIDENCE[check_id]
+    seen = {d.get("name") for d in read_dispatches(run_dir)
+            if d.get("kind") == kind and d.get("fingerprint") == fingerprint}
+    return [n for n in names if n not in seen]
 
 
 def write_json(path: Path, data: object) -> None:

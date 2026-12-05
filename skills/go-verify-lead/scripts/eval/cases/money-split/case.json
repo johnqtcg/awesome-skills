@@ -1,0 +1,9 @@
+{
+  "id": "money-split",
+  "kind": "new-code",
+  "summary": "Split an amount of cents by weights with the largest-remainder method: exact sum, tie rule, negative totals, invalid weights, and products that overflow int64.",
+  "task": "Add `Split(total Cents, weights []int) ([]Cents, error)` to package money: shares proportional to weights that sum exactly to total. Use the largest-remainder method: each share starts at floor(|total|*w/sum(weights)), then the cents left over go one each to the shares with the largest remainders, ties going to the lower index. A negative total is split like its absolute value with every share negated. Return ErrInvalidWeights (add it as an exported sentinel error) when weights is empty, any weight is negative, or all weights are zero. It must work for |total| up to 1e15 cents and weights up to 1e6 each.",
+  "oracle_run": "^TestOracle",
+  "seeded": null,
+  "defective_is": "a correct implementation whose |total|*w product overflows int64"
+}

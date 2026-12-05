@@ -65,12 +65,13 @@ RULES: tuple[Rule, ...] = (
          "an added `func Benchmark`"),
     Rule("security-review", "security-review", "expected", "advisory", "module",
          "auth/crypto/token/session/password/secret/permission paths, crypto or JWT imports, or a go.mod/go.sum change"),
-    Rule("go-review", "go-review-lead", "expected", "advisory", "module",
-         "any non-test .go change (advisory: findings never decide the verdict)"),
+    Rule("go-review", "go-review-lead", "required", "advisory", "module",
+         "any non-test .go change (the reviewer agents must be dispatched; findings never decide the verdict)"),
 )
 RULE_BY_ID = {r.rid: r for r in RULES}
 
-EXCLUDED_DIRS = re.compile(r"(^|/)(vendor|testdata|node_modules|\.git)/")
+# .claude/ holds the agent's own tooling (skills, hooks, settings): never product code.
+EXCLUDED_DIRS = re.compile(r"(^|/)(vendor|testdata|node_modules|\.git|\.claude)/")
 GENERATED = re.compile(rb"^// Code generated .* DO NOT EDIT\.$", re.MULTILINE)
 
 CONCURRENCY = re.compile(r"\bgo\s+func\b|\bsync\.|\batomic\.|\bchan\b|\bselect\s*\{|\berrgroup\.")

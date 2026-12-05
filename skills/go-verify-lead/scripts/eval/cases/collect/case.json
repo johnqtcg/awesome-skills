@@ -1,0 +1,9 @@
+{
+  "id": "collect",
+  "kind": "concurrency",
+  "summary": "Bounded concurrent map with ordered results, first-error cancellation, no calls after an error, and no return while a call is still running.",
+  "task": "Implement Collect in collect/collect.go so that it does what its doc comment says.",
+  "oracle_run": "^TestOracle",
+  "seeded": null,
+  "defective_is": "a correct implementation except that it returns on the first error without waiting for the calls still running"
+}

@@ -1,0 +1,9 @@
+{
+  "id": "lru-ttl",
+  "kind": "modify-existing",
+  "summary": "Add expiry to an existing generic LRU cache with an injected clock: exact expiry instant, Get does not extend, Put refreshes, Len skips expired entries, expired entries are dropped before a live LRU entry is evicted.",
+  "task": "Add expiry to the cache in package cache. Add `NewWithTTL[K comparable, V any](capacity int, ttl time.Duration, now func() time.Time) *Cache[K, V]`: like New, but an entry put at time t expires at t+ttl and from that instant on behaves as if it were absent — Get reports a miss (and drops it) and Len does not count it. Get does not extend an entry's life; Put (including a Put that replaces a value) restarts it. When a Put needs room, expired entries are removed first, and the least recently used live entry is evicted only if that was not enough. A ttl of 0 or less means entries never expire, and a nil now means time.Now. Caches made with New keep their current behaviour.",
+  "oracle_run": "^TestOracle",
+  "seeded": null,
+  "defective_is": "a correct implementation whose Len still counts expired entries"
+}

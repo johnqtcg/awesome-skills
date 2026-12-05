@@ -77,6 +77,23 @@ class Repo:
     def run_check(self, *args: str) -> subprocess.CompletedProcess:
         return self.script("run_check.py", *args)
 
+    def dispatch(self, name: str, tool: str = "Agent", cwd: Path | None = None) -> subprocess.CompletedProcess:
+        """Feed record_dispatch.py the PostToolUse event the harness sends for one tool call."""
+        inp = {"skill": name} if tool == "Skill" else {"subagent_type": name, "prompt": "review"}
+        event = {"hook_event_name": "PostToolUse", "tool_name": tool, "tool_input": inp,
+                 "tool_use_id": "toolu_test", "cwd": str(cwd or self.root)}
+        return subprocess.run([sys.executable, str(SCRIPTS / "record_dispatch.py")], input=json.dumps(event),
+                              cwd=self.root, capture_output=True, text=True, env=go_env(), timeout=120)
+
+    def review(self) -> None:
+        """What go-review-lead leaves behind at its smallest depth: the two always-dispatched agents."""
+        for name in ("go-quality-reviewer", "go-logic-reviewer"):
+            self.dispatch(name)
+
+    def dispatches(self) -> list[dict]:
+        p = self.run_dir / "dispatches.jsonl"
+        return [json.loads(l) for l in p.read_text().splitlines() if l.strip()] if p.is_file() else []
+
     def verdict(self) -> tuple[int, dict]:
         proc = self.script("verdict.py")
         try:

@@ -2,6 +2,12 @@
 name: go-verify-lead
 description: Verify a Go change before calling it done — route the diff to the test skills it needs (unit-test, fuzzing-test, api-integration-test, e2e-test, load-test, go-benchmark), run every check through a recorder that keeps the output and judges it from the output itself, prove new tests catch an injected defect, take reviews as advisory, and compute one verdict JSON with a script. Use when a coding agent finishes a Go task, before a commit or PR, or when asked "is this change verified / tested enough". NOT for writing tests by itself (unit-test), reviewing code (go-review-lead), or CI design (go-ci-workflow).
 allowed-tools: Read, Grep, Glob, Skill, Agent, Bash(python3 ${CLAUDE_SKILL_DIR}/scripts/route.py*), Bash(python3 ${CLAUDE_SKILL_DIR}/scripts/verdict.py*)
+hooks:
+  PostToolUse:
+    - matcher: "Agent|Task|Skill"
+      hooks:
+        - type: command
+          command: 'python3 "${CLAUDE_PLUGIN_ROOT}/scripts/record_dispatch.py"'
 ---
 
 # Go Verify Lead — Verification Orchestrator
@@ -43,9 +49,12 @@ they are **advisory** — they never decide the verdict.
    test (`unit-test` → `references/killer-case-patterns.md` § Verifying the Kill). An
    overlay whose key does not match go's path is ignored silently — the record then says
    the mutant was not caught, which is the truth.
-7. **Reviews are advisory.** A review finding that a tool can show (a compile error, a
-   `-race` report, a `go vet` finding) is re-run as its own check through `run_check.py`;
-   that check, not the review, can block.
+7. **Reviews are advisory, but they must run.** Their findings never decide the verdict;
+   a finding a tool can show (a compile error, a `-race` report, a `go vet` finding) is
+   re-run as its own check through `run_check.py`, and that check can block. The review
+   itself cannot be replaced by a summary you write: `go-review` is required, and its note
+   is accepted only after go-review-lead has dispatched its reviewer agents on this tree,
+   which this skill's hook records (`record_dispatch.py`).
 8. **`thirdparty-api-integration-test` runs only when the user invokes it** (the skill has
    `disable-model-invocation`). Ask; if the user declines, waive with that reason.
 
@@ -96,9 +105,14 @@ python3 "$S/run_check.py" --id kill:./calc:upper-bound --kind kill -- \
 
 ### 4. Reviews (advisory)
 
-Invoke `go-review-lead` (and `security-review` when routed). Record a one-line summary —
-counts by severity and the High findings — then re-run anything tool-evidenced as its own
-check (rule 7):
+Invoke `go-review-lead` (and `security-review` when routed) **after** this skill is running
+and on the final tree — this skill's hook records each Agent and Skill call with the tree's
+fingerprint, and the summary below is refused without `go-quality-reviewer` and
+`go-logic-reviewer` dispatched on the current tree (a `security-review` summary needs a
+`security-review` skill call). Reviewing yourself instead does not count, and `go-review`
+cannot be waived. Wait for the agents' reports, then record a one-line summary — counts by
+severity and the High findings — and re-run anything tool-evidenced as its own check
+(rule 7):
 
 ```bash
 python3 "$S/run_check.py" --id go-review --advisory "2 Medium (error wrapping), 0 High"
@@ -137,6 +151,7 @@ own checks back. Its JSON shape is `references/verdict-schema.json`; statuses:
 | `stale` | yes | recorded before the Go sources last changed |
 | `waiver-not-allowed` | yes | a waiver on a required check |
 | `kind-mismatch` | yes | e.g. an advisory note standing in for a test run |
+| `review-not-dispatched` | yes | a review summary with no recorded dispatch of the review on the tree it describes |
 
 A failing record that matches no routed check (an extra `lint` run, say) also blocks while
 it is current.
@@ -162,6 +177,9 @@ contain.
 | `route.py` | 0 routed · 2 not a repo / bad base / base mismatch (needs `--reset`) | yes (read-only) |
 | `run_check.py` | 0 pass · advisory · waived · 1 fail · 2 not recorded | **no** — it executes the command it is given, so pre-approving it would pre-approve any command |
 | `verdict.py` | 0 verified · 1 not · 2 cannot judge | yes (read-only) |
+| `record_dispatch.py` | always 0 (a hook must not break the session) | runs as this skill's PostToolUse hook, never by hand |
+| `check_installed_skills.py` | 0 every routed skill installed and identical · 1 one differs or is missing · 2 usage | no — maintenance, not part of the workflow |
+| `eval/bench.py` | 0 ok · 1 unsound case or invalid run · 2 usage or harness error | no — maintenance; `run` calls `claude` and spends money |
 
 Python 3.9+, standard library only. `_state.py` holds the base, the run directory and the
 Go-source fingerprint; all three scripts import it, so they cannot disagree about which tree
@@ -172,3 +190,4 @@ a record belongs to.
 - `references/routing-rules.md` — which change routes which check (mirrors `route.py`)
 - `references/check-kinds.md` — what each kind accepts as proof, and why
 - `references/verdict-schema.json` — the verdict JSON
+- `scripts/eval/README.md` — the benchmark that measures this pipeline against a no-skill baseline (maintenance, not part of the workflow)

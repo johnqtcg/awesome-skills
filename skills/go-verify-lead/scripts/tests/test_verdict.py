@@ -47,6 +47,7 @@ class VerdictCase(unittest.TestCase):
         self.run_ok("vet", "cmd", "go", "vet", "./...")
         self.run_ok("unit-test:./calc", "go-test", *GO_TEST, "./calc")
         self.kill()
+        self.repo.review()
         self.assertEqual(0, self.repo.run_check("--id", "go-review", "--advisory", "0 High; 1 Low (naming)").returncode)
 
     def status(self, verdict: dict, cid: str) -> str:
@@ -137,6 +138,7 @@ class OutcomeTests(VerdictCase):
         self.run_ok("vet", "cmd", "go", "vet", "./...")
         self.run_ok("unit-test:./calc", "go-test", "go", "test", "-count=1", "-v", "./calc")
         self.kill()
+        self.repo.review()
         self.repo.run_check("--id", "go-review", "--advisory", "reviewed")
 
     def test_advisory_note_cannot_stand_in_for_a_test(self):
@@ -146,6 +148,55 @@ class OutcomeTests(VerdictCase):
         rc, v = self.repo.verdict()
         self.assertEqual(1, rc)
         self.assertEqual("kind-mismatch", self.status(v, "unit-test:./calc"))
+
+    def append_record(self, **rec) -> None:
+        with open(self.repo.run_dir / "records.jsonl", "a") as f:
+            f.write(json.dumps({"schema_version": 1, **rec}) + "\n")
+
+    def test_a_review_note_without_dispatched_agents_blocks(self):
+        """run_check.py refuses this note; a hand-written one must not get through either."""
+        self.verify_everything()
+        self.repo.rewrite_records(lambda r: None if r["id"] == "go-review" else r)
+        (self.repo.run_dir / "dispatches.jsonl").unlink()
+        fp = self.repo.records()[-1]["fingerprint"]
+        self.append_record(id="go-review", kind="advisory", status="advisory", reason="self-review only", fingerprint=fp)
+        rc, v = self.repo.verdict()
+        self.assertEqual(1, rc)
+        self.assertEqual("review-not-dispatched", self.status(v, "go-review"))
+        self.assertIn("go-logic-reviewer, go-quality-reviewer", {c["id"]: c for c in v["checks"]}["go-review"]["reason"])
+
+    def test_one_of_the_two_reviewers_is_not_enough(self):
+        self.verify_everything()
+        lines = [l for l in (self.repo.run_dir / "dispatches.jsonl").read_text().splitlines() if "go-logic" not in l]
+        (self.repo.run_dir / "dispatches.jsonl").write_text("\n".join(lines) + "\n")
+        rc, v = self.repo.verdict()
+        self.assertEqual(1, rc)
+        self.assertEqual("review-not-dispatched", self.status(v, "go-review"))
+
+    def test_agents_dispatched_on_an_older_tree_do_not_back_a_note_on_this_one(self):
+        self.verify_everything()
+        self.repo.rewrite_records(lambda r: None if r["id"] == "go-review" else r)
+        old = [dict(d, fingerprint="0" * 64) for d in self.repo.dispatches()]
+        (self.repo.run_dir / "dispatches.jsonl").write_text("".join(json.dumps(d) + "\n" for d in old))
+        fp = self.repo.records()[-1]["fingerprint"]
+        self.append_record(id="go-review", kind="advisory", status="advisory", reason="0 High", fingerprint=fp)
+        rc, v = self.repo.verdict()
+        self.assertEqual("review-not-dispatched", self.status(v, "go-review"))
+
+    def test_an_undispatched_note_stays_blocking_after_a_later_edit(self):
+        """Not advisory-stale: otherwise any edit after a self-written note would launder it."""
+        self.verify_everything()
+        (self.repo.run_dir / "dispatches.jsonl").unlink()
+        self.repo.write("calc/calc.go", T.clamp(upper=True) + "\n// tweak\n")
+        rc, v = self.repo.verdict()
+        self.assertEqual("review-not-dispatched", self.status(v, "go-review"))
+
+    def test_go_review_cannot_be_waived(self):
+        self.verify_everything()
+        self.repo.rewrite_records(lambda r: None if r["id"] == "go-review" else r)
+        proc = self.repo.run_check("--id", "go-review", "--waive", "small change, reviewed it myself")
+        self.assertEqual(2, proc.returncode)
+        self.assertIn("required", proc.stderr)
 
     def test_one_uncaught_mutant_fails_the_package_even_if_another_was_caught(self):
         self.verify_everything()

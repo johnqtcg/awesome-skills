@@ -36,10 +36,9 @@ class LogicChangeTests(RouteTestCase):
         self.repo.write("calc/calc.go", T.clamp(upper=True))
         checks = self.repo.checks()
         self.assertEqual({"baseline", "vet", "unit-test:./calc", "kill:./calc", "go-review"}, set(checks))
-        for cid in ("baseline", "vet", "unit-test:./calc"):
+        for cid in ("baseline", "vet", "unit-test:./calc", "go-review"):
             self.assertEqual("required", checks[cid]["policy"], cid)
-        for cid in ("kill:./calc", "go-review"):
-            self.assertEqual("expected", checks[cid]["policy"], cid)
+        self.assertEqual("expected", checks["kill:./calc"]["policy"])
         self.assertEqual("go-test", checks["baseline"]["kind"],
                          "without check-fast the baseline is a raw go test and needs PASS evidence")
         self.assertEqual("advisory", checks["go-review"]["kind"])
@@ -88,6 +87,11 @@ class LogicChangeTests(RouteTestCase):
     def test_vendor_and_testdata_are_ignored(self):
         self.repo.write("vendor/x/x.go", "package x\n")
         self.repo.write("calc/testdata/case.go", "package ignored\n")
+        self.assertEqual([], self.repo.route()["checks"])
+
+    def test_agent_tooling_dir_is_ignored(self):
+        self.repo.write(".claude/skills/unit-test/scripts/tests/golden/x.go", "package golden\n")
+        self.repo.write(".claude/hooks/gate.sh", "#!/bin/sh\n")
         self.assertEqual([], self.repo.route()["checks"])
 
 

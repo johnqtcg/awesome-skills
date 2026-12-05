@@ -24,7 +24,7 @@ difference, so edit `route.py` first and regenerate this table from it.
 | `load-test` | `load-test` | expected | cmd | module | k6 scripts (*.k6.js) or files under load/, loadtest/, k6/ or perf/ |
 | `benchmark` | `go-benchmark` | expected | cmd | package | an added `func Benchmark` |
 | `security-review` | `security-review` | expected | advisory | module | auth/crypto/token/session/password/secret/permission paths, crypto or JWT imports, or a go.mod/go.sum change |
-| `go-review` | `go-review-lead` | expected | advisory | module | any non-test .go change (advisory: findings never decide the verdict) |
+| `go-review` | `go-review-lead` | required | advisory | module | any non-test .go change (the reviewer agents must be dispatched; findings never decide the verdict) |
 
 ## Notes
 

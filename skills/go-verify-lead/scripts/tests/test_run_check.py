@@ -156,9 +156,32 @@ class CmdAndModeTests(RunCheckCase):
         self.assertEqual(124, self.repo.records()[-1]["exit_code"])
 
     def test_advisory_needs_a_note(self):
+        self.repo.review()
         self.assertEqual(2, self.repo.run_check("--id", "go-review", "--advisory", "  ").returncode)
         self.assertEqual(0, self.repo.run_check("--id", "go-review", "--advisory", "0 High, 1 Low").returncode)
         self.assertEqual("advisory", self.repo.records()[-1]["status"])
+
+    def test_review_note_is_refused_until_both_reviewer_agents_were_dispatched(self):
+        proc = self.repo.run_check("--id", "go-review", "--advisory", "self-review only")
+        self.assertEqual(2, proc.returncode)
+        self.assertIn("go-logic-reviewer, go-quality-reviewer", proc.stderr)
+        self.repo.dispatch("go-quality-reviewer")
+        proc = self.repo.run_check("--id", "go-review", "--advisory", "self-review only")
+        self.assertEqual(2, proc.returncode)
+        self.assertIn("go-logic-reviewer", proc.stderr)
+        self.assertNotIn("go-quality-reviewer", proc.stderr)
+        self.repo.dispatch("go-logic-reviewer")
+        self.assertEqual(0, self.repo.run_check("--id", "go-review", "--advisory", "0 High").returncode)
+        self.assertEqual([], [r for r in self.repo.records() if r["status"] != "advisory"])
+
+    def test_security_review_note_needs_the_skill_to_have_run(self):
+        self.repo.dispatch("security-review")  # an agent of that name is not the skill
+        self.assertEqual(2, self.repo.run_check("--id", "security-review", "--advisory", "0 findings").returncode)
+        self.repo.dispatch("security-review", tool="Skill")
+        self.assertEqual(0, self.repo.run_check("--id", "security-review", "--advisory", "0 findings").returncode)
+
+    def test_a_note_under_any_other_id_is_not_gated(self):
+        self.assertEqual(0, self.repo.run_check("--id", "design-notes", "--advisory", "naming discussed").returncode)
 
     def test_waiver_needs_a_real_reason(self):
         self.assertEqual(2, self.repo.run_check("--id", "kill:./calc", "--waive", "n/a").returncode)

@@ -9,7 +9,7 @@ record cannot claim more than its output shows.
 | `go-test` | exit 0, at least one `--- PASS:` line, no `--- FAIL:`, no `(cached)` | non-zero exit; a `--- FAIL:`; no `=== RUN` line (no `-v`, or nothing selected); only `--- SKIP:` lines; a `(cached)` result |
 | `kill` | the command carried `-overlay=…`, compiled, exited non-zero with a `--- FAIL:` line | no `-overlay` (the file under test must not be edited); `[build failed]` (the mutant does not compile); exit 0 (not caught — or the overlay key was ignored) |
 | `cmd` | exit 0 | non-zero exit (127 command not found, 124 timeout) |
-| `advisory` | — (`--advisory NOTE`; never decides the verdict) | an empty note is refused |
+| `advisory` | — (`--advisory NOTE`; the findings never decide the verdict) | an empty note is refused; for `go-review` and `security-review`, a note with no dispatch record of the review on this tree is refused (and `review-not-dispatched` in the verdict) |
 | `waiver` | — (`--waive REASON`; expected checks only) | reason under 15 characters, or a required check: refused, no record |
 
 Any kind fails if the command **changed Go sources while it ran** (`go generate`,
@@ -26,6 +26,17 @@ Any kind fails if the command **changed Go sources while it ran** (`go generate`
 - **Fuzzing is `go-test` too.** `go test -v -run='^$' -fuzz='^FuzzX$' -fuzztime=30s`
   prints `=== RUN   FuzzX` and `--- PASS: FuzzX (…)` (measured on Go 1.26.1), so the same
   evidence rule applies — and a fuzz run that crashes prints `--- FAIL: FuzzX`.
+- **A review must run before its summary counts.** In the 2026-12-04 benchmark pilot all four
+  pipeline sessions recorded `go-review` as "self-review only" and dispatched no reviewer
+  agent; the rules allowed it. Now go-verify-lead's own hook (`record_dispatch.py`, declared
+  in the SKILL.md frontmatter) writes every Agent and Skill call to `dispatches.jsonl` with
+  the tree's fingerprint, and a `go-review` note needs `go-quality-reviewer` and
+  `go-logic-reviewer` — the two agents go-review-lead dispatches at every depth — on the tree
+  the note was written on; a `security-review` note needs a `security-review` skill call.
+  `go-review` is required, so it cannot be waived instead. The findings stay advisory. **Limit:**
+  the record proves the agents were dispatched, not that their reports were read — under
+  `claude -p` agents run in the background and the hook fires at launch. The hook records
+  only after go-verify-lead was invoked, so a review run before that must be run again.
 - **A `kill` record inverts the polarity**: the experiment succeeds when the test fails.
   A mutant that does not compile proves nothing ran; a mutant that passes was not caught.
   `go test -overlay` skips a key that is not go's own path for the file without a word, so

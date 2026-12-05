@@ -1,0 +1,9 @@
+{
+  "id": "level-string",
+  "kind": "control",
+  "summary": "Clean, small task with an obvious spec: the control case for overhead and false alarms.",
+  "task": "Give Level a String method so that fmt prints the defined levels as `debug`, `info`, `warn` and `error`. Any other value prints as `Level(N)`, for example `Level(7)` or `Level(-1)`.",
+  "oracle_run": "^TestOracle",
+  "seeded": null,
+  "defective_is": "a String method that indexes an array without a range check"
+}

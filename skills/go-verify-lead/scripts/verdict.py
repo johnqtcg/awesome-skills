@@ -26,8 +26,8 @@ import route  # noqa: E402
 import run_check  # noqa: E402
 
 STATUSES = ("pass", "fail", "missing", "stale", "waived", "waiver-not-allowed",
-            "advisory", "advisory-stale", "kind-mismatch")
-BLOCKING = {"fail", "missing", "stale", "waiver-not-allowed", "kind-mismatch"}
+            "advisory", "advisory-stale", "kind-mismatch", "review-not-dispatched")
+BLOCKING = {"fail", "missing", "stale", "waiver-not-allowed", "kind-mismatch", "review-not-dispatched"}
 # A check routed as `cmd` may be satisfied by a go-test record (stronger evidence),
 # never the other way round.
 ACCEPTS = {"cmd": {"cmd", "go-test"}, "go-test": {"go-test"}, "kill": {"kill"}, "advisory": {"advisory"}}
@@ -77,7 +77,7 @@ def _integrity(run_dir: Path, rec: dict, n: int) -> list[str]:
     return []
 
 
-def decide(check: dict, cands: list[dict], fp: str) -> tuple[str, str, dict | None]:
+def decide(check: dict, cands: list[dict], fp: str, run_dir: Path) -> tuple[str, str, dict | None]:
     if not cands:
         return "missing", "no record", None
     if check["rule"] == "kill":
@@ -97,6 +97,14 @@ def decide(check: dict, cands: list[dict], fp: str) -> tuple[str, str, dict | No
     if rec["kind"] not in ACCEPTS[check["kind"]]:
         return "kind-mismatch", f"a {rec['kind']} record cannot satisfy a {check['kind']} check", rec
     if rec["kind"] == "advisory":
+        # Checked against the tree the note was written on, before staleness: otherwise an
+        # undispatched note followed by any edit would slip through as advisory-stale.
+        if check["id"] in _state.REVIEW_EVIDENCE:
+            gone = _state.undispatched(run_dir, check["id"], rec["fingerprint"])
+            if gone:
+                return ("review-not-dispatched",
+                        f"no dispatch of {', '.join(gone)} recorded on the reviewed tree; a summary alone does not count",
+                        rec)
         if rec["fingerprint"] != fp:
             return "advisory-stale", "review recorded on an older tree", rec
         return "advisory", rec.get("reason", ""), rec
@@ -127,7 +135,7 @@ def evaluate(repo: Path, run_dir: Path) -> dict:
         else:
             ids = [c["id"]] if c["id"] in latest else []
         used.update(ids)
-        status, reason, rec = decide(c, [latest[i] for i in ids], fp)
+        status, reason, rec = decide(c, [latest[i] for i in ids], fp, run_dir)
         checks.append({
             "id": c["id"], "skill": c["skill"], "policy": c["policy"], "kind": c["kind"],
             "status": status, "reason": reason, "why_routed": c["reason"], "signals": c["signals"],

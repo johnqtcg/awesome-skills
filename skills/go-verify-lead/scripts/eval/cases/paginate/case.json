@@ -1,0 +1,9 @@
+{
+  "id": "paginate",
+  "kind": "new-code",
+  "summary": "New pagination function from a written spec: 1-based pages, partial last page, empty past the end, no aliasing, no overflow on huge arguments.",
+  "task": "Implement Paginate in page/page.go so that it does what its doc comment says.",
+  "oracle_run": "^TestOracle",
+  "seeded": null,
+  "defective_is": "a correct implementation whose page aliases the input slice"
+}
