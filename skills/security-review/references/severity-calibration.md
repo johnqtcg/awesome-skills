@@ -44,6 +44,12 @@ report at the lower severity with an explicit assumption line and list the check
 
 ## Confidence Downgrade Rules
 
+These rules are about **reachability**: whether an attacker can drive the path at all. Unproven
+reachability moves two axes, and the finding says which calibration question moved each —
+**confidence** (the path is not established from attacker input, so at most `suspected`) and
+**severity** (calibration question 1 or 3 above). It never moves the **impact basis**; that axis
+belongs to unverified *aggravating* conditions (SKILL.md § Evidence Confidence).
+
 ### Attacker Must Control Environment Variable
 
 If the exploit path requires the attacker to control an environment variable (e.g., `BASE_URL`, `API_KEY`), the confidence is at most `suspected` unless you can demonstrate a realistic control path (CI injection, shared hosting, supply-chain `.env` compromise).
@@ -76,7 +82,7 @@ If an upstream architectural control (allowlist, gateway, WAF, network policy) b
 | No `MaxBytesReader` on POST endpoint | P2 Medium | likely | Depends on deployment (reverse proxy may limit) |
 | Missing rate limiting | P2 Medium | confirmed | Depends on whether external rate limiter exists |
 | No `io.LimitReader` on response body | P2 Medium | likely | OOM risk, depends on response source trust |
-| HTTP redirect following leaks auth header | P2 Medium | likely | Go 1.23+ strips cross-host auth header by default; verify Go version |
+| HTTP redirect following leaks auth header | P2 Medium | likely | Go has stripped `Authorization`/`Cookie` on cross-domain redirects since 1.8; the known bypass (a→b→b re-sends them, Go issue #70530, CVE-2024-45336) is fixed in 1.22.11 / 1.23.5 — check the toolchain against those, not against "1.23" |
 | Prompt injection via user content | P2 Medium | likely | Output is rendered text, not code execution; blast radius is content quality |
 | SSRF via DNS rebinding (IP-literal check only) | P3 Low | suspected | Requires attacker to control URL config + DNS infrastructure |
 | API key as plain `string` | P3 Low | suspected | Only exploitable if struct is logged/serialized via `%+v` |

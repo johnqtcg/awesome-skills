@@ -167,6 +167,7 @@ infer:
 | `summary.baseline` | `present` or `absent`. `absent` is the machine form of `Baseline not found` and requires every finding to carry `status: "new"` and every `changes` counter except `new` to be `0` |
 | `counts.overflow` | Findings identified but not itemised because the report hit its per-severity cap. Non-zero means `findings[]` is **incomplete** and must not be read as the full set. **Never applies to P0/P1** — both drive `summary.pass` directly, so every P0/P1 finding must be itemised; only `counts.p2`/`counts.p3` may exceed their itemised count |
 | `findings[].domain` | The Gate D domain, `1`-`10`. Legitimately **absent** for findings that come from a scenario checklist rather than Gate D — authentication, authorization/IDOR and input validation are Scenario Checklists 1 and 2, not one of the ten domains |
+| `stack` | The detected stack(s), comma-joined for a multi-stack repo. `"none"` — alone, never in a list — for a change with no detectable language stack (IaC-only, shell scripts, design docs); Domain 8 is then judged without a sink table and that gap goes in §9 |
 | `findings[].file` | `path:line` preferred; `path:symbol` accepted where the line is not stable across the diff |
 | `suppressed[]` | Candidates examined and ruled out, one object per candidate with exactly three keys: `candidate` (the vulnerability class, as a string — **not** `class`), `rule` (the numbered suppression rule that justified it, an integer), and `residual_risk` (the assumption it rests on — **not** `residual`). Present so a consumer can tell "examined and ruled out" from "never looked at" — an empty `findings[]` alone cannot convey that. Example: `{"candidate": "SSRF via http.Get", "rule": 2, "residual_risk": "holds while the allowlist stays a compile-time constant"}` |
 
@@ -252,10 +253,38 @@ signals (`database/sql` imported → Domain 2 must be `Applicable`).
 
 All of these run against local source. Anything targeting a running system first requires §1.
 
-```bash
-# secret pattern sweep
-rg -n "(AKIA[0-9A-Z]{16}|-----BEGIN (RSA|EC|OPENSSH|PRIVATE) KEY-----|ghp_[A-Za-z0-9]{36}|xox[baprs]-|AIza[0-9A-Za-z\-_]{35}|password\s*=|secret\s*=|token\s*=)" .
+### Secret sweep — the only copy
 
+Every stack reference points here; do not keep a local variant. It is a cheap triage pass, not
+a secret scanner — when `gitleaks` or `trufflehog` is available, run it as well (both are static
+and execute nothing from the repository). Not matched on purpose: unquoted YAML values
+(`password: hunter2`) and values containing spaces, which cost more false positives than they
+find.
+
+```bash
+rg -n --hidden -g '!.git' \
+  -e '(AKIA|ASIA)[0-9A-Z]{16}' \
+  -e '[-]{5}BEGIN ((RSA|DSA|EC|OPENSSH|ENCRYPTED|PGP) )?PRIVATE KEY( BLOCK)?[-]{5}' \
+  -e 'gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{22,}' \
+  -e 'xox[baprs]-[A-Za-z0-9-]{10,}' \
+  -e 'AIza[0-9A-Za-z_-]{35}' \
+  -e '[rs]k_(live|test)_[A-Za-z0-9]{16,}' \
+  -e "(?i)(password|passwd|pwd|secret|token|api[_-]?key)[a-z0-9_]*[\"']?\s*(:=|=|:)\s*[\"'][^\"'\s\$<{][^\"'\s]{3,}[\"']" \
+  -e "^\s*(export\s+)?[A-Z0-9_]*(PASSWORD|SECRET|TOKEN|API_?KEY)[A-Z0-9_]*=[^\s\$\"'{<][^\s]{3,}" \
+  .
+```
+
+`scripts/tests/test_examples_executable.py` runs this exact command against assembled fixtures:
+the RSA / EC / DSA / OpenSSH / encrypted / PKCS#8 private-key headers, AWS, GitHub classic and
+fine-grained, Slack, Google and Stripe key shapes, a Go `:=` assignment, JSON, YAML and `.env`
+lines — and must stay silent on public keys, certificates, `os.Getenv` reads, `${VAR}`
+references and placeholders. The private-key pattern it replaced matched only
+`-----BEGIN PRIVATE KEY-----` — not one of the RSA, EC or OpenSSH headers that `openssl` and
+`ssh-keygen` write — and the four per-stack copies it replaced disagreed with each other.
+
+### Scanners
+
+```bash
 # Go race detector on changed packages (Standard/Deep if tests exist) — EXECUTES the reviewed
 # code: only after the user approves it (§1 "Executing the code under review")
 go test -race -count=1 ./path/to/changed/...

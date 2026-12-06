@@ -22,14 +22,14 @@ comma-joined list; a domain is `FAIL` for the repo if it fails in any stack.
 Read only the references needed for the current review. The review depth and language determine what to load.
 
 For Go code at Standard or Deep depth:
-→ Load `references/go-secure-coding.md` for Gate B resource inventory table (HTTP handlers, DB queries, file ops, goroutines, crypto) and Gate D 10-domain deep-dive (injection, auth, crypto, SSRF, race conditions, secrets, input validation, error handling, logging, dependencies).
-→ Load `references/scenario-checklists.md` for the full 11-scenario checklist (web API, CLI, background worker, gRPC service, etc.) with per-item PASS/FAIL/N/A fields and Go-specific subsections.
+→ Load `references/go-secure-coding.md` for the Gate B resource inventory and the Gate D deep reference on the ten canonical domains, plus BAD/GOOD patterns (auth, SSRF, XSS, CORS, rate limiting, headers, timing, input validation, path traversal, open redirect) — the bound ones are tested code.
+→ Load `references/scenario-checklists.md` for the 11 scenario checklists (auth, input validation, session, endpoints, secrets/crypto, payments, sensitive data, third parties, supply chain, containers, concurrency) with Go-specific subsections.
 
 For Go code at Lite depth (**do not load `go-secure-coding.md`** — Gate B/C/E are skipped):
-→ Load `references/scenario-checklists.md` only, for scenario-scoped checklist items applicable to Lite gate coverage.
+→ Load `references/scenario-checklists.md` for the scenario items, and `authorization-and-policy.md` §7 for the secret sweep Lite still runs (§2 holds the JSON field rules every report needs).
 
 For Node.js / TypeScript code:
-→ Load `references/lang-nodejs.md` for injection patterns, prototype pollution, ReDoS, SSRF, middleware order issues, and TypeScript-specific type-safety bypass risks.
+→ Load `references/lang-nodejs.md` for command injection, prototype pollution, SSRF (connect-time deny list), TLS/crypto and input-size patterns. It has no TypeScript-specific type-safety material; judge `any`/`as` casts on untrusted input under Scenario Checklist 2.
 → Load `references/scenario-checklists.md` for the cross-language scenario checklist.
 
 For Java / Spring code:
@@ -37,7 +37,7 @@ For Java / Spring code:
 → Load `references/scenario-checklists.md` for the cross-language scenario checklist.
 
 For Python / FastAPI / Django code:
-→ Load `references/lang-python.md` for `eval`/`pickle` misuse, SSTI, ORM safety gaps, async blocking risks, and dependency audit patterns.
+→ Load `references/lang-python.md` for `eval`/`pickle` misuse, SSTI, version-gated XML, ORM safety gaps, `async` TOCTOU windows, and dependency audit commands.
 → Load `references/scenario-checklists.md` for the cross-language scenario checklist.
 
 For multi-language reviews:
@@ -49,21 +49,21 @@ checklist cannot evaluate Domain 8 for any of its stacks. Set `stack` to the com
 and emit one coverage section per stack (`authorization-and-policy.md` §2).
 
 For a review with no detectable stack (design docs, IaC-only diffs, shell scripts):
-→ Load `references/scenario-checklists.md` only, and record in §9 Uncovered Risk List that
-Domain 8 was evaluated without a language sink table.
+→ Load `references/scenario-checklists.md` (plus `authorization-and-policy.md`, as for every review), set `"stack": "none"` in the JSON, and record
+in §9 Uncovered Risk List that Domain 8 was evaluated without a language sink table.
 
 When severity or confidence decisions feel ambiguous, or before publishing findings:
-→ Load `references/severity-calibration.md` for confidence downgrade rules, severity scoring matrix, common finding patterns with calibrated severity levels, and CVSS estimation guidance.
+→ Load `references/severity-calibration.md` for the exploitability-first governing rule, the reachability (confidence downgrade) rules, a calibration table of common Go findings, root-cause vs delivery-mechanism grouping, and when CSRF applies. It has no CVSS guidance.
 
 When the report needs additional anti-examples for quality validation or reviewer training:
-→ Load `references/anti-examples.md` for extended anti-examples (AE-2 through AE-7) covering N/A abuse, confirmed-without-reproducer, P0-acceptance-without-escalation, and transitive call path omissions.
+→ Load `references/anti-examples.md` for the extended anti-examples (AE-2, AE-4, AE-6, AE-7, AE-8): N/A abuse, confirmed without a reproducer, P0 acceptance without escalation, transitive call paths, and demonstrated impact asserted from an unverified condition. AE-1, AE-3 and AE-5 are inline in SKILL.md.
 
 When seeding trust-boundary analysis, writing the suggested regression/negative test for a finding, or mapping findings to CWE/OWASP ASVS:
 → Load `references/security-review.md` for the quick threat prompts, minimal negative-test matrix, and CWE/ASVS mapping lookup table.
 
 ## Standards Mapping
 
-The normative rule lives in `SKILL.md § Standards Mapping` (map each finding to `CWE-xxx` and `OWASP ASVS`; use `Mapping: TBD` with reason if unclear). For the full lookup table, load `references/security-review.md § CWE / OWASP ASVS Mapping Table` — do not maintain a second mapping list here.
+The normative rule lives in `SKILL.md § Standards Mapping` (map each finding to one `CWE-xxx` — always — and to `OWASP ASVS`, where `Mapping: TBD` with a reason is allowed). For the full lookup table, load `references/security-review.md § CWE / OWASP ASVS Mapping Table` — do not maintain a second mapping list here.
 
 ## Asset Index
 
@@ -74,8 +74,8 @@ The normative rule lives in `SKILL.md § Standards Mapping` (map each finding to
 | `references/go-secure-coding.md` | Gate B resource inventory + Gate D 10-domain deep reference (Go only, Standard/Deep) |
 | `references/scenario-checklists.md` | Full 11-scenario checklist with per-item details |
 | `references/severity-calibration.md` | Severity + confidence calibration rules and common finding patterns |
-| `references/anti-examples.md` | Extended anti-examples (AE-2, AE-4, AE-6, AE-7) |
-| `references/security-review.md` | Supplementary aids: threat prompts, negative-test matrix, CWE/ASVS mapping table (normative rules live only in `SKILL.md`) |
+| `references/anti-examples.md` | Extended anti-examples (AE-2, AE-4, AE-6, AE-7, AE-8) |
+| `references/security-review.md` | Supplementary aids: threat prompts, negative-test matrix, CWE/ASVS mapping table, worked finding (not normative) |
 | `references/lang-nodejs.md` | Node.js/TypeScript domain-specific gates |
 | `references/lang-java.md` | Java/Spring domain-specific gates |
 | `references/lang-python.md` | Python/FastAPI/Django domain-specific gates |

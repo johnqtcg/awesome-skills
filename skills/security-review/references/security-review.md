@@ -1,10 +1,9 @@
 # Security Review — Supplementary Review Aids
 
-> **Single source of truth**: all normative rules — severity model, remediation SLA,
-> evidence-confidence labels, false-positive suppression rules, baseline diff labels,
-> risk-acceptance fields, automation commands, and tool-interpretation rules — are
-> defined **only in `SKILL.md`**. Do not restate them here. If a normative rule ever
-> appears in this file again, treat `SKILL.md` as authoritative and delete the copy.
+> **Not normative.** The rules live in `SKILL.md` and in the references it names as normative:
+> `output-contract.md` (report fields), `authorization-and-policy.md` (active verification,
+> domain definitions, ASVS pinning, automation commands) and `report-schema.json`. Do not
+> restate them here; if one appears in this file, delete the copy.
 >
 > This file holds only supplementary aids that are useful during a review but too
 > bulky for the main flow: threat prompts, a negative-test matrix, and the CWE/ASVS
@@ -64,7 +63,7 @@ Lookup table for the mandatory Standards Mapping (`SKILL.md § Standards Mapping
 | SSRF | CWE-918 | V5 |
 | Sensitive data exposure | CWE-200 | V8 / V9 |
 | Hardcoded secrets | CWE-798 | V6 |
-| Weak randomness | CWE-330 | V7 |
+| Weak randomness | CWE-330 | V6 (Stored Cryptography — random values) |
 | Weak TLS config | CWE-295 / CWE-327 | V9 |
 | Weak crypto / hash usage | CWE-327 / CWE-328 | V6 |
 | Race condition / TOCTOU | CWE-362 / CWE-367 | V11 |
@@ -76,7 +75,7 @@ Lookup table for the mandatory Standards Mapping (`SKILL.md § Standards Mapping
 
 ## One-Shot Finding Example
 
-The finding format from `SKILL.md §1) Findings`, fully populated. Note the reproducer is
+The finding format from `output-contract.md` §1, fully populated. Note the reproducer is
 labelled as **not executed** and targets loopback only — see
 `authorization-and-policy.md` §1.
 

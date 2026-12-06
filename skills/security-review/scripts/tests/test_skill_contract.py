@@ -492,7 +492,10 @@ class SecurityReviewContractTests(unittest.TestCase):
         and drifted (4 suppression rules in SKILL.md vs 3 in the copy). It is now a
         supplementary-aids file; normative rule text must never reappear there."""
         aids_text = (REFERENCES_DIR / "security-review.md").read_text()
-        self.assertIn("only in `SKILL.md`", aids_text, "single-source-of-truth note missing")
+        # The banner once claimed every normative rule lived "only in SKILL.md", which stopped
+        # being true when output-contract.md and authorization-and-policy.md became normative.
+        self.assertIn("**Not normative.**", aids_text, "not-normative banner missing")
+        self.assertNotIn("only in `SKILL.md`", aids_text, "the false single-source claim is back")
         forbidden = [
             "Suppress only when",          # suppression rules copy
             "SLA Defaults",                # remediation SLA copy
@@ -735,8 +738,9 @@ class TestImpactEvidenceSeparation(unittest.TestCase):
         """The distinction that resolves the contradiction: uncertain REACHABILITY may lower
         severity; an uncertain AGGRAVATING condition may not."""
         section = self._confidence_section()
-        self.assertRegex(section, r"(?s)Uncertain \*\*reachability.*?may lower\s*\n?\s*the "
-                                  r"\*\*severity\*\*")
+        # Reachability moves confidence AND may move severity (severity-calibration.md says which).
+        self.assertRegex(section, r"(?s)Uncertain \*\*reachability.*?lowers\s*\n?\s*\*\*confidence\*\*"
+                                  r"\s+and\s+may\s+lower\s*\n?\s*\*\*severity\*\*")
         self.assertRegex(section, r"(?s)Uncertain \*\*aggravating\*\* condition.*?severity "
                                   r"does \*\*not\*\* move")
         self.assertIn("Absence of a known", section)
@@ -746,9 +750,10 @@ class TestImpactEvidenceSeparation(unittest.TestCase):
         self.assertIn("Do not reinterpret `confirmed` to keep a conclusion", section)
         self.assertIn("`confirmed` + `assessed`", section)
 
-    def test_anti_example_five_exists_and_shows_the_split(self) -> None:
+    def test_impact_anti_example_exists_and_shows_the_split(self) -> None:
+        # Numbered AE-8: it was added as a second "AE-5" (SKILL.md's AE-5 is older) and renumbered.
         anti = self.ANTI.read_text(encoding="utf-8")
-        self.assertIn("AE-5: Demonstrated Impact Asserted From an Unverified Condition", anti)
+        self.assertIn("AE-8: Demonstrated Impact Asserted From an Unverified Condition", anti)
         self.assertIn("`Confirmed`", anti)
         self.assertIn("Assessed (not demonstrated here)", anti)
         self.assertIn("mvn dependency:tree", anti)
@@ -1035,6 +1040,42 @@ class TestExecutingReviewedCodeIsGated(unittest.TestCase):
         block = java.split("## Automation Commands")[1].split("```")[1]
         self.assertIn("EXECUTE the reviewed project", block)
 
+
+
+class AntiExampleIdTests(unittest.TestCase):
+    """Two different anti-examples were both numbered AE-5 (one inline in SKILL.md, one in
+    anti-examples.md), and the reference index listed a third set. IDs are cross-references;
+    they must be unique, resolvable, and listed where the index says they are."""
+
+    ROOT = Path(__file__).resolve().parents[2]
+
+    def _texts(self) -> dict:
+        docs = [self.ROOT / "SKILL.md", *sorted((self.ROOT / "references").glob("*.md"))]
+        return {d.name: d.read_text(encoding="utf-8") for d in docs}
+
+    def _defined(self) -> list:
+        texts = self._texts()
+        return re.findall(r"(?m)^#{2,3} (AE-\d+):", texts["SKILL.md"] + "\n" + texts["anti-examples.md"])
+
+    def test_ids_are_unique(self) -> None:
+        defined = self._defined()
+        dupes = sorted({i for i in defined if defined.count(i) > 1})
+        self.assertFalse(dupes, f"anti-example IDs defined more than once: {dupes}")
+
+    def test_every_reference_resolves(self) -> None:
+        mentioned = set()
+        for text in self._texts().values():
+            mentioned |= set(re.findall(r"\bAE-\d+\b", text))
+        undefined = sorted(mentioned - set(self._defined()))
+        self.assertFalse(undefined, f"AE IDs referenced but never defined: {undefined}")
+
+    def test_index_lists_exactly_the_extended_set(self) -> None:
+        texts = self._texts()
+        extended = set(re.findall(r"(?m)^## (AE-\d+):", texts["anti-examples.md"]))
+        row = re.search(r"\| `references/anti-examples\.md` \|([^\n]*)\|", texts["reference-index.md"])
+        self.assertIsNotNone(row, "reference-index asset row for anti-examples.md missing")
+        self.assertEqual(extended, set(re.findall(r"AE-\d+", row.group(1))),
+                         "reference-index lists a different set of extended anti-examples")
 
 if __name__ == "__main__":
     unittest.main()

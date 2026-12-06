@@ -35,7 +35,9 @@ Filing findings there corrupts the section readers use to judge coverage. The ca
 
 ### 2) Security Domain Coverage (Required for every stack)
 
-Header must name the stack, e.g. `Security Domain Coverage — stack: nodejs`.
+Header must name the stack, e.g. `Security Domain Coverage — stack: nodejs` (`stack: none` when
+the change has no language stack — IaC-only, shell scripts; Domain 8 is then judged without a sink
+table and the gap goes in §9).
 
 - Domains 1..10 with `PASS/FAIL/N/A`
 - Applicability per domain (`Applicable` or `N/A` with reason)

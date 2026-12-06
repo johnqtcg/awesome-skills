@@ -14,9 +14,23 @@ For the core anti-examples (style findings, over-reporting false positives, miss
 ## AE-4: Confirmed Without Reproducer
 
 **Wrong**: `SEC-003: P0 confirmed — SQL injection in search handler` with no reproducer, no exploit path, and no evidence beyond seeing string concatenation.
-**Correct**: Either provide a reproducer (`curl` command + expected response) for `confirmed`, or downgrade to `likely`/`suspected` with a clear statement of what assumption remains unproven.
+**Correct**: `confirmed` needs the vulnerable path read end to end in code — input to sink, with no
+control in between — plus a minimal reproducer. The reproducer may be **unexecuted** instructions
+labelled `Reproducer (NOT executed — no authorization to test)`; static proof of the path is
+enough for `confirmed` (SKILL.md § Active Verification Authorization Gate). Without the end-to-end
+path, downgrade to `likely`/`suspected` and say which assumption is unproven.
 
-## AE-5: Demonstrated Impact Asserted From an Unverified Condition
+## AE-6: Accepting P0 Without Escalation
+
+**Wrong**: Adding a P0 finding to the Risk Acceptance Register with approver: "tech lead."
+**Correct**: P0 findings MUST NOT be accepted without VP-level or equivalent sign-off. Record the approver name and role explicitly.
+
+## AE-7: Ignoring Transitive Call Paths
+
+**Wrong**: Reviewing only the changed function and concluding "no injection risk" while the function passes user input to a helper that calls `db.Query(fmt.Sprintf(...))`.
+**Correct**: Trace user input through changed function into callers and callees (at least 1-2 levels). String `Applicable` domains must follow data flow, not just diff boundaries.
+
+## AE-8: Demonstrated Impact Asserted From an Unverified Condition
 
 **Wrong**: `SEC-001: P0 confirmed — remote code execution via Java native deserialization`,
 with `Impact: remote code execution as the service account — full host compromise`, while the
@@ -36,13 +50,3 @@ class and reachability), and split the two claims:
 
 The severity does not move for the unverified condition in either direction — but the reader
 must be able to tell which sentence is evidence and which is inference.
-
-## AE-6: Accepting P0 Without Escalation
-
-**Wrong**: Adding a P0 finding to the Risk Acceptance Register with approver: "tech lead."
-**Correct**: P0 findings MUST NOT be accepted without VP-level or equivalent sign-off. Record the approver name and role explicitly.
-
-## AE-7: Ignoring Transitive Call Paths
-
-**Wrong**: Reviewing only the changed function and concluding "no injection risk" while the function passes user input to a helper that calls `db.Query(fmt.Sprintf(...))`.
-**Correct**: Trace user input through changed function into callers and callees (at least 1-2 levels). String `Applicable` domains must follow data flow, not just diff boundaries.

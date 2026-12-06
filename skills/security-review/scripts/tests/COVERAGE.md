@@ -98,13 +98,13 @@ direction — see `../../references/lang-python.md § Python XML` and the execut
 | False positives | 8 |
 | Categories covered | auth, secrets, injection, concurrency, resource_lifecycle, session, container, endpoint, ssrf, crypto, deserialization, prototype_pollution, xxe |
 | Stacks with both polarities | go, python, nodejs, java (enforced by `test_every_supported_stack_has_a_behavioural_fixture`) |
-| Contract tests | 94 |
+| Contract tests | 97 |
 | Golden-fixture tests | 37 |
-| Executable-example tests | 49 |
+| Executable-example tests | 64 |
 | Forward-eval tests | 75 |
-| Report-schema tests | 80 |
-| **Total tests** | **335** |
-| SKILL.md lines | 459 (budget: ≤ 500, 41 lines headroom) |
+| Report-schema tests | 82 |
+| **Total tests** | **355** |
+| SKILL.md lines | 462 (budget: ≤ 500, 38 lines headroom) |
 
 These counts are **self-checking** — `test_skill_contract.py::TestCoverageDocAccuracy` recomputes
 them from disk and fails if this table drifts. They previously read 46 tests / 494 lines while the
@@ -121,7 +121,7 @@ skills/security-review` collects them directly.
 | `examples/python/xml_facts_test.py` adds 18 more: | 18 | yes (lxml installed; Expat rows always) |
 | `examples/python/jinja_ssti_facts_test.py` adds 10 more: | 6 | **no** — jinja2 is not installed and no package index is reachable, so § SSTI is documentation-verified here and execution-verified wherever Jinja exists. `run_regression.sh` reports it as a named skip |
 
-`pytest` collects it directly and reports 363. Both numbers are correct for what they count;
+`pytest` collects it directly and reports 383. Both numbers are correct for what they count;
 neither is the other's error.
 
 ## Test Layers
@@ -141,10 +141,11 @@ skill well-formed?". See `forward_eval/README.md` for the honesty boundary.
 
 | Stack | Executable probe | Verifies |
 |---|---|---|
-| Go | `examples/go` (`go test ./...`) | SSRF guard blocks loopback/private/IMDS; `os.Root` containment; §Go XML facts (no `MaxDepth` field, no entity expansion) |
-| Node.js | `examples/node` (`node --test`) | `safeTokenEqual` never throws on attacker-chosen lengths; raw-buffer misuse raises `RangeError` |
+| Go | `examples/go` (`go test ./...`, stdlib only) | SSRF guard blocks loopback/private/IMDS/CGNAT/NAT64; open-redirect guard under a browser-resolution oracle (and the prefix-only guard's `/\` bypass); overflow guard incl. negative operands; JSON depth cap 10 000; failed `Commit` releases the connection; `os.Root` containment; §Go XML facts |
+| Go (third-party) | `examples/golibs` (real modules) | gorilla/sessions `FilesystemStore.New` reuses the cookie ID and the bound login regenerates it; golang-jwt v5 accepts a token without `exp` unless required and rejects `alg=none`; a chi route outside the auth group is public, `Use` after a route panics |
+| Node.js | `examples/node` (`node security_examples.test.js`) | `safeTokenEqual` never throws; `net.BlockList` deny list (incl. `::ffff:7f00:1`, `::`, `febf::1`, NAT64); `PinnedAgent` refuses denied addresses at connect time and completes a verified TLS request (needs a local listen); `https.request` and `fetch` ignore `blockList` / `{agent}`; hand-rolled merge pollutes, `safeMerge` does not; `Object.assign` is local; a `SharedArrayBuffer` is shared with a worker |
 | Python | `examples/python/xml_facts_test.py` | every row of §Python XML: no stdlib XXE (ElementTree, minidom, AND sax — each run directly, not inferred from ElementTree), `sax`'s `feature_external_ges` opt-in reopens it, bounded substitution occurs, amplification bomb refused on Expat ≥ 2.4.0, lxml ordinary parsers safe since 5.0.0, `iterparse`/`ETCompatXMLParser` XXE below 6.1.0 (CVE-2026-41066), `no_network=False` alone makes no fetch attempt |
-| Java | **none** | Known gap: the Java guidance has golden + forward-eval coverage (GOLDEN-024/025) but no compiled probe, so its `disallow-doctype-decl` claim is asserted from documentation rather than measured. Adding one requires a JDK + Maven in CI. |
+| Java | `examples/java` (javac + java, Java 8 source; no Maven) | SSRF guard blocks CGNAT / ULA / NAT64 that the JDK predicates miss; default JAXP resolves an external entity (XXE applies), refuses billion laughs (`JAXP00010001`); `FEATURE_SECURE_PROCESSING` does not disable DTDs; `disallow-doctype-decl` does; `getInstance("SSL")` = `"TLS"`, `"TLSv1.3"` also enables 1.2 |
 
 ## Round 4 — execution boundary and a control arm (2026-09-25)
 
@@ -159,6 +160,26 @@ the schema cross-check and the SSTI fact rows run and pass; without them they st
 
 Run 5 (first A/B): detection skill 7/8, control 8/8; skill full grade 4/8 (Run 4: 1/8).
 Details and the SSRF fixture-scope question: `forward_eval/LIVE_RESULTS.md` § Run 5.
+
+## Round 5 — content verified by execution (2026-12-06)
+
+An independent review found the process layer sound and the reference content wrong in ~20
+places, every one in a code block or claim no test executed. Guards added:
+
+| Guard | Defect it pins |
+|---|---|
+| `BoundSnippetTests` (6) | GOOD/BAD blocks are now `<!-- bind: … -->` copies of tested regions; a one-character drift fails; every tagged region is quoted exactly once; `REQUIRED_BINDINGS` stops a marker being deleted |
+| `GoLibraryExampleTests`, `JavaExampleTests` | session fixation "fix" that kept the attacker's ID; JWT `exp` optional; chi bypass that was really a panic; Java guard passing ULA/CGNAT; FSP/DTD and TLS-name lore |
+| `SecretSweepTests` (4) | five divergent sweeps → one; the old private-key pattern matched only PKCS#8; run as written with `rg`, mirrored in Python `re`, fixtures assembled at run time (GH013) |
+| `RetiredClaimTests` (2) | 15 removed claims, each paired with the text it replaced so the guard is proven able to match |
+| `AntiExampleIdTests` (3) | two different AE-5s; index listing a different AE set |
+| `test_stack_none_*` (2) | IaC-only reviews could not produce a schema-valid summary |
+| `test_runner_names_each_skip_cause_once` | lxml / jinja2 gaps counted twice; a missing PyYAML aborted the whole run |
+
+Not executed here: the PinnedAgent success path needs a local listen (blocked in the sandbox it
+was written in; run once outside it on Node 22.19 and 26.8 — the synchronous `createConnection`
+variant crashed both with SIGSEGV); the undici and lodash measurements used packages that are
+not part of the suite; pip-audit flags are from its documentation.
 
 ## Gap Analysis
 

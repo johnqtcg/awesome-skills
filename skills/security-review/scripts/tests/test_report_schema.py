@@ -537,6 +537,19 @@ class GenericInvariantEnforcementTests(unittest.TestCase):
         self.assertTrue(errors, "stack='go,nodejs' with no per_stack must be rejected")
         self.assertTrue(any("per_stack" in e for e in errors), errors)
 
+    def test_stack_none_is_accepted_for_a_stackless_review(self) -> None:
+        """reference-index.md routes IaC-only / shell-only reviews to a no-stack path; before
+        `none` existed the schema made those reports impossible to validate."""
+        data = self._minimal_valid_report()
+        data["stack"] = "none"
+        self.assertEqual([], validate(data))
+
+    def test_stack_none_cannot_be_combined_or_replaced_by_a_tool_name(self) -> None:
+        for bad in ("none,go", "go,none", "terraform", "iac", ""):
+            data = self._minimal_valid_report()
+            data["stack"] = bad
+            self.assertTrue(validate(data), f"stack={bad!r} must be rejected")
+
     def test_multi_stack_with_complete_per_stack_passes(self) -> None:
         data = self._minimal_valid_report()
         data["stack"] = "go,nodejs"

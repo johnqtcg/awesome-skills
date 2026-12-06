@@ -19,23 +19,32 @@ the domain against its canonical question in `authorization-and-policy.md` §2 �
 
 | # | Domain | Java/Spring check | Tool |
 |---|--------|-------------------|------|
-| 1 | Randomness Safety | `SecureRandom` for tokens/session IDs/resets. **`java.util.Random` / `Math.random()` never** for security values; do not seed `SecureRandom` with a constant | `spotbugs`, `find-sec-bugs` |
+| 1 | Randomness Safety | `SecureRandom` for tokens/session IDs/resets. **`java.util.Random` / `Math.random()` never** for security values; do not seed `SecureRandom` with a constant | `find-sec-bugs` (`PREDICTABLE_RANDOM`; core SpotBugs does not flag `java.util.Random`) |
 | 2 | Injection & Data-Access Safety | No concatenated SQL/JPQL → `@Query` with `?1`/named params or `CriteriaBuilder`; no SpEL with user input in `@Value`/`@PreAuthorize`. Release: try-with-resources on `Connection`/`Statement`/`ResultSet`/`InputStream` | `spotbugs`, `find-sec-bugs` |
 | 3 | Sensitive Data Handling | No PII/secrets in `log.info()`; structured logging with field masking; **no `e.printStackTrace()`** in production; DTOs rather than entities on responses (avoid lazy-loading leaks) | `spotbugs` |
 | 4 | Secret / Config Management | `application.yml` secrets via `${VAULT_*}` or Spring Cloud Vault; no plaintext passwords in committed profiles | `rg` pattern sweep |
-| 5 | Transport Security | `server.ssl.protocol` = TLSv1.2 minimum; no `SSLContext.getInstance("SSL")`/`"TLSv1"`; no all-trusting `TrustManager` or `HostnameVerifier` returning true | manual review |
+| 5 | Transport Security | The minimum is set by the **enabled-protocols list**, not by a name: `server.ssl.enabled-protocols` (Spring Boot; `server.ssl.protocol` only names the `SSLContext` algorithm), `SSLParameters.setProtocols` / `setEnabledProtocols`, `jdk.tls.client.protocols`, `https.protocols`, and `jdk.tls.disabledAlgorithms` in `java.security` — flag TLSv1/TLSv1.1 re-enabled in any of them. `SSLContext.getInstance("SSL")` is not itself a finding (§TLS Configuration). No all-trusting `TrustManager` or `HostnameVerifier` returning true | manual review |
 | 6 | Crypto Primitive Correctness | `BCryptPasswordEncoder`/`Argon2PasswordEncoder`, not MD5/SHA1; **`MessageDigest.isEqual()`** for secret comparison, not `String.equals`; no ECB mode; explicit IV handling | `find-sec-bugs` |
-| 7 | Concurrency & Shared-State Safety | Spring singletons are shared across all requests — **no mutable instance fields in `@Service`/`@Controller`**; `@Transactional` boundaries must cover check-then-act on balances/permissions; `SimpleDateFormat` and other non-thread-safe fields as singletons | manual review |
-| 8 | Language-Specific Injection Sinks | **Deserialization**: no `ObjectInputStream.readObject` on untrusted input; Jackson `DefaultTyping` disabled or allowlisted; XXE — `DocumentBuilderFactory`/`SAXParserFactory` must disable DTDs (`FEATURE_SECURE_PROCESSING`, `disallow-doctype-decl`); SSRF via `RestTemplate`/`WebClient` (see §SSRF) | `spotbugs`, `semgrep` |
-| 9 | Static Scanner Posture | `spotbugs` + `find-sec-bugs` run and triaged; every `@SuppressWarnings`/`@SuppressFBWarnings` carries a rationale | `spotbugs`, `mvn spotbugs:check` |
+| 7 | Concurrency & Shared-State Safety | Spring singletons are shared across all requests — **no mutable instance fields in `@Service`/`@Controller`**; `@Transactional` boundaries must cover check-then-act on balances/permissions (and a transaction alone does not serialise a read-then-write: use `SELECT … FOR UPDATE` or a conditional `UPDATE`); no `SimpleDateFormat` or other non-thread-safe fields held by singletons | manual review |
+| 8 | Language-Specific Injection Sinks | **Deserialization**: no `ObjectInputStream.readObject` on untrusted input; Jackson `DefaultTyping` disabled or allowlisted; XXE — `DocumentBuilderFactory`/`SAXParserFactory` must set `disallow-doctype-decl` (`FEATURE_SECURE_PROCESSING` alone does not disable DTDs); SSRF via `RestTemplate`/`WebClient` (see §SSRF) | `spotbugs`, `semgrep` |
+| 9 | Static Scanner Posture | `spotbugs` + `find-sec-bugs` run and triaged; every `@SuppressWarnings`/`@SuppressFBWarnings` carries a rationale | `mvn compile com.github.spotbugs:spotbugs-maven-plugin:check` with find-sec-bugs declared in the pom (§Automation Commands) |
 | 10 | Dependency Vulnerability Posture | `mvn dependency:tree` for transitives; `OWASP dependency-check-maven` or `snyk`. Prefer reachability evidence over raw CVE counts | `dependency-check`, `snyk` |
 
 > Auth (`@PreAuthorize`/`@Secured`, `SecurityFilterChain` order, CSRF for session auth) and
 > input validation (`@Valid`, `@Size`/`@Pattern`, `spring.servlet.multipart.max-*`) belong to
 > **Scenario Checklists 1 and 2**, not Gate D.
 
-Unlike Go, **XXE and entity-expansion attacks do apply to Java** — its XML parsers honour DTDs
-by default. Do not carry the Go XML exemption across (`go-secure-coding.md` §Go XML).
+Unlike Go, **XXE applies to Java by default**: the JDK's built-in `DocumentBuilderFactory` read a
+local file through an external entity. Do not carry the Go XML exemption across
+(`go-secure-coding.md` §Go XML). Two corrections to common lore, measured on JDK 8u461
+(`examples/java`):
+
+- **`FEATURE_SECURE_PROCESSING` does not disable DTDs** — an internal entity still expanded with
+  it set. The control is `disallow-doctype-decl`, which refused every DOCTYPE.
+- **Billion laughs is bounded by default** in the JDK's own parser: it stops at 64 000 entity
+  expansions (`JAXP00010001`). Report entity-expansion DoS only where that limit is raised
+  (`jdk.xml.entityExpansionLimit`), secure processing is switched off, or a different parser
+  (an Apache Xerces jar on the classpath) is in use — its defaults were not measured here.
 
 ## Secure Pattern Examples
 
@@ -64,7 +73,7 @@ CWE-502 and reachability is provable statically. Two claims often get merged int
 
 Do not lower the severity because no gadget was found: absence of a known chain is not a
 control and the classpath moves with every dependency bump. Do not state the RCE impact in
-the indicative either — see `references/anti-examples.md` AE-5 and SKILL.md § Evidence
+the indicative either — see `references/anti-examples.md` AE-8 and SKILL.md § Evidence
 Confidence.
 
 **JEP 290 filter — check the target's Java version before recommending an API.** The two
@@ -120,8 +129,8 @@ public String fetch(@RequestParam String url) {
 
 // MINIMUM DEFENSE (PARTIAL — residual DNS-rebinding risk).
 // This is the floor, not "safe": getAllByName and the eventual connect are two separate
-// resolutions, and JVM DNS caching only narrows the window. Java has no per-connect hook
-// equivalent to Go's Dialer.Control. See the note after this block.
+// resolutions, and JVM DNS caching only narrows the window. The JDK HttpClient offers no
+// connect-time hook; see the note after this block for what closes the window.
 private static final Set<String> ALLOWED_HOSTS = Set.of("api.example.com");
 
 // Redirects OFF at the factory level — this is the control the allowlist cannot provide.
@@ -133,27 +142,67 @@ RestTemplate ssrfSafeRestTemplate() {
             .build();
     return new RestTemplate(new JdkClientHttpRequestFactory(client));
 }
+```
+
+<!-- bind: examples/java/SsrfGuard.java#java-ssrf-guard -->
+```java
+// isSiteLocalAddress() knows only RFC 1918 for IPv4 and the deprecated fec0::/10 for IPv6,
+// so CGNAT 100.64.0.0/10 and ULA fc00::/7 are checked by hand — as is the NAT64 prefix
+// 64:ff9b::/96, which can carry 169.254.169.254. getAllByName already turns
+// ::ffff:a.b.c.d into an Inet4Address, so mapped loopback is caught as loopback.
+static boolean isNonPublic(InetAddress a) {
+    if (a.isAnyLocalAddress() || a.isLoopbackAddress() || a.isLinkLocalAddress()
+            || a.isSiteLocalAddress() || a.isMulticastAddress()) {
+        return true;
+    }
+    byte[] b = a.getAddress();
+    if (b.length == 4) {
+        int b0 = b[0] & 0xff;
+        int b1 = b[1] & 0xff;
+        return b0 == 0 || b0 >= 240 || (b0 == 100 && (b1 & 0xc0) == 64);
+    }
+    if ((b[0] & 0xfe) == 0xfc) {
+        return true;
+    }
+    boolean nat64 = b[0] == 0x00 && b[1] == 0x64 && (b[2] & 0xff) == 0xff && (b[3] & 0xff) == 0x9b;
+    for (int i = 4; nat64 && i < 12; i++) {
+        nat64 = b[i] == 0;
+    }
+    return nat64;
+}
 
 private static void assertPublicAddress(String host) throws UnknownHostException {
-    InetAddress[] addrs = InetAddress.getAllByName(host); // check EVERY A/AAAA record
-    for (InetAddress addr : addrs) {
-        if (addr.isLoopbackAddress() || addr.isSiteLocalAddress() || addr.isAnyLocalAddress()
-                || addr.isLinkLocalAddress() || addr.isMulticastAddress()) {
+    for (InetAddress addr : InetAddress.getAllByName(host)) { // check EVERY A/AAAA record
+        if (isNonPublic(addr)) {
             throw new ResponseStatusException(HttpStatus.FORBIDDEN, "blocked address");
         }
     }
 }
+```
+
+```java
+private final RestTemplate restTemplate; // the ssrfSafeRestTemplate bean, constructor-injected
 
 @GetMapping("/fetch")
 public String fetch(@RequestParam String url) throws UnknownHostException {
-    URI uri = URI.create(url);
+    URI uri;
+    try {
+        uri = new URI(url);
+    } catch (URISyntaxException e) {
+        throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "bad url"); // not a 500
+    }
     if (!ALLOWED_HOSTS.contains(uri.getHost()) || !"https".equals(uri.getScheme())) {
         throw new ResponseStatusException(HttpStatus.FORBIDDEN, "blocked host");
     }
     assertPublicAddress(uri.getHost());
-    return ssrfSafeRestTemplate.getForObject(uri, String.class);
+    return restTemplate.getForObject(uri, String.class);
 }
 ```
+
+The guard is compiled and run against IP literals in `examples/java` (`100.100.100.200`,
+`fd00::1` and `64:ff9b::a9fe:a9fe` pass the JDK predicates alone; the guard blocks them). The
+Spring wiring is not compiled here: `JdkClientHttpRequestFactory` needs Spring 6.1+ and
+`java.net.http.HttpClient` Java 11+.
 
 #### What "closed" actually requires (Java)
 
@@ -162,29 +211,37 @@ The block above is the **minimum bar** — a review must not describe it as SSRF
 | Level | Approach | Residual risk |
 |---|---|---|
 | **Minimum (the code above)** | Allowlist + scheme pin + `Redirect.NEVER` + check every `getAllByName` record | **DNS rebinding still open**; JVM DNS caching (`networkaddress.cache.ttl`) only narrows the window |
-| **Strong** | Resolve once, then connect to the *validated IP* with the hostname supplied only for `Host`/SNI (a custom `SocketFactory`, or an `HttpClient` on a connection pool that pins the resolved address). Re-apply on every retry | Small; depends on consistent pinning |
+| **Strong** | Resolve once and connect to the *validated* address. Apache HttpClient's `DnsResolver` is that hook: the client connects to the addresses it returns, so a resolver that returns only addresses passing `isNonPublic` closes the window (documented behaviour; not exercised here). The JDK `HttpClient` has no such hook | Small; depends on every client using the resolver |
 | **Strongest** | Route outbound traffic through a **vetted egress proxy**, or a network policy / security group that cannot reach link-local or RFC1918 ranges | Enforcement lives outside the exploitable process |
 
-Java has no direct equivalent of Go's `Dialer.Control`, so for high-risk proxies prefer the
-egress-proxy or network-policy option over in-process checks. Disabling redirects is
+The JDK `HttpClient` has no equivalent of Go's `Dialer.Control`; with it, prefer the
+egress-proxy or network-policy option for high-risk proxies. Disabling redirects is
 non-negotiable either way. When only the minimum is present, report it as a finding with
 residual risk recorded.
 
 ### TLS Configuration
 
 ```java
-// BAD: deprecated TLS version
-SSLContext ctx = SSLContext.getInstance("TLSv1"); // vulnerable
-
-// GOOD: modern TLS
+// NOT THE CONTROL: the name passed to getInstance does not set a minimum.
+// Measured on JDK 8u461: "SSL" enabled exactly the client protocols "TLS" did
+// ([TLSv1.3, TLSv1.2]), and "TLSv1.3" enabled TLSv1.2 as well — the name is a maximum.
 SSLContext ctx = SSLContext.getInstance("TLSv1.3");
 
-// Spring Boot application.yml
+// THE CONTROL: the enabled-protocols list (and jdk.tls.disabledAlgorithms in java.security).
+SSLParameters params = ctx.getDefaultSSLParameters();
+params.setProtocols(new String[] {"TLSv1.3", "TLSv1.2"});
+
+// Spring Boot application.yml — enabled-protocols is the minimum; server.ssl.protocol is not
 // server:
 //   ssl:
-//     protocol: TLSv1.3
 //     enabled-protocols: TLSv1.3,TLSv1.2
 ```
+
+Report a finding when TLSv1 or TLSv1.1 is **enabled**: listed in `enabled-protocols`,
+`setEnabledProtocols`, `jdk.tls.client.protocols` or `https.protocols`, or removed from
+`jdk.tls.disabledAlgorithms`. A context named `"TLSv1"` is not "vulnerable" under a current
+default `java.security` — on JDK 8u461 its client enabled no protocol at all, so the handshake
+fails; report it as broken configuration, not as a downgrade.
 
 ### Password Hashing
 
@@ -211,11 +268,23 @@ if (encoder.matches(providedPassword, storedHash)) {
 # Dependency vulnerability check
 mvn org.owasp:dependency-check-maven:check
 
-# Secret sweep
-rg -n "(password\s*[:=]\s*[\"'][^\"']+|secret\s*[:=]\s*[\"'][^\"']+|AKIA[0-9A-Z]{16})" .
+# Secret sweep: the canonical command in authorization-and-policy.md §7 (one copy, tested)
 
-# Optional: SpotBugs with find-sec-bugs plugin
-mvn spotbugs:check -Dspotbugs.plugins=com.h3xstream.findsecbugs:findsecbugs-plugin
+# SpotBugs + find-sec-bugs. There is no `-Dspotbugs.plugins` property: that flag is silently
+# ignored and find-sec-bugs never runs (checked against spotbugs-maven-plugin 4.10.5.0's
+# plugin.xml — the only bindable property is `spotbugs.pluginList`, which takes jar paths).
+# Declare it in the pom instead:
+#   <plugin>
+#     <groupId>com.github.spotbugs</groupId><artifactId>spotbugs-maven-plugin</artifactId>
+#     <configuration><plugins><plugin>
+#       <groupId>com.h3xstream.findsecbugs</groupId><artifactId>findsecbugs-plugin</artifactId>
+#       <version><!-- current release --></version>
+#     </plugin></plugins></configuration>
+#   </plugin>
+# `check` runs the `spotbugs` analysis goal first and needs compiled classes. The full plugin
+# coordinates resolve even when the pom does not declare the plugin (the `spotbugs:` prefix
+# does not).
+mvn compile com.github.spotbugs:spotbugs-maven-plugin:check
 ```
 
 ## Common False Positives

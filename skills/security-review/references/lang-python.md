@@ -361,14 +361,18 @@ if argon2.verify(provided_password, stored_hash):
 ## Automation Commands
 
 ```bash
-# Dependency audit
-pip-audit
+# Dependency audit. A bare `pip-audit` audits the environment pip-audit itself runs in, not the
+# project (pip-audit's docs; not installed where this was written). Point it at the pins:
+# `-r requirements.txt` alone resolves and installs into a temporary venv, which can build
+# sdists and run their setup code — an execution-gate command (authorization-and-policy.md
+# §1). With a fully pinned file (pip-compile / `uv pip compile` output lists transitives too),
+# `--no-deps --disable-pip` audits the pins without installing anything.
+pip-audit -r requirements.txt --no-deps --disable-pip
 
 # Static analysis
 bandit -r . -ll
 
-# Secret sweep
-rg -n "(password\s*=\s*[\"'][^\"']+|secret\s*=\s*[\"'][^\"']+|AKIA[0-9A-Z]{16})" .
+# Secret sweep: the canonical command in authorization-and-policy.md §7 (one copy, tested)
 
 # Optional: semgrep for Python patterns
 semgrep --config=p/python .

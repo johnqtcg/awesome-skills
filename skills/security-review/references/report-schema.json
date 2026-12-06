@@ -123,8 +123,8 @@
     },
     "stack": {
       "type": "string",
-      "pattern": "^(go|nodejs|java|python)(,(go|nodejs|java|python))*$",
-      "description": "Detected stack, or a comma-joined list for a multi-stack repo. Ordering is not significant."
+      "pattern": "^(none|(go|nodejs|java|python)(,(go|nodejs|java|python))*)$",
+      "description": "Detected stack, or a comma-joined list for a multi-stack repo. Ordering is not significant. \"none\" (alone, never in a list) when the change has no detectable language stack: IaC-only diffs, shell scripts, design documents."
     },
     "asvs_version": {
       "enum": [

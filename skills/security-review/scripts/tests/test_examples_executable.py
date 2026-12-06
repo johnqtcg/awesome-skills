@@ -19,10 +19,17 @@ readers copy it. So the documented patterns are mirrored as real code under
                          does occur, a real amplification bomb is refused on Expat >= 2.4.0,
                          lxml's ordinary parsers are safe since 5.0.0, and `iterparse` /
                          `ETCompatXMLParser` are a live XXE below lxml 6.1.0 (CVE-2026-41066).
-  4. Drift checks      — the docs must still teach what the probes prove, and must not
-                         reintroduce the retired advice.
+  4. `examples/golibs` — gorilla/sessions, golang-jwt v5 and chi, against the real modules:
+                         session regeneration, required `exp`, routes outside an auth group.
+  5. `examples/java`   — the SSRF guard, the JDK's XML defaults, and what an SSLContext
+                         name does and does not set.
+  6. Bound snippets    — a reference block tagged `<!-- bind: examples/... -->` must equal the
+                         tagged region of tested source, so prose and code cannot drift apart.
+  7. The secret sweep  — the one documented command, run as written against fixtures.
+  8. Drift checks      — the docs must still teach what the probes prove, and must not
+                         reintroduce the retired advice (`RETIRED_CLAIMS`).
 
-Toolchain-dependent tests skip cleanly when `go` / `node` / `lxml` are absent.
+Toolchain-dependent tests skip with their cause when go / node / a JDK / rg / lxml are absent.
 """
 
 import importlib.util
@@ -134,6 +141,10 @@ class NodeExampleTests(unittest.TestCase):
             0, proc.returncode,
             f"documented Node security examples failed:\n{proc.stdout[-4000:]}\n{proc.stderr[-2000:]}",
         )
+        # A check the script could not run (no local listen, no openssl) must not read as a pass.
+        skipped = re.findall(r"^  SKIP (.+)$", proc.stdout, re.M)
+        if skipped:
+            self.skipTest("every other Node check passed; did not run: " + "; ".join(skipped))
 
 
 class PythonExampleTests(unittest.TestCase):
@@ -606,7 +617,7 @@ class UnifiedDomainNumberingTests(unittest.TestCase):
         exemption must not leak across."""
         text = (REFERENCES / "lang-java.md").read_text(encoding="utf-8")
         self.assertRegex(
-            text, r"(?i)(XXE|entity expansion)[\s\S]{0,120}?do apply|do apply[\s\S]{0,120}?(XXE|entity)",
+            text, r"(?i)XXE (do(es)? )?appl(y|ies) to Java|(XXE|entity expansion)[\s\S]{0,120}?do apply",
             "lang-java.md must state that XXE applies here, unlike Go",
         )
         self.assertIn("disallow-doctype-decl", text,
@@ -810,10 +821,20 @@ class RunnerFailsClosedTests(unittest.TestCase):
     def test_runner_accounts_for_the_skippable_layers(self) -> None:
         """Each layer that can silently vanish must be named in the skip accounting."""
         text = self.RUNNER.read_text(encoding="utf-8")
-        for probe in ("command -v go", "command -v node", "import lxml", "import jinja2",
-                      "import jsonschema", "SECURITY_REVIEW_EVAL_CMD", "SKILL_CREATOR_VALIDATOR"):
+        for probe in ("skipped '", "import jsonschema", "SECURITY_REVIEW_EVAL_CMD",
+                      "SKILL_CREATOR_VALIDATOR", "import yaml"):
             self.assertIn(probe, text,
                           f"runner must account for a possible skip of: {probe}")
+
+    def test_runner_names_each_skip_cause_once(self) -> None:
+        """The lxml and jinja2 gaps were reported twice: once as "executable examples: 2
+        test(s) skipped" and again by a toolchain probe. Causes now come from the skip reasons
+        themselves, de-duplicated, and no probe repeats them."""
+        text = self.RUNNER.read_text(encoding="utf-8")
+        self.assertIn("sort -u", text)
+        for repeated in ('note_skip "lxml', 'note_skip "Jinja', 'note_skip "Go example',
+                         'note_skip "Node example'):
+            self.assertNotIn(repeated, text, f"a toolchain probe re-announces a skip: {repeated}")
 
     def test_runner_attributes_the_schema_skip_once(self) -> None:
         """Same defect as the live-eval double-report: the jsonschema gap was announced both by
@@ -851,6 +872,384 @@ class RunnerFailsClosedTests(unittest.TestCase):
         text = self.RUNNER.read_text(encoding="utf-8")
         self.assertNotRegex(text, r"mktemp\s*\)", "use an explicit TMPDIR template with mktemp")
         self.assertIn("TMPDIR", text)
+
+
+# Network failures that mean "third-party modules are not reachable here", which is an
+# environment gap. A missing go.sum entry or a compile error is a defect and must fail.
+_GO_NETWORK_GAP = re.compile(
+    r"dial tcp|no such host|lookup disabled|i/o timeout|connection refused|proxyconnect|"
+    r"403 Forbidden"
+)
+
+
+@unittest.skipIf(GO is None, "go toolchain not installed")
+class GoLibraryExampleTests(unittest.TestCase):
+    """Run examples/golibs (gorilla/sessions, golang-jwt v5, chi) against the real modules.
+
+    The module cache is the user's own: an offline run needs the modules it already holds,
+    and a fresh cache (as examples/go uses) would turn every offline run into a skip."""
+
+    def test_golibs_examples_pass(self) -> None:
+        import os
+
+        mod = EXAMPLES / "golibs"
+        self.assertTrue((mod / "go.sum").is_file(), "examples/golibs must commit its go.sum")
+        env = dict(os.environ)
+        env.pop("GOROOT", None)
+        env.update(GOTOOLCHAIN="local", GOFLAGS="-count=1 -mod=readonly")
+        with tempfile.TemporaryDirectory() as cache:
+            env["GOCACHE"] = str(Path(cache) / "build")
+            try:
+                proc = subprocess.run(
+                    [GO, "test", "./..."], cwd=mod, env=env,
+                    capture_output=True, text=True, timeout=300, errors="replace",
+                )
+            except subprocess.TimeoutExpired:
+                self.skipTest("go test (golibs) exceeded 300s in this environment")
+        out = (proc.stdout or "") + (proc.stderr or "")
+        if proc.returncode != 0 and _GO_NETWORK_GAP.search(out):
+            self.skipTest("third-party Go modules not in the cache and not downloadable here: "
+                          + out.strip().splitlines()[-1][:200])
+        if proc.returncode != 0 and "requires go >=" in out:
+            self.skipTest("toolchain older than examples/golibs/go.mod requires")
+        self.assertEqual(0, proc.returncode,
+                         f"third-party Go examples failed:\n{out[-4000:]}")
+
+
+JAVAC = shutil.which("javac")
+JAVA = shutil.which("java")
+
+
+@unittest.skipIf(JAVAC is None or JAVA is None, "JDK not installed")
+class JavaExampleTests(unittest.TestCase):
+    """Compile and run examples/java: the SSRF guard, the JDK's XML parser defaults, and what
+    `SSLContext.getInstance(name)` does and does not set. Java 8 source, so any JDK runs it."""
+
+    def test_java_examples_pass(self) -> None:
+        sources = [str(p) for p in sorted((EXAMPLES / "java").glob("*.java"))]
+        self.assertTrue(sources, "examples/java has no sources")
+        with tempfile.TemporaryDirectory() as out:
+            comp = subprocess.run([JAVAC, "-d", out, *sources], capture_output=True, text=True,
+                                  timeout=180, errors="replace")
+            if comp.returncode != 0 and "Unable to locate a Java Runtime" in comp.stderr:
+                self.skipTest("macOS java stub without a JDK")
+            self.assertEqual(0, comp.returncode, f"javac failed:\n{comp.stderr[-3000:]}")
+            # java.io.tmpdir: the default /var/folders location is not writable when sandboxed.
+            run = subprocess.run([JAVA, f"-Djava.io.tmpdir={out}", "-cp", out, "JavaExamplesTest"],
+                                 capture_output=True, text=True, timeout=180, errors="replace")
+        self.assertEqual(0, run.returncode,
+                         f"documented Java examples failed:\n{run.stdout[-4000:]}\n{run.stderr[-2000:]}")
+
+
+# ---------------------------------------------------------------------------------------
+# Bound snippets. A reference code block preceded by `<!-- bind: examples/<dir>/<file>#<name> -->`
+# must be a verbatim copy of the region between `bind-begin: <name>` and `bind-end: <name>` in
+# that file (tabs expanded to four spaces, trailing blanks ignored). Every wrong GOOD example
+# found on 2026-12-06 sat in a block nobody executed; binding is what keeps the prose and the
+# tested code from drifting apart again.
+# ---------------------------------------------------------------------------------------
+
+_BIND = re.compile(
+    r"^<!-- bind: (?P<path>[^#\s]+)#(?P<name>[\w-]+) -->\n```[\w-]*\n(?P<body>.*?)\n```[ \t]*$",
+    re.M | re.S,
+)
+_ANY_BIND_LINE = re.compile(r"^<!-- bind:.*$", re.M)
+_REGION = re.compile(
+    r"^[ \t]*(?://|#)\s*bind-begin:\s*(?P<name>[\w-]+)\s*\n(?P<body>.*?)"
+    r"^[ \t]*(?://|#)\s*bind-end:\s*(?P=name)\s*$",
+    re.M | re.S,
+)
+_TESTS_DIR = Path(__file__).resolve().parent
+
+
+def _normalise(code: str) -> str:
+    """Tabs → four spaces, trailing blanks dropped, common indentation removed: gofmt tabs and a
+    class-nested Java method are quoted at top level with spaces. Nothing else is forgiven."""
+    import textwrap
+
+    expanded = "\n".join(line.expandtabs(4).rstrip() for line in code.strip("\n").split("\n"))
+    return textwrap.dedent(expanded)
+
+
+def _bindings() -> list:
+    out = []
+    for doc in _all_docs():
+        text = doc.read_text(encoding="utf-8")
+        for m in _BIND.finditer(text):
+            line = text.count("\n", 0, m.start()) + 1
+            out.append((doc.name, line, m.group("path"), m.group("name"), m.group("body")))
+    return out
+
+
+def _source_regions() -> dict:
+    regions = {}
+    for src in EXAMPLES.rglob("*"):
+        if src.suffix not in {".go", ".js", ".java", ".py"} or not src.is_file():
+            continue
+        rel = src.relative_to(_TESTS_DIR).as_posix()
+        for m in _REGION.finditer(src.read_text(encoding="utf-8")):
+            regions[f"{rel}#{m.group('name')}"] = m.group("body")
+    return regions
+
+
+# The GOOD/BAD blocks that must stay bound. Deleting a marker would otherwise silently return
+# a block to "illustrative" status, which is how the drift started.
+REQUIRED_BINDINGS = {
+    "go-secure-coding.md": {
+        "examples/go/ssrf.go#ssrf-good",
+        "examples/go/redirect.go#open-redirect-good",
+        "examples/go/redirect.go#open-redirect-also-bad",
+        "examples/go/overflow.go#overflow-good",
+        "examples/golibs/session.go#session-regenerate-good",
+        "examples/golibs/jwt.go#jwt-good",
+        "examples/golibs/routes.go#chi-routes-bad",
+        "examples/golibs/routes.go#chi-routes-good",
+    },
+    "lang-nodejs.md": {
+        "examples/node/security_examples.js#ssrf-deny-list",
+        "examples/node/security_examples.js#ssrf-strong",
+        "examples/node/security_examples.js#prototype-pollution-bad",
+        "examples/node/security_examples.js#prototype-pollution-good",
+    },
+    "lang-java.md": {
+        "examples/java/SsrfGuard.java#java-ssrf-guard",
+    },
+}
+
+
+class BoundSnippetTests(unittest.TestCase):
+    def test_every_bind_marker_is_followed_by_a_code_block(self) -> None:
+        broken = []
+        for doc in _all_docs():
+            text = doc.read_text(encoding="utf-8")
+            good = {m.start() for m in _BIND.finditer(text)}
+            for m in _ANY_BIND_LINE.finditer(text):
+                if m.start() not in good:
+                    broken.append(f"{doc.name}:{text.count(chr(10), 0, m.start()) + 1}: {m.group(0)}")
+        self.assertFalse(broken, "bind markers not directly followed by a fenced block:\n"
+                         + "\n".join(broken))
+
+    def test_bound_blocks_match_the_tested_code(self) -> None:
+        import difflib
+
+        regions = _source_regions()
+        problems = []
+        for doc, line, path, name, body in _bindings():
+            key = f"{path}#{name}"
+            if key not in regions:
+                problems.append(f"{doc}:{line}: {key} — no such tagged region")
+                continue
+            want, got = _normalise(regions[key]), _normalise(body)
+            if want != got:
+                diff = "\n".join(difflib.unified_diff(
+                    want.splitlines(), got.splitlines(), "tested code", "reference", lineterm=""))
+                problems.append(f"{doc}:{line}: {key} differs from the tested code\n{diff}")
+        self.assertFalse(problems, "\n\n".join(problems))
+
+    def test_every_tagged_region_is_bound_exactly_once(self) -> None:
+        counts = {key: 0 for key in _source_regions()}
+        for _doc, _line, path, name, _body in _bindings():
+            counts[f"{path}#{name}"] = counts.get(f"{path}#{name}", 0) + 1
+        wrong = {k: n for k, n in counts.items() if n != 1}
+        self.assertFalse(wrong, f"each tagged region must be quoted exactly once: {wrong}")
+
+    def test_required_blocks_stay_bound(self) -> None:
+        have: dict = {}
+        for doc, _line, path, name, _body in _bindings():
+            have.setdefault(doc, set()).add(f"{path}#{name}")
+        missing = {doc: sorted(keys - have.get(doc, set()))
+                   for doc, keys in REQUIRED_BINDINGS.items() if keys - have.get(doc, set())}
+        self.assertFalse(missing, f"required bound blocks are missing: {missing}")
+
+    def test_checker_detects_a_one_character_drift(self) -> None:
+        """Anti-vacuity: the comparison must see a change as small as one character."""
+        doc, _line, path, name, body = _bindings()[0]
+        region = _source_regions()[f"{path}#{name}"]
+        self.assertEqual(_normalise(region), _normalise(body))
+        self.assertNotEqual(_normalise(region), _normalise(body.replace("return", "retrun", 1)))
+        # Indentation style is the one thing deliberately ignored: gofmt tabs vs doc spaces,
+        # and a uniform extra indent — but not a change of RELATIVE indentation.
+        self.assertEqual(_normalise("\tx := 1"), _normalise("    x := 1"))
+        self.assertEqual(_normalise("    a\n        b"), _normalise("a\n    b"))
+        self.assertNotEqual(_normalise("a\n    b"), _normalise("a\nb"))
+
+    def test_ssrf_verified_addresses_are_all_in_the_go_test(self) -> None:
+        """The prose lists the addresses the guard was verified against; each must appear in
+        ssrf_test.go, so the sentence cannot claim more than the test proves."""
+        doc = (REFERENCES / "go-secure-coding.md").read_text(encoding="utf-8")
+        m = re.search(r"Verified \(`examples/go/ssrf_test\.go`\): this guard rejects(.*?)at connect time",
+                      doc, re.S)
+        self.assertIsNotNone(m, "the SSRF 'Verified (...)' sentence is missing")
+        addrs = [a.strip("[]") for a in re.findall(r"`([^`]+)`", m.group(1))]
+        self.assertGreaterEqual(len(addrs), 8)
+        test_src = (EXAMPLES / "go" / "ssrf_test.go").read_text(encoding="utf-8")
+        missing = [a for a in addrs if a not in test_src]
+        self.assertFalse(missing, f"claimed as verified but not tested: {missing}")
+
+
+# ---------------------------------------------------------------------------------------
+# The secret sweep. One command, defined once in authorization-and-policy.md §7 and run here as
+# written. The four per-stack copies it replaced disagreed, and the Go one matched only
+# `-----BEGIN PRIVATE KEY-----`.
+# ---------------------------------------------------------------------------------------
+
+
+def _secret_sweep_command() -> str:
+    text = (REFERENCES / "authorization-and-policy.md").read_text(encoding="utf-8")
+    m = re.search(r"### Secret sweep — the only copy.*?```bash\n(?P<cmd>rg .*?\n  \.)\n```", text, re.S)
+    if m is None:
+        raise AssertionError("authorization-and-policy.md §7 has no canonical secret sweep block")
+    return m.group("cmd")
+
+
+def _sweep_patterns(cmd: str) -> list:
+    import shlex
+
+    args = shlex.split(cmd.replace("\\\n", " "))
+    return [args[i + 1] for i, a in enumerate(args) if a == "-e"]
+
+
+def _sweep_fixtures():
+    """Assembled at run time: GitHub push protection rejects a push that contains a contiguous
+    key-shaped literal, fake or not (GH013)."""
+    pem = "-----BEGIN "
+    positives = {
+        "aws.txt": "id = " + "AK" + "IA" + "IOSFODNN7EXAMPLE",
+        "rsa.pem": pem + "RSA PRIVATE KEY-----",
+        "ec.pem": pem + "EC PRIVATE KEY-----",
+        "dsa.pem": pem + "DSA PRIVATE KEY-----",
+        "openssh.pem": pem + "OPENSSH PRIVATE KEY-----",
+        "encrypted.pem": pem + "ENCRYPTED PRIVATE KEY-----",
+        "pkcs8.pem": pem + "PRIVATE KEY-----",
+        "github.txt": "t=" + "gh" + "p_" + "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8",
+        "github_pat.txt": "t=" + "github" + "_pat_" + "11ABCDEFG0123456789abcd_xyz",
+        "slack.txt": "t=" + "xo" + "xb-" + "1234567890-abcdefghij",
+        "google.txt": "k=" + "AI" + "za" + "SyA1234567890abcdefghijklmnopqrstuv",
+        "stripe.txt": "k=" + "sk" + "_live_" + "51H8abcdefghijklmnopqrstuvwx",
+        "assign.go": 'dbPassword := "hunter2pass"',
+        "config.json": '{"api_key": "abcd1234efgh"}',
+        "config.yml": 'secret: "s3cr3tvalue"',
+        "app.env": "DB_PASSWORD=hunter2",
+        "profile.sh": "export API_KEY=abcd1234",
+    }
+    negatives = {
+        "getenv.go": 'password := os.Getenv("DB_PASSWORD")',
+        "compose.yml": "password: ${DB_PASSWORD}",
+        "public.pem": "-----BEGIN PUBLIC KEY-----",
+        "cert.pem": "-----BEGIN CERTIFICATE-----",
+        "header.go": 'token := r.Header.Get("Authorization")',
+        "empty.json": '{"password": ""}',
+        "placeholder.py": 'api_key = "<your-key>"',
+        "ref.env": "PASSWORD=${PASSWORD}",
+        "template.py": 'secret = "${SECRET}"',
+        "short.go": 'pwd := "ab"',
+    }
+    return positives, negatives
+
+
+class SecretSweepTests(unittest.TestCase):
+    def test_patterns_find_every_positive_and_no_negative(self) -> None:
+        """Python `re` evaluates the same `-e` patterns, so this runs where ripgrep does not."""
+        patterns = [re.compile(p, re.M) for p in _sweep_patterns(_secret_sweep_command())]
+        self.assertGreaterEqual(len(patterns), 8)
+        positives, negatives = _sweep_fixtures()
+        missed = [n for n, body in positives.items() if not any(p.search(body) for p in patterns)]
+        noisy = [n for n, body in negatives.items() if any(p.search(body) for p in patterns)]
+        self.assertFalse(missed, f"secret sweep misses: {missed}")
+        self.assertFalse(noisy, f"secret sweep flags non-secrets: {noisy}")
+
+    @unittest.skipIf(shutil.which("rg") is None, "ripgrep not installed")
+    def test_documented_command_runs_as_written(self) -> None:
+        positives, negatives = _sweep_fixtures()
+        with tempfile.TemporaryDirectory() as tmp:
+            for name, body in {**positives, **negatives}.items():
+                Path(tmp, name).write_text(body + "\n", encoding="utf-8")
+            proc = subprocess.run(["bash", "-c", _secret_sweep_command()], cwd=tmp,
+                                  capture_output=True, text=True, timeout=60)
+        self.assertIn(proc.returncode, (0, 1), f"rg failed: {proc.stderr}")
+        hit = {re.match(r"(?:\./)?([^:]+):\d+:", line).group(1) for line in proc.stdout.splitlines()}
+        self.assertEqual(set(positives), hit,
+                         f"missed {sorted(set(positives) - hit)}, flagged {sorted(hit - set(positives))}")
+
+    def test_fixtures_would_have_caught_the_old_pattern(self) -> None:
+        """Anti-vacuity: the retired private-key pattern must fail these fixtures."""
+        old = re.compile(r"-----BEGIN (RSA|EC|OPENSSH|PRIVATE) KEY-----")
+        positives, _ = _sweep_fixtures()
+        caught = {n for n in ("rsa.pem", "ec.pem", "openssh.pem") if old.search(positives[n])}
+        self.assertEqual(set(), caught, "fixtures no longer distinguish the old pattern")
+
+    def test_there_is_exactly_one_sweep(self) -> None:
+        copies = [f"{d.name}:{i}" for d in _all_docs()
+                  for i, line in enumerate(d.read_text(encoding="utf-8").splitlines(), 1)
+                  if re.search(r"AKIA(\|ASIA\))?\[0-9A-Z\]\{16\}", line)]
+        self.assertEqual(1, len(copies), f"secret sweep copies: {copies}")
+        for name in ("lang-nodejs.md", "lang-java.md", "lang-python.md"):
+            text = (REFERENCES / name).read_text(encoding="utf-8")
+            self.assertRegex(text, r"Secret sweep: the canonical command in authorization-and-policy\.md §7",
+                             f"{name} must point at the canonical sweep")
+
+
+# Wrong statements removed on 2026-12-06. Each entry pairs the pattern with the exact text it
+# replaced, so the guard is proven able to match what it is guarding against.
+RETIRED_CLAIMS = [
+    (r"Rollback missing when commit fails",
+     "| `tx` | `*sql.Tx` | `Commit()` or `Rollback()` | Rollback missing when commit fails |",
+     "a failed Commit releases the connection (examples/go/txcommit_test.go)"),
+    (r"attacker can use alg=none",
+     "// BAD: no algorithm restriction — attacker can use alg=none",
+     "golang-jwt v5 rejects alg=none by default (examples/golibs)"),
+    (r"Expiry enforced \(library default",
+     "- Expiry enforced (library default or explicit)",
+     "golang-jwt v5 treats exp as optional"),
+    (r"nested 10000 deep",
+     "    json.NewDecoder(r.Body).Decode(&root) // nested 10000 deep",
+     "encoding/json caps nesting at 10000 levels (examples/go/jsondepth_test.go)"),
+    (r"BAD: route registered before auth middleware",
+     "// BAD: route registered before auth middleware",
+     "chi panics on Use after a route; the silent shape is a route outside the group"),
+    (r"Go 1\.23\+ strips",
+     "| HTTP redirect following leaks auth header | P2 Medium | likely | Go 1.23+ strips cross-host auth header by default; verify Go version |",
+     "stripping exists since Go 1.8; the gate is CVE-2024-45336 (1.22.11 / 1.23.5)"),
+    (r"spotbugs:check -Dspotbugs\.plugins",
+     "mvn spotbugs:check -Dspotbugs.plugins=com.h3xstream.findsecbugs:findsecbugs-plugin",
+     "no such property: find-sec-bugs silently never runs"),
+    (r"no\s*(?://\s*)?per-connect hook equivalent",
+     "// lookups, so an attacker controlling DNS can still change the answer in between. Node has no\n"
+     "// per-connect hook equivalent to Go's Dialer.Control.",
+     "Node's net.connect / http.request accept a connect-time blockList"),
+    (r"pollutes all objects",
+     '  // body: {"__proto__": {"isAdmin": true}} → pollutes all objects',
+     "lodash.merge stopped polluting in 4.17.5 / 4.17.11; version-gate the claim"),
+    (r"share nothing but may race",
+     "`worker_threads`/cluster share nothing but may race on external state",
+     "worker_threads can share a SharedArrayBuffer"),
+    (r"server\.ssl\.protocol` = TLSv1\.2 minimum",
+     "| 5 | Transport Security | `server.ssl.protocol` = TLSv1.2 minimum; no",
+     "server.ssl.protocol names the SSLContext algorithm, it is not a minimum"),
+    (r"must disable DTDs \(`FEATURE_SECURE_PROCESSING`",
+     "`DocumentBuilderFactory`/`SAXParserFactory` must disable DTDs (`FEATURE_SECURE_PROCESSING`, `disallow-doctype-decl`)",
+     "FEATURE_SECURE_PROCESSING does not disable DTDs"),
+    (r"\| Weak randomness \| CWE-330 \| V7 \|",
+     "| Weak randomness | CWE-330 | V7 |",
+     "ASVS 4.0.3 V7 is Error Handling and Logging; random values are under V6"),
+    (r"(?m)^pip-audit\s*$",
+     "pip-audit",
+     "a bare pip-audit audits the environment it runs in, not the project"),
+    (r"BEGIN \(RSA\|EC\|OPENSSH\|PRIVATE\) KEY",
+     "-----BEGIN (RSA|EC|OPENSSH|PRIVATE) KEY-----",
+     "matches only `BEGIN PRIVATE KEY`, not the RSA/EC/OpenSSH headers real tools write"),
+]
+
+
+class RetiredClaimTests(unittest.TestCase):
+    def test_retired_claims_are_gone(self) -> None:
+        text = _doc_text()
+        found = [f"{why}: /{pat}/" for pat, _orig, why in RETIRED_CLAIMS if re.search(pat, text)]
+        self.assertFalse(found, "wrong guidance is back:\n" + "\n".join(found))
+
+    def test_each_retired_pattern_matches_the_text_it_replaced(self) -> None:
+        dead = [pat for pat, orig, _why in RETIRED_CLAIMS if not re.search(pat, orig)]
+        self.assertFalse(dead, f"these guards cannot match the text they guard against: {dead}")
 
 
 if __name__ == "__main__":

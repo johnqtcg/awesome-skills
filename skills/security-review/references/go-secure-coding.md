@@ -21,16 +21,18 @@ This file is long — jump to the section you need rather than reading top to bo
 | 6 | Crypto Primitive Correctness | password hashing, constant-time compare |
 | 7 | Concurrency & Shared-State Safety | TOCTOU, races on auth/balance state |
 | 8 | Language-Specific Injection Sinks | `text/template`, `exec`, redirect, path, **Go XML facts** |
-| 9 | Static Scanner Posture | `gosec` triage, `nolint` rationale |
+| 9 | Static Scanner Posture | `gosec` triage, `#nosec` / `nolint` rationale |
 | 10 | Dependency Vulnerability Posture | `govulncheck` source vs binary mode |
 
 **Extended BAD/GOOD Patterns** ([§](#extended-security-patterns--badgood-code-reference))
 AuthN/AuthZ · SSRF · XSS · CORS · Rate Limiting · HTTP Security Headers ·
 Timing Attacks · Input Validation & Deserialization · Path Traversal · Open Redirect
 
-> The GOOD examples in the SSRF and timing-attack sections are mirrored as executable code
-> under `scripts/tests/examples/` and verified by `scripts/tests/test_examples_executable.py`.
-> If you change one, change both — the test enforces it.
+> A code block preceded by `<!-- bind: examples/<dir>/<file>#<name> -->` is a verbatim copy of
+> the tagged region of tested code under `scripts/tests/examples/`.
+> `scripts/tests/test_examples_executable.py` fails if the two differ, and runs the tests that
+> prove the block does what its label says. Unbound blocks are illustrative — do not copy one as
+> a verified fix.
 
 ---
 
@@ -42,7 +44,7 @@ Perform a full resource lifecycle scan for at least:
 |----------|------|-----------------|-------------------|
 | `rows` | `*sql.Rows` | `rows.Close()` + check `rows.Err()` | `defer` inside loop body (defers pile up) |
 | `stmt` | `*sql.Stmt` | `stmt.Close()` | Created in function, not closed on error path |
-| `tx` | `*sql.Tx` | `Commit()` or `Rollback()` | Rollback missing when commit fails |
+| `tx` | `*sql.Tx` | `Commit()` or `Rollback()`; `defer tx.Rollback()` right after `Begin` | Early `return` between `BeginTx` and `Commit`: the connection stays checked out until the tx's context is cancelled (never, for `context.Background()`). A *failed* `Commit` is not a leak — it releases the connection too |
 | `conn` | `*sql.Conn`, `net.Conn`, `*grpc.ClientConn` | `conn.Close()` | Leaked on dial error retry |
 | `file` | `*os.File` | `file.Close()` | Opened in helper, caller forgets close |
 | `resp.Body` | `http.Response.Body` | `resp.Body.Close()` even on non-2xx | Skipped on error status check before close |
@@ -125,18 +127,10 @@ Parameterized SQL checklist:
 
 ### Domain 4 — Secret / Config Management
 
-Secret detection patterns:
-
-```
-password\s*=\s*"[^"]+"
-secret\s*=\s*"[^"]+"
-token\s*=\s*"[^"]+"
-AKIA[0-9A-Z]{16}
------BEGIN (RSA|EC|OPENSSH|PRIVATE) KEY-----
-ghp_[A-Za-z0-9]{36}
-xox[baprs]-
-AIza[0-9A-Za-z\-_]{35}
-```
+Secret detection: run the canonical sweep in `authorization-and-policy.md` §7 — one pattern set
+for every stack, tested against real key headers. Do not keep a local copy here; the one this
+file used to carry matched only `-----BEGIN PRIVATE KEY-----`, not the RSA/EC/OpenSSH headers
+that `openssl` and `ssh-keygen` actually write, and missed Go's `:=`.
 
 Config best practices:
 
@@ -150,12 +144,16 @@ Config best practices:
 // BAD
 tlsConfig := &tls.Config{InsecureSkipVerify: true}
 
-// GOOD
+// GOOD (explicit; TLS 1.2 is already the default minimum on current Go)
 tlsConfig := &tls.Config{MinVersion: tls.VersionTLS12}
 ```
 
 - `InsecureSkipVerify: true` is `P1` in production code, `suppressed` in test code with note.
-- `MinVersion` must be at least `tls.VersionTLS12`.
+- Flag `MinVersion` set **below** `tls.VersionTLS12`, and `GODEBUG=tls10server=1` in an env file,
+  a manifest, or a `//go:debug` line. An unset `MinVersion` is not a finding on current Go:
+  `go doc crypto/tls Config.MinVersion` says "By default, TLS 1.2 is currently used as the
+  minimum", and the server-side default moved to 1.2 in Go 1.22 (the `tls10server` setting,
+  changed in 1.22). Setting it explicitly is hardening, not a fix.
 - mTLS: verify both client and server certificates when required by architecture.
 
 ### Domain 6 — Crypto Primitive Correctness
@@ -171,8 +169,8 @@ tlsConfig := &tls.Config{MinVersion: tls.VersionTLS12}
 
 Critical patterns:
 
-- **TOCTOU**: `if hasPermission(userID) { doAction() }` — another goroutine may revoke permission between check and action. Hold lock or use DB transaction.
-- **Double-spend**: `if balance >= amount { balance -= amount }` — two concurrent requests pass the check before either commits.
+- **TOCTOU**: `if hasPermission(userID) { doAction() }` — another goroutine may revoke permission between check and action. Hold the lock across both, or make the action itself conditional on the permission.
+- **Double-spend**: `if balance >= amount { balance -= amount }` — two concurrent requests pass the check before either commits. **A transaction around it is not the fix** at the default isolation levels (PostgreSQL's READ COMMITTED; InnoDB's REPEATABLE READ, where a plain `SELECT` is a snapshot read): both transactions still read the old balance. Fix with `SELECT … FOR UPDATE`, a conditional write (`UPDATE accounts SET balance = balance - $1 WHERE id = $2 AND balance >= $1`, then require `RowsAffected() == 1`), or SERIALIZABLE with retry.
 - **Concurrent map**: `map[K]V` read/written from multiple goroutines without `sync.Mutex` → Go runtime fatal crash (not just data corruption).
 - **sync.Pool use-after-put**: object returned to pool, then caller continues to use pointer → data race.
 
@@ -186,7 +184,7 @@ A detected race is always a defect to fix, but its **security** severity depends
 
 | What races | Severity |
 |---|---|
-| Auth / permission / balance / quota state | `P1` (CWE-367) |
+| Auth / permission / balance / quota state | `P1` (CWE-362; CWE-367 when the race is a check-then-use) |
 | Request-scoped state an attacker can drive concurrently | `P2` |
 | Test scaffolding, metrics counters, log buffers | `P3`, or reliability-only — say which |
 
@@ -232,7 +230,7 @@ Consequences for review:
 ### Domain 9 — Static Scanner Posture
 
 - `gosec ./...` triaged: each finding checked for exploitability on reachable paths.
-- Suppressed `//nolint:gosec` must have inline rationale. Judge the **suppressed rule**, not the missing comment: if the underlying finding is exploitable, report it at its own severity. If it is a genuine false positive, an absent rationale is a hygiene note under `Hardening suggestions` — not a `P3` finding. Treat it as `P3` only when the suppression hides a defense gap you cannot assess.
+- Audit **both** suppression forms, each of which must carry an inline rationale: `#nosec` / `#nosec G402` — gosec's own directive, the only one a standalone `gosec ./...` honours (it still reports a `//nolint:gosec` line) — and `//nolint:gosec`, golangci-lint's. Judge the **suppressed rule**, not the missing comment: if the underlying finding is exploitable, report it at its own severity. If it is a genuine false positive, an absent rationale is a hygiene note under `Hardening suggestions` — not a `P3` finding. Treat it as `P3` only when the suppression hides a defense gap you cannot assess.
 - False positives documented under `Suppressed Items`.
 
 ### Domain 10 — Dependency Vulnerability Posture
@@ -252,31 +250,40 @@ The following sections provide concrete Go code examples for security domains fr
 #### JWT Validation
 
 ```go
-// BAD: no algorithm restriction — attacker can use alg=none
+// BAD: no algorithm pin and no claim requirements. golang-jwt v5 already rejects
+// alg=none ("'none' signature type is not allowed"), so that is NOT the finding here.
+// The findings: a token without `exp` is accepted forever, and issuer/audience are
+// never checked, so a token minted for another service is accepted too.
 func ParseToken(tokenString string) (*jwt.Token, error) {
     return jwt.Parse(tokenString, func(t *jwt.Token) (interface{}, error) {
         return mySecret, nil
     })
 }
+```
 
-// GOOD: enforce algorithm and validate claims
+<!-- bind: examples/golibs/jwt.go#jwt-good -->
+```go
+// GOOD: pin the algorithm, check issuer and audience, and REQUIRE an expiry.
 func ParseToken(tokenString string) (*jwt.Token, error) {
     return jwt.Parse(tokenString, func(t *jwt.Token) (interface{}, error) {
-        if _, ok := t.Method.(*jwt.SigningMethodHMAC); !ok {
-            return nil, fmt.Errorf("unexpected signing method: %v", t.Header["alg"])
-        }
         return mySecret, nil
-    }, jwt.WithValidMethods([]string{"HS256"}),
-       jwt.WithIssuer("myapp"),
-       jwt.WithAudience("myapi"),
+    },
+        jwt.WithValidMethods([]string{"HS256"}), // checked before the key func runs
+        jwt.WithIssuer("myapp"),
+        jwt.WithAudience("myapi"),
+        jwt.WithExpirationRequired(), // v5 accepts a token with no exp unless this is set
     )
 }
 ```
 
-Key checks:
-- Algorithm explicitly constrained (reject `alg=none`)
+Key checks (measured on golang-jwt v5.3.0, `examples/golibs`):
+- Algorithm pinned with `WithValidMethods`. It matters most where the key func can return keys
+  for more than one algorithm family — a JWKS lookup by `kid`, or raw bytes usable as an HMAC
+  secret — which is where algorithm confusion lives. Do not report `alg=none` against
+  golang-jwt v5 unless the code passes `jwt.UnsafeAllowNoneSignatureType`.
 - Issuer/audience validated
-- Expiry enforced (library default or explicit)
+- **Expiry required explicitly** (`WithExpirationRequired`): v5 treats `exp` as optional, so "the
+  library enforces expiry" holds only for tokens that carry one
 - Token stored securely (not in localStorage for web apps)
 
 #### IDOR (Insecure Direct Object Reference)
@@ -317,22 +324,49 @@ Key checks:
 
 #### Middleware Ordering
 
-```go
-// BAD: route registered before auth middleware
-r := chi.NewRouter()
-r.Get("/api/admin/users", adminHandler) // no auth!
-r.Use(authMiddleware)
+On a chi mux, `r.Use` after a route **panics** while the router is built (`chi: all
+middlewares must be defined before routes on a mux`, chi v5.3.2) — it fails at startup, so do
+not report it as an auth bypass. The silent shape is a route that never joins the protected
+group:
 
-// GOOD: auth middleware applied before routes
-r := chi.NewRouter()
-r.Use(authMiddleware)
-r.Get("/api/admin/users", adminHandler) // protected
+<!-- bind: examples/golibs/routes.go#chi-routes-bad -->
+```go
+// BAD (silent): a route registered on the parent router, outside the protected group.
+// It compiles, starts, and serves /api/admin/export to anyone.
+func routesBad(auth func(http.Handler) http.Handler) http.Handler {
+    r := chi.NewRouter()
+    r.Group(func(r chi.Router) {
+        r.Use(auth)
+        r.Get("/api/admin/users", adminUsers)
+    })
+    r.Get("/api/admin/export", adminExport) // no auth
+    return r
+}
+```
+
+<!-- bind: examples/golibs/routes.go#chi-routes-good -->
+```go
+// GOOD: mount the middleware on the path prefix, so every route under it — including
+// ones added later — passes through auth.
+func routesGood(auth func(http.Handler) http.Handler) http.Handler {
+    r := chi.NewRouter()
+    r.Route("/api/admin", func(r chi.Router) {
+        r.Use(auth)
+        r.Get("/users", adminUsers)
+        r.Get("/export", adminExport)
+    })
+    return r
+}
 ```
 
 Key checks:
-- Auth middleware applied before route registration
-- Group-level middleware for protected route groups
-- No accidental public routes inside protected groups
+- Every route under a protected prefix is registered inside the group / `Route` that carries the
+  auth middleware — including routes added at the end of the file, or in another file that is
+  handed the parent router
+- No accidental public routes inside protected groups (a health check outside the group on
+  purpose is fine; say so)
+- net/http `ServeMux`: auth wraps the whole mux or every handler; one handler registered without
+  the wrapper is public
 
 #### Session Management
 
@@ -345,24 +379,55 @@ func LoginHandler(w http.ResponseWriter, r *http.Request) {
     session.Save(r, w)
 }
 
-// GOOD: regenerate session after privilege change
+// ALSO BAD (the common "fix"): expire the old session, then store.New. With
+// FilesystemStore, New decodes the ID from the request's cookie, so the logged-in
+// "new" session keeps the ID the attacker planted. Replaying the planted cookie after
+// this login returned user_id 42.
+func LoginHandler(w http.ResponseWriter, r *http.Request) {
+    old, _ := store.Get(r, "session")
+    old.Options.MaxAge = -1
+    old.Save(r, w)
+    newSession, _ := store.New(r, "session") // same ID as the cookie on r
+    newSession.Values["user_id"] = user.ID
+    newSession.Save(r, w)
+}
+```
+
+<!-- bind: examples/golibs/session.go#session-regenerate-good -->
+```go
+// GOOD: issue a NEW session ID at login. store.New(r, name) does not do that with
+// gorilla/sessions' FilesystemStore: it decodes the ID from the request's cookie, so the
+// "new" session keeps the attacker's ID. Build an empty session instead — Save assigns a
+// fresh random ID when the ID is "".
 func LoginHandler(w http.ResponseWriter, r *http.Request) {
     // authenticate user...
-    oldSession, _ := store.Get(r, "session")
-    oldSession.Options.MaxAge = -1
-    oldSession.Save(r, w) // invalidate old session
-
-    newSession, _ := store.New(r, "session")
-    newSession.Values["user_id"] = user.ID
-    newSession.Options = &sessions.Options{
+    if old, err := store.Get(r, "session"); err == nil && !old.IsNew {
+        old.Options.MaxAge = -1 // deletes the server-side record of the old ID
+        if err := old.Save(r, w); err != nil {
+            http.Error(w, "session error", http.StatusInternalServerError)
+            return
+        }
+    }
+    fresh := sessions.NewSession(store, "session")
+    fresh.IsNew = true
+    fresh.Values["user_id"] = user.ID
+    fresh.Options = &sessions.Options{
+        Path:     "/",
         HttpOnly: true,
         Secure:   true,
         SameSite: http.SameSiteStrictMode,
         MaxAge:   3600,
     }
-    newSession.Save(r, w)
+    if err := fresh.Save(r, w); err != nil {
+        http.Error(w, "session error", http.StatusInternalServerError)
+        return
+    }
 }
 ```
+
+Measured with gorilla/sessions v1.2.1 `FilesystemStore` (`examples/golibs`). `CookieStore`
+keeps no server-side ID, so fixation of an ID does not apply to it. For any other store, read
+its `New` before trusting it to regenerate — that is a Gate C lifecycle contract.
 
 ### SSRF (Server-Side Request Forgery)
 
@@ -396,12 +461,24 @@ func unsafeDialContext(ctx context.Context, network, addr string) (net.Conn, err
     }
     return (&net.Dialer{}).DialContext(ctx, network, addr) // use — resolves AGAIN
 }
+```
 
+<!-- bind: examples/go/ssrf.go#ssrf-good -->
+```go
 // GOOD: allowlist + scheme pin + redirects refused + IP validated at CONNECT time.
 var allowedHosts = map[string]bool{
     "api.example.com": true,
     "cdn.example.com": true,
 }
+
+// Ranges the netip predicates below do not cover but that still reach infrastructure:
+// CGNAT shared address space (cloud-internal; Alibaba Cloud's metadata service is
+// 100.100.100.200) and the NAT64 well-known prefix, which embeds any IPv4 address —
+// 64:ff9b::a9fe:a9fe is 169.254.169.254 behind a NAT64 gateway.
+var (
+    cgnat = netip.MustParsePrefix("100.64.0.0/10")
+    nat64 = netip.MustParsePrefix("64:ff9b::/96")
+)
 
 // blockNonPublic runs after DNS resolution on the concrete IP about to be dialed, so
 // there is no check-then-resolve window. Dialer.Control is the hook that closes
@@ -415,10 +492,10 @@ func blockNonPublic(network, address string, _ syscall.RawConn) error {
     if err != nil {
         return fmt.Errorf("ssrf guard: %q is not a resolved IP", host)
     }
-    ip = ip.Unmap() // defeat ::ffff:127.0.0.1 smuggling
+    ip = ip.Unmap() // predicates unmap on their own; Prefix.Contains does not (::ffff:100.64.0.1)
     if !ip.IsGlobalUnicast() || ip.IsPrivate() || ip.IsLoopback() ||
         ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() ||
-        ip.IsInterfaceLocalMulticast() {
+        ip.IsInterfaceLocalMulticast() || cgnat.Contains(ip) || nat64.Contains(ip) {
         return fmt.Errorf("ssrf guard: blocked non-public address %s", ip)
     }
     return nil
@@ -466,15 +543,21 @@ func ProxyHandler(w http.ResponseWriter, r *http.Request) {
 }
 ```
 
-Verified: this guard rejects `localhost`, `127.0.0.1`, `[::ffff:127.0.0.1]`, `169.254.169.254`
-(cloud IMDS), and `10.0.0.1` at connect time.
+Verified (`examples/go/ssrf_test.go`): this guard rejects `localhost`, `127.0.0.1`,
+`[::ffff:127.0.0.1]`, `169.254.169.254` (cloud IMDS), `10.0.0.1`, `0.0.0.0`, `100.100.100.200`
+(CGNAT — `IsPrivate` does not cover 100.64.0.0/10) and `[64:ff9b::a9fe:a9fe]` (the NAT64 form of
+the IMDS address) at connect time, and accepts the public addresses just outside each range.
 
 Key checks — an allowlist alone fails **all three** of the first items:
 - IP validated at connect time via `Dialer.Control`, **not** by a pre-dial `LookupIP`
   (a separate lookup leaves a DNS-rebinding window)
 - Redirects refused or re-validated per hop (`CheckRedirect`); an allowlisted host that
   returns 302 otherwise bypasses the allowlist entirely
-- IPv4-mapped IPv6 unmapped before classification (`::ffff:127.0.0.1`)
+- IPv4-mapped IPv6 unmapped before the prefix checks: `netip`'s predicates unmap internally, but
+  `Prefix.Contains` compares address families, so `::ffff:100.100.100.200` passes a CGNAT prefix
+  check that was never unmapped
+- CGNAT `100.64.0.0/10` and NAT64 `64:ff9b::/96` blocked explicitly — `netip.Addr.IsPrivate`
+  covers neither
 - User-controlled URLs validated against a host allowlist
 - Scheme restricted (https only or explicit allowlist)
 - Response body size limited; client timeout set; one shared client reused
@@ -506,16 +589,24 @@ func RenderPage(w http.ResponseWriter, r *http.Request) {
 ```
 
 ```go
-// BAD: template.HTML() defeats auto-escaping
-func RenderComment(w http.ResponseWriter, data CommentData) {
-    data.Body = template.HTML(data.Body) // user content rendered raw!
-    tmpl.Execute(w, data)
+// BAD: template.HTML marks raw user input as trusted, so html/template skips escaping
+type CommentView struct{ Body template.HTML }
+
+func RenderComment(w http.ResponseWriter, c Comment) {
+    tmpl.Execute(w, CommentView{Body: template.HTML(c.Body)}) // stored XSS
 }
 
-// GOOD: only use template.HTML for trusted, pre-sanitized content
-func RenderComment(w http.ResponseWriter, data CommentData) {
-    data.Body = sanitizer.Sanitize(data.Body) // use bluemonday or similar
-    tmpl.Execute(w, data) // auto-escaped by html/template
+// GOOD: keep user text a plain string and let html/template escape it...
+type CommentText struct{ Body string }
+
+func RenderCommentText(w http.ResponseWriter, c Comment) {
+    tmpl.Execute(w, CommentText{Body: c.Body}) // escaped on output
+}
+
+// ...or, when rich text is required, sanitize with an allowlist policy first and mark
+// only the RESULT trusted (bluemonday's UGCPolicy or equivalent).
+func RenderCommentRich(w http.ResponseWriter, c Comment) {
+    tmpl.Execute(w, CommentView{Body: template.HTML(ugcPolicy.Sanitize(c.Body))})
 }
 ```
 
@@ -556,6 +647,7 @@ var allowedOrigins = map[string]bool{
 func CORSMiddleware(next http.Handler) http.Handler {
     return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
         origin := r.Header.Get("Origin")
+        w.Header().Add("Vary", "Origin") // the response differs per Origin; caches must key on it
         if allowedOrigins[origin] {
             w.Header().Set("Access-Control-Allow-Origin", origin)
             w.Header().Set("Access-Control-Allow-Credentials", "true")
@@ -578,6 +670,8 @@ Key checks:
 - `Access-Control-Allow-Methods` restricted to needed methods
 - `Access-Control-Allow-Headers` restricted to needed headers
 - Preflight responses cached with `Max-Age`
+- `Vary: Origin` whenever the response depends on `Origin` — otherwise a shared cache can serve
+  one origin's CORS headers to another
 
 ### Rate Limiting & Abuse Prevention
 
@@ -666,7 +760,7 @@ func SecurityHeaders(next http.Handler) http.Handler {
 |--------|---------|---------|
 | `X-Content-Type-Options` | Prevents MIME-sniffing | `nosniff` |
 | `X-Frame-Options` | Prevents clickjacking | `DENY` or `SAMEORIGIN` |
-| `Strict-Transport-Security` | Forces HTTPS | `max-age=63072000; includeSubDomains` |
+| `Strict-Transport-Security` | Forces HTTPS | `max-age=31536000` (1 year); the preload list also needs `includeSubDomains; preload`, and 2 years (`63072000`) is the usual recommendation |
 | `Content-Security-Policy` | Controls resource loading | `default-src 'self'` (tune per app) |
 | `Referrer-Policy` | Controls referer header leakage | `strict-origin-when-cross-origin` |
 | `Permissions-Policy` | Restricts browser features | Deny unused features |
@@ -679,7 +773,8 @@ Key checks:
 ### Timing Attacks & Constant-Time Comparison
 
 ```go
-// BAD: early-return comparison leaks secret length via timing
+// BAD: == stops at the first differing byte, so response time reveals how many leading
+// bytes of a guess are right — the secret can be recovered byte by byte
 func ValidateAPIKey(provided, stored string) bool {
     return provided == stored // timing side-channel
 }
@@ -702,7 +797,9 @@ func ValidateHMAC(provided, expected []byte) bool {
 ```
 
 Key checks:
-- All secret/token/HMAC comparisons use `subtle.ConstantTimeCompare`
+- All secret/token/HMAC comparisons use `subtle.ConstantTimeCompare`. It hides content, not
+  length: it returns 0 immediately when the lengths differ. Where the length itself is secret,
+  compare fixed-size digests (HMAC or SHA-256 of both sides)
 - `==` or `bytes.Equal` on secrets: `P2` **when the comparison is remotely observable and the attacker can retry** (API key check on a hot endpoint). Drop to `P3` where timing is not measurable through the surrounding noise — a single comparison behind an expensive DB round-trip, or a CLI tool — and say which case applies
 - Applies to: API key validation, webhook signature verification, CSRF token comparison, password reset tokens
 
@@ -728,35 +825,18 @@ func CreateHandler(w http.ResponseWriter, r *http.Request) {
 }
 ```
 
-#### Recursive Structure Depth
+#### Recursive Structure Depth — stdlib `encoding/json` is already bounded
 
-```go
-// BAD: deeply nested JSON causes stack overflow or excessive CPU
-type Node struct {
-    Children []Node `json:"children"`
-}
+`encoding/json` refuses input nested more than 10 000 levels (`exceeded max depth`;
+`maxNestingDepth` in `encoding/json/scanner.go`), and goroutine stacks grow on demand (1 GB cap
+by default), so neither decoding a deeply nested body nor a recursive walk over the result
+overflows at that depth. Verified in `examples/go/jsondepth_test.go`: depth 10 000 decodes,
+10 001 is refused, and a recursive walk over a 4 000-level tree returns normally.
 
-func ParseTree(w http.ResponseWriter, r *http.Request) {
-    r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
-    var root Node
-    json.NewDecoder(r.Body).Decode(&root) // nested 10000 deep
-    processTree(root) // stack overflow
-}
-
-// GOOD: validate depth after parsing or use streaming parser with depth limit
-func ParseTree(w http.ResponseWriter, r *http.Request) {
-    r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
-    var root Node
-    if err := json.NewDecoder(r.Body).Decode(&root); err != nil {
-        http.Error(w, "invalid JSON", http.StatusBadRequest)
-        return
-    }
-    if depth := measureDepth(root); depth > 10 {
-        http.Error(w, "nesting too deep", http.StatusBadRequest)
-        return
-    }
-}
-```
+So **do not report "deeply nested JSON → stack overflow" against stdlib**. Report depth only when
+(1) a decoder without a cap parses untrusted input — check third-party JSON/YAML/msgpack
+libraries one by one — or (2) the per-level work is superlinear (rebuilding a path string at
+every level is O(depth²)).
 
 #### Integer Overflow in Quantity/Amount
 
@@ -765,9 +845,19 @@ func ParseTree(w http.ResponseWriter, r *http.Request) {
 func CalculateTotal(price, quantity int32) int32 {
     return price * quantity // may overflow silently
 }
+```
 
-// GOOD: check for overflow before arithmetic
+<!-- bind: examples/go/overflow.go#overflow-good -->
+```go
+// GOOD: reject the values the business rule forbids, then check the multiplication.
+// A negative quantity is not an overflow edge case — it is a refund-by-checkout bug —
+// and the overflow test below is only correct once both operands are non-negative.
+var errNegativeAmount = errors.New("price and quantity must be non-negative")
+
 func CalculateTotal(price, quantity int64) (int64, error) {
+    if price < 0 || quantity < 0 {
+        return 0, errNegativeAmount
+    }
     if price > 0 && quantity > math.MaxInt64/price {
         return 0, fmt.Errorf("integer overflow: %d * %d", price, quantity)
     }
@@ -777,8 +867,10 @@ func CalculateTotal(price, quantity int64) (int64, error) {
 
 Key checks:
 - `http.MaxBytesReader` on all endpoints accepting body input
-- JSON/XML depth limited for recursive structures
-- Integer overflow checked in financial/quantity calculations
+- Deep nesting is not a finding against stdlib `encoding/json` / `encoding/xml` (both cap
+  depth); check third-party decoders
+- Integer overflow in financial/quantity calculations: negative amounts rejected first, then the
+  multiplication checked (the overflow test is only valid for non-negative operands)
 - `http.Server.ReadTimeout` and `WriteTimeout` set to prevent slowloris
 
 ### Path Traversal
@@ -920,26 +1012,48 @@ func CallbackHandler(w http.ResponseWriter, r *http.Request) {
     http.Redirect(w, r, redirectURL, http.StatusFound)
     // attacker: ?redirect=https://evil.com/phishing
 }
+```
 
-// GOOD: restrict to relative paths or validate against allowlist
+<!-- bind: examples/go/redirect.go#open-redirect-also-bad -->
+```go
+// ALSO BAD: the common "fixed" version. It blocks "https://evil.com" and "//evil.com",
+// but browsers treat "\" as "/" in http(s) URLs, so "/\evil.com" passes both checks and
+// lands on evil.com.
+func prefixOnlyRedirectTarget(raw string) string {
+    parsed, err := url.Parse(raw)
+    if err != nil || parsed.IsAbs() || strings.HasPrefix(raw, "//") {
+        return "/"
+    }
+    return raw
+}
+```
+
+<!-- bind: examples/go/redirect.go#open-redirect-good -->
+```go
+// GOOD: accept only a same-origin path; anything else becomes "/".
+func safeRedirectTarget(raw string) string {
+    // A browser skips ANY run of "/" and "\" after the scheme position, so "//evil.com",
+    // "///evil.com" and "/\evil.com" all name another host. Require exactly one leading
+    // "/" and no backslash anywhere.
+    if !strings.HasPrefix(raw, "/") || strings.HasPrefix(raw, "//") || strings.ContainsRune(raw, '\\') {
+        return "/"
+    }
+    u, err := url.Parse(raw) // also rejects ASCII control characters ("/\t/evil.com")
+    if err != nil || u.Scheme != "" || u.Host != "" || u.User != nil {
+        return "/"
+    }
+    return raw
+}
+
 func CallbackHandler(w http.ResponseWriter, r *http.Request) {
-    redirectURL := r.URL.Query().Get("redirect")
-    parsed, err := url.Parse(redirectURL)
-    if err != nil || parsed.IsAbs() {
-        http.Redirect(w, r, "/", http.StatusFound)
-        return
-    }
-    // ensure no host-relative URL (e.g., //evil.com)
-    if strings.HasPrefix(redirectURL, "//") {
-        http.Redirect(w, r, "/", http.StatusFound)
-        return
-    }
-    http.Redirect(w, r, redirectURL, http.StatusFound)
+    http.Redirect(w, r, safeRedirectTarget(r.URL.Query().Get("redirect")), http.StatusFound)
 }
 ```
 
 Key checks:
 - User-controlled redirect targets validated
-- Restrict to relative paths or explicit domain allowlist
-- Block `//evil.com` and `javascript:` scheme
+- Restrict to a same-origin path (one leading `/`, no second `/`, no backslash anywhere) or an
+  explicit host allowlist checked on the parsed URL
+- `//evil.com`, `///evil.com`, `/\evil.com` and `javascript:` all rejected — a guard that checks
+  only `IsAbs()` and a `//` prefix misses the backslash form (browsers read `\` as `/`)
 - Return safe default on validation failure

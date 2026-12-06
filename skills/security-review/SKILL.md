@@ -13,7 +13,7 @@ Find exploitable risks early, provide concrete fixes, and keep recommendations p
 | If you need to… | Go to |
 |---|---|
 | Choose review depth (Lite / Standard / Deep) | §Review Depth Selection |
-| Run a fast scan (skip Gate B/C/E) | Lite depth → Load `references/scenario-checklists.md` only |
+| Run a fast scan (skip Gate B/C/E) | Lite depth → Load `references/scenario-checklists.md` + the secret sweep in `references/authorization-and-policy.md` §7 |
 | Run a full review with all gates (Go) | Standard/Deep → Load `references/go-secure-coding.md` + `references/scenario-checklists.md` |
 | Review Node.js / TypeScript code | Load `references/lang-nodejs.md` + `references/scenario-checklists.md` |
 | Review Java / Spring code | Load `references/lang-java.md` + `references/scenario-checklists.md` |
@@ -69,9 +69,9 @@ rule below non-contradictory:
 
 So uncertainty moves a different axis depending on *what* is uncertain:
 
-- Uncertain **reachability, or whether an upstream control blocks the path** → this may lower
-  the **severity**, per § Confidence Downgrade Rules in `references/severity-calibration.md`.
-  Say which of the four calibration questions moved it.
+- Uncertain **reachability, or whether an upstream control blocks the path** → this lowers
+  **confidence** and may lower **severity**; § Confidence Downgrade Rules in
+  `references/severity-calibration.md` says which. Name the calibration question that moved it.
 - Uncertain **aggravating** condition — a gadget on the classpath, a flag being on, a peer
   service's behaviour → severity does **not** move, in either direction. Absence of a known
   exploit today is not a control; nor is it evidence for a higher rating. What moves is the
@@ -143,7 +143,8 @@ Trigger signals that **force Standard or Deep** regardless of file count:
 - Payment/financial transaction paths
 - New HTTP/gRPC endpoints exposed
 - Dockerfile, K8s manifest, or CI pipeline security config changes
-- `go.mod` / `go.sum` dependency changes
+- Dependency manifest or lockfile changes (`go.mod`/`go.sum`, `package.json`/lockfiles,
+  `pom.xml`/`build.gradle`, `requirements*.txt`/`pyproject.toml`/`poetry.lock`/`uv.lock`)
 - Any file under `internal/auth/`, `internal/crypto/`, `pkg/security/`, or equivalent
 
 When Lite is selected, record: `Review depth: Lite (N files changed, no security-sensitive paths). Gates B/C/E skipped per scope policy.`
@@ -206,7 +207,7 @@ depth, B widens it to the full resource taxonomy at Standard/Deep. Scan once, re
 
 Scope: changed code and immediately related call paths.
 
-- Constructors/acquisition: `New*`, `Open*`, `Acquire*`, `Begin*`, `Dial*`, `Listen*`, `Create*`, `WithCancel/WithTimeout/WithDeadline`.
+- Constructors/acquisition: `New*`, `Open*`, `Acquire*`, `Begin*`, `Dial*`, `Listen*`, `Create*`, `WithCancel/WithTimeout/WithDeadline` (Go names; in other stacks the same question applies to their acquisition calls — pool `connect()`, `open()`, `getConnection()`).
 - Required pairings: `Close`, `Release`, `Rollback/Commit`, `Stop`, `Cancel`, or explicit ownership transfer documented in code.
 - Output: a short pairing table in analysis notes.
 - Severity: a missing or ambiguous pairing is `P2` when an attacker can drive the leak repeatedly, `P3` behind an authenticated/rate-limited path, and reliability-only on a bounded one-shot path. Never grade it on the missing `Close()` alone — see `severity-calibration.md` §Governing Rule.
@@ -312,7 +313,7 @@ These are structured examples of review mistakes this skill is designed to preve
 **Wrong**: Report says "all gates passed" but `go test -race` was not run because test suite was unavailable.
 **Correct**: Record under `Uncovered Risk List`: "Gate D7 (Concurrency safety) — `go test -race` not executed because test suite has build errors. Impact: data races may exist undetected in changed packages. Recommended: fix test build and re-run."
 
-> For additional anti-examples (N/A without evidence, confirmed without reproducer, P0 acceptance without escalation, ignoring transitive call paths), see `references/anti-examples.md`.
+> For additional anti-examples (N/A without evidence, confirmed without reproducer, P0 acceptance without escalation, ignoring transitive call paths, demonstrated impact asserted from an unverified condition), see `references/anti-examples.md`.
 
 ## Scenario Checklists
 
@@ -396,11 +397,12 @@ repo when scope is unclear). A scanner skipped because its domain is `N/A` must 
 
 ### Tool Interpretation Rules (Mandatory)
 
-- `go test -race`: a detected race is always a **defect to fix**, but its *security* severity depends on what races. Races on auth/permission/balance/quota state are `P1` (CWE-367). Races on request-scoped state an attacker can drive concurrently are `P2`. A race confined to test scaffolding, metrics counters, or log buffers is `P3` or reliability-only — say which, and why. Report goroutine stacks from race output.
+- `go test -race`: a detected race is always a **defect to fix**, but its *security* severity depends on what races. Races on auth/permission/balance/quota state are `P1` (CWE-362; CWE-367 when it is a check-then-use). Races on request-scoped state an attacker can drive concurrently are `P2`. A race confined to test scaffolding, metrics counters, or log buffers is `P3` or reliability-only — say which, and why. Report goroutine stacks from race output.
 - `gosec`: report rule ID, location, and whether finding is exploitable on reachable paths.
 - `govulncheck` source mode: call-trace reachable vulns are high confidence (`confirmed/likely`).
+- `npm audit`, `pip-audit`, OWASP dependency-check: package presence only, no call graph — at most `likely` until the vulnerable function is shown reachable. `bandit`, `semgrep`, find-sec-bugs: as `gosec` below.
 - `govulncheck -mode=binary <path-to-binary>`: exposure signal only; do not mark `confirmed` without source reachability or equivalent proof. Binary mode has no call-graph, so it over-reports. It also accepts only a built artifact — passing a package pattern is an error, not a scan.
-- Any suppressed `nolint:gosec` requires rationale review. Judge the **suppressed rule**, not the missing comment: if the underlying gosec finding is exploitable, report it at its own severity. If it is a genuine false positive, an absent rationale is a process/hygiene note, not a security finding — record it under `Hardening suggestions`, not as `P3`. Only treat it as `P3` when the suppression hides a real defense gap you cannot fully assess.
+- Any suppression — `#nosec` (gosec's own directive) or `//nolint:gosec` (golangci-lint's) — requires rationale review. Judge the **suppressed rule**, not the missing comment: if the underlying gosec finding is exploitable, report it at its own severity. If it is a genuine false positive, an absent rationale is a process/hygiene note, not a security finding — record it under `Hardening suggestions`, not as `P3`. Only treat it as `P3` when the suppression hides a real defense gap you cannot fully assess.
 
 ## Language/Framework Extension Hooks
 
@@ -414,7 +416,8 @@ is `FAIL` for the repo if it fails in any stack.
 
 ## Standards Mapping (Mandatory)
 
-Map each finding to `CWE-xxx` and OWASP ASVS. Use `Mapping: TBD` if unclear.
+Map each finding to one `CWE-xxx` (always — pick the most specific fit, a class or pillar if
+nothing narrower holds) and to OWASP ASVS, where `Mapping: TBD` with a reason is allowed.
 
 **Pin the ASVS version in every mapping.** ASVS 5.0.0 reorganised and renumbered the chapters
 4.x used, so a bare `V4` or `V4.1.2` does not identify a requirement — it does not say which

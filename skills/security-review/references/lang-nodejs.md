@@ -19,20 +19,21 @@ the domain against its canonical question in `authorization-and-policy.md` §2 �
 
 | # | Domain | Node.js check | Tool |
 |---|--------|---------------|------|
-| 1 | Randomness Safety | `crypto.randomBytes`/`randomUUID` for tokens, session IDs, resets. **`Math.random()` is never acceptable** for security values | `eslint-plugin-security` |
+| 1 | Randomness Safety | `crypto.randomBytes`/`randomUUID` for tokens, session IDs, resets. **`Math.random()` is never acceptable** for security values | manual review, `rg 'Math\.random'` — eslint-plugin-security 4.2.1 has no `Math.random` rule (`detect-pseudoRandomBytes` covers only `crypto.pseudoRandomBytes`) |
 | 2 | Injection & Data-Access Safety | `child_process.exec` with string interpolation → `execFile` with args array; template-literal SQL → parameterized (`pg` `$1`, Prisma, Knex). Release: always `client.release()`/`finally` on pool clients | `eslint-plugin-security`, `semgrep` |
 | 3 | Sensitive Data Handling | No PII/tokens in `console.log`/pino/winston output; no full objects logged with `JSON.stringify(req)`; response shaping so internal fields are not serialised | manual review |
 | 4 | Secret / Config Management | No committed `.env`; `dotenv` dev-only; production uses a secret manager | `rg` pattern sweep |
 | 5 | Transport Security | `https.Agent` with `minVersion: 'TLSv1.2'`; **`rejectUnauthorized: false` is forbidden** outside tests; `NODE_TLS_REJECT_UNAUTHORIZED=0` never set in prod | manual review |
 | 6 | Crypto Primitive Correctness | `bcrypt`/`argon2` for passwords, not `createHash('md5'\|'sha1')`; constant-time compare that **cannot throw** on length mismatch (see §TLS & Crypto) | manual review |
-| 7 | Concurrency & Shared-State Safety | Single-threaded event loop does **not** remove the risk: `await` between a check and its use is a TOCTOU window; module-level mutable caches are shared across requests; `worker_threads`/cluster share nothing but may race on external state | manual review |
-| 8 | Language-Specific Injection Sinks | Prototype pollution (`lodash.merge`/`Object.assign` on untrusted input → `Map` or null-prototype); ReDoS (unbounded regex on user input → `re2` or cap length first); SSRF via `fetch`/`axios` (see §SSRF); `vm`/`eval` on user input | `eslint-plugin-security` |
+| 7 | Concurrency & Shared-State Safety | Single-threaded event loop does **not** remove the risk: `await` between a check and its use is a TOCTOU window; module-level mutable caches are shared across requests; cluster workers share nothing in-process (an in-memory lock or rate limit does not hold across them), and `worker_threads` share memory only through a `SharedArrayBuffer`, which needs `Atomics` | manual review |
+| 8 | Language-Specific Injection Sinks | Prototype pollution — a hand-rolled recursive merge, or `lodash.merge` < 4.17.11, on untrusted JSON pollutes `Object.prototype`; `Object.assign(target, JSON.parse(body))` swaps only `target`'s own prototype (§Prototype Pollution); ReDoS (unbounded regex on user input → `re2` or cap length first); SSRF via `fetch`/`axios` (see §SSRF); `vm`/`eval` on user input | manual review, `semgrep` — eslint-plugin-security has only the noisy `detect-object-injection` here |
 | 9 | Static Scanner Posture | `eslint-plugin-security` and/or `semgrep` run and triaged; every `// eslint-disable-next-line security/*` carries a rationale | `eslint`, `semgrep` |
 | 10 | Dependency Vulnerability Posture | `npm audit --omit=dev` (`--production` still works but npm warns and points here); `package-lock.json` committed and current. Prefer reachability evidence over raw advisory counts | `npm audit`, `snyk` |
 
 > Auth middleware order (`helmet` → `cors` → `rateLimit` → `auth` → routes, and never calling
-> `next()` after `res.send()`) and input validation (`zod`/`joi`/`express-validator`,
-> `express.json({ limit: '1mb' })`) belong to **Scenario Checklists 1 and 2**, not Gate D.
+> `next()` after `res.send()`) and input validation (`zod`/`joi`/`express-validator`;
+> `express.json()` is already bounded at 100 kb — flag a raised `limit`) belong to
+> **Scenario Checklists 1 and 2**, not Gate D.
 
 ## Secure Pattern Examples
 
@@ -52,7 +53,9 @@ app.get('/ping', (req, res) => {
 const { execFile } = require('child_process');
 app.get('/ping', (req, res) => {
   const host = req.query.host;
-  if (!/^[a-zA-Z0-9.-]+$/.test(host)) {
+  // First character alphanumeric: a leading '-' would be read as a ping option
+  // (argument injection, CWE-88) even though no shell is involved.
+  if (!/^[a-zA-Z0-9][a-zA-Z0-9.-]*$/.test(host)) {
     return res.status(400).send('invalid host');
   }
   execFile('ping', ['-c', '4', host], (err, stdout) => {
@@ -63,21 +66,63 @@ app.get('/ping', (req, res) => {
 
 ### Prototype Pollution
 
-```javascript
-// BAD: deep merge of untrusted input
-const lodash = require('lodash');
-app.post('/settings', (req, res) => {
-  lodash.merge(config, req.body);
-  // body: {"__proto__": {"isAdmin": true}} → pollutes all objects
-});
+`lodash.merge(config, req.body)` is version-gated, not universally broken. Measured with the
+payloads below: `{"__proto__": …}` polluted `Object.prototype` up to 4.17.4 and not from 4.17.5;
+`{"constructor": {"prototype": …}}` polluted up to 4.17.10 and not from 4.17.11. Report it only
+below 4.17.11 — check the lockfile. The class that does not age out is the hand-rolled merge:
 
-// GOOD: use allowlisted fields
-app.post('/settings', (req, res) => {
-  const { theme, language } = req.body;
-  config.theme = theme;
-  config.language = language;
-});
+<!-- bind: examples/node/security_examples.js#prototype-pollution-bad -->
+```javascript
+// BAD: a hand-rolled recursive merge of untrusted JSON. JSON.parse creates an OWN
+// "__proto__" key; `target[key]` then reads Object.prototype, and the recursion writes
+// into it — every object in the process gains `isAdmin`.
+function deepMerge(target, source) {
+  for (const key of Object.keys(source)) {
+    if (source[key] && typeof source[key] === 'object') {
+      if (!target[key]) target[key] = {};
+      deepMerge(target[key], source[key]);
+    } else {
+      target[key] = source[key];
+    }
+  }
+  return target;
+}
 ```
+
+<!-- bind: examples/node/security_examples.js#prototype-pollution-good -->
+```javascript
+// GOOD: copy only the fields you expect. When arbitrary keys are genuinely needed, merge into
+// null-prototype objects and skip the three keys that reach a prototype.
+function applySettings(config, body) {
+  const { theme, language } = body;
+  if (typeof theme === 'string') config.theme = theme;
+  if (typeof language === 'string') config.language = language;
+  return config;
+}
+
+const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+function safeMerge(target, source) {
+  for (const key of Object.keys(source)) {
+    if (FORBIDDEN_KEYS.has(key)) continue;
+    const value = source[key];
+    if (value && typeof value === 'object' && !Array.isArray(value)) {
+      if (!Object.hasOwn(target, key) || typeof target[key] !== 'object' || target[key] === null) {
+        target[key] = Object.create(null);
+      }
+      safeMerge(target[key], value);
+    } else {
+      target[key] = value;
+    }
+  }
+  return target;
+}
+```
+
+`Object.assign(target, JSON.parse(body))` is a different, narrower bug: the parsed own
+`__proto__` key goes through `target`'s `__proto__` setter, so `target` (only) inherits the
+attacker's fields — `target.isAdmin === true` while `({}).isAdmin` stays `undefined`. Report it
+as attacker-controlled properties on that object, not as global pollution.
 
 ### SSRF
 
@@ -99,33 +144,38 @@ app.get('/proxy', async (req, res) => {
   const resp = await fetch(parsed.toString());    // redirects still followed
   res.send(await resp.text());
 });
+```
 
-// MINIMUM DEFENSE (PARTIAL — residual DNS-rebinding risk).
-// This is the floor, not "safe": dns.lookup and the socket's own resolution are two separate
-// lookups, so an attacker controlling DNS can still change the answer in between. Node has no
-// per-connect hook equivalent to Go's Dialer.Control. See the note after this block for what a
-// genuinely closed defense requires.
-const dns = require('node:dns').promises;
-const net = require('node:net');
-const ALLOWED_HOSTS = new Set(['api.example.com', 'cdn.example.com']);
+Both defenses below share one deny list:
+
+<!-- bind: examples/node/security_examples.js#ssrf-deny-list -->
+```javascript
+// One deny list for every check below. net.BlockList matches IPv4-mapped IPv6 against the
+// IPv4 rules in both spellings — ::ffff:127.0.0.1 and ::ffff:7f00:1, the form new URL()
+// produces — which a hand-rolled prefix check gets wrong.
+const DENY = new net.BlockList();
+for (const [addr, bits] of [
+  ['0.0.0.0', 8], ['10.0.0.0', 8], ['100.64.0.0', 10], ['127.0.0.0', 8],
+  ['169.254.0.0', 16], ['172.16.0.0', 12], ['192.0.0.0', 24], ['192.168.0.0', 16],
+  ['198.18.0.0', 15], ['224.0.0.0', 4], ['240.0.0.0', 4],
+]) DENY.addSubnet(addr, bits, 'ipv4');
+for (const [addr, bits] of [
+  ['::', 128], ['::1', 128], ['64:ff9b::', 96], ['fc00::', 7], ['fe80::', 10],
+  ['fec0::', 10], ['ff00::', 8],
+]) DENY.addSubnet(addr, bits, 'ipv6');
 
 function isPublicAddress(ip) {
-  const v = net.isIP(ip) === 6 && ip.startsWith('::ffff:') ? ip.slice(7) : ip; // unmap
-  if (net.isIP(v) === 4) {
-    const [a, b] = v.split('.').map(Number);
-    if (a === 10 || a === 127 || a === 0 ||
-        (a === 172 && b >= 16 && b <= 31) ||
-        (a === 192 && b === 168) ||
-        (a === 169 && b === 254) ||          // link-local incl. cloud IMDS
-        (a === 100 && b >= 64 && b <= 127)) {  // CGNAT
-      return false;
-    }
-    return true;
-  }
-  const lower = v.toLowerCase();
-  return !(lower === '::1' || lower.startsWith('fc') || lower.startsWith('fd') ||
-           lower.startsWith('fe80'));
+  const family = net.isIP(ip);
+  return family !== 0 && !DENY.check(ip, family === 6 ? 'ipv6' : 'ipv4');
 }
+```
+
+```javascript
+// MINIMUM DEFENSE (PARTIAL — residual DNS-rebinding risk). This is the floor, not "safe":
+// dns.lookup and fetch's own resolution are two separate lookups, so an attacker who controls
+// DNS can change the answer in between. See the STRONG block below for the closed version.
+const dns = require('node:dns').promises;
+const ALLOWED_HOSTS = new Set(['api.example.com', 'cdn.example.com']);
 
 app.get('/proxy', async (req, res) => {
   let parsed;
@@ -153,6 +203,73 @@ app.get('/proxy', async (req, res) => {
 });
 ```
 
+<!-- bind: examples/node/security_examples.js#ssrf-strong -->
+```javascript
+// STRONG: enforce the deny list at CONNECT time. net.connect checks `blockList` against the
+// address it actually connects to, after DNS, so a rebinding answer is refused. tls.connect
+// and https.request IGNORE that option (measured on Node 22.19 and 26.8: the connection is
+// attempted), and global fetch ignores { agent } — so connect the TCP socket yourself and
+// hand it to TLS. Hand it over only AFTER the TCP connect: returning tls.connect() on a
+// still-connecting socket synchronously crashed Node 22.19 and 26.8 with SIGSEGV on the
+// first successful request.
+class PinnedAgent extends https.Agent {
+  constructor(blockList, options) {
+    super(options);
+    this.blockList = blockList;
+  }
+
+  createConnection(options, callback) {
+    const socket = net.connect({ host: options.host, port: options.port, blockList: this.blockList });
+    socket.once('error', callback);
+    socket.once('connect', () => {
+      socket.removeListener('error', callback);
+      callback(null, tls.connect({ ...options, socket }));
+    });
+  }
+}
+
+const pinnedAgent = new PinnedAgent(DENY);
+
+function fetchPinned(url, timeoutMs = 10_000) {
+  return new Promise((resolve, reject) => {
+    const req = https.request(url, { agent: pinnedAgent, timeout: timeoutMs }, (res) => {
+      if (res.statusCode >= 300 && res.statusCode < 400) {
+        res.resume();
+        return reject(new Error('redirect refused'));
+      }
+      resolve(res);
+    });
+    req.on('timeout', () => req.destroy(new Error('timeout')));
+    req.on('error', reject);
+    req.end();
+  });
+}
+
+// An older Node ignores the unknown `blockList` option and connects anyway. Run this at
+// startup and refuse to serve if it rejects: a denied address must fail with ERR_IP_BLOCKED
+// before any packet is sent.
+function assertBlockListEnforced() {
+  return new Promise((resolve, reject) => {
+    const sock = net.connect({ host: '127.0.0.1', port: 9, blockList: DENY });
+    sock.once('connect', () => {
+      sock.destroy();
+      reject(new Error('blockList ignored: connected to a denied address'));
+    });
+    sock.once('error', (err) => (err.code === 'ERR_IP_BLOCKED'
+      ? resolve()
+      : reject(new Error(`blockList not enforced (${err.code})`))));
+  });
+}
+```
+
+Measured on Node 22.19 and 26.8 (`examples/node`): `net.connect` and `http.request` enforce
+`blockList` (`ERR_IP_BLOCKED`); `tls.connect` and `https.request` ignore it and connect;
+`fetch` ignores `{ agent }`; undici 6.29.2's `Agent({ connect: { blockList } })` enforced it for
+`http:` and ignored it for `https:`. `PinnedAgent` refuses denied IP literals, mapped loopback
+and hostnames that resolve to a denied address, and still completes a certificate-verified
+request. Older Node releases ignore the unknown `blockList` option entirely — that is what
+`assertBlockListEnforced` catches at startup.
+
 #### What "closed" actually requires (Node)
 
 The block above is the **minimum bar** — a review must not describe it as SSRF mitigated:
@@ -160,7 +277,7 @@ The block above is the **minimum bar** — a review must not describe it as SSRF
 | Level | Approach | Residual risk |
 |---|---|---|
 | **Minimum (the code above)** | Allowlist + scheme pin + `redirect: 'manual'` + check every `dns.lookup` record | **DNS rebinding still open** — two separate resolutions |
-| **Strong** | Resolve once, then connect to the *validated IP*, carrying the hostname only in `Host`/SNI. In Node: a custom `http.Agent` with a `lookup` option returning the already-validated address, so the socket cannot re-resolve. Re-apply on every retry and redirect hop | Small; depends on pinning being applied consistently |
+| **Strong (the `PinnedAgent` block)** | Deny list enforced by `net.connect`'s `blockList` on the address actually connected, the TLS socket built on top of it, redirects refused, startup check that the option is honoured. Not an `http.Agent` `lookup` hook: `fetch` ignores agents, and `lookup` is skipped for IP-literal URLs | Small; every outbound call must go through the agent |
 | **Strongest** | Take the decision out of the process: route outbound traffic through a **vetted egress proxy**, or a network policy / security group that cannot reach link-local or RFC1918 ranges | Enforcement lives outside the exploitable process |
 
 For services handling untrusted URLs at scale, prefer the egress-proxy or network-policy option.
@@ -225,12 +342,12 @@ const valid = await bcrypt.compare(providedPassword, storedHash);
 ### Input Validation
 
 ```javascript
-// BAD: no body size limit
-app.use(express.json()); // default limit is 100kb but should be explicit
+// NOT A FINDING: express.json() is already bounded — body-parser's default limit is 100 kb.
+app.use(express.json());
 
-// GOOD: explicit limits
-app.use(express.json({ limit: '1mb' }));
-app.use(express.urlencoded({ extended: false, limit: '1mb' }));
+// FINDING: a raised limit on a route that does not need it widens the memory-exhaustion
+// surface; ask why, and whether the route is authenticated and rate-limited.
+app.use(express.json({ limit: '50mb' }));
 ```
 
 ## Automation Commands
@@ -240,8 +357,7 @@ app.use(express.urlencoded({ extended: false, limit: '1mb' }));
 # `npm warn config production Use --omit=dev instead.`
 npm audit --omit=dev
 
-# Secret sweep
-rg -n "(AKIA[0-9A-Z]{16}|-----BEGIN .* KEY-----|ghp_[A-Za-z0-9]{36}|xox[baprs]-|password\s*=|secret\s*=|token\s*=)" .
+# Secret sweep: the canonical command in authorization-and-policy.md §7 (one copy, tested)
 
 # Optional: semgrep for Node.js patterns
 semgrep --config=p/nodejs .
