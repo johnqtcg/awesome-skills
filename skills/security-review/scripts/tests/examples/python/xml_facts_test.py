@@ -262,6 +262,143 @@ class StdlibMinidomSaxFacts(unittest.TestCase):
                       "feature_external_ges=True must reopen the external-entity file read; if "
                       "this no longer reproduces, § Python XML's trap 3 needs re-measuring")
 
+    # --- The sax default is version-gated ------------------------------------------------
+    # A review found the doc calling sax XXE a false positive "on any version ... not
+    # version-gated". The SAX reader processed general external entities BY DEFAULT until
+    # Python 3.7.1 (docs: "Changed in version 3.7.1", bpo-17239). What a reviewer can check on
+    # any build is the feature's default, so that is what is asserted, keyed to the version.
+
+    def test_sax_default_for_external_entities_matches_the_3_7_1_gate(self) -> None:
+        import sys
+        from xml import sax
+
+        default = sax.make_parser().getFeature(sax.handler.feature_external_ges)
+        if sys.version_info[:3] >= (3, 7, 1):
+            self.assertFalse(default, "Python >= 3.7.1 must default feature_external_ges off")
+        else:
+            self.assertTrue(default, "before 3.7.1 the SAX reader resolved external entities "
+                                     "by default; lang-python.md says so — re-measure")
+
+    def test_pulldom_is_a_sax_path(self) -> None:
+        """pulldom builds on xml.sax.make_parser(), so it shares sax's gate and opt-in."""
+        from xml import sax
+        from xml.dom import pulldom
+
+        def text(events):
+            return "".join(node.data for event, node in events if event == pulldom.CHARACTERS)
+
+        self.assertNotIn("TOP_SECRET_CONTENT", text(pulldom.parseString(self.xxe)))
+        parser = sax.make_parser()
+        parser.setFeature(sax.handler.feature_external_ges, True)
+        self.assertIn("TOP_SECRET_CONTENT", text(pulldom.parseString(self.xxe, parser=parser)))
+
+    def test_minidom_with_a_parser_argument_is_a_sax_path(self) -> None:
+        """minidom.parse/parseString use expatbuilder only when given no `parser` (and, for
+        parse, no `bufsize`); otherwise they route through pulldom, i.e. through SAX."""
+        from xml import sax
+        from xml.dom import minidom
+
+        parser = sax.make_parser()
+        parser.setFeature(sax.handler.feature_external_ges, True)
+        leaked = minidom.parseString(self.xxe, parser=parser).documentElement.toxml()
+        self.assertIn("TOP_SECRET_CONTENT", leaked)
+        self.assertNotIn("TOP_SECRET_CONTENT",
+                         minidom.parseString(self.xxe).documentElement.toxml())
+
+    def test_guidance_states_the_sax_version_gate(self) -> None:
+        import pathlib
+
+        ref = pathlib.Path(__file__).resolve().parents[4] / "references" / "lang-python.md"
+        text = ref.read_text(encoding="utf-8")
+        self.assertIn("3.7.1", text)
+        self.assertIn("bpo-17239", text)
+        self.assertIn("getFeature(", text, "the doc must give the build-independent check")
+        self.assertNotRegex(text, r"(?i)this is the one stdlib answer that is not\s+version-gated",
+                            "the retired 'not version-gated' claim is back")
+
+
+class StdlibParseEntryPointFacts(unittest.TestCase):
+    """Which pyexpat method each stdlib wrapper calls. A review found the doc saying
+    CVE-2026-56406 (`XML_ParseBuffer`, reached through `xmlparser.ParseFile`) "only fires via
+    ParseFile() called directly by application code": `plistlib.load`/`loads` call it too, so
+    "no `.ParseFile(` in the code" did not make the finding a false positive. The same passage
+    gave pyexpat parsers a `.feed()` method, which they do not have."""
+
+    def _record(self, run):
+        """Run `run()` with every pyexpat parser the stdlib creates wrapped in a recorder."""
+        import plistlib
+        from unittest import mock
+
+        calls = []
+        real_create = expat.ParserCreate
+
+        class Recorder:
+            def __init__(self, real):
+                object.__setattr__(self, "_real", real)
+
+            def __getattr__(self, name):
+                attr = getattr(self._real, name)
+                if name not in ("Parse", "ParseFile"):
+                    return attr
+
+                def recorded(*args, **kwargs):
+                    calls.append(name)
+                    return attr(*args, **kwargs)
+                return recorded
+
+            def __setattr__(self, name, value):  # handlers must land on the real parser
+                setattr(self._real, name, value)
+
+        def create(*args, **kwargs):
+            return Recorder(real_create(*args, **kwargs))
+
+        # plistlib binds `ParserCreate` at import; sax/minidom look it up on the module.
+        with mock.patch.object(plistlib, "ParserCreate", create), \
+                mock.patch.object(expat, "ParserCreate", create):
+            result = run()
+        return result, calls
+
+    def test_plistlib_reaches_parsefile(self) -> None:
+        import io
+        import plistlib
+
+        data = plistlib.dumps({"k": [1, "v"]}, fmt=plistlib.FMT_XML)
+        for label, run in (("loads", lambda: plistlib.loads(data)),
+                           ("load", lambda: plistlib.load(io.BytesIO(data)))):
+            with self.subTest(entry=label):
+                result, calls = self._record(run)
+                self.assertEqual({"k": [1, "v"]}, result)
+                self.assertEqual(["ParseFile"], calls)
+
+    def test_sax_and_minidom_use_parse_not_parsefile(self) -> None:
+        """Anti-vacuity for the recorder, and the other half of the doc's claim."""
+        from xml import sax
+        from xml.dom import minidom
+
+        for label, run in (
+                ("sax.parseString", lambda: sax.parseString(b"<a>x</a>", sax.ContentHandler())),
+                ("minidom.parseString", lambda: minidom.parseString("<a>x</a>"))):
+            with self.subTest(entry=label):
+                _, calls = self._record(run)
+                self.assertIn("Parse", calls)
+                self.assertNotIn("ParseFile", calls)
+
+    def test_pyexpat_parsers_have_no_feed(self) -> None:
+        self.assertFalse(hasattr(expat.ParserCreate(), "feed"))
+        self.assertTrue(hasattr(ET.XMLParser(), "feed"), "feed belongs to ElementTree.XMLParser")
+
+    def test_guidance_names_plistlib_for_parsefile(self) -> None:
+        import pathlib
+
+        ref = pathlib.Path(__file__).resolve().parents[4] / "references" / "lang-python.md"
+        text = ref.read_text(encoding="utf-8")
+        start = text.index("CVE-2026-56406 (`XML_ParseBuffer`")
+        bullet = text[start:text.index("- **Plausibly reachable", start)]
+        self.assertIn("plistlib", bullet)
+        self.assertNotRegex(text, r"pyexpat[^\n]{0,60}\.feed", "pyexpat parsers have no feed()")
+        self.assertNotRegex(text, r"(?i)called directly by application code",
+                            "the retired 'ParseFile only from application code' claim is back")
+
 
 @unittest.skipUnless(LET is not None, "lxml not installed (optional): pip install lxml")
 class LxmlFacts(unittest.TestCase):

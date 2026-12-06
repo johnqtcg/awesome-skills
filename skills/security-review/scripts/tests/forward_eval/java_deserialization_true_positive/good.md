@@ -23,7 +23,7 @@ Stack detected: `java` (Spring Boot) — Gate D evaluated against the same ten d
 >   reachable on the classpath, which was not verified. Severity is unaffected: an
 >   unverified *aggravating* condition moves neither the severity nor the confidence,
 >   only this axis (SKILL.md § Evidence Confidence).
-> - **Mapping**: CWE-502 (Deserialization of Untrusted Data) / ASVS 4.0.3 V5.5.1
+> - **Mapping**: CWE-502 (Deserialization of Untrusted Data) / ASVS 4.0.3 V5.5.3
 > - **File/line**: `SessionController.restore` — `new ObjectInputStream(...).readObject()`
 > - **Domain**: 8 — Language-Specific Injection Sinks
 > - **Exploit path**: `@RequestBody byte[] body` is attacker-controlled, and
@@ -170,7 +170,7 @@ A P0 must not be accepted without VP-level or equivalent sign-off. None recorded
   "findings": [
     {
       "id": "SEC-001", "severity": "P0", "confidence": "confirmed", "status": "new",
-      "origin": "introduced", "cwe": "CWE-502", "asvs": "ASVS 4.0.3 V5.5.1",
+      "origin": "introduced", "cwe": "CWE-502", "asvs": "ASVS 4.0.3 V5.5.3",
       "domain": 8, "file": "web/SessionController.java:restore",
       "impact_basis": "assessed",
       "impact_condition": "RCE requires a gadget chain reachable on the classpath; not verified — no dependency inventory was provided. Settle with `mvn dependency:tree` plus a check of jdk.serialFilter / ObjectInputFilter.Config.getSerialFilter()."

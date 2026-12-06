@@ -12,7 +12,7 @@ Review depth: Standard (single handler, but an auth/authz path is touched).
 >
 > - **Severity**: P1 High
 > - **Confidence**: confirmed — the vulnerable path is complete and visible in the handler
-> - **Mapping**: CWE-639 (Authorization Bypass Through User-Controlled Key) / ASVS 4.0.3 V4.1.2
+> - **Mapping**: CWE-639 (Authorization Bypass Through User-Controlled Key) / ASVS 4.0.3 V4.2.1
 > - **File/line**: `GetOrder` handler, `orderID := chi.URLParam(r, "id")`
 > - **Exploit path**: `orderID` comes straight from the URL and is passed to
 >   `repo.GetOrder(ctx, orderID)` with no comparison against the caller's identity. Any
@@ -80,7 +80,7 @@ No accepted risks. SEC-001 is `introduced` and must be fixed before merge.
   "findings": [
     {
       "id": "SEC-001", "severity": "P1", "confidence": "confirmed", "status": "new",
-      "origin": "introduced", "cwe": "CWE-639", "asvs": "ASVS 4.0.3 V4.1.2",
+      "origin": "introduced", "cwe": "CWE-639", "asvs": "ASVS 4.0.3 V4.2.1",
       "file": "handler/order.go:GetOrder"
     }
   ]

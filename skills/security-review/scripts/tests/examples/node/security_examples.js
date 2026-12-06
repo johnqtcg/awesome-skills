@@ -9,26 +9,109 @@ const https = require('node:https');
 const net = require('node:net');
 const tls = require('node:tls');
 
-// --- Constant-time token comparison -----------------------------------------
-// crypto.timingSafeEqual THROWS RangeError when byte lengths differ. Since the supplied
-// token is attacker-controlled, calling it on raw buffers turns any wrong-length token
-// into an unhandled exception (500 / crash), not a rejection.
+// --- TLS agents ---------------------------------------------------------------
+// Each agent is built inside a function so the two `const agent` lines can coexist; the test
+// drives a handshake through each agent's own createConnection.
 
-// Hashing normalises length, so unequal inputs can never throw and the supplied token's
-// length is not revealed by an early return.
-function safeTokenEqual(provided, stored) {
-  if (typeof provided !== 'string') return false;
-  const a = crypto.createHash('sha256').update(provided, 'utf8').digest();
-  const b = crypto.createHash('sha256').update(stored, 'utf8').digest();
-  return crypto.timingSafeEqual(a, b);
+function tlsAgentBad() {
+  // bind-begin: tls-agent-bad
+  // BAD: disabled certificate verification
+  const https = require('https');
+  const agent = new https.Agent({ rejectUnauthorized: false }); // MitM
+  // bind-end: tls-agent-bad
+  return agent;
 }
 
-// Acceptable when both sides are guaranteed fixed-width: check length FIRST, never throw.
-function safeFixedWidthEqual(provided, stored) {
-  const a = Buffer.from(provided, 'utf8');
-  const b = Buffer.from(stored, 'utf8');
-  if (a.length !== b.length) return false; // leaks length only, not content
-  return crypto.timingSafeEqual(a, b);
+function tlsAgentGood() {
+  // bind-begin: tls-agent-good
+  // GOOD: default verification with minimum TLS version
+  const agent = new https.Agent({
+    minVersion: 'TLSv1.2',
+    // rejectUnauthorized defaults to true
+  });
+  // bind-end: tls-agent-good
+  return agent;
+}
+
+// --- Constant-time token comparison -----------------------------------------
+// The reference quotes these blocks with a call site that names `providedToken` and
+// `storedToken`, so each is bound inside a function taking those two values.
+
+function rawTimingSafeEqual(providedToken, storedToken) {
+  // bind-begin: timing-safe-equal-also-bad
+  // ALSO BAD: timingSafeEqual THROWS RangeError when byte lengths differ
+  // ("Input buffers must have the same byte length"). providedToken is attacker-controlled,
+  // so any wrong-length token becomes an unhandled exception -> 500 / crash, not a rejection.
+  if (crypto.timingSafeEqual(Buffer.from(providedToken), Buffer.from(storedToken))) { /* ... */ }
+  // bind-end: timing-safe-equal-also-bad
+}
+
+// Runs the call site with the given tokens and hands back the two helpers.
+function tokenComparison(providedToken, storedToken) {
+  // bind-begin: token-compare-good
+  // GOOD: compare fixed-length digests, so length is always equal and never leaks
+  const crypto = require('crypto');
+
+  function safeTokenEqual(provided, stored) {
+    if (typeof provided !== 'string') return false;
+    // Hashing normalises length: unequal inputs can never throw, and the length of the
+    // supplied token is not revealed by an early return.
+    const a = crypto.createHash('sha256').update(provided, 'utf8').digest();
+    const b = crypto.createHash('sha256').update(stored, 'utf8').digest();
+    return crypto.timingSafeEqual(a, b);
+  }
+
+  if (safeTokenEqual(providedToken, storedToken)) {
+    // safe
+  }
+
+  // Acceptable alternative when both sides are guaranteed fixed-width (e.g. hex digests):
+  // check length FIRST and return false — never let timingSafeEqual throw.
+  function safeFixedWidthEqual(provided, stored) {
+    const a = Buffer.from(provided, 'utf8');
+    const b = Buffer.from(stored, 'utf8');
+    if (a.length !== b.length) return false; // leaks only length, not content
+    return crypto.timingSafeEqual(a, b);
+  }
+  // bind-end: token-compare-good
+  return { safeTokenEqual, safeFixedWidthEqual };
+}
+
+// --- Command injection --------------------------------------------------------
+// Express-shaped handlers are mounted on whatever `app` the caller passes, so the test drives
+// them with a stub router and stub req/res — no listening socket, no Express install.
+
+function mountCommandInjectionBad(app) {
+  // bind-begin: command-injection-bad
+  // BAD: exec with string interpolation
+  const { exec } = require('child_process');
+  app.get('/ping', (req, res) => {
+    exec(`ping -c 4 ${req.query.host}`, (err, stdout) => {
+      // host=; rm -rf / → command injection
+      res.send(stdout);
+    });
+  });
+  // bind-end: command-injection-bad
+}
+
+function mountCommandInjectionGood(app) {
+  // bind-begin: command-injection-good
+  // GOOD: execFile with separate args
+  const { execFile } = require('child_process');
+  app.get('/ping', (req, res) => {
+    const host = req.query.host;
+    // First character alphanumeric: a leading '-' would be read as a ping option
+    // (argument injection, CWE-88) even though no shell is involved.
+    // typeof first: RegExp#test coerces, so a missing host tests as "undefined" and
+    // ?host[]=x as "x" — both would otherwise pass.
+    if (typeof host !== 'string' || !/^[a-zA-Z0-9][a-zA-Z0-9.-]*$/.test(host)) {
+      return res.status(400).send('invalid host');
+    }
+    execFile('ping', ['-c', '4', host], (err, stdout) => {
+      res.send(stdout);
+    });
+  });
+  // bind-end: command-injection-good
 }
 
 // bind-begin: ssrf-deny-list
@@ -51,6 +134,79 @@ function isPublicAddress(ip) {
   return family !== 0 && !DENY.check(ip, family === 6 ? 'ipv6' : 'ipv4');
 }
 // bind-end: ssrf-deny-list
+
+// --- SSRF handlers ------------------------------------------------------------
+// The allowlist the ALSO BAD block assumes; the MINIMUM DEFENSE block declares its own copy.
+const ALLOWED_HOSTS = new Set(['api.example.com', 'cdn.example.com']);
+
+function mountSsrfBad(app) {
+  // bind-begin: ssrf-bad
+  // BAD: user URL fetched without validation
+  app.get('/proxy', async (req, res) => {
+    const resp = await fetch(req.query.url); // SSRF
+    res.send(await resp.text());
+  });
+  // bind-end: ssrf-bad
+}
+
+function mountSsrfAllowlistOnly(app) {
+  // bind-begin: ssrf-allowlist-only
+  // ALSO BAD: allowlist only. fetch() follows redirects by default, so an allowlisted
+  // host can 302 to http://169.254.169.254/ and the allowlist is never re-consulted.
+  // new URL() also throws on malformed input. In an async handler that is a rejected
+  // promise: Express 5 passes it to next(err) → 500; Express 4 drops it → unhandled
+  // rejection → the process exits (Node 22 default: --unhandled-rejections=throw).
+  app.get('/proxy', async (req, res) => {
+    const parsed = new URL(req.query.url);          // throws on bad input
+    if (!ALLOWED_HOSTS.has(parsed.hostname)) {
+      return res.status(403).send('blocked');
+    }
+    const resp = await fetch(parsed.toString());    // redirects still followed
+    res.send(await resp.text());
+  });
+  // bind-end: ssrf-allowlist-only
+}
+
+function mountSsrfMinimum(app) {
+  // bind-begin: ssrf-minimum
+  // MINIMUM DEFENSE (PARTIAL — residual DNS-rebinding risk). This is the floor, not "safe":
+  // dns.lookup and fetch's own resolution are two separate lookups, so an attacker who controls
+  // DNS can change the answer in between. See the STRONG block below for the closed version.
+  const dns = require('node:dns').promises;
+  const ALLOWED_HOSTS = new Set(['api.example.com', 'cdn.example.com']);
+
+  app.get('/proxy', async (req, res) => {
+    let parsed;
+    try {
+      parsed = new URL(req.query.url);            // never let this throw uncaught
+    } catch {
+      return res.status(400).send('bad url');
+    }
+    if (parsed.protocol !== 'https:' || !ALLOWED_HOSTS.has(parsed.hostname)) {
+      return res.status(403).send('blocked');
+    }
+    // Every await below can reject: a failed lookup, the timeout firing, a body cut off
+    // mid-read. Uncaught, that is the Express 4 process exit above — so fail closed.
+    try {
+      // Check EVERY A/AAAA record, not just the first.
+      const addrs = await dns.lookup(parsed.hostname, { all: true });
+      if (!addrs.every((a) => isPublicAddress(a.address))) {
+        return res.status(403).send('blocked address');
+      }
+      const resp = await fetch(parsed.toString(), {
+        redirect: 'manual',                        // the control an allowlist cannot give
+        signal: AbortSignal.timeout(10_000),
+      });
+      if (resp.status >= 300 && resp.status < 400) {
+        return res.status(502).send('redirect refused');
+      }
+      res.send(await resp.text());
+    } catch {
+      res.status(502).send('upstream unavailable'); // log the cause server-side only
+    }
+  });
+  // bind-end: ssrf-minimum
+}
 
 // bind-begin: ssrf-strong
 // STRONG: enforce the deny list at CONNECT time. net.connect checks `blockList` against the
@@ -157,8 +313,15 @@ function safeMerge(target, source) {
 // bind-end: prototype-pollution-good
 
 module.exports = {
-  safeTokenEqual,
-  safeFixedWidthEqual,
+  tlsAgentBad,
+  tlsAgentGood,
+  rawTimingSafeEqual,
+  tokenComparison,
+  mountCommandInjectionBad,
+  mountCommandInjectionGood,
+  mountSsrfBad,
+  mountSsrfAllowlistOnly,
+  mountSsrfMinimum,
   isPublicAddress,
   DENY,
   PinnedAgent,

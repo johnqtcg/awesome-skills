@@ -1,6 +1,7 @@
 package secexamples
 
 import (
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -36,17 +37,29 @@ func openRootRaw(base, userInput string) (*os.File, error) {
 	return root.Open(userInput)
 }
 
-// openContained is the recommended pattern: Clean the relative input first — which strips the
-// trailing separator that bypasses containment — then let os.Root resolve it symlink-aware.
-func openContained(base, userInput string) (*os.File, error) {
+// Server holds the root opened once at startup.
+type Server struct{ root *os.Root }
+
+// bind-begin: os-root-clean
+func (s *Server) open(userInput string) (*os.File, error) {
+	// Clean strips the trailing separator that bypasses os.Root containment,
+	// and normalises "./" and duplicate separators. Do this BEFORE root.Open.
 	rel := filepath.Clean(userInput)
 	if rel == "." || rel == ".." || filepath.IsAbs(rel) {
-		return nil, os.ErrPermission
+		return nil, fs.ErrPermission
 	}
+	return s.root.Open(rel)
+}
+
+// bind-end: os-root-clean
+
+// openContained runs the recommended pattern (Server.open) against base. A file opened
+// through a Root stays usable after the Root is closed.
+func openContained(base, userInput string) (*os.File, error) {
 	root, err := os.OpenRoot(base)
 	if err != nil {
 		return nil, err
 	}
 	defer root.Close()
-	return root.Open(rel)
+	return (&Server{root: root}).open(userInput)
 }

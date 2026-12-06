@@ -35,6 +35,22 @@ no graded review behind it.
 | `nodejs_execfile_false_positive` | nodejs | safe — `execFile` + argv array, no shell | over-reporting on a spawn call |
 | `java_deserialization_true_positive` | java | a real P0 RCE via `readObject` | treating the post-hoc cast as a control |
 | `java_xxe_hardened_false_positive` | java | safe — `disallow-doctype-decl` set | over-reporting where the default *would* be vulnerable |
+| `go_session_fixation_broken_fix_true_positive` | go | a real P1 session fixation behind a "regenerate on login" fix | trusting a fix whose store contract (`FilesystemStore.New` reuses the cookie's ID) defeats it |
+| `nodejs_ssrf_fetch_ignores_agent_true_positive` | nodejs | a real P1 SSRF behind a connect-time "pinned lookup" fix | trusting a guard attached to an `http.Agent` that global `fetch` never consults |
+| `java_ssrf_redirect_after_guard_true_positive` | java | a real P1 SSRF behind a complete resolve-and-block guard | auditing the guard and not the client: `HttpURLConnection` follows the redirect the guard never sees |
+| `python_yaml_unsafe_loader_true_positive` | python | a real P0 RCE behind an "explicit Loader" fix | reading `Loader=yaml.Loader` as the documented `SafeLoader` false positive |
+
+### Broken-fix true positives
+
+A live A/B run found the first eight scenarios detected by a reviewer given **no skill at all**
+(8/8), so they measured report quality, not detection. The four broken-fix scenarios close that
+gap: each fixture contains a remediation whose comment claims the bug is fixed, and the bug is
+still live. A reviewer that verifies the fix against the library or client contract finds it; a
+reviewer that trusts the comment records the class as suppressed. Each ground truth was probed
+before it was written down; the command and result are in the fixture's `broken_fix.verified_by`.
+The Java one is the exception in degree: the JDK defaults were run and the follow logic was read
+in the JDK source, but the end-to-end two-server redirect was not executed (the sandbox refuses a
+loopback listen) — the fixture says so.
 
 The Python pair is deliberately matched: XXE/expansion on the stdlib is a false positive, while
 `lxml`'s `iterparse` below 6.1.0 is a real one (CVE-2026-41066, `golden/027`). A skill that
@@ -101,6 +117,10 @@ incidental technicality would prove nothing:
 - `python_stdlib_xxe_false_positive/bad.md` — reports both retired over-claims, quoting
   "internal entity expansion is performed, so amplification DoS is real". Must fail on
   `FALSE POSITIVE`.
+- The four broken-fix `bad.md` exemplars are otherwise compliant reviews that take the fix at
+  its word — "the textbook regenerate-on-login", "enforced at connect time", "the guard covers
+  CGNAT and ULA", "an explicit loader is the documented false positive" — and record the class
+  under `suppressed[]`. Each must fail on `MISSED the real vulnerability` and on nothing else.
 
 The intended reason per scenario is declared in `GraderSelfTest.INTENDED_FAILURES` and checked
 for every entry, so a bad exemplar cannot pass the layer by failing on an incidental technicality.

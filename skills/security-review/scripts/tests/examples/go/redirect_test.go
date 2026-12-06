@@ -89,6 +89,19 @@ func TestSafeRedirectKeepsLegitimatePaths(t *testing.T) {
 	}
 }
 
+// TestUnvalidatedRedirectGoesOffSite pins the BAD block: the attacker's URL becomes the
+// Location header verbatim.
+func TestUnvalidatedRedirectGoesOffSite(t *testing.T) {
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet,
+		"https://"+appHost+"/cb?redirect="+url.QueryEscape("https://evil.com/phishing"), nil)
+	CallbackHandlerUnvalidated(rec, req)
+	loc := rec.Header().Get("Location")
+	if rec.Code != http.StatusFound || browserHost(loc) != "evil.com" {
+		t.Fatalf("BAD: status %d, Location %q; expected a 302 to evil.com", rec.Code, loc)
+	}
+}
+
 // TestPrefixOnlyGuardIsBypassed pins the ALSO BAD label: if this ever stops failing open,
 // the reference's claim about it is wrong and must change.
 func TestPrefixOnlyGuardIsBypassed(t *testing.T) {

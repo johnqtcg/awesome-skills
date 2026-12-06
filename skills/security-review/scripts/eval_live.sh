@@ -27,6 +27,12 @@
 #      first version of this script used it and two of eight scenarios were graded on a
 #      wrap-up message. Use the explicit deny list below.
 #   4. Single response.  Denying tools is what actually bounds it to one turn.
+#   5. --setting-sources local.  The empty cwd only hides the PROJECT CLAUDE.md. The user-level
+#      ~/.claude/CLAUDE.md and user-level plugin hooks (SessionStart / UserPromptSubmit context
+#      injection) still reach the reviewer — both arms then run under the author's personal
+#      setup, not the skill alone. Probed 2026-12-06 (CLI 2.1.331): asked whether its context
+#      held a phrase from the user CLAUDE.md or a hook, the reviewer answered LEAK with the
+#      flags below minus this one, CLEAN with it. OAuth still works with `local`.
 #
 # Auth: `claude` needs its credentials file. Under a sandboxed parent this surfaces as
 # "Not logged in · Please run /login" — that is the sandbox denying ~/.claude/.credentials.json,
@@ -49,6 +55,7 @@ fi
 cd "${ISOLATED}"
 exec claude -p \
   --model "${MODEL}" \
+  --setting-sources local \
   --strict-mcp-config \
   --mcp-config '{"mcpServers":{}}' \
   --disallowed-tools Bash,Read,Write,Edit,Grep,Glob,WebFetch,WebSearch,Task,NotebookEdit,AskUserQuestion,TodoWrite,Skill \

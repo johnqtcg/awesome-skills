@@ -26,7 +26,7 @@ judge the domain against its canonical question in `authorization-and-policy.md`
 | 5 | Transport Security | `ssl.create_default_context()` rather than a hand-built context; `PROTOCOL_TLS_CLIENT` not deprecated `PROTOCOL_TLSv1`; **`requests(..., verify=False)` is forbidden** in prod | `bandit` (B501) |
 | 6 | Crypto Primitive Correctness | `hashlib.scrypt`/`bcrypt`/`argon2` for passwords, not `md5`/`sha1`; **`hmac.compare_digest`** for secret comparison, not `==`; `cryptography` over `pycrypto` | `bandit` |
 | 7 | Concurrency & Shared-State Safety | The GIL does **not** make code safe: `await` between check and use is a TOCTOU window; module-level mutable state is shared across requests and across worker threads; blocking I/O inside `async def` stalls the loop (`run_in_executor`); multi-worker deployments share nothing in-process, so in-memory rate limits/locks silently do not work | manual review |
-| 8 | Language-Specific Injection Sinks | `eval`/`exec`/`pickle.loads` on untrusted input; `yaml.load` without `SafeLoader`; **SSTI** — Jinja2 `autoescape=True`, never `Template(user_string)`; **XML** — use `defusedxml` for untrusted input, but on a current build **neither** XXE file read **nor** expansion DoS reaches the stdlib parsers, and lxml's exposure is version-gated per call site (read §Python XML before reporting either); `tarfile.extractall` path traversal (`filter='data'`) | `bandit`, `semgrep` |
+| 8 | Language-Specific Injection Sinks | `eval`/`exec`/`pickle.loads` on untrusted input; `yaml.load` without `SafeLoader` — `Loader=yaml.Loader` or `yaml.UnsafeLoader` constructs arbitrary objects (PyYAML 6.0.3 ran `!!python/object/apply:os.getcwd []` under both; passing one silences the warning, not the risk); use `yaml.safe_load`; **SSTI** — never compile user-controlled template source (`Template(user_string)`, `env.from_string(user_string)`); `autoescape` is an XSS control, not an SSTI control; `SandboxedEnvironment` only where user templates are a feature (read §SSTI); **XML** — use `defusedxml` for untrusted input, but on a current build **neither** XXE file read **nor** expansion DoS reaches the stdlib parsers, and lxml's exposure is version-gated per call site (read §Python XML before reporting either); `tarfile.extractall` path traversal (`filter='data'`) | `bandit`, `semgrep` |
 | 9 | Static Scanner Posture | `bandit` run and triaged; every `# nosec` carries a rationale naming the rule ID | `bandit` |
 | 10 | Dependency Vulnerability Posture | `pip-audit`, or `safety scan` (Safety 3.x documents `scan`; `check` is the legacy command); `requirements.txt`/`poetry.lock` pinned to exact versions with hashes where possible. Read the pin, not just the advisory list — several findings in this file are decided by a library version | `pip-audit`, `safety` |
 
@@ -50,7 +50,7 @@ two DoS mechanisms have different gates from each other. Do not collapse them.**
 
 | Attack | Applies to stdlib? | Gate | Evidence |
 |---|---|---|---|
-| **XXE — external entity → local file read** | **No** | `ElementTree`/`minidom`: any Expat, unless the app installs its own `ExternalEntityRefHandler`. `sax`: additionally opt-in via `parser.setFeature(xml.sax.handler.feature_external_ges, True)` — the one call-site switch in this table that a caller can flip without touching C internals | `<!ENTITY x SYSTEM "file:///...">` then `&x;` → `ParseError: undefined entity &x;` on the default of all three; setting `feature_external_ges` True on a `sax` parser resolves it and leaks the file |
+| **XXE — external entity → local file read** | **No** | `ElementTree`/`minidom`: any Expat, unless the app installs its own `ExternalEntityRefHandler`. `sax` and `pulldom` (and `minidom` given a `parser=`, or `minidom.parse` given a `bufsize=`, both of which route through `pulldom`): **Python ≥ 3.7.1** — before it the SAX reader processed general external entities by default (docs: "Changed in version 3.7.1", bpo-17239); on any version, opt-in via `parser.setFeature(xml.sax.handler.feature_external_ges, True)` — the one call-site switch in this table that a caller can flip without touching C internals | `<!ENTITY x SYSTEM "file:///...">` then `&x;` → `ParseError: undefined entity &x;` on the default of all three; setting `feature_external_ges` True on a `sax` parser resolves it and leaks the file |
 | **XXE → SSRF via external DTD/entity URL** | **No** | same | same mechanism: the external reference is never fetched |
 | **Entity amplification (billion laughs / quadratic blowup)** | **No** on Expat **≥ 2.4.0** | live below **2.4.0**; also below **2.6.0** built without `XML_DTD` (CVE-2023-52426); also below **2.6.2** for isolated external parsers (CVE-2024-28757) | a real 10⁹-char billion-laughs *and* a 2.5 GB quadratic blowup are both refused in <0.1 s: `ParseError: limit on input amplification factor (from DTD and entities) breached` |
 | **Allocation amplification (large tokens / disproportional dynamic memory)** | **Yes** below Expat **2.7.2** | fixed in **2.7.2** — **CVE-2025-59375**, CVSS 3.1 base **7.5** | a ~250 KiB document could allocate ~800 MiB of heap, factor ~3,300. A *different mechanism* from the row above: the 2.4.0 entity cap does not bound it, so the classic payloads being refused proves nothing here |
@@ -79,7 +79,8 @@ Four traps live in this table:
    2.7.2. A build where billion laughs is refused can still be vulnerable to it. Two mechanisms,
    two gates; a probe that only fires the classic payloads cannot license a blanket "safe".
 3. **A module-blanket claim can hide a per-module opt-in.** "Neither `ElementTree` nor `minidom`
-   nor `sax` resolves external entities" is true of *defaults*, but `sax` alone exposes a
+   nor `sax` resolves external entities" is true of *defaults* (for `sax`, from Python 3.7.1),
+   but `sax` alone exposes a
    documented feature flag, `xml.sax.handler.feature_external_ges`
    ([`xml.sax.handler` docs](https://docs.python.org/3/library/xml.sax.handler.html)), that a
    caller can set to `True` and get exactly the file-read this table calls a false positive.
@@ -100,17 +101,22 @@ Four traps live in this table:
    not nine; recount from the changelog rather than trusting this sentence), several of them
    integer overflows that upstream classifies as memory corruption, not merely DoS. Do not
    memorize any single number from this file as "the" safe version: read the actual deployed Expat
-   (`pyexpat.EXPAT_VERSION`), then check the *current*
+   (`pyexpat.EXPAT_VERSION`; the check under *Read both versions* below lists every fix release
+   this file names that the build predates), then check the *current*
    [upstream changelog](https://github.com/libexpat/libexpat/blob/master/expat/Changes) for that
    exact version — this file's own review rule above is already stale the moment a new Expat
    release ships, by design of software, not by an error here.
 
 Consequences for the stdlib:
 
-- **"XXE — arbitrary file read" against `ElementTree`/`minidom`/`sax` on their default
+- **"XXE — arbitrary file read" against `ElementTree`/`minidom` on their default
   configuration is a false positive** on any version — suppress under Rule 3, the parser
-  structurally does not resolve external entities, and this is the one stdlib answer that is not
-  version-gated. It stops being a false positive the moment `sax` code calls
+  structurally does not resolve external entities. Against **`sax`/`pulldom` it is a false
+  positive only on Python ≥ 3.7.1**: before that release the SAX reader resolved general external
+  entities by default (bpo-17239), so on an older interpreter the default parse is the live XXE.
+  The check that settles it on any build is the default itself:
+  `xml.sax.make_parser().getFeature(xml.sax.handler.feature_external_ges)` must be false. Either
+  way it stops being a false positive the moment code calls
   `setFeature(feature_external_ges, True)` (trap 3); check for that call before suppressing.
 - **"Billion laughs" on Expat ≥ 2.4.0 is a false positive** — suppress under the same rule, and
   name the version you read.
@@ -143,13 +149,18 @@ Consequences for the stdlib:
   - **Gated on which parsing entry point the code calls — CVE-2026-56406 (`XML_ParseBuffer`
     integer overflow).** Verified by reading CPython's C sources directly, not inferred: neither
     `_elementtree.c` (the `ElementTree` accelerator — its `expat_parse()` calls
-    `EXPAT(st, Parse)`, i.e. `XML_Parse`) nor `pyexpat.c`'s own `.Parse()`/`.feed()` method nor
+    `EXPAT(st, Parse)`, i.e. `XML_Parse`) nor `pyexpat.c`'s own `.Parse()` method nor
     `xml/sax/expatreader.py` (which also calls `self._parser.Parse(...)`) ever calls
-    `XML_ParseBuffer`. `ElementTree.fromstring`/`.parse`, `pyexpat.xmlparser.Parse`/`.feed`, and
-    `xml.sax.parse` are therefore **not** exposed to this one — it only fires via the low-level,
-    rarely-used `pyexpat.xmlparser.ParseFile()` method called directly by application code. Check
-    for an explicit `.ParseFile(` call before reporting; its absence make this a false positive
-    the same way the XXE row above is, not merely `likely`.
+    `XML_ParseBuffer`. `ElementTree.fromstring`/`.parse`/`XMLParser.feed`,
+    `pyexpat.xmlparser.Parse`, and `xml.sax.parse` are therefore **not** exposed to this one
+    (pyexpat parser objects have no `feed`; that method is `ElementTree.XMLParser`'s). It fires
+    via `pyexpat.xmlparser.ParseFile()` — and application code is not its only caller: the
+    stdlib's **`plistlib.load`/`plistlib.loads`** parse every XML plist through `ParseFile`
+    (`plistlib._PlistParser.parse`), the only non-test `ParseFile` call in the stdlib's `Lib/`
+    (grepped on 3.9 and 3.15; executed in `xml_facts_test.py`). Before suppressing, check for
+    an explicit `.ParseFile(` call **and** for `plistlib.load(`/`plistlib.loads(` on untrusted
+    bytes; only when both are absent (and no third-party wrapper of pyexpat is in the path) is
+    this a false positive the same way the XXE row above is, not merely `likely`.
   - **Plausibly reachable via ordinary parsing of crafted content — CVE-2026-56403/-56404/-56405/
     -56407/-56408/-56132.** These are integer overflows in the internal
     attribute/namespace/CDATA engine (`storeAtts`, `addBinding`, `getAttributeId`, `textLen`
@@ -206,12 +217,35 @@ So the live lxml findings are specific, not blanket:
 - plain `etree.fromstring` / `XMLParser()` on **lxml ≥ 5.0.0** → **false positive**; suppress.
 - **lxml < 5.0.0** → external entities resolved by every parser; XXE applies broadly.
 
-Read both versions, do not infer them:
+Read both versions, do not infer them. The Expat check is the single list of the fix releases
+this file names (paste it into `python3 -` inside the deployment image); it prints what that
+build is missing, never a blanket "patched":
+
+<!-- bind: examples/python/security_examples.py#expat-fixes-check -->
+```python
+# pyexpat.EXPAT_VERSION is the check the Python docs name; version_info is the comparable tuple.
+# One row per Expat fix release this file relies on. A build below a row is missing that fix;
+# whether the CVE is reachable is decided per CVE (Trap 4), not by the version alone. For
+# releases newer than the last row, read libexpat's expat/Changes.
+import pyexpat
+from xml.parsers import expat
+
+EXPAT_FIXES = [
+    ((2, 4, 0), "entity amplification limit: billion laughs, quadratic blowup (CVE-2013-0340)"),
+    ((2, 6, 0), "CVE-2023-52426: entity amplification on builds without XML_DTD"),
+    ((2, 6, 2), "CVE-2024-28757: entity amplification via isolated external parsers"),
+    ((2, 7, 2), "CVE-2025-59375: allocation amplification (large tokens)"),
+    ((2, 8, 0), "CVE-2026-41080: hash-salt entropy"),
+    ((2, 8, 1), "CVE-2026-45186: quadratic runtime from attribute-name collisions"),
+    ((2, 8, 2), "CVE-2026-50219, -56131, -56132, -56403 to -56412: 13 CVEs, reachability varies"),
+]
+missing = [f"below {'.'.join(map(str, v))}: {fix}" for v, fix in EXPAT_FIXES
+           if expat.version_info < v]
+print(pyexpat.EXPAT_VERSION)
+print("\n".join(missing) or "no fix listed here is missing; check expat/Changes for newer ones")
+```
 
 ```bash
-# pyexpat.EXPAT_VERSION is the check the Python docs name; version_info is the comparable tuple.
-python3 -c "import pyexpat; from xml.parsers import expat; \
-print(pyexpat.EXPAT_VERSION, expat.version_info, 'patched' if expat.version_info >= (2,7,2) else 'BELOW 2.7.2 — CVE-2025-59375 live')"
 python3 -c "import lxml.etree as e; print('lxml', e.LXML_VERSION, 'libxml2', e.LIBXML_VERSION)"
 ```
 
@@ -228,8 +262,15 @@ But bounded substitution is not a DoS, and the amplification cap is what closes 
 
 ## Secure Pattern Examples
 
+Every block here is bound to `scripts/tests/examples/python/security_examples.py` and executed
+by `security_examples_test.py`: each BAD half is shown exploitable and each GOOD half shown to
+block the attack and still serve legitimate input. Stdlib code runs on every interpreter (the SQL
+handlers run against a sqlite3 stand-in for `db`); jinja2, itsdangerous and passlib halves run
+where installed and are reported as skipped, not passed, where they are not.
+
 ### SQL Injection
 
+<!-- bind: examples/python/security_examples.py#sql-injection -->
 ```python
 # BAD: string interpolation in SQL
 @app.get("/users")
@@ -246,14 +287,16 @@ async def get_users(name: str):
 
 ### Insecure Deserialization
 
+<!-- bind: examples/python/security_examples.py#deserialization -->
 ```python
 # BAD: pickle on untrusted input
 import pickle
 def load_session(data: bytes):
     return pickle.loads(data)  # arbitrary code execution
 
-# GOOD: use JSON or signed serialization
-import json
+# GOOD: signed JSON. URLSafeTimedSerializer serializes with the json module (data only, no
+# code runs on load); loads() raises BadSignature for a token not signed with SECRET_KEY and
+# SignatureExpired past max_age. Signed, not encrypted: the client can read the payload.
 from itsdangerous import URLSafeTimedSerializer
 serializer = URLSafeTimedSerializer(SECRET_KEY)
 
@@ -274,6 +317,7 @@ disk and never build one from a request. This needs a `loader`; an `Environment(
 no loader raises `TypeError: no loader for this environment specified` on
 `get_template()`, so a snippet without one is not a working control.
 
+<!-- bind: examples/python/security_examples.py#ssti-template-source -->
 ```python
 # BAD: user string compiled as a template body
 from jinja2 import Template
@@ -297,6 +341,7 @@ def render(template_name: str, **kwargs):
 `jinja2.sandbox.SandboxedEnvironment` is the only in-library answer — plus limits the
 sandbox does not provide.
 
+<!-- bind: examples/python/security_examples.py#ssti-sandbox -->
 ```python
 # GOOD (only if untrusted template bodies are a real requirement)
 from jinja2.sandbox import SandboxedEnvironment
@@ -330,6 +375,7 @@ the two cases applies, and say so:
 
 ### TLS Configuration
 
+<!-- bind: examples/python/security_examples.py#tls-context -->
 ```python
 # BAD: disabled certificate verification
 import ssl
@@ -346,16 +392,17 @@ ctx.minimum_version = ssl.TLSVersion.TLSv1_2
 
 ### Password Hashing
 
+<!-- bind: examples/python/security_examples.py#password-hashing -->
 ```python
 # BAD: raw hash without salt/stretch
 import hashlib
 password_hash = hashlib.sha256(password.encode()).hexdigest()
 
-# GOOD: proper password hashing
+# GOOD: salted, deliberately slow hashing. passlib's argon2 needs a backend installed
+# (argon2-cffi recommended); without one, hash() and verify() raise MissingBackendError.
 from passlib.hash import argon2
-password_hash = argon2.hash(password)
-if argon2.verify(provided_password, stored_hash):
-    # authenticated
+password_hash = argon2.hash(password)  # at registration: store this
+authenticated = argon2.verify(provided_password, stored_hash)  # at login: True or False
 ```
 
 ## Automation Commands
@@ -369,8 +416,9 @@ if argon2.verify(provided_password, stored_hash):
 # `--no-deps --disable-pip` audits the pins without installing anything.
 pip-audit -r requirements.txt --no-deps --disable-pip
 
-# Static analysis
-bandit -r . -ll
+# Static analysis, every severity. `-ll` (MEDIUM and up) would hide B311 (`random`), which
+# bandit rates LOW (bandit docs, blacklist_calls) and Domain 1 relies on; filter in triage.
+bandit -r .
 
 # Secret sweep: the canonical command in authorization-and-policy.md §7 (one copy, tested)
 

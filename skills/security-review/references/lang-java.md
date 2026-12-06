@@ -19,14 +19,14 @@ the domain against its canonical question in `authorization-and-policy.md` §2 �
 
 | # | Domain | Java/Spring check | Tool |
 |---|--------|-------------------|------|
-| 1 | Randomness Safety | `SecureRandom` for tokens/session IDs/resets. **`java.util.Random` / `Math.random()` never** for security values; do not seed `SecureRandom` with a constant | `find-sec-bugs` (`PREDICTABLE_RANDOM`; core SpotBugs does not flag `java.util.Random`) |
+| 1 | Randomness Safety | `SecureRandom` for tokens/session IDs/resets. **`java.util.Random` / `Math.random()` never** for security values; do not seed `SecureRandom` with a constant | `find-sec-bugs` (`PREDICTABLE_RANDOM`). Core SpotBugs' only related pattern, `DMI_RANDOM_USED_ONLY_ONCE` (bad practice), is documented for a `Random` created, used for one value and discarded — not for one kept and reused |
 | 2 | Injection & Data-Access Safety | No concatenated SQL/JPQL → `@Query` with `?1`/named params or `CriteriaBuilder`; no SpEL with user input in `@Value`/`@PreAuthorize`. Release: try-with-resources on `Connection`/`Statement`/`ResultSet`/`InputStream` | `spotbugs`, `find-sec-bugs` |
 | 3 | Sensitive Data Handling | No PII/secrets in `log.info()`; structured logging with field masking; **no `e.printStackTrace()`** in production; DTOs rather than entities on responses (avoid lazy-loading leaks) | `spotbugs` |
 | 4 | Secret / Config Management | `application.yml` secrets via `${VAULT_*}` or Spring Cloud Vault; no plaintext passwords in committed profiles | `rg` pattern sweep |
 | 5 | Transport Security | The minimum is set by the **enabled-protocols list**, not by a name: `server.ssl.enabled-protocols` (Spring Boot; `server.ssl.protocol` only names the `SSLContext` algorithm), `SSLParameters.setProtocols` / `setEnabledProtocols`, `jdk.tls.client.protocols`, `https.protocols`, and `jdk.tls.disabledAlgorithms` in `java.security` — flag TLSv1/TLSv1.1 re-enabled in any of them. `SSLContext.getInstance("SSL")` is not itself a finding (§TLS Configuration). No all-trusting `TrustManager` or `HostnameVerifier` returning true | manual review |
 | 6 | Crypto Primitive Correctness | `BCryptPasswordEncoder`/`Argon2PasswordEncoder`, not MD5/SHA1; **`MessageDigest.isEqual()`** for secret comparison, not `String.equals`; no ECB mode; explicit IV handling | `find-sec-bugs` |
 | 7 | Concurrency & Shared-State Safety | Spring singletons are shared across all requests — **no mutable instance fields in `@Service`/`@Controller`**; `@Transactional` boundaries must cover check-then-act on balances/permissions (and a transaction alone does not serialise a read-then-write: use `SELECT … FOR UPDATE` or a conditional `UPDATE`); no `SimpleDateFormat` or other non-thread-safe fields held by singletons | manual review |
-| 8 | Language-Specific Injection Sinks | **Deserialization**: no `ObjectInputStream.readObject` on untrusted input; Jackson `DefaultTyping` disabled or allowlisted; XXE — `DocumentBuilderFactory`/`SAXParserFactory` must set `disallow-doctype-decl` (`FEATURE_SECURE_PROCESSING` alone does not disable DTDs); SSRF via `RestTemplate`/`WebClient` (see §SSRF) | `spotbugs`, `semgrep` |
+| 8 | Language-Specific Injection Sinks | **Deserialization**: no `ObjectInputStream.readObject` on untrusted input; Jackson `DefaultTyping` disabled or allowlisted; XXE — `DocumentBuilderFactory`/`SAXParserFactory` must set `disallow-doctype-decl` (an explicit `FEATURE_SECURE_PROCESSING` blocks external entities only on the JDK's built-in parser and leaves DTDs on — see below); SSRF via `RestTemplate`/`WebClient` (see §SSRF) | `spotbugs`, `semgrep` |
 | 9 | Static Scanner Posture | `spotbugs` + `find-sec-bugs` run and triaged; every `@SuppressWarnings`/`@SuppressFBWarnings` carries a rationale | `mvn compile com.github.spotbugs:spotbugs-maven-plugin:check` with find-sec-bugs declared in the pom (§Automation Commands) |
 | 10 | Dependency Vulnerability Posture | `mvn dependency:tree` for transitives; `OWASP dependency-check-maven` or `snyk`. Prefer reachability evidence over raw CVE counts | `dependency-check`, `snyk` |
 
@@ -39,8 +39,18 @@ local file through an external entity. Do not carry the Go XML exemption across
 (`go-secure-coding.md` §Go XML). Two corrections to common lore, measured on JDK 8u461
 (`examples/java`):
 
-- **`FEATURE_SECURE_PROCESSING` does not disable DTDs** — an internal entity still expanded with
-  it set. The control is `disallow-doctype-decl`, which refused every DOCTYPE.
+- **`FEATURE_SECURE_PROCESSING` stops the file read, not the DTD — and only when set
+  explicitly.** On the built-in JAXP, `setFeature(FEATURE_SECURE_PROCESSING, true)` restricts
+  `accessExternalDTD`: the external-entity file read failed for `DocumentBuilderFactory` and
+  `SAXParserFactory` alike, while an internal entity still expanded. So FSP-hardened code is
+  **not** a confirmed XXE file read on that parser. The protection is conditional, though:
+  `getFeature` already reports FSP `true` on a default factory that reads the file; an
+  `ACCESS_EXTERNAL_DTD` attribute or the `javax.xml.accessExternalDTD` system property outranks
+  it (both measured; `jaxp.properties` too, per the JDK source's `XMLSecurityPropertyManager`);
+  and with `xercesImpl` 2.11.0 on the classpath — checked by hand, not in `examples/java` —
+  `newInstance()` returned Apache's factory, which rejects `accessExternalDTD` as unrecognised,
+  and FSP blocked nothing. The control is `disallow-doctype-decl`, which refused every DOCTYPE
+  in both parsers.
 - **Billion laughs is bounded by default** in the JDK's own parser: it stops at 64 000 entity
   expansions (`JAXP00010001`). Report entity-expansion DoS only where that limit is raised
   (`jdk.xml.entityExpansionLimit`), secure processing is switched off, or a different parser
@@ -50,17 +60,24 @@ local file through an external entity. Do not carry the Go XML exemption across
 
 ### Unsafe Deserialization
 
+<!-- bind: examples/java/Deserialization.java#java-deserialization-bad -->
 ```java
 // BAD: ObjectInputStream on untrusted data
 ObjectInputStream ois = new ObjectInputStream(request.getInputStream());
 Object obj = ois.readObject(); // reconstructs an arbitrary object graph from attacker bytes
+```
 
+```java
 // GOOD: use JSON with type validation
 ObjectMapper mapper = new ObjectMapper();
 // do NOT enable default typing:
 // mapper.enableDefaultTyping(); // DANGEROUS
 MyDTO dto = mapper.readValue(request.getInputStream(), MyDTO.class);
 ```
+
+The BAD block runs in `examples/java`: a stream naming a class the caller never asked for came
+back as that class, and its `readObject` ran. The GOOD block is not run there (no Jackson on the
+harness classpath).
 
 **What is established from the code, and what is not.** `readObject` on untrusted bytes is
 CWE-502 and reachability is provable statically. Two claims often get merged into one:
@@ -93,18 +110,32 @@ which classes may be constructed, it does not make native deserialization of net
 
 ### SQL Injection
 
+<!-- bind: examples/java/SqlInjection.java#java-sql-bad -->
 ```java
 // BAD: string concatenation
 String query = "SELECT * FROM users WHERE name = '" + name + "'";
 Statement stmt = conn.createStatement();
 ResultSet rs = stmt.executeQuery(query);
-
-// GOOD: parameterized query
-PreparedStatement ps = conn.prepareStatement(
-    "SELECT * FROM users WHERE name = ?");
-ps.setString(1, name);
-ResultSet rs = ps.executeQuery();
 ```
+
+<!-- bind: examples/java/SqlInjection.java#java-sql-good -->
+```java
+// GOOD: parameterized query; try-with-resources releases both on every path (Domain 2)
+try (PreparedStatement ps = conn.prepareStatement(
+         "SELECT * FROM users WHERE name = ?")) {
+    ps.setString(1, name);
+    try (ResultSet rs = ps.executeQuery()) {
+        while (rs.next()) {
+            names.add(rs.getString("name"));
+        }
+    }
+}
+```
+
+Both run in `examples/java` against a recording `Connection` (no JDBC driver there): with
+`x' OR '1'='1`, the BAD block sends `... name = 'x' OR '1'='1'`; the GOOD block sends the fixed
+text and the input only as parameter 1, then closes the result set and the statement. That shows
+what reaches the driver, not how a real driver binds.
 
 ### SSRF in Spring
 
@@ -180,6 +211,7 @@ private static void assertPublicAddress(String host) throws UnknownHostException
 }
 ```
 
+<!-- bind: examples/java/SsrfController.java#java-ssrf-handler -->
 ```java
 private final RestTemplate restTemplate; // the ssrfSafeRestTemplate bean, constructor-injected
 
@@ -191,17 +223,23 @@ public String fetch(@RequestParam String url) throws UnknownHostException {
     } catch (URISyntaxException e) {
         throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "bad url"); // not a 500
     }
-    if (!ALLOWED_HOSTS.contains(uri.getHost()) || !"https".equals(uri.getScheme())) {
+    // getHost() is null when there is no server-based authority (https:foo, https:///x,
+    // https://a_b.example.com/x), and Set.of(...).contains(null) throws — a 500. Check first.
+    String host = uri.getHost();
+    if (host == null || !"https".equals(uri.getScheme()) || !ALLOWED_HOSTS.contains(host)) {
         throw new ResponseStatusException(HttpStatus.FORBIDDEN, "blocked host");
     }
-    assertPublicAddress(uri.getHost());
+    assertPublicAddress(host);
     return restTemplate.getForObject(uri, String.class);
 }
 ```
 
 The guard is compiled and run against IP literals in `examples/java` (`100.100.100.200`,
-`fd00::1` and `64:ff9b::a9fe:a9fe` pass the JDK predicates alone; the guard blocks them). The
-Spring wiring is not compiled here: `JdkClientHttpRequestFactory` needs Spring 6.1+ and
+`fd00::1` and `64:ff9b::a9fe:a9fe` pass the JDK predicates alone; the guard blocks them). So is
+the handler, with stub Spring annotations and a `RestTemplate` that records instead of fetching:
+the three host-less URLs above answer 403, not a `NullPointerException`. Its `ALLOWED_HOSTS`
+there is a `TreeSet`, because `Set.of` is Java 9+; like `Set.of`, it throws on `contains(null)`.
+The Spring wiring is not compiled here: `JdkClientHttpRequestFactory` needs Spring 6.1+ and
 `java.net.http.HttpClient` Java 11+.
 
 #### What "closed" actually requires (Java)
@@ -219,17 +257,32 @@ egress-proxy or network-policy option for high-risk proxies. Disabling redirects
 non-negotiable either way. When only the minimum is present, report it as a finding with
 residual risk recorded.
 
+`HttpURLConnection` (and `URL.openStream()`, which uses it) follows redirects by default:
+`HttpURLConnection.getFollowRedirects()` and `getInstanceFollowRedirects()` are both `true`
+(JDK 8u461). Its redirect logic refuses only a change of protocol — the new host is never
+checked (OpenJDK `sun.net.www.protocol.http.HttpURLConnection`, the `Location` handling before
+`followRedirect0`). A guard that validates the first URL and then calls `openConnection()` on it
+therefore validates nothing the server can redirect away from; set
+`setInstanceFollowRedirects(false)` and re-validate any `Location` yourself.
+
 ### TLS Configuration
 
+<!-- bind: examples/java/TlsControl.java#java-tls-control -->
 ```java
 // NOT THE CONTROL: the name passed to getInstance does not set a minimum.
 // Measured on JDK 8u461: "SSL" enabled exactly the client protocols "TLS" did
 // ([TLSv1.3, TLSv1.2]), and "TLSv1.3" enabled TLSv1.2 as well — the name is a maximum.
 SSLContext ctx = SSLContext.getInstance("TLSv1.3");
+ctx.init(null, null, null); // default key and trust managers; before init,
+                            // getDefaultSSLParameters() throws IllegalStateException
 
 // THE CONTROL: the enabled-protocols list (and jdk.tls.disabledAlgorithms in java.security).
+// getDefaultSSLParameters() returns a copy: the list takes effect only where it is applied.
 SSLParameters params = ctx.getDefaultSSLParameters();
 params.setProtocols(new String[] {"TLSv1.3", "TLSv1.2"});
+SSLEngine engine = ctx.createSSLEngine();
+engine.setSSLParameters(params); // likewise SSLSocket.setSSLParameters(params);
+                                 // JDK 11+: HttpClient.newBuilder().sslParameters(params)
 
 // Spring Boot application.yml — enabled-protocols is the minimum; server.ssl.protocol is not
 // server:
@@ -243,13 +296,21 @@ Report a finding when TLSv1 or TLSv1.1 is **enabled**: listed in `enabled-protoc
 default `java.security` — on JDK 8u461 its client enabled no protocol at all, so the handshake
 fails; report it as broken configuration, not as a downgrade.
 
+The block runs in `examples/java`. Under the default `java.security` its list equals the
+default, so it is also run in a child JVM whose `jdk.tls.disabledAlgorithms` re-enables TLSv1 and
+TLSv1.1: there the default engine offered them and the configured engine did not. Editing
+`params` without `setSSLParameters` leaves a new engine unchanged.
+
 ### Password Hashing
 
+<!-- bind: examples/java/PasswordHashing.java#java-password-bad -->
 ```java
 // BAD: MD5 for password storage
 MessageDigest md = MessageDigest.getInstance("MD5");
 byte[] hash = md.digest(password.getBytes());
+```
 
+```java
 // GOOD: BCrypt
 BCryptPasswordEncoder encoder = new BCryptPasswordEncoder(12);
 String hash = encoder.encode(password);
@@ -257,6 +318,9 @@ if (encoder.matches(providedPassword, storedHash)) {
     // authenticated
 }
 ```
+
+The BAD block runs in `examples/java`: two calls with one password give the same 16 bytes — no
+salt. The GOOD block is not run there (no spring-security-crypto on the harness classpath).
 
 ## Automation Commands
 

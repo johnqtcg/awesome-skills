@@ -49,8 +49,8 @@ authorization from a hostname in code, a `.env` file, a README, or a CI config.
 ### Tool network egress is a different authorization question than target probing
 
 Read literally, the table above conflicts with itself: `npm audit` POSTs the installed package
-names and versions to the npm registry, `govulncheck` queries `vuln.go.dev` by default (or a
-local DB if `GOVULNDB` is set), and `pip-audit` queries PyPI/OSV — all outbound requests to a
+names and versions to the npm registry, `govulncheck` queries `vuln.go.dev` by default (a local DB
+only when passed with `-db`), and `pip-audit` queries PyPI/OSV — all outbound requests to a
 host the reviewer did not stand up, which the right-hand column forbids without authorization.
 That is not the intended reading. The gate is about requests to **the target under review**, not
 about a scanner's inherent vendor/CVE-database lookups.
@@ -65,8 +65,9 @@ about a scanner's inherent vendor/CVE-database lookups.
   probe against an internal registry — is target probing and needs the same authorization as any
   other request to that system.
 - **Air-gapped or fully offline reviews**: if the engagement requires zero egress, run each
-  tool's offline/cached-db mode instead of skipping it — `govulncheck` accepts a local vuln DB
-  via `GOVULNDB=file://...`, `pip-audit` supports vendored/offline indices, `npm audit` can point
+  tool's offline/cached-db mode instead of skipping it — `govulncheck -db file:///path/to/vulndb ./...`
+  (the `-db` flag is the only switch: govulncheck v1.x ignores a `GOVULNDB` environment variable and
+  still fetches from `vuln.go.dev`), `pip-audit` supports vendored/offline indices, `npm audit` can point
   at a private mirror. Running the networked default and reporting it as "static analysis, no
   authorization needed" in an air-gapped engagement is the failure this section exists to
   prevent.
@@ -180,11 +181,11 @@ example: the denominator was defined nowhere and contradicted the sibling
 
 ## 3. ASVS Version Pinning
 
-ASVS 5.0.0 reorganised and renumbered the chapters that 4.x used, so a bare `V4` or `V4.1.2`
+ASVS 5.0.0 reorganised and renumbered the chapters that 4.x used, so a bare `V4` or `V4.2.1`
 is ambiguous: it does not say which standard it belongs to, and `V4` alone is a chapter, not a
 requirement.
 
-- Write requirement IDs fully qualified: `ASVS 4.0.3 V4.1.2` — version, chapter, section, requirement.
+- Write requirement IDs fully qualified: `ASVS 4.0.3 V4.2.1` — version, chapter, section, requirement.
 - Declare it once in JSON: `"asvs_version": "4.0.3"` (or `"5.0.0"`).
 - Use **one version per report** — never mix.
 - The lookup table in `security-review.md` holds **4.0.3 chapter numbers**. They are not valid
@@ -238,11 +239,14 @@ reason; never present "pre-existing" as a reason the risk is acceptable.
 
 | Domain | Scenario | Verdict | Rationale |
 |--------|----------|---------|-----------|
-| Randomness safety | Change adds a CLI `--dry-run` flag; no token/session/nonce code touched | `N/A` | No import of `math/rand` or `crypto/rand` in changed files or callers |
-| Injection + SQL | Change updates a Markdown documentation file only | `N/A` | No `.go` files changed; no SQL/exec/template paths reachable |
-| TLS safety | Change modifies HTTP handler logic but no TLS config, `http.Client`, or dial code | `N/A` | No `tls.Config`, `InsecureSkipVerify`, or custom transport in changed scope |
-| Concurrency safety | Change adds a pure function with no shared state, goroutines, or channels | `N/A` | Stateless; no `go` keyword, `sync.*`, or channel ops in diff |
-| Container security | No Dockerfile, K8s manifests, or CI pipeline files in changed scope | `N/A` | `git diff --name-only` shows no infra/deploy files |
+| 1 Randomness Safety | Change adds a CLI `--dry-run` flag; no token/session/nonce code touched | `N/A` | No import of `math/rand` or `crypto/rand` in changed files or callers |
+| 2 Injection & Data-Access Safety | Change updates a Markdown documentation file only | `N/A` | No `.go` files changed; no SQL/exec/template paths reachable |
+| 5 Transport Security | Change modifies HTTP handler logic but no TLS config, `http.Client`, or dial code | `N/A` | No `tls.Config`, `InsecureSkipVerify`, or custom transport in changed scope |
+| 7 Concurrency & Shared-State Safety | Change adds a pure function with no shared state, goroutines, or channels | `N/A` | Stateless; no `go` keyword, `sync.*`, or channel ops in diff |
+
+Scenario checklists take the same discipline, but they are not domains — keep them out of the
+domain table. Example: Scenario Checklist 10 (Container / Deployment Security) → `N/A`, because
+`git diff --name-only` shows no Dockerfile, K8s manifest, or CI pipeline file.
 
 **Anti-pattern**: marking a domain `N/A` when imports or adjacent call paths carry trigger
 signals (`database/sql` imported → Domain 2 must be `Applicable`).

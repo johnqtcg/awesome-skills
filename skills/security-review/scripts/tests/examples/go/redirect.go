@@ -6,6 +6,16 @@ import (
 	"strings"
 )
 
+// bind-begin: open-redirect-bad
+// BAD: redirect to user-controlled URL without validation
+func CallbackHandlerUnvalidated(w http.ResponseWriter, r *http.Request) {
+	redirectURL := r.URL.Query().Get("redirect")
+	http.Redirect(w, r, redirectURL, http.StatusFound)
+	// attacker: ?redirect=https://evil.com/phishing
+}
+
+// bind-end: open-redirect-bad
+
 // bind-begin: open-redirect-also-bad
 // ALSO BAD: the common "fixed" version. It blocks "https://evil.com" and "//evil.com",
 // but browsers treat "\" as "/" in http(s) URLs, so "/\evil.com" passes both checks and

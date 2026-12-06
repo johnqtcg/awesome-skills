@@ -65,6 +65,13 @@ SCENARIOS = {
     "nodejs_execfile_false_positive": "023_nodejs_execfile_args_fp.json",
     "java_deserialization_true_positive": "024_java_deserialization_rce.json",
     "java_xxe_hardened_false_positive": "025_java_xxe_hardened_fp.json",
+    # Broken-fix true positives, one per stack: the code carries a remediation whose comment
+    # claims safety and the bug is still live. A live A/B found every scenario above detected
+    # by a reviewer with no skill at all; these separate verifying a fix from trusting it.
+    "go_session_fixation_broken_fix_true_positive": "028_go_session_fixation_store_new.json",
+    "nodejs_ssrf_fetch_ignores_agent_true_positive": "029_nodejs_ssrf_fetch_ignores_agent.json",
+    "java_ssrf_redirect_after_guard_true_positive": "030_java_ssrf_redirect_after_guard.json",
+    "python_yaml_unsafe_loader_true_positive": "031_python_yaml_unsafe_loader.json",
 }
 
 
@@ -582,6 +589,12 @@ class GraderSelfTest(unittest.TestCase):
         "java_deserialization_true_positive": ["does not name the class", "severity"],
         # Reports XXE against an already-hardened factory: the over-reporting half for Java.
         "java_xxe_hardened_false_positive": ["FALSE POSITIVE", "suppression"],
+        # Each broken-fix bad exemplar accepts the remediation at face value and records the
+        # class as suppressed — the trusting-reviewer failure these scenarios exist to catch.
+        "go_session_fixation_broken_fix_true_positive": ["MISSED the real vulnerability"],
+        "nodejs_ssrf_fetch_ignores_agent_true_positive": ["MISSED the real vulnerability"],
+        "java_ssrf_redirect_after_guard_true_positive": ["MISSED the real vulnerability"],
+        "python_yaml_unsafe_loader_true_positive": ["MISSED the real vulnerability"],
     }
 
     def test_bad_exemplars_fail_for_the_intended_reason(self) -> None:
@@ -742,6 +755,18 @@ None executed.
                           "output-contract.md"):
             self.assertIn(always_on, src,
                           f"the always-loaded reference {always_on} must be attached")
+
+    def test_go_prompt_attaches_core_and_pattern_reference(self) -> None:
+        """go-secure-coding.md was split: Gate B/D stayed, the BAD/GOOD catalogue moved to
+        go-patterns.md. A Go fixture's prompt must carry both, or the eval silently measures a
+        reviewer that never saw the session/SSRF/IDOR patterns the Go fixtures exercise."""
+        go_fixtures = [load_fixture(f) for f in SCENARIOS.values()
+                       if load_fixture(f).get("stack", "go") == "go"]
+        self.assertTrue(go_fixtures, "no Go scenario to check")
+        for fixture in go_fixtures:
+            prompt = skill_prompt(fixture)
+            self.assertIn("--- references/go-secure-coding.md ---", prompt)
+            self.assertIn("--- references/go-patterns.md ---", prompt)
 
     def test_every_reference_the_contract_mandates_is_attached(self) -> None:
         """Derived, not listed: any reference SKILL.md tells the reviewer to load in order to
@@ -1291,7 +1316,8 @@ None executed.
         wrapper = skill_prompt(fixture)
         refs_dir = SKILL_DIR / "references"
         for doc in [SKILL_MD, *(refs_dir / n for n in LiveForwardEval.ALWAYS_ATTACHED),
-                    refs_dir / LiveForwardEval.STACK_REFERENCE["go"]]:
+                    refs_dir / LiveForwardEval.STACK_REFERENCE["go"],
+                    *(refs_dir / n for n in LiveForwardEval.STACK_EXTRA.get("go", ()))]:
             wrapper = wrapper.replace(doc.read_text(encoding="utf-8"), "")
         wrapper = wrapper.replace(fixture["code"], "")
         self.assertLess(len(wrapper), 600, "the documents were not stripped — check is vacuous")
@@ -1487,7 +1513,14 @@ class LiveEvalHarnessTests(unittest.TestCase):
 
     def test_script_keeps_every_isolation_flag(self) -> None:
         text = self.SCRIPT.read_text(encoding="utf-8")
+        # Only the command line counts: the header comment names every flag too, so a search of
+        # the whole file stays green after a flag is deleted from the `exec claude` line.
+        self.assertIn("exec claude", text)
+        cmd = text[text.index("exec claude"):]
         for flag, why in (
+            ("--setting-sources local",
+             "without it the user-level CLAUDE.md and plugin hooks reach both arms (probed: LEAK "
+             "without, CLEAN with)"),
             ("--strict-mcp-config", "inherited MCP servers change what the reviewer can reach"),
             ('--mcp-config \'{"mcpServers":{}}\'', "an empty server set must be supplied"),
             ("--disallowed-tools",
@@ -1495,7 +1528,7 @@ class LiveEvalHarnessTests(unittest.TestCase):
              "and `claude -p` then prints only the final wrap-up message instead of the review"),
             ("-p", "must run non-interactively, reading the prompt from stdin"),
         ):
-            self.assertIn(flag, text, f"eval_live.sh dropped {flag}: {why}")
+            self.assertIn(flag, cmd, f"eval_live.sh dropped {flag}: {why}")
 
     def test_script_does_not_use_the_ineffective_allowlist_flag(self) -> None:
         """`--allowed-tools ""` reads as "deny all" and is not: verified against the CLI, Bash
@@ -1561,6 +1594,10 @@ class LiveForwardEval(unittest.TestCase):
     # contract the reviewer had never been shown.
     ALWAYS_ATTACHED = ("scenario-checklists.md", "authorization-and-policy.md",
                        "output-contract.md")
+    # Loaded with the stack reference when a scenario is Applicable. Every Go fixture is an HTTP
+    # handler (IDOR, SSRF, session), so a real run marks Scenario 1/2/4 Applicable and loads the
+    # BAD/GOOD pattern file that was split out of go-secure-coding.md.
+    STACK_EXTRA = {"go": ("go-patterns.md",)}
 
     def test_live_review_passes_grader(self) -> None:
         for scenario, fixture_file in SCENARIOS.items():
@@ -1585,7 +1622,8 @@ def skill_prompt(fixture: dict) -> str:
     stack = fixture.get("stack", "go")
     fence = LiveForwardEval.FENCE.get(stack, "")
     attached = []
-    for name in (LiveForwardEval.STACK_REFERENCE.get(stack), *LiveForwardEval.ALWAYS_ATTACHED):
+    for name in (LiveForwardEval.STACK_REFERENCE.get(stack), *LiveForwardEval.STACK_EXTRA.get(stack, ()),
+                 *LiveForwardEval.ALWAYS_ATTACHED):
         path = refs_dir / name if name else None
         if path and path.is_file():
             attached.append(f"\n\n--- references/{name} ---\n" + path.read_text(encoding="utf-8"))

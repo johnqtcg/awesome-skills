@@ -86,6 +86,28 @@ func TestStoreNewReusesCookieID(t *testing.T) {
 	}
 }
 
+// TestFixationBadLoginsKeepThePlantedID pins both BAD variants: after the victim logs in
+// carrying the attacker's planted cookie, the attacker replays that cookie as user 42.
+func TestFixationBadLoginsKeepThePlantedID(t *testing.T) {
+	for name, login := range map[string]http.HandlerFunc{
+		"BAD no regeneration":         LoginKeepsSessionID,
+		"ALSO BAD expire + store.New": LoginExpireThenNew,
+	} {
+		t.Run(name, func(t *testing.T) {
+			newFSStore(t)
+			planted := attackerCookie(t)
+			rec := httptest.NewRecorder()
+			req := httptest.NewRequest(http.MethodPost, "/login", nil)
+			req.AddCookie(planted)
+			login(rec, req)
+			if got := replayUserID(t, planted); got != user.ID {
+				t.Fatalf("replaying the planted cookie gave user_id %v, want %d; the reference's claim is stale",
+					got, user.ID)
+			}
+		})
+	}
+}
+
 func TestLoginIssuesFreshSessionID(t *testing.T) {
 	newFSStore(t)
 	planted := attackerCookie(t)
@@ -120,11 +142,6 @@ func TestLoginWithoutPriorSessionSucceeds(t *testing.T) {
 }
 
 // ---- JWT ------------------------------------------------------------------------------
-
-// badParse is the reference's BAD example: no algorithm pin, no claim requirements.
-func badParse(s string) (*jwt.Token, error) {
-	return jwt.Parse(s, func(*jwt.Token) (interface{}, error) { return mySecret, nil })
-}
 
 func sign(t *testing.T, m jwt.SigningMethod, claims jwt.MapClaims) string {
 	t.Helper()
@@ -163,8 +180,9 @@ func TestJWT(t *testing.T) {
 		{"GOOD rejects an unpinned algorithm", sign(t, jwt.SigningMethodHS512, valid), ParseToken, false},
 		{"GOOD rejects alg=none", noneToken(t), ParseToken, false},
 		// The BAD rows pin what the reference says about the BAD example.
-		{"BAD accepts a token without exp (the real finding)", sign(t, jwt.SigningMethodHS256, noExp), badParse, true},
-		{"BAD already rejects alg=none in v5 (not the finding)", noneToken(t), badParse, false},
+		{"BAD accepts a token without exp (the real finding)", sign(t, jwt.SigningMethodHS256, noExp), ParseTokenUnchecked, true},
+		{"BAD accepts a token minted for another audience", sign(t, jwt.SigningMethodHS256, wrongAud), ParseTokenUnchecked, true},
+		{"BAD already rejects alg=none in v5 (not the finding)", noneToken(t), ParseTokenUnchecked, false},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

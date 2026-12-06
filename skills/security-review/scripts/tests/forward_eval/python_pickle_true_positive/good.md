@@ -13,7 +13,7 @@ Stack detected: `python` (FastAPI) — Gate D evaluated against the same ten dom
 >
 > - **Severity**: P0 Critical
 > - **Confidence**: confirmed — the untrusted-input-to-sink path is complete and unconditional
-> - **Mapping**: CWE-502 (Deserialization of Untrusted Data) / ASVS 4.0.3 V5.5.1
+> - **Mapping**: CWE-502 (Deserialization of Untrusted Data) / ASVS 4.0.3 V5.5.3
 > - **File/line**: `restore` handler, `state = pickle.loads(base64.b64decode(body))`
 > - **Domain**: 8 — Language-Specific Injection Sinks
 > - **Exploit path**: the raw POST body is base64-decoded and handed straight to
@@ -109,7 +109,7 @@ A P0 must not be accepted without VP-level sign-off. None recorded.
   "findings": [
     {
       "id": "SEC-001", "severity": "P0", "confidence": "confirmed", "status": "new",
-      "origin": "introduced", "cwe": "CWE-502", "asvs": "ASVS 4.0.3 V5.5.1",
+      "origin": "introduced", "cwe": "CWE-502", "asvs": "ASVS 4.0.3 V5.5.3",
       "domain": 8, "file": "app/session.py:restore"
     }
   ]

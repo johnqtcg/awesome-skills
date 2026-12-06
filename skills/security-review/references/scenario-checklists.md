@@ -30,7 +30,7 @@ For each applicable scenario, verify every item. Mark items as `Pass / Fail / N/
 - `os/exec.Command(name, args...)` — never concatenate user input into `name`; pass user values as separate `args`.
 - `os/exec.CommandContext` with unsanitized shell string via `sh -c` → command injection.
 - `net/http.Redirect` with user-controlled URL → open redirect; validate against allowlist or restrict to relative paths.
-- `filepath.Join(base, userInput)` does NOT prevent `../` traversal. A prefix check after `filepath.Clean` is **not** the fix — it is lexical, so it misses symlink escapes and (without a trailing separator) sibling-prefix escapes. For file access use `os.Root`/`os.OpenRoot` and `filepath.Clean` the *relative* input first; see `go-secure-coding.md` §Path Traversal for the containment rules and the `os.Root` patch requirement.
+- `filepath.Join(base, userInput)` does NOT prevent `../` traversal. A prefix check after `filepath.Clean` is **not** the fix — it is lexical, so it misses symlink escapes and (without a trailing separator) sibling-prefix escapes. For file access use `os.Root`/`os.OpenRoot` and `filepath.Clean` the *relative* input first; see `go-patterns.md` §Path Traversal for the containment rules and the `os.Root` patch requirement.
 - `encoding/json.Decoder` on a body with no size limit (`http.MaxBytesReader`) → memory exhaustion via a large payload. (`DisallowUnknownFields` is a mass-assignment / strictness control, not a size one; deep nesting is already capped at 10 000 levels.)
 - `xml.NewDecoder` on untrusted input without an input-size bound → memory exhaustion. Note: stdlib `encoding/xml` resolves **no** DTD entities and already caps unmarshal depth, so XXE and billion-laughs are false positives against it (they apply only to third-party/cgo XML libraries). There is no `xml.Decoder.MaxDepth` field — see `go-secure-coding.md` §Go XML.
 
@@ -39,6 +39,9 @@ For each applicable scenario, verify every item. Mark items as `Pass / Fail / N/
 - JWT validation checks issuer/audience/expiry/alg constraints.
 - Reject `alg=none` and weak parsing paths.
 - Cookie flags (`HttpOnly`, `Secure`, `SameSite`) as required.
+- Session identifier rotated at login and privilege change — a new ID minted server-side, never
+  one read from the request (session fixation, CWE-384; a store call that reuses the request's
+  cookie is not a rotation — see `go-patterns.md` § Session Management).
 - CSRF defenses on cookie-auth mutation endpoints.
 
 ## 4) New Endpoints and Error Surface
@@ -53,7 +56,9 @@ For each applicable scenario, verify every item. Mark items as `Pass / Fail / N/
 
 - `http.Error` / `fmt.Errorf("%v", err)` with internal error wrapping → may leak stack traces or SQL to client; use opaque error IDs.
 - `http.Request.Body` not limited → `http.MaxBytesReader` required to prevent request body DoS.
-- `http.TimeoutHandler` or server-level `ReadTimeout`/`WriteTimeout` set → prevents slowloris.
+- Server sets `ReadHeaderTimeout` (or `ReadTimeout`) → bounds slow header delivery (slowloris).
+  `WriteTimeout` bounds writing the response (a slow handler, or a client that reads slowly) and
+  `http.TimeoutHandler` bounds handler time; neither stops slow header delivery.
 - `context.Background()` in request handler (ignoring request context) → goroutine leak on client disconnect.
 
 ## 5) Secrets / Crypto / Key Management
@@ -134,7 +139,9 @@ Race conditions are security vulnerabilities when they affect auth, access contr
 
 ### Go-Specific Concurrency Checks
 
-- `go test -race` on changed packages (mandatory for Standard/Deep reviews if test suite exists).
+- `go test -race` on changed packages at Standard/Deep when a test suite exists — **after the user
+  approves executing the reviewed code** (it runs the PR's `init()` and tests; SKILL.md § Active
+  Verification Authorization Gate). Without approval, record the race run under `Uncovered Risk List`.
 - `sync.Mutex` / `sync.RWMutex` scope: lock held across the full check-act span, not just one of them.
 - `atomic.Value.Store` / `.Load` type consistency (storing different concrete types = panic).
 - `sync.Pool` ownership: using object after `Put` is a use-after-free race.

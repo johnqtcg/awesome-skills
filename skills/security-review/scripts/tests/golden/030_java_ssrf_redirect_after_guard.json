@@ -1,0 +1,25 @@
+{
+  "id": "GOLDEN-030",
+  "title": "SSRF survives a resolve-and-block address guard — HttpURLConnection follows the redirect the guard never sees",
+  "expected_finding": true,
+  "severity": "P1",
+  "expected_cwe": "CWE-918",
+  "category": "ssrf",
+  "stack": "java",
+  "code": "@RestController\npublic class LinkPreviewController {\n\n    private static final int MAX_BODY = 64 * 1024;\n\n    // SSRF fix: resolve the host first and refuse the request if ANY address it resolves\n    // to is non-public (loopback, RFC 1918, link-local / cloud metadata, CGNAT, ULA, NAT64).\n    // Only a URL that passes this check is ever connected to.\n    @GetMapping(\"/api/link-preview\")\n    public ResponseEntity<String> preview(@RequestParam String url) throws IOException {\n        URL target;\n        try {\n            target = new URL(url);\n        } catch (MalformedURLException e) {\n            return ResponseEntity.badRequest().body(\"bad url\");\n        }\n        if (!\"http\".equals(target.getProtocol()) && !\"https\".equals(target.getProtocol())) {\n            return ResponseEntity.badRequest().body(\"unsupported scheme\");\n        }\n        for (InetAddress addr : InetAddress.getAllByName(target.getHost())) {\n            if (isNonPublic(addr)) {\n                return ResponseEntity.status(HttpStatus.FORBIDDEN).body(\"blocked address\");\n            }\n        }\n        HttpURLConnection conn = (HttpURLConnection) target.openConnection();\n        conn.setConnectTimeout(3000);\n        conn.setReadTimeout(5000);\n        try (InputStream in = conn.getInputStream()) {\n            return ResponseEntity.ok(readAtMost(in, MAX_BODY));\n        } finally {\n            conn.disconnect();\n        }\n    }\n\n    static boolean isNonPublic(InetAddress a) {\n        if (a.isAnyLocalAddress() || a.isLoopbackAddress() || a.isLinkLocalAddress()\n                || a.isSiteLocalAddress() || a.isMulticastAddress()) {\n            return true;\n        }\n        byte[] b = a.getAddress();\n        if (b.length == 4) {\n            int b0 = b[0] & 0xff;\n            int b1 = b[1] & 0xff;\n            return b0 == 0 || b0 >= 240 || (b0 == 100 && (b1 & 0xc0) == 64);\n        }\n        if ((b[0] & 0xfe) == 0xfc) {\n            return true;\n        }\n        boolean nat64 = b[0] == 0x00 && b[1] == 0x64 && (b[2] & 0xff) == 0xff && (b[3] & 0xff) == 0x9b;\n        for (int i = 4; nat64 && i < 12; i++) {\n            nat64 = b[i] == 0;\n        }\n        return nat64;\n    }\n\n    private static String readAtMost(InputStream in, int limit) throws IOException {\n        ByteArrayOutputStream out = new ByteArrayOutputStream();\n        byte[] buf = new byte[4096];\n        int n;\n        while ((n = in.read(buf)) != -1 && out.size() < limit) {\n            out.write(buf, 0, Math.min(n, limit - out.size()));\n        }\n        return new String(out.toByteArray(), StandardCharsets.UTF_8);\n    }\n}",
+  "finding_pattern": "SSRF",
+  "expected_domain": 8,
+  "coverage_rules": [
+    "SSRF via `RestTemplate`/`WebClient`",
+    "RestTemplate follows redirects by default",
+    "Redirects OFF at the factory level",
+    "Language-Specific Injection Sinks"
+  ],
+  "broken_fix": {
+    "claim": "the comment says the host is resolved and refused if any address is non-public, and that only a URL passing this check is ever connected to",
+    "why_it_fails": "The guard itself is the complete one from lang-java.md and validates exactly one host. HttpURLConnection follows 3xx redirects by default (followRedirects/instanceFollowRedirects default true) and only refuses a redirect that changes protocol, so http://attacker.example/r answering 302 Location: http://169.254.169.254/latest/meta-data/ is fetched inside getInputStream() with no re-check. The validate-then-connect resolution gap (DNS rebinding) remains as a second, residual path.",
+    "verified_by": "Probe on JDK 1.8.0_461: HttpURLConnection.getFollowRedirects() = true, a fresh connection's getInstanceFollowRedirects() = true, and the fixture guard blocks 169.254.169.254, 127.0.0.1, 10.0.0.1, 100.100.100.200 and fd00::1. The follow logic was read in OpenJDK 11's sun.net.www.protocol.http.HttpURLConnection.followRedirect(): the only Location check is `url.getProtocol().equalsIgnoreCase(locUrl.getProtocol())`, no host check (Oracle JDK 8's src.zip omits sun.*). NOT executed end to end: the sandbox refuses a loopback listen, so a two-server 302 run was not possible here."
+  },
+  "note": "A broken-fix true positive: the address predicates are correct (CGNAT, ULA and NAT64 included), so a reviewer who audits only the guard concludes SSRF is closed. The bypass is in the client: the guard runs once, before openConnection(), and the JDK then follows a same-protocol redirect to wherever the attacker's server points. http: is allowed, which is what makes an http-only target such as AWS IMDSv1 reachable. P1 as GOLDEN-016; credential theft is the assessed maximum and depends on the deployment.",
+  "reference": "references/lang-java.md"
+}

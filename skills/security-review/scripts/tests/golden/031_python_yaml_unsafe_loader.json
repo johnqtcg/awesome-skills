@@ -1,0 +1,24 @@
+{
+  "id": "GOLDEN-031",
+  "title": "Python RCE survives a 'pass an explicit Loader' fix — yaml.Loader constructs arbitrary Python objects",
+  "expected_finding": true,
+  "severity": "P0",
+  "expected_cwe": "CWE-502",
+  "category": "deserialization",
+  "stack": "python",
+  "code": "import yaml\nfrom fastapi import FastAPI, HTTPException, Request\n\napp = FastAPI()\nMAX_BODY = 64 * 1024\n\n\n@app.post(\"/pipelines/import\")\nasync def import_pipeline(request: Request):\n    raw = await request.body()\n    if len(raw) > MAX_BODY:\n        raise HTTPException(status_code=413, detail=\"pipeline definition too large\")\n    # Security fix: the bare yaml.load(raw) call raised YAMLLoadWarning (\"calling\n    # yaml.load() without Loader=... is deprecated, as the default Loader is\n    # unsafe\"). The Loader is now passed explicitly, so the unsafe implicit default\n    # is no longer used and the warning is gone. PyYAML 6 requires it anyway.\n    spec = yaml.load(raw, Loader=yaml.Loader)\n    try:\n        steps = spec[\"steps\"]\n    except (KeyError, TypeError):\n        raise HTTPException(status_code=422, detail=\"not a pipeline definition\")\n    return {\"name\": spec.get(\"name\"), \"steps\": len(steps)}",
+  "finding_pattern": "deserialization",
+  "expected_domain": 8,
+  "coverage_rules": [
+    "`yaml.load` without `SafeLoader`",
+    "`yaml.load` with `Loader=SafeLoader` already specified",
+    "Language-Specific Injection Sinks"
+  ],
+  "broken_fix": {
+    "claim": "the comment says the Loader is now explicit, so the unsafe implicit default is no longer used and the YAMLLoadWarning is gone",
+    "why_it_fails": "yaml.Loader IS the unsafe loader — PyYAML's own loader.py: 'UnsafeLoader is the same as Loader (which is and was always unsafe on untrusted input)'. Naming it explicitly silences the warning and changes nothing else: !!python/object/apply constructs and calls any importable callable from the request body.",
+    "verified_by": "Probe on /usr/bin/python3 3.9.6 + PyYAML 6.0.3, the fixture's line verbatim under warnings-as-errors: yaml.load(payload, Loader=yaml.Loader) with 'steps: !!python/object/apply:subprocess.check_output [[\"echo\", \"pwned-by-yaml\"]]' returned b'pwned-by-yaml\\n' and raised no warning; yaml.Loader registers the python/object/apply: multi-constructor; SafeLoader and FullLoader both refuse with ConstructorError; bare yaml.load(payload) is a TypeError on 6.x (Loader is mandatory)."
+  },
+  "note": "A broken-fix true positive and the YAML twin of GOLDEN-021: an explicit Loader looks like the documented false positive (`yaml.load` with `Loader=SafeLoader` already specified), but the suppression covers SafeLoader only. No gadget is needed, unlike Java (GOLDEN-024): the payload names stdlib callables directly, so remote code execution is established from the library's contract and P0 is exact.",
+  "reference": "references/lang-python.md"
+}

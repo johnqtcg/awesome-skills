@@ -6,6 +6,14 @@ import (
 	"math"
 )
 
+// bind-begin: overflow-bad
+// BAD: integer overflow on multiplication
+func CalculateTotalUnchecked(price, quantity int32) int32 {
+	return price * quantity // may overflow silently
+}
+
+// bind-end: overflow-bad
+
 // bind-begin: overflow-good
 // GOOD: reject the values the business rule forbids, then check the multiplication.
 // A negative quantity is not an overflow edge case — it is a refund-by-checkout bug —

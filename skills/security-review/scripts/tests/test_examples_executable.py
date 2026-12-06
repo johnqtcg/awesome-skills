@@ -60,6 +60,13 @@ def _all_docs():
     return [SKILL_MD, *sorted(REFERENCES.glob("*.md"))]
 
 
+def _go_text() -> str:
+    """The Go reference as a review sees it: Gate B/D core plus the BAD/GOOD pattern file that was
+    split out of it (go-patterns.md holds SSRF, path traversal, session, timing ...)."""
+    return "\n".join((REFERENCES / n).read_text(encoding="utf-8")
+                     for n in ("go-secure-coding.md", "go-patterns.md"))
+
+
 # A line that names retired advice in order to warn against it is required documentation,
 # not a violation. Only unqualified occurrences read as instructions.
 _CAUTIONARY = re.compile(
@@ -205,6 +212,33 @@ class PythonExampleTests(unittest.TestCase):
             self.skipTest("jinja2 not installed: § SSTI rows are documentation-verified "
                           "only in this environment (no package index reachable)")
 
+    SECURITY_EXAMPLES = EXAMPLES / "python" / "security_examples_test.py"
+
+    def test_python_security_examples_pass_or_skip_loudly(self) -> None:
+        """Execute every block of `lang-python.md` bound to `security_examples.py`.
+
+        Added after an evaluation found every factual error in lang-python.md in a block
+        nothing executed — among them a password-hashing GOOD example that was an
+        IndentationError, and an Expat check that printed `patched` for builds the same file
+        says carry live CVEs. Stdlib halves always run; jinja2 / itsdangerous / passlib halves
+        run where installed and otherwise skip — surfaced here, never folded into a pass."""
+        self.assertTrue(self.SECURITY_EXAMPLES.is_file(), f"missing {self.SECURITY_EXAMPLES}")
+        proc = subprocess.run(
+            [sys.executable, str(self.SECURITY_EXAMPLES)], cwd=self.SECURITY_EXAMPLES.parent,
+            capture_output=True, text=True, timeout=180, errors="replace")
+        report = proc.stderr or ""
+        self.assertEqual(
+            0, proc.returncode,
+            "a documented Python security example no longer behaves as lang-python.md says:\n"
+            f"{proc.stdout[-2000:]}\n{report[-3000:]}")
+        ran = re.search(r"(?m)^Ran (\d+) test", report)
+        self.assertIsNotNone(ran, f"could not read the run summary:\n{report[-1500:]}")
+        self.assertGreaterEqual(int(ran.group(1)), 18, "expected the full example set to run")
+        skipped = [m.group(2) for m in re.finditer(r"(?m)\.\.\. skipped (['\"])(.*)\1$", report)]
+        if skipped:
+            self.skipTest("every executed Python example passed; did not run: "
+                          + "; ".join(dict.fromkeys(skipped)))
+
     @unittest.skipIf(importlib.util.find_spec("lxml") is None,
                      "lxml not installed (optional): the lxml half of the XML matrix did not run")
     def test_lxml_layer_actually_ran(self) -> None:
@@ -329,7 +363,7 @@ class RetiredAdviceTests(unittest.TestCase):
     def test_os_root_trailing_separator_caveat_documented(self) -> None:
         """os.Root alone is not sufficient: Open("<symlink>/") escapes (verified on go1.26.1).
         Recommending os.Root without the Clean pre-pass would ship a known bypass."""
-        go_ref = (REFERENCES / "go-secure-coding.md").read_text(encoding="utf-8")
+        go_ref = _go_text()
         self.assertIn("GO-2026-4970", go_ref,
                       "the os.Root containment advisory must be named")
         self.assertRegex(go_ref, r"(?i)trailing[- ]separator",
@@ -344,7 +378,7 @@ class RetiredAdviceTests(unittest.TestCase):
         """Reproducing on 1.26.1 is *within* the advisory's range — it confirms the advisory
         rather than showing the ranges are untrustworthy. Earlier wording implied the latter and
         omitted the fixed releases, which reads as "upgrading will not help"."""
-        go_ref = (REFERENCES / "go-secure-coding.md").read_text(encoding="utf-8")
+        go_ref = _go_text()
         for fixed in ("1.25.12", "1.26.5", "1.27.0-rc.2"):
             self.assertIn(fixed, go_ref,
                           f"the fixed release {fixed} must be listed; upgrading is the fix")
@@ -364,7 +398,7 @@ class RetiredAdviceTests(unittest.TestCase):
     def test_path_example_applies_the_mitigation(self) -> None:
         """The GOOD example itself must Clean before calling root.Open — otherwise the skill
         recommends the vulnerable shape in the code readers copy."""
-        go_ref = (REFERENCES / "go-secure-coding.md").read_text(encoding="utf-8")
+        go_ref = _go_text()
         m = re.search(r"var uploadRoot \*os\.Root[\s\S]{0,900}?uploadRoot\.Open\(([^)]*)\)", go_ref)
         self.assertIsNotNone(m, "the os.Root ServeFile example is missing")
         self.assertNotIn("Query().Get", m.group(1),
@@ -431,7 +465,7 @@ class DocProbeDriftTests(unittest.TestCase):
         probe = (EXAMPLES / "go" / "ssrf.go").read_text(encoding="utf-8")
         self.assertIn("blockNonPublic", probe)
         self.assertIn(
-            "blockNonPublic", (REFERENCES / "go-secure-coding.md").read_text(encoding="utf-8"),
+            "blockNonPublic", _go_text(),
             "the reference and the executable probe must show the same guard",
         )
 
@@ -482,7 +516,7 @@ class CrossFileSemanticDriftTests(unittest.TestCase):
     def test_references_defer_to_the_calibration_rule(self) -> None:
         """Where a reference does assign severity, it must point at the governing rule so a
         reader cannot treat the local number as final."""
-        go_ref = (REFERENCES / "go-secure-coding.md").read_text(encoding="utf-8")
+        go_ref = _go_text()
         self.assertIn("severity-calibration.md", go_ref,
                       "the deep Go reference must defer to the severity governing rule")
 
@@ -996,6 +1030,10 @@ def _source_regions() -> dict:
 # a block to "illustrative" status, which is how the drift started.
 REQUIRED_BINDINGS = {
     "go-secure-coding.md": {
+        "examples/go/cleanup.go#deferred-cleanup",
+        "examples/go/tlsconfig.go#tls-client-config",
+    },
+    "go-patterns.md": {
         "examples/go/ssrf.go#ssrf-good",
         "examples/go/redirect.go#open-redirect-good",
         "examples/go/redirect.go#open-redirect-also-bad",
@@ -1004,15 +1042,55 @@ REQUIRED_BINDINGS = {
         "examples/golibs/jwt.go#jwt-good",
         "examples/golibs/routes.go#chi-routes-bad",
         "examples/golibs/routes.go#chi-routes-good",
+        "examples/go/ssrf_bad.go#ssrf-bad",
+        "examples/go/xss_text.go#xss-text-template-bad",
+        "examples/go/xss.go#xss-html-template-good",
+        "examples/go/xss.go#xss-trusted-html",
+        "examples/go/cors.go#cors",
+        "examples/go/headers.go#security-headers",
+        "examples/go/timing.go#timing",
+        "examples/go/bodylimit.go#body-limit",
+        "examples/go/overflow.go#overflow-bad",
+        "examples/go/pathtraversal.go#path-traversal",
+        "examples/go/pathguard.go#os-root-clean",
+        "examples/go/redirect.go#open-redirect-bad",
+        "examples/golibs/jwt.go#jwt-bad",
+        "examples/golibs/idor.go#idor",
+        "examples/golibs/session.go#session-fixation-bad",
+        "examples/golibs/ratelimit/ratelimit.go#rate-limit",
     },
     "lang-nodejs.md": {
         "examples/node/security_examples.js#ssrf-deny-list",
         "examples/node/security_examples.js#ssrf-strong",
         "examples/node/security_examples.js#prototype-pollution-bad",
         "examples/node/security_examples.js#prototype-pollution-good",
+        "examples/node/security_examples.js#command-injection-bad",
+        "examples/node/security_examples.js#command-injection-good",
+        "examples/node/security_examples.js#ssrf-bad",
+        "examples/node/security_examples.js#ssrf-allowlist-only",
+        "examples/node/security_examples.js#ssrf-minimum",
+        "examples/node/security_examples.js#tls-agent-bad",
+        "examples/node/security_examples.js#tls-agent-good",
+        "examples/node/security_examples.js#timing-safe-equal-also-bad",
+        "examples/node/security_examples.js#token-compare-good",
+    },
+    "lang-python.md": {
+        "examples/python/security_examples.py#sql-injection",
+        "examples/python/security_examples.py#deserialization",
+        "examples/python/security_examples.py#ssti-template-source",
+        "examples/python/security_examples.py#ssti-sandbox",
+        "examples/python/security_examples.py#tls-context",
+        "examples/python/security_examples.py#password-hashing",
+        "examples/python/security_examples.py#expat-fixes-check",
     },
     "lang-java.md": {
         "examples/java/SsrfGuard.java#java-ssrf-guard",
+        "examples/java/TlsControl.java#java-tls-control",
+        "examples/java/SsrfController.java#java-ssrf-handler",
+        "examples/java/Deserialization.java#java-deserialization-bad",
+        "examples/java/SqlInjection.java#java-sql-bad",
+        "examples/java/SqlInjection.java#java-sql-good",
+        "examples/java/PasswordHashing.java#java-password-bad",
     },
 }
 
@@ -1076,7 +1154,7 @@ class BoundSnippetTests(unittest.TestCase):
     def test_ssrf_verified_addresses_are_all_in_the_go_test(self) -> None:
         """The prose lists the addresses the guard was verified against; each must appear in
         ssrf_test.go, so the sentence cannot claim more than the test proves."""
-        doc = (REFERENCES / "go-secure-coding.md").read_text(encoding="utf-8")
+        doc = _go_text()
         m = re.search(r"Verified \(`examples/go/ssrf_test\.go`\): this guard rejects(.*?)at connect time",
                       doc, re.S)
         self.assertIsNotNone(m, "the SSRF 'Verified (...)' sentence is missing")

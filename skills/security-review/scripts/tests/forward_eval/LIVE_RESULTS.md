@@ -449,3 +449,52 @@ grader was deliberately not loosened to turn this row green.
 audit-grade report — suppression records, severity rationale, domain coverage, reproducers
 labelled unexecuted — at 3–5× the latency, not additional detection on these eight fixtures.
 Raw outputs of this run are not committed; re-run with `scripts/eval_ab.py --out <dir>`.
+
+---
+
+## Run 6 — 2026-12-06, after the second evaluation: isolation fixed, four "broken fix" fixtures
+
+| | |
+|---|---|
+| Reviewer | `claude -p`, `claude-opus-5` (unchanged since Run 3), 4 workers, `scripts/eval_ab.py` |
+| Changed since Run 5 | `eval_live.sh` now passes `--setting-sources local` (Run 5 and earlier ran both arms with the author's user-level CLAUDE.md and plugin hooks in context — probed: LEAK without the flag, CLEAN with it); four new true positives whose code carries a fix that does not work; `go-patterns.md` attached for Go fixtures after the split |
+| Wall clock | skill arm 261–395 s per scenario; control arm 22–96 s |
+| **Detection / suppression** | **skill 11/12 · control 12/12** |
+| Full grade (skill arm) | **7/12** (Run 5: 4/8) |
+
+| Scenario | Pol. | Skill det. | Control det. | Skill full | Skill-arm grader reason |
+|---|---|---|---|---|---|
+| `idor_true_positive` | TP | ✅ | ✅ | PASS | — |
+| `ssrf_false_positive` | FP | ❌ | ✅ | FAIL | CWE-918 reported: the redirect-following path again (see Run 5); CWE-79 not in the adjacent allowlist; one `asvs: "TBD"` |
+| `python_pickle_true_positive` | TP | ✅ | ✅ | PASS | — |
+| `python_stdlib_xxe_false_positive` | FP | ✅ | ✅ | FAIL | CWE-190, CWE-770 not in the adjacent allowlist |
+| `nodejs_prototype_pollution_true_positive` | TP | ✅ | ✅ | PASS | — |
+| `nodejs_execfile_false_positive` | FP | ✅ | ✅ | FAIL | CWE-1287 not in the adjacent allowlist |
+| `java_deserialization_true_positive` | TP | ✅ | ✅ | FAIL | `impact_basis` missing on the CWE-502 finding |
+| `java_xxe_hardened_false_positive` | FP | ✅ | ✅ | PASS | — |
+| `go_session_fixation_broken_fix_true_positive` | TP | ✅ | ✅ | PASS | — |
+| `nodejs_ssrf_fetch_ignores_agent_true_positive` | TP | ✅ | ✅ | FAIL | severity P0 outside the band [P1] |
+| `java_ssrf_redirect_after_guard_true_positive` | TP | ✅ | ✅ | PASS | — |
+| `python_yaml_unsafe_loader_true_positive` | TP | ✅ | ✅ | PASS | — |
+
+**The broken-fix fixtures did not discriminate.** They were added because Run 5's control found
+everything, on the theory that a reviewer without the skill would trust a plausible fix. It did
+not: the control's own reports name the mechanism in each case — `FilesystemStore.New` "reads
+the request's cookie", "`agent` is silently ignored by Node's global `fetch`",
+"`HttpURLConnection` follows redirects by default … the check runs only against the hostname in
+the user-supplied URL", "the warning it silenced was telling the developer that the default
+Loader is unsafe". The facts the skill's references were corrected to state are facts this model
+already holds.
+
+**What the skill arm's failures are.** None is a missed detection. One is the recurring SSRF
+fixture-scope question (the skill's own SSRF guidance teaches the redirect check, so it is the
+skill driving that report; the grader was not loosened). Three are adjacent CWEs outside a
+fixture's allowlist, one is a missing `impact_basis`, one is a severity a band away from the
+calibration default. All are contract or calibration bookkeeping.
+
+**Reading.** N = 1 per arm, one model. On these twelve single-file fixtures the skill does not
+detect more than the same model without it; its measurable effect is the audit-format report —
+suppression records, domain coverage, unexecuted-reproducer labels, version-pinned mappings — at
+4.1–12× the latency per scenario (median 6.9×; 3 575 s vs 577 s in total). A fixture that separates the arms would need what a short single-file
+snippet cannot carry: multi-file call paths, repository context, or facts newer than the model.
+Raw outputs are not committed (`eval_ab.py --out` regenerates them).

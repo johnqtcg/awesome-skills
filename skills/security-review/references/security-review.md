@@ -45,7 +45,7 @@ Lookup table for the mandatory Standards Mapping (`SKILL.md § Standards Mapping
 > chapters, so these values are **not** valid 5.0.0 identifiers. Pick one version per report
 > and say which:
 >
-> - Targeting **4.0.3** → use this table, and write IDs as `ASVS 4.0.3 V4.1.2`.
+> - Targeting **4.0.3** → use this table, and write IDs as `ASVS 4.0.3 V4.2.1`.
 > - Targeting **5.0.0** → resolve the requirement in the 5.0.0 document itself and write
 >   `ASVS 5.0.0 V<n>.<n>.<n>`. Do **not** translate the numbers below by guessing; a plausible
 >   but wrong requirement ID is worse than `Mapping: TBD`.
@@ -55,7 +55,7 @@ Lookup table for the mandatory Standards Mapping (`SKILL.md § Standards Mapping
 
 | Finding Category | CWE | ASVS 4.0.3 chapter |
 |------------------|-----|-----------|
-| Authz bypass / IDOR | CWE-639 | V4 |
+| Authz bypass / IDOR | CWE-639 | V4 (IDOR: V4.2.1) |
 | SQL / command / code injection | CWE-89 / CWE-78 / CWE-94 | V5 |
 | XSS | CWE-79 | V5 |
 | CSRF | CWE-352 | V4 |
@@ -67,7 +67,7 @@ Lookup table for the mandatory Standards Mapping (`SKILL.md § Standards Mapping
 | Weak TLS config | CWE-295 / CWE-327 | V9 |
 | Weak crypto / hash usage | CWE-327 / CWE-328 | V6 |
 | Race condition / TOCTOU | CWE-362 / CWE-367 | V11 |
-| Insecure deserialization | CWE-502 | V5.5.1 |
+| Insecure deserialization | CWE-502 | V5.5.3 (V5.5.1 is integrity/encryption of serialized objects) |
 | XXE / XML entity abuse | CWE-611 / CWE-776 | V5.5.2 |
 | Prototype pollution (JS) | CWE-1321 | V5 (chapter-level — 4.0.3 names no prototype-pollution requirement) |
 
@@ -83,7 +83,7 @@ labelled as **not executed** and targets loopback only — see
 >
 > - **Severity**: P1 High
 > - **Confidence**: confirmed
-> - **Mapping**: CWE-639 (Authorization Bypass Through User-Controlled Key) / ASVS 4.0.3 V4.1.2
+> - **Mapping**: CWE-639 (Authorization Bypass Through User-Controlled Key) / ASVS 4.0.3 V4.2.1
 > - **File/line**: `internal/handler/order.go:47`
 > - **Exploit path**: `GET /api/orders/:id` extracts `id` from the URL path and passes it
 >   directly to `repo.GetOrder(id)` without verifying `order.UserID == ctx.UserID()`. Any

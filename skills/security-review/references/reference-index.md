@@ -22,10 +22,11 @@ comma-joined list; a domain is `FAIL` for the repo if it fails in any stack.
 Read only the references needed for the current review. The review depth and language determine what to load.
 
 For Go code at Standard or Deep depth:
-→ Load `references/go-secure-coding.md` for the Gate B resource inventory and the Gate D deep reference on the ten canonical domains, plus BAD/GOOD patterns (auth, SSRF, XSS, CORS, rate limiting, headers, timing, input validation, path traversal, open redirect) — the bound ones are tested code.
+→ Load `references/go-secure-coding.md` for the Gate B resource inventory and the Gate D deep reference on the ten canonical domains.
+→ For each scenario checklist you mark `Applicable`, load the matching section of `references/go-patterns.md` — BAD/GOOD code for auth, SSRF, XSS, CORS, rate limiting, headers, timing, input validation, path traversal and open redirect (the bound blocks are tested code). Skip it when no such scenario applies.
 → Load `references/scenario-checklists.md` for the 11 scenario checklists (auth, input validation, session, endpoints, secrets/crypto, payments, sensitive data, third parties, supply chain, containers, concurrency) with Go-specific subsections.
 
-For Go code at Lite depth (**do not load `go-secure-coding.md`** — Gate B/C/E are skipped):
+For Go code at Lite depth (**do not load `go-secure-coding.md`** — Gate B/C/E are skipped; load a `go-patterns.md` section only for a scenario you marked `Applicable`):
 → Load `references/scenario-checklists.md` for the scenario items, and `authorization-and-policy.md` §7 for the secret sweep Lite still runs (§2 holds the JSON field rules every report needs).
 
 For Node.js / TypeScript code:
@@ -72,6 +73,7 @@ The normative rule lives in `SKILL.md § Standards Mapping` (map each finding to
 | `references/authorization-and-policy.md` | Active-verification authorization gate, the canonical 10-domain definitions (§2), ASVS version pinning (§3), and when `pre-existing` still blocks (§5). Always loaded |
 | `references/report-schema.json` | JSON Schema (2020-12) for the § 7 machine-readable summary — the normative shape for CI consumers |
 | `references/go-secure-coding.md` | Gate B resource inventory + Gate D 10-domain deep reference (Go only, Standard/Deep) |
+| `references/go-patterns.md` | Go BAD/GOOD code per scenario (auth, SSRF, XSS, CORS, rate limiting, headers, timing, input validation, path traversal, open redirect); loaded per `Applicable` scenario |
 | `references/scenario-checklists.md` | Full 11-scenario checklist with per-item details |
 | `references/severity-calibration.md` | Severity + confidence calibration rules and common finding patterns |
 | `references/anti-examples.md` | Extended anti-examples (AE-2, AE-4, AE-6, AE-7, AE-8) |

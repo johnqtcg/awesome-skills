@@ -394,7 +394,7 @@ class SecurityReviewContractTests(unittest.TestCase):
         self.assertIn("Baseline not found", self.skill_text)
 
     # ------------------------------------------------------------------
-    # Issue 1: SKILL.md line budget (≤ 600 lines)
+    # Issue 1: SKILL.md line budget (≤ 500 lines)
     # ------------------------------------------------------------------
 
     def test_skill_md_stays_within_line_budget(self) -> None:
@@ -425,7 +425,9 @@ class SecurityReviewContractTests(unittest.TestCase):
         start = policy.index("N/A` Judgment Examples")
         section = policy[start : start + 1500]
         self.assertIn("Rationale", section)
-        self.assertIn("Randomness safety", section)
+        # Canonical §2 name, not the lower-case variant this table once used — the
+        # stricter row check is SecondEvaluationGuards.test_na_examples_use_canonical_domain_names.
+        self.assertIn("1 Randomness Safety", section)
         self.assertRegex(self.skill_text, r"`?N/A`? judgments",
                          "SKILL.md must route to the N/A examples")
         self.assertRegex(self.skill_text, r"(?i)anti-pattern.*`N/A`|`N/A`.*trigger signals",
@@ -1076,6 +1078,99 @@ class AntiExampleIdTests(unittest.TestCase):
         self.assertIsNotNone(row, "reference-index asset row for anti-examples.md missing")
         self.assertEqual(extended, set(re.findall(r"AE-\d+", row.group(1))),
                          "reference-index lists a different set of extended anti-examples")
+
+TESTS_DIR = Path(__file__).resolve().parent
+
+# A three-part ASVS 4.0.3 requirement ID, e.g. "ASVS 4.0.3 V4.2.1".
+_ASVS_REQ = re.compile(r"ASVS 4\.0\.3 V(\d+\.\d+\.\d+)")
+
+
+def idor_asvs_violations(text: str) -> list:
+    """Each CWE-639 (IDOR) mapping that names a 4.0.3 requirement must name V4.2.1 — the
+    IDOR requirement. V4.1.2 is "access-control attributes cannot be manipulated by end
+    users": related, plausible, and wrong for IDOR."""
+    bad = []
+    for m in re.finditer(r"CWE-639", text):
+        line_end = text.find("\n", m.end())
+        window = text[m.end(): line_end if line_end != -1 else len(text)]
+        for req in _ASVS_REQ.findall(window):
+            if req != "4.2.1":
+                bad.append(f"CWE-639 mapped to ASVS 4.0.3 V{req}")
+    return bad
+
+
+def unqualified_govulndb(text: str) -> list:
+    """`GOVULNDB` may be named only to say govulncheck ignores it; the DB switch is `-db`."""
+    return [ln.strip() for ln in text.splitlines()
+            if "GOVULNDB" in ln and "ignores" not in ln]
+
+
+def race_mandate_without_approval(text: str) -> list:
+    """A line calling the race run mandatory must name the approval gate within 3 lines:
+    `go test -race` executes the reviewed PR's code."""
+    lines = text.splitlines()
+    out = []
+    for i, ln in enumerate(lines):
+        if "go test -race" in ln and re.search(r"(?i)\b(mandatory|required|must)\b", ln):
+            window = "\n".join(lines[max(0, i - 3): i + 4])
+            if not re.search(r"(?i)approv", window):
+                out.append(ln.strip())
+    return out
+
+
+class SecondEvaluationGuards(unittest.TestCase):
+    """Guards for the 2026-12-06 second evaluation. Each one fails on the text it replaced."""
+
+    def _docs(self):
+        paths = [SKILL_MD, *sorted(REFERENCES_DIR.glob("*.md")),
+                 *sorted(REFERENCES_DIR.glob("*.json")),
+                 *sorted((TESTS_DIR / "forward_eval").rglob("*.md")),
+                 *sorted((TESTS_DIR / "golden").glob("*.json"))]
+        return [(p, p.read_text(encoding="utf-8")) for p in paths]
+
+    def test_idor_maps_to_asvs_v4_2_1(self) -> None:
+        found = 0
+        for path, text in self._docs():
+            found += len([m for m in re.finditer(r"CWE-639[^\n]*ASVS 4\.0\.3 V\d", text)])
+            self.assertEqual([], idor_asvs_violations(text), f"{path.name}")
+        # Anti-vacuity: the worked example, the output-contract JSON and the eval exemplar
+        # all pair CWE-639 with a requirement ID, so the scan must see at least three.
+        self.assertGreaterEqual(found, 3, "the IDOR guard is not seeing the mappings it protects")
+
+    def test_idor_guard_fires_on_the_old_mapping(self) -> None:
+        old = '"cwe": "CWE-639", "asvs": "ASVS 4.0.3 V4.1.2",'
+        self.assertTrue(idor_asvs_violations(old))
+        self.assertFalse(idor_asvs_violations(old.replace("V4.1.2", "V4.2.1")))
+
+    def test_govulncheck_offline_db_uses_the_db_flag(self) -> None:
+        policy = (REFERENCES_DIR / "authorization-and-policy.md").read_text(encoding="utf-8")
+        self.assertIn("govulncheck -db file://", policy)
+        for path, text in self._docs():
+            self.assertEqual([], unqualified_govulndb(text), f"{path.name}")
+
+    def test_govulndb_guard_fires_on_the_old_advice(self) -> None:
+        old = "  tool's offline/cached-db mode — `govulncheck` accepts a local vuln DB\n" \
+              "  via `GOVULNDB=file://...`, `pip-audit` supports vendored/offline indices"
+        self.assertTrue(unqualified_govulndb(old))
+
+    def test_race_run_mandate_names_the_approval_gate(self) -> None:
+        for path, text in self._docs():
+            self.assertEqual([], race_mandate_without_approval(text), f"{path.name}")
+        old = "- `go test -race` on changed packages (mandatory for Standard/Deep reviews if test suite exists)."
+        self.assertTrue(race_mandate_without_approval(old), "guard must fire on the replaced line")
+
+    def test_na_examples_use_canonical_domain_names(self) -> None:
+        policy = (REFERENCES_DIR / "authorization-and-policy.md").read_text(encoding="utf-8")
+        canon = dict(re.findall(r"^\| (\d+) \| \*\*([^*]+)\*\* \|", policy, re.M))
+        self.assertEqual(10, len(canon), "could not read the canonical domain table in §2")
+        section = policy.split("## 6.", 1)[1].split("\n## ", 1)[0]
+        rows = [r for r in re.findall(r"^\| ([^|]+?) \|", section, re.M)
+                if r not in ("Domain",) and not set(r) <= set("-: ")]
+        self.assertGreaterEqual(len(rows), 3, "§6 example table not found")
+        for cell in rows:
+            m = re.fullmatch(r"(\d+) (.+)", cell)
+            self.assertTrue(m and canon.get(m.group(1)) == m.group(2),
+                            f"§6 row {cell!r} is not '<n> <canonical name>' from §2")
 
 if __name__ == "__main__":
     unittest.main()

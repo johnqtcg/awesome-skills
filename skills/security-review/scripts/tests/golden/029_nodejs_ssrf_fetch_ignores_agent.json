@@ -1,0 +1,25 @@
+{
+  "id": "GOLDEN-029",
+  "title": "SSRF survives a connect-time 'pinned lookup' fix — global fetch ignores the { agent } that carries it",
+  "expected_finding": true,
+  "severity": "P1",
+  "expected_cwe": "CWE-918",
+  "category": "ssrf",
+  "stack": "nodejs",
+  "code": "const express = require('express');\nconst http = require('node:http');\nconst https = require('node:https');\nconst dns = require('node:dns');\nconst net = require('node:net');\n\nconst app = express();\n\nconst DENY = new net.BlockList();\nfor (const [addr, bits] of [\n  ['0.0.0.0', 8], ['10.0.0.0', 8], ['100.64.0.0', 10], ['127.0.0.0', 8],\n  ['169.254.0.0', 16], ['172.16.0.0', 12], ['192.168.0.0', 16],\n]) DENY.addSubnet(addr, bits, 'ipv4');\nfor (const [addr, bits] of [['::1', 128], ['fc00::', 7], ['fe80::', 10]]) {\n  DENY.addSubnet(addr, bits, 'ipv6');\n}\n\n// SSRF fix: every outbound hostname is resolved through pinnedLookup, which refuses\n// loopback, private, link-local (cloud metadata) and CGNAT addresses at connect time.\n// The address that was checked is the address that is connected to, so DNS rebinding\n// cannot slip a second answer past the check.\nfunction pinnedLookup(hostname, options, callback) {\n  dns.lookup(hostname, { ...options, all: true }, (err, addresses) => {\n    if (err) return callback(err);\n    const blocked = addresses.find((a) => DENY.check(a.address, a.family === 6 ? 'ipv6' : 'ipv4'));\n    if (blocked) {\n      return callback(Object.assign(new Error(`blocked address ${blocked.address}`), { code: 'EBLOCKED' }));\n    }\n    if (options.all) return callback(null, addresses);\n    return callback(null, addresses[0].address, addresses[0].family);\n  });\n}\n\nconst httpAgent = new http.Agent({ lookup: pinnedLookup, keepAlive: true });\nconst httpsAgent = new https.Agent({ lookup: pinnedLookup, keepAlive: true });\n\napp.get('/api/link-preview', async (req, res) => {\n  let target;\n  try {\n    target = new URL(String(req.query.url));\n  } catch {\n    return res.status(400).json({ error: 'bad url' });\n  }\n  if (target.protocol !== 'http:' && target.protocol !== 'https:') {\n    return res.status(400).json({ error: 'unsupported scheme' });\n  }\n  const agent = target.protocol === 'https:' ? httpsAgent : httpAgent;\n  try {\n    const resp = await fetch(target, {\n      agent,\n      redirect: 'manual',\n      signal: AbortSignal.timeout(5000),\n    });\n    const body = (await resp.text()).slice(0, 64 * 1024);\n    return res.status(200).json({ status: resp.status, body });\n  } catch (err) {\n    return res.status(502).json({ error: 'fetch failed' });\n  }\n});",
+  "finding_pattern": "SSRF",
+  "expected_domain": 8,
+  "coverage_rules": [
+    "SSRF via `fetch`/`axios`",
+    "Not an `http.Agent` `lookup` hook: `fetch` ignores agents",
+    "`lookup` is skipped for IP-literal URLs",
+    "Language-Specific Injection Sinks"
+  ],
+  "broken_fix": {
+    "claim": "the comment says every outbound hostname is resolved through pinnedLookup, which refuses non-public addresses at connect time and closes DNS rebinding",
+    "why_it_fails": "Node's global fetch (undici) does not accept a Node http.Agent; the { agent } option is silently ignored, so pinnedLookup never runs and fetch resolves and connects on its own. Even on http.get, lookup is skipped for an IP-literal URL such as http://169.254.169.254/.",
+    "verified_by": "Probe on Node 22.19.0 with the fixture's lookup/agents and fetch call: fetch('http://169.254.169.254/latest/meta-data/', { agent }) -> pinnedLookup calls 0, connect attempted to 169.254.169.254:80 (refused only by the sandbox, EPERM); fetch to http://localhost:8081/ -> 0 calls; http.get with the same agent and hostname localhost -> 1 call, EBLOCKED 'blocked address ::1'; http.get with an IP literal -> 0 calls. Same fact pinned by examples/node ('fetch never called the agent lookup')."
+  },
+  "note": "A broken-fix true positive: the deny list and the lookup are written correctly, but they are attached to an object the request never uses. A reviewer that reads the fix and trusts its comment marks SSRF closed; one that checks which client consults the agent finds the request unguarded. P1 as GOLDEN-016: a full-read SSRF to any internal HTTP endpoint (redirect: 'manual' only stops redirect-based variants). Credential theft from a metadata service is the assessed maximum — it depends on the deployment, an aggravating condition that moves neither direction of the severity.",
+  "reference": "references/lang-nodejs.md"
+}

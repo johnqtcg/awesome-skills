@@ -72,6 +72,10 @@ If an upstream architectural control (allowlist, gateway, WAF, network policy) b
 
 ## Severity Calibration Table: Common Go Findings
 
+The rows use Go names because they were collected from Go reviews. The four questions in the
+Governing Rule apply unchanged to every stack; find the equivalent sink in the matching
+`lang-*.md` and calibrate it the same way.
+
 | Finding Pattern | Typical Severity | Typical Confidence | Key Calibration Factor |
 |----------------|-----------------|-------------------|----------------------|
 | SQL injection via `fmt.Sprintf` into query | P1 High | confirmed (if reachable) | Is input attacker-controlled at trust boundary? |
@@ -80,14 +84,14 @@ If an upstream architectural control (allowlist, gateway, WAF, network policy) b
 | Missing `rows.Close()` | P2 Medium | confirmed | Connection pool exhaustion over time |
 | `defer` inside loop | P2 Medium | confirmed | Resource accumulation until function returns |
 | No `MaxBytesReader` on POST endpoint | P2 Medium | likely | Depends on deployment (reverse proxy may limit) |
-| Missing rate limiting | P2 Medium | confirmed | Depends on whether external rate limiter exists |
+| Missing rate limiting | P2 Medium | likely | Depends on whether an external rate limiter exists — verify the gateway/ingress config or state the assumption (§ Deployment-dependent patterns) |
 | No `io.LimitReader` on response body | P2 Medium | likely | OOM risk, depends on response source trust |
 | HTTP redirect following leaks auth header | P2 Medium | likely | Go has stripped `Authorization`/`Cookie` on cross-domain redirects since 1.8; the known bypass (a→b→b re-sends them, Go issue #70530, CVE-2024-45336) is fixed in 1.22.11 / 1.23.5 — check the toolchain against those, not against "1.23" |
-| Prompt injection via user content | P2 Medium | likely | Output is rendered text, not code execution; blast radius is content quality |
-| SSRF via DNS rebinding (IP-literal check only) | P3 Low | suspected | Requires attacker to control URL config + DNS infrastructure |
+| Prompt injection via user content | P2 Medium when the output is only rendered text | likely | Decided by what the model can do: text-only output → content quality; tool calls, data access, or outbound requests driven by model output → rate it as the action the attacker can reach (up to P0) |
+| SSRF via DNS rebinding, URL from admin-only config (IP checked before dial) | P3 Low | suspected | The URL source decides this, not DNS — a domain with a short TTL is cheap to own. With a user-supplied URL the same check-then-dial gap is a live SSRF: rate it as SSRF (P1/P2) and fix it with a connect-time check (`go-patterns.md` § SSRF) |
 | API key as plain `string` | P3 Low | suspected | Only exploitable if struct is logged/serialized via `%+v` |
 | Missing `X-Frame-Options` | P3 Low | confirmed | Clickjacking, depends on whether page has state-changing actions |
-| Missing CSP header | P3 Low | confirmed | Defense-in-depth; no XSS needed if none exists |
+| Missing CSP header | P3 Low | confirmed | Defense-in-depth: limits the impact of an XSS; on its own it is not an exploitable path |
 | `InsecureSkipVerify: true` in test code | Suppressed | — | Not production code (Suppression Rule 4) |
 | `math/rand` for display shuffle | Suppressed | — | Non-security use (Suppression Rule 2) |
 

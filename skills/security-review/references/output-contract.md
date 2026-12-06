@@ -89,7 +89,7 @@ copying this example by eye:
   "findings": [
     {
       "id": "SEC-001", "severity": "P1", "confidence": "confirmed", "status": "new",
-      "origin": "introduced", "cwe": "CWE-639", "asvs": "ASVS 4.0.3 V4.1.2",
+      "origin": "introduced", "cwe": "CWE-639", "asvs": "ASVS 4.0.3 V4.2.1",
       "file": "internal/handler/account.go:88"
     }
   ],

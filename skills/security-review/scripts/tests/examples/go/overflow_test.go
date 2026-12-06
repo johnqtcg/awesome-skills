@@ -5,6 +5,17 @@ import (
 	"testing"
 )
 
+// TestUncheckedTotalWrapsSilently pins the BAD block: the product wraps, with no error and
+// no panic, into a negative or a too-small positive total.
+func TestUncheckedTotalWrapsSilently(t *testing.T) {
+	if got := CalculateTotalUnchecked(math.MaxInt32, 2); got != -2 {
+		t.Fatalf("CalculateTotalUnchecked(MaxInt32, 2) = %d, want -2 (wrapped)", got)
+	}
+	if got := CalculateTotalUnchecked(100_000, 100_000); got != 1_410_065_408 {
+		t.Fatalf("CalculateTotalUnchecked(1e5, 1e5) = %d, want 1410065408 (1e10 mod 2^32)", got)
+	}
+}
+
 // TestCalculateTotal pins the corrected guard at every boundary, including the negative
 // operands that slipped through the previous version: CalculateTotal(2, MinInt64/2-1)
 // used to return a wrapped positive total with a nil error.

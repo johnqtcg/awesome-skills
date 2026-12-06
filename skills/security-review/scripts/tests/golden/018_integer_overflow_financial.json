@@ -11,5 +11,5 @@
     "integer overflow",
     "Payment / Financial Transitions"
   ],
-  "reference": "references/go-secure-coding.md"
+  "reference": "references/go-patterns.md"
 }

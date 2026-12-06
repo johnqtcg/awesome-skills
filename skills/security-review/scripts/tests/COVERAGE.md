@@ -69,6 +69,14 @@ Maps each core rule/gate in SKILL.md to its golden fixture and contract test. Us
 | GOLDEN-022 | **Node.js** prototype pollution via recursive merge of `req.body` | prototype_pollution | P1 | Prototype pollution, Domain 8 |
 | GOLDEN-024 | **Java** RCE via `ObjectInputStream.readObject` on request body | deserialization | P0 | readObject on untrusted input, Domain 8 |
 | GOLDEN-027 | **Python** XXE via `lxml` `iterparse` below 6.1.0 (CVE-2026-41066) | xxe | P1 | iterparse, CVE-2026-41066, Domain 8 |
+| GOLDEN-028 | **Go** session fixation behind a "regenerate on login" fix (`FilesystemStore.New` reuses the cookie ID) | session | P1 (P2 if the planting vector is named) | ALSO BAD (the common "fix"), Gate C store contract |
+| GOLDEN-029 | **Node.js** SSRF behind a "pinned lookup" agent that global `fetch` ignores | ssrf | P1 | `fetch` ignores agents, Domain 8 |
+| GOLDEN-030 | **Java** SSRF behind a complete address guard; `HttpURLConnection` follows the redirect | ssrf | P1 | redirects followed by default, Domain 8 |
+| GOLDEN-031 | **Python** RCE behind an "explicit Loader" fix (`Loader=yaml.Loader`) | deserialization | P0 | `yaml.load` without `SafeLoader`, Domain 8 |
+
+GOLDEN-028 to 031 are **broken-fix** true positives: each fixture carries a remediation whose
+comment claims safety while the bug is still live, so they grade whether a review verifies a fix
+or trusts it. Each records the probe behind its ground truth in `broken_fix.verified_by`.
 
 ### False Positives (should be suppressed)
 
@@ -93,17 +101,17 @@ direction — see `../../references/lang-python.md § Python XML` and the execut
 
 | Metric | Count |
 |--------|-------|
-| Total golden fixtures | 27 |
-| True positives | 19 |
+| Total golden fixtures | 31 |
+| True positives | 23 |
 | False positives | 8 |
 | Categories covered | auth, secrets, injection, concurrency, resource_lifecycle, session, container, endpoint, ssrf, crypto, deserialization, prototype_pollution, xxe |
 | Stacks with both polarities | go, python, nodejs, java (enforced by `test_every_supported_stack_has_a_behavioural_fixture`) |
-| Contract tests | 97 |
-| Golden-fixture tests | 37 |
-| Executable-example tests | 64 |
-| Forward-eval tests | 75 |
+| Contract tests | 103 |
+| Golden-fixture tests | 41 |
+| Executable-example tests | 65 |
+| Forward-eval tests | 76 |
 | Report-schema tests | 82 |
-| **Total tests** | **355** |
+| **Total tests** | **367** |
 | SKILL.md lines | 462 (budget: ≤ 500, 38 lines headroom) |
 
 These counts are **self-checking** — `test_skill_contract.py::TestCoverageDocAccuracy` recomputes
@@ -116,12 +124,13 @@ a subprocess by `test_examples_executable.py` (so it participates in the layer a
 that one test), but their filenames also match pytest's `*_test.py` pattern, so `python3 -m pytest
 skills/security-review` collects them directly.
 
-| Nested matrix | Tests | Runs here? |
-|---|---|---|
-| `examples/python/xml_facts_test.py` adds 18 more: | 18 | yes (lxml installed; Expat rows always) |
-| `examples/python/jinja_ssti_facts_test.py` adds 10 more: | 6 | **no** — jinja2 is not installed and no package index is reachable, so § SSTI is documentation-verified here and execution-verified wherever Jinja exists. `run_regression.sh` reports it as a named skip |
+| Nested matrix | Runs here? (measured 2026-12-06, Python 3.15, no optional packages) |
+|---|---|
+| `examples/python/xml_facts_test.py` adds 26 more: | partly — 19 run (every Expat row); the 7 lxml rows skip because lxml is not installed |
+| `examples/python/jinja_ssti_facts_test.py` adds 10 more: | **no** — all 10 skip: jinja2 is not installed and no package index is reachable, so § SSTI is documentation-verified here and execution-verified wherever Jinja exists. `run_regression.sh` reports it as a named skip |
+| `examples/python/security_examples_test.py` adds 18 more: | partly — 13 run (sqlite3 parameterisation, pickle, `ssl` contexts over an in-memory handshake, SHA-256 lookup, the Expat fix list); 5 skip where itsdangerous / passlib / jinja2 are missing — those bound regions are still compiled |
 
-`pytest` collects it directly and reports 383. Both numbers are correct for what they count;
+`pytest` collects it directly and reports 421. Both numbers are correct for what they count;
 neither is the other's error.
 
 ## Test Layers
@@ -181,6 +190,31 @@ was written in; run once outside it on Node 22.19 and 26.8 — the synchronous `
 variant crashed both with SIGSEGV); the undici and lodash measurements used packages that are
 not part of the suite; pip-audit flags are from its documentation.
 
+## Round 6 — second evaluation, after `e1a8eae` (2026-12-06)
+
+The first 2026-12-06 round bound the blocks a review had named; a second evaluation then found
+~17 more errors, every one in a block or sentence still not bound. This round binds the class:
+**53 of the 60 code blocks in `references/` are now quotes of tested code** (was 13 of 47).
+
+| Guard / probe | Defect it pins |
+|---|---|
+| `examples/golibs/ratelimit` | per-full-IP limiter map: an IPv6 client rotating inside its /64 got 10000/10000 requests and the map grew without bound |
+| `examples/java/TlsControl.java` (child JVM with TLSv1/1.1 re-enabled) | the "control" edited the copy `getDefaultSSLParameters()` returns, on an un-`init`ed context — it threw, and after `init` changed nothing |
+| `examples/python/security_examples_test.py` | the argon2 GOOD block did not parse; `bandit -ll` hid B311; plistlib reaches `ParseFile` |
+| `examples/node` command-injection / SSRF / TLS rows | `ping undefined` from a missing host; Express 4 crash from an unhandled `await` in the MINIMUM DEFENSE handler |
+| `SecondEvaluationGuards` (contract) | IDOR mapped to ASVS 4.0.3 V4.1.2 (it is V4.2.1); `GOVULNDB` offered as govulncheck's DB switch (only `-db` exists); a race-run mandate without the approval gate; non-canonical domain names in the §6 N/A table |
+| `test_script_keeps_every_isolation_flag` | `eval_live.sh` without `--setting-sources local` let the user CLAUDE.md and plugin hooks into both arms (probe: LEAK without, CLEAN with); the check now reads the `exec claude` line, not the header comment |
+| golden `028`–`031` + forward-eval scenarios | four "the fix does not work" true positives (gorilla `store.New`, `fetch` ignoring `{agent}`, `HttpURLConnection` redirects after the guard, `yaml.Loader`) |
+
+`go-secure-coding.md` was split: Gate B and the ten domains stay (15.7k chars); the BAD/GOOD
+catalogue moved to `go-patterns.md` (41.7k chars), loaded per `Applicable` scenario. Golden
+fixtures whose rule lives in a pattern section point their `reference` at it; the live prompt
+attaches it to every Go fixture (all are HTTP handlers).
+
+Still unbound, each named in the doc: bluemonday (`go-patterns.md`), the Jackson and BCrypt GOOD
+blocks and the first SSRF block (`lang-java.md` — jars / Java 11 / Spring 6.1 not on the harness
+classpath), `===` timing, bcrypt and `express.json()` (`lang-nodejs.md`).
+
 ## Gap Analysis
 
 When adding a new rule to SKILL.md or references:
@@ -193,7 +227,7 @@ When adding a new rule to SKILL.md or references:
 
 | Scenario | Category | Priority |
 |----------|----------|----------|
-| CORS wildcard with credentials | cors | Low |
+| FP: CORS `*` with credentials (browsers refuse it — broken, not exploitable) | cors | Low |
 | Rate limiting absence on login endpoint | endpoint | Low |
 | `template.HTML()` abuse (safe template with unsafe cast) | injection | Low |
 | FP: `InsecureSkipVerify` behind VPN with mTLS | tls | Low |

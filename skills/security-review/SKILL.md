@@ -14,7 +14,7 @@ Find exploitable risks early, provide concrete fixes, and keep recommendations p
 |---|---|
 | Choose review depth (Lite / Standard / Deep) | §Review Depth Selection |
 | Run a fast scan (skip Gate B/C/E) | Lite depth → Load `references/scenario-checklists.md` + the secret sweep in `references/authorization-and-policy.md` §7 |
-| Run a full review with all gates (Go) | Standard/Deep → Load `references/go-secure-coding.md` + `references/scenario-checklists.md` |
+| Run a full review with all gates (Go) | Standard/Deep → Load `references/go-secure-coding.md` + `references/scenario-checklists.md`; add the `references/go-patterns.md` section for each `Applicable` scenario |
 | Review Node.js / TypeScript code | Load `references/lang-nodejs.md` + `references/scenario-checklists.md` |
 | Review Java / Spring code | Load `references/lang-java.md` + `references/scenario-checklists.md` |
 | Review Python / FastAPI / Django code | Load `references/lang-python.md` + `references/scenario-checklists.md` |
@@ -400,9 +400,9 @@ repo when scope is unclear). A scanner skipped because its domain is `N/A` must 
 - `go test -race`: a detected race is always a **defect to fix**, but its *security* severity depends on what races. Races on auth/permission/balance/quota state are `P1` (CWE-362; CWE-367 when it is a check-then-use). Races on request-scoped state an attacker can drive concurrently are `P2`. A race confined to test scaffolding, metrics counters, or log buffers is `P3` or reliability-only — say which, and why. Report goroutine stacks from race output.
 - `gosec`: report rule ID, location, and whether finding is exploitable on reachable paths.
 - `govulncheck` source mode: call-trace reachable vulns are high confidence (`confirmed/likely`).
-- `npm audit`, `pip-audit`, OWASP dependency-check: package presence only, no call graph — at most `likely` until the vulnerable function is shown reachable. `bandit`, `semgrep`, find-sec-bugs: as `gosec` below.
+- `npm audit`, `pip-audit`, OWASP dependency-check: package presence only, no call graph — at most `likely` until the vulnerable function is shown reachable. `bandit`, `semgrep`, find-sec-bugs: as `gosec` above.
 - `govulncheck -mode=binary <path-to-binary>`: exposure signal only; do not mark `confirmed` without source reachability or equivalent proof. Binary mode has no call-graph, so it over-reports. It also accepts only a built artifact — passing a package pattern is an error, not a scan.
-- Any suppression — `#nosec` (gosec's own directive) or `//nolint:gosec` (golangci-lint's) — requires rationale review. Judge the **suppressed rule**, not the missing comment: if the underlying gosec finding is exploitable, report it at its own severity. If it is a genuine false positive, an absent rationale is a process/hygiene note, not a security finding — record it under `Hardening suggestions`, not as `P3`. Only treat it as `P3` when the suppression hides a real defense gap you cannot fully assess.
+- Any suppression — `#nosec` or `//gosec:disable` (gosec's own directives, plus any tag set with `-nosec-tag`) or `//nolint:gosec` (golangci-lint's) — requires rationale review. Judge the **suppressed rule**, not the missing comment: if the underlying gosec finding is exploitable, report it at its own severity. If it is a genuine false positive, an absent rationale is a process/hygiene note, not a security finding — record it under `Hardening suggestions`, not as `P3`. Only treat it as `P3` when the suppression hides a real defense gap you cannot fully assess.
 
 ## Language/Framework Extension Hooks
 
@@ -420,8 +420,8 @@ Map each finding to one `CWE-xxx` (always — pick the most specific fit, a clas
 nothing narrower holds) and to OWASP ASVS, where `Mapping: TBD` with a reason is allowed.
 
 **Pin the ASVS version in every mapping.** ASVS 5.0.0 reorganised and renumbered the chapters
-4.x used, so a bare `V4` or `V4.1.2` does not identify a requirement — it does not say which
-standard it belongs to. Write IDs fully qualified (`ASVS 4.0.3 V4.1.2`), declare
+4.x used, so a bare `V4` or `V4.2.1` does not identify a requirement — it does not say which
+standard it belongs to. Write IDs fully qualified (`ASVS 4.0.3 V4.2.1`), declare
 `"asvs_version"` once in the JSON block, and use exactly one version per report.
 
 The lookup table in `references/security-review.md` is **4.0.3 chapter numbers**. If the

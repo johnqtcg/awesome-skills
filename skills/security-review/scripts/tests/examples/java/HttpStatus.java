@@ -1,2 +1,2 @@
-/** Stub of Spring's HttpStatus so SsrfGuard's quoted region compiles unchanged. */
-enum HttpStatus { FORBIDDEN }
+/** Stub of Spring's HttpStatus so the quoted SsrfGuard / SsrfController regions compile unchanged. */
+enum HttpStatus { BAD_REQUEST, FORBIDDEN }

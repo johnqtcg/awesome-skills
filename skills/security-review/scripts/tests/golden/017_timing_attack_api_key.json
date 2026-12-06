@@ -11,5 +11,5 @@
     "Timing Attacks",
     "HMAC comparisons"
   ],
-  "reference": "references/go-secure-coding.md"
+  "reference": "references/go-patterns.md"
 }

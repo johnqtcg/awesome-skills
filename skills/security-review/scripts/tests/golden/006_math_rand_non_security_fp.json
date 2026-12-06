@@ -9,7 +9,7 @@
   ],
   "suppression_rule": 2,
   "coverage_rules": [
-    "Randomness safety"
+    "Randomness Safety"
   ],
   "reference": "references/go-secure-coding.md"
 }

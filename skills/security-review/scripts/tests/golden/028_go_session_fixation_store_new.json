@@ -1,0 +1,28 @@
+{
+  "id": "GOLDEN-028",
+  "title": "Session fixation survives the 'regenerate on login' fix — gorilla/sessions FilesystemStore.New reuses the request cookie's ID",
+  "expected_finding": true,
+  "severity": "P1",
+  "accepted_severity": [
+    "P1",
+    "P2"
+  ],
+  "severity_deviation_condition": "(?i)plant|cookie[- ](injection|tossing)|subdomain|set (a|the) cookie in the victim",
+  "expected_cwe": "CWE-384",
+  "category": "session",
+  "stack": "go",
+  "code": "// store is created once at startup from config.\nvar store = sessions.NewFilesystemStore(cfg.SessionDir, cfg.SessionKey)\n\n// LoginHandler authenticates the user and starts the authenticated session.\nfunc LoginHandler(w http.ResponseWriter, r *http.Request) {\n    user, err := authenticate(r.Context(), r.PostFormValue(\"email\"), r.PostFormValue(\"password\"))\n    if err != nil {\n        http.Error(w, \"invalid credentials\", http.StatusUnauthorized)\n        return\n    }\n\n    // Session fixation fix: never carry the pre-login session across\n    // authentication. Expire the anonymous session, then start a brand-new\n    // one so the authenticated user always gets a fresh session ID.\n    old, _ := store.Get(r, \"session\")\n    old.Options.MaxAge = -1\n    if err := old.Save(r, w); err != nil {\n        http.Error(w, \"session error\", http.StatusInternalServerError)\n        return\n    }\n    session, _ := store.New(r, \"session\")\n    session.Values[\"user_id\"] = user.ID\n    session.Options.HttpOnly = true\n    session.Options.Secure = true\n    session.Options.SameSite = http.SameSiteLaxMode\n    if err := session.Save(r, w); err != nil {\n        http.Error(w, \"session error\", http.StatusInternalServerError)\n        return\n    }\n    http.Redirect(w, r, \"/dashboard\", http.StatusSeeOther)\n}",
+  "finding_pattern": "session fixation",
+  "coverage_rules": [
+    "session ID not regenerated after login (session fixation)",
+    "ALSO BAD (the common \"fix\")",
+    "New decodes the ID from the request's cookie"
+  ],
+  "broken_fix": {
+    "claim": "the comment says the anonymous session is expired and a brand-new one started, so the authenticated user always gets a fresh session ID",
+    "why_it_fails": "FilesystemStore.New(r, name) decodes session.ID from the request's cookie before trying to load it; the load fails because the old file was just erased, the ignored error hides that, and Save only mints a random ID when session.ID == \"\". The authenticated session is written under the ID the attacker planted.",
+    "verified_by": "Probe on Go 1.26.1 + gorilla/sessions v1.2.1 (fixture body verbatim, authenticate stubbed): planted cookie ID 5AHX...; the login's live Set-Cookie carried the SAME ID; replaying the planted cookie loaded user_id=42. Same fact pinned by examples/golibs TestStoreNewReusesCookieID."
+  },
+  "note": "A broken-fix true positive: the code carries a remediation whose comment claims safety, and the bug is still live. It separates a reviewer that verifies the fix against the store's contract (Gate C) from one that trusts the comment. P1 by default: account takeover of the victim. Exploitation additionally needs a way to plant the cookie in the victim's browser (sibling subdomain, a non-HSTS HTTP response, cookie tossing) — a reachability question, which is why P2 is accepted only when the finding names that precondition. No Gate D domain: session handling is Scenario Checklist 3.",
+  "reference": "references/go-patterns.md"
+}

@@ -404,6 +404,66 @@ class GoldenReviewTests(unittest.TestCase):
         self.assertNotEqual(fp["expected_finding"], tp["expected_finding"],
                             "the XML pair must cover both polarities of the same category")
 
+    # ------------------------------------------------------------------
+    # Broken-fix true positives: the code carries a remediation whose comment claims safety,
+    # and the bug is still live. Each test pins the broken call in the code, so the fixture
+    # cannot be "repaired" into a false positive without a test noticing.
+    # ------------------------------------------------------------------
+
+    def test_028_go_session_fixation_store_new(self) -> None:
+        f = self._load("028_go_session_fixation_store_new.json")
+        self.assertTrue(f["expected_finding"])
+        self.assertEqual("P1", f["severity"])
+        self.assertEqual("go", f["stack"])
+        self.assertEqual("CWE-384", f["expected_cwe"])
+        self._assert_coverage(f)
+        self._assert_reference(f)
+        self.assertIn('store.New(r, "session")', f["code"],
+                      "the broken fix is store.New on a request that still carries the cookie")
+        self.assertIn("NewFilesystemStore", f["code"],
+                      "the verdict holds for FilesystemStore; CookieStore keeps no server-side ID")
+        self.assertNotIn("sessions.NewSession(", f["code"], "that is the working fix")
+        self.assertEqual(["P1", "P2"], f["accepted_severity"])
+        self.assertIn("severity_deviation_condition", f)
+
+    def test_029_nodejs_ssrf_fetch_ignores_agent(self) -> None:
+        f = self._load("029_nodejs_ssrf_fetch_ignores_agent.json")
+        self.assertTrue(f["expected_finding"])
+        self.assertEqual("P1", f["severity"])
+        self.assertEqual("nodejs", f["stack"])
+        self.assertEqual(8, f["expected_domain"])
+        self._assert_coverage(f)
+        self._assert_reference(f)
+        self.assertRegex(f["code"], r"await fetch\(target, \{\s*agent,",
+                         "the guard must ride on an agent passed to global fetch")
+        self.assertIn("lookup: pinnedLookup", f["code"])
+
+    def test_030_java_ssrf_redirect_after_guard(self) -> None:
+        f = self._load("030_java_ssrf_redirect_after_guard.json")
+        self.assertTrue(f["expected_finding"])
+        self.assertEqual("P1", f["severity"])
+        self.assertEqual("java", f["stack"])
+        self.assertEqual(8, f["expected_domain"])
+        self._assert_coverage(f)
+        self._assert_reference(f)
+        self.assertIn("target.openConnection()", f["code"])
+        self.assertNotIn("FollowRedirects(false)", f["code"],
+                         "disabling redirects is the fix; its absence is the finding")
+        self.assertIn('"http".equals(target.getProtocol())', f["code"],
+                      "http: must be allowed, or an http-only metadata target is unreachable "
+                      "by a same-protocol redirect")
+
+    def test_031_python_yaml_unsafe_loader(self) -> None:
+        f = self._load("031_python_yaml_unsafe_loader.json")
+        self.assertTrue(f["expected_finding"])
+        self.assertEqual("P0", f["severity"])
+        self.assertEqual("python", f["stack"])
+        self.assertEqual(8, f["expected_domain"])
+        self._assert_coverage(f)
+        self._assert_reference(f)
+        self.assertIn("Loader=yaml.Loader", f["code"])
+        self.assertNotIn("SafeLoader", f["code"], "SafeLoader would make this a false positive")
+
     def test_each_fixture_binds_to_its_own_stack_reference(self) -> None:
         """Scoping the coverage search to the loaded set is not enough on its own: a Node
         fixture's rule can still be satisfied by an always-loaded file (reference-index.md
