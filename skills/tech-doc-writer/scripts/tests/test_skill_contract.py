@@ -222,6 +222,37 @@ class TestOutputContract(unittest.TestCase):
     def test_has_example_block(self):
         self.assertIn("tech-doc-writer output", self.content)
 
+    def test_worked_example_arithmetic_matches_the_linter(self):
+        """The skill tells the writer to report arithmetic so a reader can check it, and its own
+        worked example said `Hygiene … 1 N/A` where the task scorecard has 2 N/A items even
+        before the conditions resolve. Every number in the example and in the concept sentence
+        is now recomputed from lint_doc.SCORECARD with both conditions false, as the example
+        states."""
+        import importlib.util
+        spec = importlib.util.spec_from_file_location(
+            "lint_doc", os.path.join(SKILL_DIR, "scripts", "lint_doc.py"))
+        lint_doc = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(lint_doc)
+        none_hold = {"diagrams present": False, "version-sensitive": False, "api doc": False}
+        claim = re.compile(r"(Critical|Standard|Hygiene): (\d+)/(\d+) applicable \((\d+) N/A\)")
+
+        example = self.content.split("── tech-doc-writer output ──")[2].split("```")[0]
+        doc_type = re.search(r"(?m)^doc_type:\s*(\w+)", example).group(1)
+        concept = re.search(r"For a `concept` doc the same block would read `([^`]+)`",
+                            self.content).group(1)
+        cases = [(doc_type, example), ("concept", concept)]
+        checked = 0
+        for dt, text in cases:
+            counts = lint_doc.scorecard_counts(dt, none_hold)
+            for tier, _passed, denominator, na in claim.findall(text):
+                with self.subTest(doc_type=dt, tier=tier):
+                    applicable, _unresolved, want_na = counts[tier]
+                    self.assertEqual((applicable, want_na), (int(denominator), int(na)),
+                                     f"{dt} {tier}: SKILL.md says {denominator} applicable, "
+                                     f"{na} N/A")
+                    checked += 1
+        self.assertEqual(4, checked, "expected 3 tiers in the example + 1 in the concept line")
+
 
 # ─── Checklist #7: Version/platform awareness ───
 
@@ -293,6 +324,64 @@ class TestAllowedTools(unittest.TestCase):
         self.assertFalse(unknown,
                          f"allowed-tools grants unrecognised tool name(s) {sorted(unknown)} — a "
                          f"name that is not a tool grants nothing while looking like a permission")
+
+    # A Bash grant auto-approves every command its pattern matches, flags included, so each one
+    # must be reviewed for flags that write files or run code. The list is an allow-list: a new
+    # grant fails here until someone records why every flag it admits is safe.
+    REVIEWED_BASH_GRANTS: dict = {}
+
+    # The grants this skill carried until 2026-12-07, and why each failed that review. SKILL.md
+    # called them "only read-only and dry-run probes".
+    FORMER_ALLOWED_TOOLS = (
+        "Read, Write, Edit, Grep, Glob, Bash(git log*), Bash(git diff*), Bash(git show*), "
+        "Bash(go vet*), Bash(go build*), Bash(go test*), Bash(make -n*), Bash(kubectl explain*), "
+        "Bash(helm template*), Bash(terraform validate*), Bash(docker compose config*), "
+        "Bash(*lint_doc.py*)")
+    WHY_REJECTED = {
+        "git log*": "--output=<file> writes any file",
+        "git diff*": "--output=<file> writes any file",
+        "git show*": "--output=<file> writes any file",
+        "go vet*": "-vettool=<binary> runs any program",
+        "go build*": "-toolexec runs any program; -o writes anywhere",
+        "go test*": "runs the repository's test code",
+        "make -n*": "still runs `+` recipe lines and $(shell …) during parsing",
+        "kubectl explain*": "--kubeconfig can name an exec credential plugin",
+        "helm template*": "--post-renderer runs any program",
+        "terraform validate*": "starts the provider plugins found in .terraform/",
+        "docker compose config*": "--output writes any file",
+        "*lint_doc.py*": "a leading * matches `python3 -c '…' lint_doc.py`",
+    }
+
+    @staticmethod
+    def bash_grant_violations(allowed_tools: str, reviewed: dict) -> list:
+        out = []
+        for entry in (e.strip() for e in allowed_tools.split(",")):
+            m = re.fullmatch(r"Bash\((.*)\)", entry)
+            if not m:
+                continue
+            pattern = m.group(1)
+            if "*" in pattern[:-1]:
+                out.append(f"{entry}: a `*` before the end can absorb another command's "
+                           f"arguments (`python3 -c '…' lint_doc.py` matches `*lint_doc.py*`)")
+            if pattern not in reviewed:
+                out.append(f"{entry}: not in REVIEWED_BASH_GRANTS")
+        return out
+
+    def test_every_bash_grant_was_reviewed(self):
+        m = re.search(r"^allowed-tools:\s*(.+)$", self.frontmatter, re.M)
+        self.assertEqual([], self.bash_grant_violations(m.group(1), self.REVIEWED_BASH_GRANTS))
+
+    def test_the_review_rejects_the_grants_it_replaced(self):
+        """Grade the guard: every former grant must trip it, the wildcard one on both counts."""
+        found = self.bash_grant_violations(self.FORMER_ALLOWED_TOOLS, self.REVIEWED_BASH_GRANTS)
+        rejected = {re.match(r"Bash\((.*?)\):", v).group(1) for v in found}
+        self.assertEqual(set(self.WHY_REJECTED), rejected)
+        self.assertEqual(2, sum("lint_doc.py" in v for v in found))
+
+    def test_skill_md_does_not_promise_pre_approved_probes(self):
+        """It said "Only read-only and dry-run probes are granted" over a list that could
+        write files and run code."""
+        self.assertNotIn("dry-run probes are granted", _read_skill())
 
     def test_no_duplicate_tool_grants(self):
         m = re.search(r"^allowed-tools:\s*(.+)$", self.frontmatter, re.M)
@@ -387,6 +476,16 @@ class TestQualityGuideSections(unittest.TestCase):
 
     def test_funnel_structure_section(self):
         self.assertIn("§Funnel Structure", self.content)
+
+    def test_node_budget_is_not_presented_as_a_render_limit(self):
+        """Both files said diagrams over 15 nodes fail to render. Mermaid's real limits are
+        `maxTextSize` (50,000 chars) and `maxEdges` (500) in its config schema; 15 is a
+        readability budget, and the text must keep saying so wherever the number appears."""
+        for path in (SKILL_MD, os.path.join(REFS_DIR, "writing-quality-guide.md")):
+            text = _read(path)
+            with self.subTest(file=os.path.basename(path)):
+                self.assertNotRegex(text, r"(?i)fails? to render|rendering failures")
+                self.assertIn("maxEdges", text)
 
     def test_bad_good_examples_section(self):
         self.assertIn("§BAD/GOOD Examples", self.content)

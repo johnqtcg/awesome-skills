@@ -11,10 +11,10 @@ Maps to the 10-item quality checklist from `skill最佳实践.md` Appendix C:
 | 3 | Mandatory gates | `TestMandatoryGates` | section exists, Gates **0–3** (0 is Execution Integrity), Resolution Order (R1→R2→R3) |
 | 4 | Anti-examples | `TestAntiExamples` | section exists, ≥8 numbered items |
 | 5 | Reference loading conditions | `TestReferenceLoading` | section exists, each reference file mentioned, §Review Patterns linkage |
-| 6 | Output contract | `TestOutputContract` | section exists, field names **derived from the contract block** (9, incl. `resolution:`) rather than hardcoded, worked example instantiates every declared field, scorecard format |
+| 6 | Output contract | `TestOutputContract` | section exists, field names **derived from the contract block** (9, incl. `resolution:`) rather than hardcoded, worked example instantiates every declared field, scorecard format, **every number in the worked example recomputed from `lint_doc.SCORECARD`** (it said `Hygiene … 1 N/A` where the task scorecard has 4) |
 | 7 | Version/platform awareness | `TestVersionAwareness` | applicable_versions, metadata template |
 | 8 | Degradation strategy | `TestDegradation` | section exists, 3 levels, labels (Full/Partial/Scaffold) |
-| 9 | `allowed-tools` set | `TestAllowedTools` | present (repo convention: 43/51 skills), every granted **name is a real tool**, no duplicate grants |
+| 9 | `allowed-tools` set | `TestAllowedTools` | present (repo convention: 43/51 skills), every granted **name is a real tool**, no duplicate grants, **every `Bash(...)` grant on a reviewed allow-list** (empty today) with no `*` before the end; the 12 former grants are replayed and must all trip it |
 | 10 | Contract tests exist | `TestSelfValidation` | run_regression.sh referenced and exists |
 
 ## Domain-Specific Tests
@@ -48,6 +48,13 @@ Maps to the 10-item quality checklist from `skill最佳实践.md` Appendix C:
 | **CommonMark fences** (`CommonMarkFenceTests`) | pangu inside `~~~` not reported; untagged `~~~` reported; unclosed `~~~` critical; a `~~~` does not close a ` ``` `; triple backticks nest inside a four-backtick fence (no phantom H1 or untagged fence); an info string never closes a fence; `scan()` reports state for delimiters and contents |
 | **Title ↔ H1** (`TitleH1MatchTests`) | divergence reported; match silent; `RFC-042:` prefix difference tolerated; case and trailing punctuation ignored; configurable off for long-nav-title conventions |
 | **Pangu, exactly one space** (`PanguSpacingTests`) | two spaces reported; **four or more left alone** (indentation/alignment); table padding exempt; **exempt-span regression**: blanking inline code to the empty string merged the surrounding spaces, so `` 中 `git-commit` skill `` read as a double space — 78 findings across this repository, all false; both sub-rules configurable |
+| **GFM tables** (`GfmTableTests`) | outer pipes optional; one-hyphen delimiter cells; escaped `\|` is not a boundary; a short row reports its missing cells; a `\|` line with no delimiter row is not a table; a table ends at a blank line; padding in a pipe-less table is not a spacing error |
+| **Placeholders** (`PlaceholderTests`) | `<type>`/`<default>` cells critical in a reference doc; `` `<nil>` `` in inline code is a value; HTML tags and autolinks are not slots; a `<placeholder>` owner is critical; a placeholder `applicable_versions` does not silence the version check |
+| **Frontmatter robustness** (`FrontmatterRobustnessTests`) | UTF-8 BOM; block-list `owner:` (indented and unindented `- `); folded `title: >`; an empty value with no items is still missing |
+| **List fences** (`ListFenceTests`) | a fence four spaces in under `1.  ` is code; unclosed there is critical; four spaces outside a list stays an indented block; a fence as an item's first content; fence-balance and code-fence-lang share one tracker |
+| **Version sensitivity** (`VersionSensitivityTests`) | 12 positive spellings (nginx 1.25.3, PostgreSQL 16, JDK 21, Oracle 19c, `Go 1.24`, v1.29.0, …); 8 negatives (counts like `Kafka 3 brokers`, `spring 2025`, `python3`); fenced code and URLs excluded; **the warning and the scorecard condition agree on every case**; `--scorecard` resolves conditions from the file |
+| **Title filler** (`TitleFillerTests`) | `Simple Queue Service`, `Basic Auth`, `Plan A Rollout`, `Complete Payment…` are names; articles and openers still caught, including a mid-title `The` |
+| **Config keys** (`ConfigKeyTests`) | an unknown key inside a section is rejected (`max_age_day`, `enable`); a section must be an object; user-keyed maps (`aliases`, `cadence_days`) stay free |
 | **Configuration** (`ConfigTests`) | defaults unchanged with no config; `aliases` accept a repo's own field names; status vocabulary, required-field set, title budget all overridable; `location: footer` and `location: none`; deep merge keeps unmentioned siblings; discovery walks up; nearest config wins; unknown top-level key rejected (a typo'd section would otherwise be silently ignored); malformed JSON exits 3; `--print-config` documents the schema |
 
 ## Golden Scenario Tests (`test_golden_scenarios.py`)
@@ -137,7 +144,12 @@ the grader's ability to discriminate. Neither proves that a live model passes; o
 ## Template Lint (`test_templates_lint.py`)
 
 Every ```markdown template in `references/templates.md` is extracted, its placeholders filled the
-way a user would fill them, and run through `lint_doc.py`.
+way a user would fill them, and run through `lint_doc.py`. The **unfilled** template is linted
+too and must fail Critical: that copy-and-forget path was never exercised, and both its
+`<team or person>` owner and its `<type>`/`<default>` cells passed. Also pinned: every template
+declares a `review_cadence` the linter knows; task and troubleshooting templates carry a
+Maintenance section (no `maintenance` warning on a copy); every task step with a command has a
+`Verification level:` slot; heading levels never skip (troubleshooting went `##` → `####`).
 
 Why: the templates are the most-copied artefact here, and **none of them carried the frontmatter
 that Gate 3 marks Critical** — copying any template produced a document that failed the skill's
@@ -161,10 +173,10 @@ backticks with no info string), and a test asserts each template reaches its own
 | Linter unit | `test_lint_doc.py` | each mechanical check behaves | document quality overall |
 | Template lint | `test_templates_lint.py` | the shipped skeletons pass the skill's own gate | prose quality |
 | Golden keywords | `test_golden_scenarios.py` | rules exist for each scenario (drift protection) | the produced document |
-| **Forward eval** | `test_forward_eval.py` | a graded **document**: type, resolution path, scorecard **arithmetic**, `lint_doc.py` over the emitted markdown, minimal-diff, severity grouping, scaffold integrity | that a *live* model passes — needs the opt-in hook |
+| **Forward eval** | `test_forward_eval.py` | a graded **document**: type, resolution path, scorecard **arithmetic** (conditions resolved by `lint_doc.document_conditions`, the same function `--scorecard` prints), `lint_doc.py` over the emitted markdown, minimal-diff, severity grouping, scaffold integrity | that a *live* model passes — needs the opt-in hook |
 | Live plumbing | `stub_writer.py` via `LiveHarnessPlumbingTest` | the live path runs end to end, honours `LOAD:` on a second turn, and still **fails** on bad input | model behaviour — the stub replays a stored document |
 | Cross-layer drift | `test_cross_layer_drift.py` | `rationale/` and `evaluate/` still describe *this* skill; gates contiguous, every cited reference/script exists, the Phase 4 check table and the linter agree in both directions | whether the rationale's *reasoning* is sound |
-| **Live A/B** | `ab_eval.py` | with-skill vs. without-skill through the same grader — whether the skill *adds* anything, not just whether it works | one sample per cell; not a statistical result |
+| **Live A/B** | `ab_eval.py` | with-skill vs. without-skill through the same grader — whether the skill *adds* anything, not just whether it works | `--samples N` repeats each cell, but the only run made so far used one sample per cell |
 
 Counts drift, so they are not restated here; `run_regression.sh` reports the live totals and
 distinguishes **PASS**, **PASS WITH SKIPS** (e.g. `TECH_DOC_EVAL_CMD` unset), and **FAIL**.
@@ -262,9 +274,11 @@ cell is owed before any score is quoted.
 
 ## Remaining Gaps
 
-1. **One sample per A/B cell.** `ab_eval.py` runs each scenario once per arm. Model output
-   varies between runs, so a single cell flipping is not evidence of a regression. Treat the
-   summary as directional and re-run before drawing a conclusion from any single scenario.
+1. **The 2026-07-30 A/B used one sample per cell, and no multi-sample run has been made since.**
+   `ab_eval.py --samples N` now repeats every cell, reports passes/N and counts each failure
+   kind by runs affected (exercised on every run through the stub by `test_ab_runner_counts_every_sample`).
+   A run with `--samples 3` across 3 scenarios × 2 arms is 18 model calls; until it is made,
+   the 0/3 vs 0/3 result above is the only evidence about the model, and it is one sample.
 2. **The grader is this skill's own rubric.** Both arms are scored against the contract the
    skill defines, which is the only way to compare them mechanically, but it means the without
    arm is judged partly on conventions it was never told. The `SHAPE_HINT` in `ab_eval.py`
@@ -272,3 +286,32 @@ cell is owed before any score is quoted.
 3. **`table-columns` recall is untested against a real reference-doc corpus.** This repository
    contains no hand-written API reference docs, so the check's miss rate is unmeasured — only
    its false-positive rate is.
+
+## Re-measured on 2026-12-07
+
+A review found three Critical fail-opens and several false positives; each fix was measured
+before it shipped, in two ways.
+
+**The new tests fail on the old code.** The current `test_lint_doc.py` and
+`test_templates_lint.py`, run against the HEAD linter and templates: 35 failures and 67 errors.
+The errors are tests that call functions the old linter did not have (`is_placeholder`,
+`version_mention`, `scorecard_counts`). Black-box, the old linter gave 0 findings for a
+pipe-less parameter table with `TBD`, an empty cell and three missing columns, 0 for a
+`|-|-|` table, 0 for `<type>`/`<default>` cells, and 0 version warnings for nginx 1.25.3,
+PostgreSQL 16, Node.js 20, JDK 21 or Spring Boot 3.2.1.
+
+**Every new guard has a mutant that kills it.** 18 targeted mutants of the new logic, each
+applied exactly once, all killed by assertion failures against a clean baseline (the first
+harness copy lacked SKILL.md, so every mutant also showed one unrelated error; the escaped-pipe
+mutant was killed only by that error, so its test was strengthened before re-running).
+
+**Corpus, old vs new**, over the 637 markdown files `git ls-files -z '*.md'` returns (an earlier
+script split the non-`-z` output on whitespace and silently skipped files with CJK names):
+
+| Check | Old | New | What changed |
+|---|---:|---:|---|
+| `table-cells` | 320 | 295 | −30: blank header cells of matrix tables (`\| \| A \| B \|`) are no longer "empty". +5: rows GFM renders short, including a paragraph line directly under a table, which GFM renders as a one-cell row |
+| `table-columns` (all forced to `--type reference`) | 15 | 18 | +3: a `\|:--:\|` delimiter (two hyphens) now starts a table; the tables really lack `Default` |
+| `applicable-versions` | 87 | 167 | no file flagged by the old rule lost its flag; the new ones are real pins (`Debian 12`, `MongoDB 7.0`, `Oracle 19c`, `PostgreSQL 14`, `v4.4.2`). `python3` as an executable name matched 19 times on the first try, so major-only versions now need a space |
+| `title-weight` | 77 | 73 | −4: `Complete …` and a mid-title `A` were names, not filler |
+| `fence-balance`, `code-fence-lang`, `pangu-spacing` | 4 / 511 / 37 | unchanged | the list-relative fence rule changed no finding in this corpus |

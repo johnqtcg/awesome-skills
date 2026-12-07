@@ -76,10 +76,15 @@ def _templates():
 
 
 def _fill_placeholders(body: str) -> str:
+    """Fill every slot the way a user would. Leaving the table slots unfilled is the separate,
+    copy-and-forget case pinned by test_an_unfilled_template_fails_the_linter."""
+    lint_doc = _lint_doc_module()
     body = body.replace("YYYY-MM-DD", "2026-07-26")
     body = re.sub(r"<Document Title>", "Placeholder Title", body)
     body = re.sub(r"^(owner:).*$", r"\1 platform-team", body, flags=re.M)
-    return body
+    return re.sub(r"<[^<>`\n]+>",
+                  lambda m: "filled" if lint_doc.is_placeholder(m.group(0)) else m.group(0),
+                  body)
 
 
 # ── Semantic placeholder agreement ─────────────────────────────────────────────
@@ -186,6 +191,90 @@ class TemplateLintTests(unittest.TestCase):
                         f"{heading}: template fails the skill's own linter:\n"
                         + "\n".join(crit))
 
+    def _lint(self, body: str, doc_type):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "t.md"
+            path.write_text(body, encoding="utf-8")
+            argv = [sys.executable, str(LINTER), str(path), "--today", "2026-07-27"]
+            if doc_type:
+                argv += ["--type", doc_type]
+            proc = subprocess.run(argv, capture_output=True, text=True,
+                                  timeout=60, errors="replace")
+        return proc.stdout.splitlines()
+
+    def test_an_unfilled_template_fails_the_linter(self):
+        """The copy-and-forget path. Every other test here fills the slots first, so a reader
+        who copied a template and left `<team or person>` as the owner, or `<type>` /
+        `<default>` in the parameter table, was never linted — and both passed: a `<…>` value
+        is as non-empty as a real one. Only the date is filled, so date-format cannot be what
+        fails."""
+        for heading, doc_type, body in _templates():
+            with self.subTest(template=heading):
+                out = self._lint(body.replace("YYYY-MM-DD", "2026-07-26"), doc_type)
+                crit = [l for l in out if l.startswith("[critical]")]
+                self.assertTrue(
+                    any("unfilled template placeholder" in l and "metadata" in l for l in crit),
+                    f"{heading}: an unfilled owner/title must be a Critical finding:\n"
+                    + "\n".join(out))
+                if doc_type == "reference":
+                    self.assertTrue(
+                        any(l.startswith("[critical] table-cells") for l in crit),
+                        f"{heading}: an unfilled parameter table must fail table-cells:\n"
+                        + "\n".join(out))
+
+    def test_every_template_declares_a_review_cadence(self):
+        """Without `review_cadence` the staleness window falls back to 365 days — nine months
+        too late for a release runbook — and SKILL.md asks for it in every document."""
+        lint_doc = _lint_doc_module()
+        cadences = lint_doc.DEFAULT_CONFIG["staleness"]["cadence_days"]
+        for heading, _dt, body in _templates():
+            with self.subTest(template=heading):
+                fm, _b, _o = lint_doc.split_frontmatter(_fill_placeholders(body))
+                self.assertIn(fm.get("review_cadence"), cadences,
+                              f"{heading}: template needs a review_cadence the linter knows")
+
+    def test_task_and_troubleshooting_templates_state_their_update_triggers(self):
+        """The Hygiene item `maintenance triggers noted` applies to both types; a template that
+        lacks it hands every copy a `maintenance` warning."""
+        for heading, doc_type, body in _templates():
+            if doc_type not in {"task", "troubleshooting"}:
+                continue
+            with self.subTest(template=heading):
+                self.assertRegex(body, r"(?m)^##+ .*Maintenance",
+                                 f"{heading}: needs a Maintenance section naming its triggers")
+                out = self._lint(_fill_placeholders(body), doc_type)
+                self.assertFalse([l for l in out if " maintenance " in l], "\n".join(out))
+
+    def test_commands_have_a_verification_level_slot(self):
+        """Critical item 1 requires a verification level on every command; a template with no
+        slot for it produces documents that fail that item by default."""
+        task = next(b for h, t, b in _templates() if t == "task")
+        steps = re.split(r"(?m)^### ", task)[1:]
+        self.assertTrue(steps, "task template has no step sections")
+        for step in steps:
+            if "Command:" in step:
+                self.assertIn("Verification level:", step,
+                              f"step {step.splitlines()[0]!r} has a command but no level")
+        trouble = next(b for h, t, b in _templates() if t == "troubleshooting")
+        self.assertRegex(trouble, r"V1/V2/V3", "resolution steps must ask for the level too")
+
+    def test_heading_levels_never_skip(self):
+        """The troubleshooting template went `##` straight to `####`, so every copy carried a
+        broken outline (markdownlint MD001)."""
+        lint_doc = _lint_doc_module()
+        for heading, _dt, body in _templates():
+            with self.subTest(template=heading):
+                _fm, doc_body, _o = lint_doc.split_frontmatter(body)
+                previous = 0
+                for _n, line, in_code in lint_doc.scan(doc_body):
+                    m = re.match(r"^(#{1,6})\s", line)
+                    if in_code or not m:
+                        continue
+                    level = len(m.group(1))
+                    self.assertLessEqual(level, previous + 1,
+                                         f"{heading}: {line!r} skips a heading level")
+                    previous = level
+
     def test_troubleshooting_template_has_an_h1(self):
         """It began at `### Incident`, so every copy tripped the single-h1 warning."""
         body = next(b for h, _t, b in _templates() if "troubleshooting" in h.lower())
@@ -228,10 +317,10 @@ class TemplateLintTests(unittest.TestCase):
         # section. Troubleshooting is legitimately the shortest, so a length floor would
         # either miss truncation elsewhere or fail on a correct short template.
         terminal = {
-            "task": "## 5. Troubleshooting (FAQ)",
+            "task": "## 6. Maintenance",
             "concept": "## 8. Further Reading",
             "reference": "## 6. Changelog",
-            "troubleshooting": "#### Prevention",
+            "troubleshooting": "## Maintenance",
             "design": "## 8. Open Questions",
         }
         for heading, body in seen.items():

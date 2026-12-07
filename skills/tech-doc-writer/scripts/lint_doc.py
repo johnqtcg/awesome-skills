@@ -5,12 +5,14 @@ Deterministically checks the regex-decidable subset of the scorecard so the
 judgment-based items are the only thing left to the model. Stdlib only.
 
 Checks (severity in brackets):
-  metadata        [critical]  metadata block carries every required field
+  metadata        [critical]  metadata block carries every required field, none of them an
+                              unfilled `<placeholder>`
   status-value    [critical]  status is one of the configured vocabulary
   date-format     [critical]  the date field is a real YYYY-MM-DD calendar date
   fence-balance   [critical]  every opening code fence is closed
   table-cells     [critical for --type reference, warning otherwise]
-                              no TBD/TODO/empty cells inside markdown tables
+                              no TBD/TODO/`<placeholder>`/empty cells inside GFM tables
+                              (outer pipes optional, short rows count as empty cells)
   table-columns   [critical for --type reference]
                               a parameter/field table declares Type, Required, Default
                               and Description columns (synonyms and CJK accepted)
@@ -38,7 +40,8 @@ Usage:
               [--print-config]
 
 `--scorecard` prints the applicable/N-A item counts and the ⅔ thresholds for the given
---type, so the scorecard denominator is computed rather than guessed.
+--type, with every `when …` condition resolved from the linted document, so the scorecard
+denominator is computed rather than guessed.
 
 `--today` pins the reference date for the staleness check. Without it the system date is
 used, which would make any test asserting "no findings" rot into a failure on its own.
@@ -134,16 +137,42 @@ DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 # (`RFC-042:`, `ADR-7:`, `[JIRA-12]`) is exempt because it aids search rather than padding.
 TITLE_BUDGET = 20.0
 IDENT_PREFIX_RE = re.compile(r"^\s*(?:\[[^\]]{1,20}\]|[A-Z]{2,10}[- ]?\d{1,5})\s*[:：-]\s*")
+# Filler is what SKILL.md names: articles, and padding openers. Articles are matched as
+# articles — `the`/`an` anywhere, a capital `A` only where it opens the title — so the label in
+# `Plan A Rollout` is not one. `Simple`, `Basic` and `Complete` used to be listed too, which
+# flagged `Simple Queue Service`, `Basic Auth` and `Complete Payment Flow`: names, not padding.
 FILLER_RE = re.compile(
-    r"(?i)\b(a|an|the|some|various|detailed|comprehensive|complete|simple|basic|"
-    r"introduction to|overview of|notes on|thoughts on|things about)\b"
+    r"^(?:A|An|The)\s|\b(?:a|an|the|An|The)\b"
+    r"|(?i:\b(?:some|various|detailed|comprehensive|introduction to|overview of|notes on|"
+    r"thoughts on|things about)\b)"
     r"|关于|简介|详解|浅谈|随笔"
 )
-# Version-sensitive content: if the body names a versioned dependency, the doc should declare
-# which versions it applies to, or it silently rots.
+# Version-sensitive content: if the prose pins a version of a dependency, the doc should declare
+# which versions it applies to, or it silently rots. A product name plus a dotted version, a
+# major-only version for products whose releases are named that way (`PostgreSQL 16`,
+# `Node.js 20`, `JDK 21`), Oracle's `19c`, or a bare `v1.29.0`. Major-only is NOT accepted for
+# names that are also counted (`3 Redis nodes` is fine, but `Kafka 3 brokers` would not be) or
+# that are ordinary words (`go`, `node`, `spring`, `express`).
+_DOTTED_PRODUCTS = (
+    r"go|golang|python|node(?:\.js)?|nodejs|java|jdk|openjdk|kotlin|scala|rust|ruby|php|perl|"
+    r"dotnet|\.net|gcc|clang|llvm|cuda|mysql|mariadb|postgres(?:ql)?|redis|valkey|mongodb|mongo|"
+    r"elasticsearch|opensearch|kafka|zookeeper|rabbitmq|etcd|cassandra|clickhouse|sqlite|"
+    r"oceanbase|tidb|kubernetes|k8s|kubectl|helm|istio|envoy|nginx|haproxy|traefik|docker|"
+    r"containerd|podman|terraform|ansible|prometheus|grafana|ubuntu|debian|centos|rhel|alpine|"
+    r"fedora|spring boot|spring|django|flask|fastapi|rails|react|vue|angular|next\.js|express|"
+    r"gradle|maven|npm|yarn|pnpm|openssl"
+)
+_MAJOR_ONLY_PRODUCTS = (
+    r"postgres(?:ql)?|node\.js|nodejs|java|jdk|openjdk|python|php|ruby|perl|debian|rhel|centos|"
+    r"fedora|react|vue|angular|django|rails|spring boot|dotnet|\.net|gcc|clang|llvm|"
+    r"elasticsearch|opensearch|gradle|maven|next\.js"
+)
 VERSION_MENTION_RE = re.compile(
-    r"(?i)\b(?:go|python|node(?:\.js)?|java|mysql|postgres(?:ql)?|redis|kafka|kubernetes|k8s|"
-    r"docker|terraform)\s*v?\d+(?:\.\d+)+"
+    rf"(?i)(?<![\w.])(?:(?:{_DOTTED_PRODUCTS})\s*v?\d+(?:\.\d+)+"
+    # Whitespace is required here: `python3` and `java8` name an executable, not a pinned release.
+    rf"|(?:{_MAJOR_ONLY_PRODUCTS})\s+v?\d+(?:\.x)?\b"
+    r"|oracle\s*\d+[cgi]\b"
+    r"|v\d+\.\d+(?:\.\d+)?\b)"
 )
 CJK = r"一-鿿㐀-䶿"
 PANGU_RE = re.compile(rf"([{CJK}])([A-Za-z0-9])|([A-Za-z0-9])([{CJK}])")
@@ -170,7 +199,7 @@ PARAM_FIRST_COL_RE = re.compile(
 # carries the same fact with inverted polarity — rejecting it would be pedantry.
 COLUMN_SYNONYMS: dict[str, str] = {
     "type": r"(?i)\btype\b|数据类型|类型",
-    "required": r"(?i)\brequired\b|\boptional\b|\bmandatory\b|\bnullable\b|必填|必需|是否必填|可选",
+    "required": r"(?i)\brequired\b|\breq\b|\boptional\b|\bmandatory\b|\bnullable\b|必填|必需|是否必填|可选",
     "default": r"(?i)\bdefaults?\b|默认值|默认",
     "description": r"(?i)\bdescription\b|\bdesc\b|\bmeaning\b|\bnotes?\b|\bconstraints?\b|"
                    r"说明|描述|含义|备注|约束",
@@ -286,6 +315,17 @@ def load_config(explicit: str | None, doc_path: Path) -> tuple[dict, Path | None
         raise ValueError(
             f"{path}: unknown top-level key(s) {sorted(unknown)}; "
             f"expected a subset of {sorted(DEFAULT_CONFIG)}")
+    # The same for each section's own keys. `"staleness": {"max_age_day": 30}` used to be
+    # ignored without a word, leaving the 365-day default in force while the author believed
+    # they had set 30. (`aliases` and `cadence_days` are maps whose keys are the user's own.)
+    for section, value in raw.items():
+        if not isinstance(value, dict):
+            raise ValueError(f"{path}: `{section}` must be an object")
+        unknown = set(value) - set(DEFAULT_CONFIG[section])
+        if unknown:
+            raise ValueError(
+                f"{path}: unknown key(s) {sorted(unknown)} in `{section}`; "
+                f"expected a subset of {sorted(DEFAULT_CONFIG[section])}")
     merged = deep_merge(DEFAULT_CONFIG, raw)
     validate_config(merged, str(path))
     return merged, path
@@ -293,43 +333,84 @@ def load_config(explicit: str | None, doc_path: Path) -> tuple[dict, Path | None
 
 # ─────────────────────────── document scanning ───────────────────────────
 
-# CommonMark: a fence is 3+ backticks OR 3+ tildes, indented at most 3 spaces. It closes only
-# on the same character, at least as long, and with no info string. Five checks used to
-# re-derive this from `line.startswith("```")`, which missed `~~~` entirely — the contents of
-# a `~~~yaml` block were linted as if they were prose, producing pangu findings inside code.
-FENCE_OPEN_RE = re.compile(r"^ {0,3}(?P<fence>`{3,}|~{3,})\s*(?P<info>[^`]*)$")
+# CommonMark: a fence is 3+ backticks OR 3+ tildes, indented at most 3 spaces *relative to its
+# container*. It closes only on the same character, at least as long, and with no info string.
+# Five checks used to re-derive this from `line.startswith("```")`, which missed `~~~` entirely
+# — the contents of a `~~~yaml` block were linted as if they were prose.
+FENCE_RE = re.compile(r"^(?P<indent> *)(?P<fence>`{3,}|~{3,})(?P<info>.*)$")
+# A list item's content starts after its marker and 1–4 spaces, and a fence inside the item is
+# indented relative to that column. `1.  Restart:` puts its content at column 4, so the code
+# block under it sits four spaces in; measured against the margin, that read as prose — the
+# Chinese comment inside it was reported as a pangu violation and the untagged fence was missed.
+LIST_ITEM_RE = re.compile(r"^(?P<lead> *(?:[-+*]|\d{1,9}[.)]) {1,4})(?=\S)")
 
 
-def fence_closes(line: str, char: str, length: int) -> bool:
-    match = re.match(r"^ {0,3}(?P<fence>`{3,}|~{3,})\s*$", line)
-    if not match:
+def _fence_open(line: str, container: int) -> tuple[str, str] | None:
+    """Return (fence, info) when `line` opens a fence inside a container at `container`."""
+    match = FENCE_RE.match(line)
+    if not match or not 0 <= len(match.group("indent")) - container <= 3:
+        return None
+    fence, info = match.group("fence"), match.group("info").strip()
+    if fence[0] == "`" and "`" in info:
+        return None  # a backtick fence's info string may not contain a backtick
+    return fence, info
+
+
+def fence_closes(line: str, char: str, length: int, container: int = 0) -> bool:
+    match = FENCE_RE.match(line)
+    if not match or match.group("info").strip():
         return False
     fence = match.group("fence")
-    return fence[0] == char and len(fence) >= length
+    return (fence[0] == char and len(fence) >= length
+            and len(match.group("indent")) <= container + 3)
+
+
+def walk(body: str):
+    """Yield (line_no, line, in_code, event, info) for every line.
+
+    `event` is "open" or "close" on a fence delimiter and None elsewhere; `info` is the opening
+    fence's info string. This is the only fence tracker in the linter: scan(), fence-balance and
+    code-fence-lang all consume it, so no two checks can disagree about where code is. (They
+    used to: two of them carried their own copy of the loop.)
+
+    List containers are approximated, not fully parsed: a list item sets the column its content
+    starts at, and a less-indented non-blank line ends it.
+    """
+    char: str | None = None
+    length = fence_container = container = 0
+    for i, line in enumerate(body.splitlines(), 1):
+        if char is not None:
+            if fence_closes(line, char, length, fence_container):
+                char = None
+                yield i, line, True, "close", ""
+            else:
+                yield i, line, True, None, ""
+            continue
+        opened = None
+        if line.strip():
+            item = LIST_ITEM_RE.match(line)
+            if item:
+                container = len(item.group("lead"))
+                # `- ```bash` — the fence is the item's first content.
+                opened = _fence_open(line[container:], 0)
+            elif len(line) - len(line.lstrip(" ")) < container:
+                container = 0
+        opened = opened or _fence_open(line, container)
+        if opened:
+            char, length, fence_container = opened[0][0], len(opened[0]), container
+            yield i, line, True, "open", opened[1]
+            continue
+        yield i, line, False, None, ""
 
 
 def scan(body: str):
     """Yield (line_no, line, in_code) for every line, resolving code fences correctly.
 
     `in_code` is True for the fence delimiters themselves as well as their contents, so a
-    caller can blank a whole block with a single test. This is the one place fence state is
-    tracked; every check consumes it rather than re-implementing it.
+    caller can blank a whole block with a single test.
     """
-    fence_char: str | None = None
-    fence_len = 0
-    for i, line in enumerate(body.splitlines(), 1):
-        if fence_char is None:
-            match = FENCE_OPEN_RE.match(line)
-            if match:
-                fence_char = match.group("fence")[0]
-                fence_len = len(match.group("fence"))
-                yield i, line, True
-                continue
-            yield i, line, False
-            continue
-        if fence_closes(line, fence_char, fence_len):
-            fence_char, fence_len = None, 0
-        yield i, line, True
+    for i, line, in_code, _event, _info in walk(body):
+        yield i, line, in_code
 
 
 def prose_lines(body: str) -> list[tuple[int, str]]:
@@ -352,22 +433,74 @@ def prose_lines(body: str) -> list[tuple[int, str]]:
     return out
 
 
+BLOCK_SCALAR_INDICATORS = {"|", ">", "|-", ">-", "|+", ">+"}
+
+
 def parse_yaml_block(block: str) -> dict:
+    """Read the flat `key: value` subset of YAML that document metadata uses.
+
+    A key with an empty value (or a `|`/`>` block-scalar indicator) collects the indented or
+    `- ` lines that follow: `owner:` followed by `- alice` was read as an empty owner and
+    reported as a Critical "missing owner" on a document that names two.
+    """
     fm: dict[str, str] = {}
+    pending: str | None = None
+    joiner = ", "
+    collected: list[str] = []
     for line in block.splitlines():
         if line.lstrip().startswith("#"):
             continue  # whole-line YAML comment
+        if pending and line.strip() and (line[:1] in {" ", "\t"} or line.startswith("- ")):
+            item = line.strip()
+            if item.startswith("- "):
+                item = item[2:].strip()
+            collected.append(item.strip("\"'"))
+            fm[pending] = joiner.join(collected)
+            continue
+        pending = None
         if ":" in line and not line.startswith(" "):
             key, _, value = line.partition(":")
-            value = value.strip()
+            key, value = key.strip(), value.strip()
             # YAML allows a trailing comment. Without stripping it, `status: draft  # notes`
             # was read as the literal value `draft  # notes` and rejected as invalid — which
             # made every annotated template fail its own metadata check. Only strip when the
             # value is unquoted, so a legitimate `#` inside a quoted string survives.
             if value[:1] not in {'"', "'"}:
                 value = re.split(r"\s+#", value, maxsplit=1)[0].strip()
-            fm[key.strip()] = value.strip("\"'")
+            if value == "" or value in BLOCK_SCALAR_INDICATORS:
+                pending, collected = key, []
+                joiner = ", " if value == "" else " "
+                fm[key] = ""
+                continue
+            fm[key] = value.strip("\"'")
     return fm
+
+
+# A value that is nothing but `<…>` is a template slot nobody filled. `<team or person>` passed
+# the metadata check as a perfectly good owner, and `<type>` / `<default>` cells passed the
+# Critical parameter-table check — the very placeholders the Reference template ships with.
+PLACEHOLDER_RE = re.compile(r"^<(?P<inner>[^<>`\n]+)>$")
+# A lone HTML element or an autolink is content, not a slot.
+HTML_TAGS = {
+    "a", "b", "br", "code", "del", "details", "div", "em", "hr", "i", "img", "ins", "kbd",
+    "li", "mark", "ol", "p", "s", "small", "span", "strong", "sub", "summary", "sup", "u",
+    "ul", "wbr",
+}
+
+
+def is_placeholder(value: str) -> bool:
+    match = PLACEHOLDER_RE.match(value.strip())
+    if not match:
+        return False
+    inner = match.group("inner").strip()
+    if re.match(r"^[A-Za-z][A-Za-z0-9+.-]*:\S|^[^\s@]+@[^\s@]+$", inner):
+        return False  # <https://…> or <user@host> autolink
+    tag = re.match(r"^/?([A-Za-z][A-Za-z0-9-]*)(?:\s[^>]*)?/?$", inner)
+    return not (tag and tag.group(1).lower() in HTML_TAGS)
+
+
+def strip_bom(text: str) -> str:
+    return text[1:] if text.startswith("\ufeff") else text
 
 
 def split_frontmatter(text: str) -> tuple[dict, str, int]:
@@ -391,14 +524,24 @@ def split_footer(text: str) -> tuple[dict, str, int]:
     return parse_yaml_block(match.group("block")), text[: match.start() + 1], 0
 
 
-def resolve_field(fm: dict, field: str, aliases: dict) -> str:
-    """Return the value of `field`, honouring the repo's alias spellings."""
+def raw_field(fm: dict, field: str, aliases: dict) -> str:
+    """Return the value of `field` as written, honouring the repo's alias spellings."""
     if not field:
         return ""
     for name in (field, *aliases.get(field, ())):
         if fm.get(name):
             return fm[name]
     return ""
+
+
+def resolve_field(fm: dict, field: str, aliases: dict) -> str:
+    """Like raw_field, but an unfilled `<placeholder>` counts as absent.
+
+    Otherwise `applicable_versions: <e.g. kubectl 1.29+>` straight from a template silenced the
+    applicable-versions check, and a placeholder cadence silenced the maintenance check.
+    """
+    value = raw_field(fm, field, aliases)
+    return "" if is_placeholder(value) else value
 
 
 # ─────────────────────────── checks ───────────────────────────
@@ -409,8 +552,13 @@ def check_metadata(fm: dict, cfg: dict) -> list[Finding]:
     aliases = meta.get("aliases", {})
     findings = []
     for field in meta["required"]:
-        if not resolve_field(fm, field, aliases):
+        raw = raw_field(fm, field, aliases)
+        if not raw:
             findings.append(Finding("metadata", CRITICAL, 1, f"metadata missing `{field}`"))
+        elif is_placeholder(raw):
+            findings.append(Finding(
+                "metadata", CRITICAL, 1,
+                f"metadata `{field}` is an unfilled template placeholder {raw!r}"))
 
     status_field = meta.get("status_field", "")
     valid = set(meta.get("status_values") or [])
@@ -515,17 +663,11 @@ def check_fence_balance(body: str, offset: int) -> list[Finding]:
     """An unclosed fence silently swallows the rest of the document — every later check that
     skips fenced content stops seeing anything, so this must be critical."""
     open_line: int | None = None
-    fence_char: str | None = None
-    fence_len = 0
-    for i, line in enumerate(body.splitlines(), 1):
-        if fence_char is None:
-            match = FENCE_OPEN_RE.match(line)
-            if match:
-                fence_char = match.group("fence")[0]
-                fence_len = len(match.group("fence"))
-                open_line = i
-        elif fence_closes(line, fence_char, fence_len):
-            fence_char, fence_len, open_line = None, 0, None
+    for i, _line, _in_code, event, _info in walk(body):
+        if event == "open":
+            open_line = i
+        elif event == "close":
+            open_line = None
     if open_line is not None:
         return [Finding(
             "fence-balance", CRITICAL, offset + open_line,
@@ -534,18 +676,33 @@ def check_fence_balance(body: str, offset: int) -> list[Finding]:
     return []
 
 
+def version_mention(body: str) -> tuple[int, str] | None:
+    """First (line_no, text) where the prose pins a version, or None.
+
+    Fenced code and URLs are excluded; inline code is kept, because `Go 1.24` in backticks is
+    still a claim about Go 1.24. This is the ONE definition of "version-sensitive": the
+    applicable-versions check, `--scorecard` and the forward-eval grader all call it.
+    """
+    for line_no, line, in_code in scan(body):
+        if in_code:
+            continue
+        match = VERSION_MENTION_RE.search(URL_RE.sub(" ", line.replace("`", "")))
+        if match:
+            return line_no, match.group(0)
+    return None
+
+
 def check_applicable_versions(fm: dict, body: str, offset: int, cfg: dict) -> list[Finding]:
     # Resolved through the alias map like every other field: a repo that calls this
     # `applies_to:` would otherwise be told the field is missing while it is sitting right there.
     if resolve_field(fm, "applicable_versions", cfg["metadata"].get("aliases", {})):
         return []
-    for line_no, line in prose_lines(body):
-        m = VERSION_MENTION_RE.search(line)
-        if m:
-            return [Finding(
-                "applicable-versions", WARNING, offset + line_no,
-                f"body pins a version ({m.group(0)!r}) but metadata has no "
-                "`applicable_versions` — the doc cannot be audited for staleness")]
+    hit = version_mention(body)
+    if hit:
+        return [Finding(
+            "applicable-versions", WARNING, offset + hit[0],
+            f"body pins a version ({hit[1]!r}) but metadata has no "
+            "`applicable_versions` — the doc cannot be audited for staleness")]
     return []
 
 
@@ -572,70 +729,120 @@ def normalise_title(title: str) -> str:
     return core.strip(" .。:：!！?？").casefold()
 
 
-SEPARATOR_CELL_RE = re.compile(r"^:?-{3,}:?$")
-
-
-def is_separator_row(line: str) -> bool:
-    """True only for a genuine markdown alignment row.
-
-    The previous test was `^\\s*\\|[\\s:|-]+\\|\\s*$`. Because that character class admits
-    spaces and pipes, an entirely **blank data row** — `|   |   |   |` — matched it and was
-    skipped, so a parameter table with no values filled in produced no findings at all and
-    sailed through the Critical completeness gate for reference docs. Every cell must now
-    actually look like `---`, `:---`, `---:` or `:---:`.
-    """
-    stripped = line.strip()
-    if not stripped.startswith("|"):
-        return False
-    cells = [c.strip() for c in stripped.strip("|").split("|")]
-    return bool(cells) and all(SEPARATOR_CELL_RE.match(c) for c in cells)
+# GFM §4.10: a delimiter cell is one or more hyphens with optional alignment colons — `-` and
+# `:-:` are as valid as `---`. Requiring three let `|-|-|` hide its whole table.
+SEPARATOR_CELL_RE = re.compile(r"^:?-+:?$")
+UNESCAPED_PIPE_RE = re.compile(r"(?<!\\)\|")
+# A table ends at a blank line or where another block begins (GFM §4.10).
+TABLE_BREAK_RE = re.compile(r"^ {0,3}(?:#{1,6}(?:\s|$)|>|[-+*]\s|\d{1,9}[.)]\s|<)")
 
 
 def row_cells(line: str) -> list[str]:
-    return [c.strip() for c in line.strip().strip("|").split("|")]
+    """Split a table row on unescaped pipes; the outer pipes are optional in GFM."""
+    text = line.strip()
+    if text.startswith("|"):
+        text = text[1:]
+    if text.endswith("|") and not text.endswith("\\|"):
+        text = text[:-1]
+    return [c.strip() for c in UNESCAPED_PIPE_RE.split(text)]
+
+
+def is_separator_row(line: str) -> bool:
+    """True only for a genuine GFM delimiter row.
+
+    An earlier test, `^\\s*\\|[\\s:|-]+\\|\\s*$`, admitted spaces and pipes, so an entirely
+    **blank data row** — `|   |   |   |` — matched it and was skipped. Every cell must now be
+    hyphens with optional colons, and the row must contain a pipe (a bare `---` is a
+    thematic break or a setext underline, not a table).
+    """
+    if not UNESCAPED_PIPE_RE.search(line):
+        return False
+    cells = row_cells(line)
+    return bool(cells) and all(SEPARATOR_CELL_RE.match(c) for c in cells)
+
+
+class Table:
+    def __init__(self, header_line: int, header: list[str],
+                 rows: list[tuple[int, list[str]]], heading: str):
+        self.header_line = header_line
+        self.header = header
+        self.rows = rows
+        self.heading = heading
+
+    def line_numbers(self) -> set[int]:
+        return {self.header_line, self.header_line + 1, *(n for n, _ in self.rows)}
+
+
+def iter_tables(body: str):
+    """Yield every GFM table: a header row, a delimiter row with the same cell count, then body
+    rows up to a blank line or another block.
+
+    Recognition used to require a leading `|` on every row. GFM makes the outer pipes optional,
+    so `Field | Description` over `----- | -----` renders as a table on GitHub and was invisible
+    to both Critical table checks: a parameter table with `TBD`, an empty cell and three of its
+    four required columns missing produced zero findings. The nearest preceding heading travels
+    with each table because a table's meaning lives in the section that introduces it.
+    """
+    lines = list(scan(body))
+    heading = ""
+    k = 0
+    while k < len(lines):
+        line_no, line, in_code = lines[k]
+        if in_code:
+            k += 1
+            continue
+        if re.match(r"^#{1,6}\s+\S", line):
+            heading = line.lstrip("# ").strip()
+        elif (k + 1 < len(lines) and not lines[k + 1][2]
+              and UNESCAPED_PIPE_RE.search(line) and not is_separator_row(line)
+              and is_separator_row(lines[k + 1][1])
+              and len(row_cells(line)) == len(row_cells(lines[k + 1][1]))):
+            rows = []
+            j = k + 2
+            while j < len(lines):
+                row_no, row, row_in_code = lines[j]
+                if row_in_code or not row.strip() or TABLE_BREAK_RE.match(row):
+                    break
+                rows.append((row_no, row_cells(row)))
+                j += 1
+            yield Table(line_no, row_cells(line), rows, heading)
+            k = j
+            continue
+        k += 1
+
+
+def cell_problem(cell: str) -> str | None:
+    if is_placeholder(cell):
+        return f"table cell is an unfilled template placeholder: {cell!r}"
+    if cell and TBD_RE.match(cell):
+        return f"table cell is a placeholder: {cell!r}"
+    return None
 
 
 def check_tables(body: str, offset: int, severity: str) -> list[Finding]:
     findings = []
-    for i, line, in_code in scan(body):
-        if in_code or not line.lstrip().startswith("|") or is_separator_row(line):
-            continue
-        cells = row_cells(line)
-        for cell in cells:
-            if TBD_RE.match(cell) and cell != "":
+    for table in iter_tables(body):
+        width = len(table.header)
+        for cell in table.header:
+            problem = cell_problem(cell)
+            if problem:
+                findings.append(Finding("table-cells", severity, offset + table.header_line,
+                                        problem))
+        for line_no, cells in table.rows:
+            # GFM pads a short row with empty cells; they render exactly like `| |`.
+            missing = max(0, width - len(cells))
+            for cell in cells[:width]:
+                problem = cell_problem(cell)
+                if problem:
+                    findings.append(Finding("table-cells", severity, offset + line_no, problem))
+                elif cell == "" and width > 1:
+                    findings.append(Finding(
+                        "table-cells", severity, offset + line_no, "empty table cell"))
+            if missing and width > 1:
                 findings.append(Finding(
-                    "table-cells", severity, offset + i,
-                    f"table cell is a placeholder: {cell!r}"))
-            elif cell == "" and len(cells) > 1:
-                findings.append(Finding(
-                    "table-cells", severity, offset + i, "empty table cell"))
+                    "table-cells", severity, offset + line_no,
+                    f"row has {len(cells)} of {width} cells — the missing ones render empty"))
     return findings
-
-
-def iter_table_headers(body: str):
-    """Yield (line_no, header_cells, enclosing_heading) for every markdown table.
-
-    A header is the row immediately preceding an alignment row — in GFM that is the only
-    structural way to tell a header from a data row. The nearest preceding heading travels
-    with it because a table's meaning lives in the section that introduces it.
-    """
-    rows: list[tuple[int, str]] = []
-    heading_at: dict[int, str] = {}
-    heading = ""
-    for i, line, in_code in scan(body):
-        if in_code:
-            continue
-        if re.match(r"^#{1,6}\s+\S", line):
-            heading = line.lstrip("# ").strip()
-        elif line.lstrip().startswith("|"):
-            rows.append((i, line))
-            heading_at[i] = heading
-    for idx, (line_no, line) in enumerate(rows):
-        if idx + 1 >= len(rows):
-            continue
-        next_no, next_line = rows[idx + 1]
-        if next_no == line_no + 1 and is_separator_row(next_line) and not is_separator_row(line):
-            yield line_no, row_cells(line), heading_at[line_no]
 
 
 def check_table_columns(body: str, offset: int, cfg: dict,
@@ -659,7 +866,8 @@ def check_table_columns(body: str, offset: int, cfg: dict,
     if not required:
         return []
     findings = []
-    for line_no, header, heading in iter_table_headers(body):
+    for table in iter_tables(body):
+        line_no, header, heading = table.header_line, table.header, table.heading
         if not header or not PARAM_FIRST_COL_RE.match(header[0]):
             continue
         joined = " | ".join(header)
@@ -716,22 +924,10 @@ def check_headings(body: str, offset: int, cfg: dict, fm: dict) -> list[Finding]
 
 
 def check_code_fences(body: str, offset: int) -> list[Finding]:
-    findings = []
-    fence_char: str | None = None
-    fence_len = 0
-    for i, line in enumerate(body.splitlines(), 1):
-        if fence_char is None:
-            match = FENCE_OPEN_RE.match(line)
-            if match:
-                fence_char = match.group("fence")[0]
-                fence_len = len(match.group("fence"))
-                if not match.group("info").strip():
-                    findings.append(Finding(
-                        "code-fence-lang", WARNING, offset + i,
-                        "fenced code block without language tag"))
-        elif fence_closes(line, fence_char, fence_len):
-            fence_char, fence_len = None, 0
-    return findings
+    return [Finding("code-fence-lang", WARNING, offset + i,
+                    "fenced code block without language tag")
+            for i, _line, _in_code, event, info in walk(body)
+            if event == "open" and not info]
 
 
 def check_pangu(body: str, offset: int, cfg: dict) -> list[Finding]:
@@ -739,6 +935,9 @@ def check_pangu(body: str, offset: int, cfg: dict) -> list[Finding]:
         return []
     findings = []
     flag_multi = cfg["pangu"].get("flag_multiple_spaces", True)
+    # Table rows pad cells to align pipes; that is layout, not prose spacing. Rows of a table
+    # without outer pipes are found through the table parser, not by their first character.
+    table_lines = {n for table in iter_tables(body) for n in table.line_numbers()}
     for line_no, line in prose_lines(body):
         match = PANGU_RE.search(line)
         if match:
@@ -746,8 +945,8 @@ def check_pangu(body: str, offset: int, cfg: dict) -> list[Finding]:
                 "pangu-spacing", WARNING, offset + line_no,
                 f"missing space between CJK and Latin: ...{match.group(0)}..."))
             continue
-        # Table rows pad cells to align pipes; that is layout, not prose spacing.
-        if flag_multi and not line.lstrip().startswith("|"):
+        if (flag_multi and line_no not in table_lines
+                and not line.lstrip().startswith("|")):
             multi = PANGU_MULTI_RE.search(line)
             if multi:
                 gap = multi.group(2) or multi.group(5)
@@ -762,6 +961,9 @@ def lint(text: str, doc_type: str | None = None, config: dict | None = None,
          today: datetime.date | None = None) -> list[Finding]:
     cfg = config or copy.deepcopy(DEFAULT_CONFIG)
     today = today or datetime.date.today()
+    # A UTF-8 byte-order mark hides the opening `---`, and the document was reported as
+    # missing all four required fields while carrying every one of them.
+    text = strip_bom(text)
     location = cfg["metadata"].get("location", "frontmatter")
     if location == "footer":
         fm, body, offset = split_footer(text)
@@ -827,32 +1029,71 @@ SCORECARD = {
 }
 
 
-def scorecard_report(doc_type: str | None) -> str:
+DIAGRAM_RE = re.compile(r"```mermaid|~~~mermaid|!\[[^\]]*\]\(|^\s*(figure|diagram)\s*\d*\s*[:.]",
+                        re.I | re.M)
+API_DOC_RE = re.compile(r"(?i)\b(HTTP\s*status|status\s*code|error\s*code)s?\b|\b[45]\d{2}\b")
+
+
+def document_conditions(text: str) -> dict:
+    """Decide each scorecard `when …` condition from the document itself.
+
+    One definition, three callers: `--scorecard` prints it for the writer, and the forward-eval
+    grader checks the writer's denominators against it. Before this lived here, the grader had
+    its own copy that searched code blocks for versions while the linter searched only prose,
+    and SKILL.md described a third rule ("pins a concrete version") that neither implemented.
+    """
+    _fm, body, _offset = split_frontmatter(strip_bom(text or ""))
+    return {
+        "diagrams present": bool(DIAGRAM_RE.search(text or "")),
+        "version-sensitive": version_mention(body) is not None,
+        "api doc": bool(API_DOC_RE.search(text or "")),
+    }
+
+
+def scorecard_counts(doc_type: str | None, conditions: dict | None = None) -> dict:
+    """Per tier: (applicable, unresolved_conditional, n/a).
+
+    With `conditions` (from document_conditions) every conditional item is resolved — it is
+    applicable when its condition holds and N/A otherwise — so `unresolved` is 0 and the
+    denominator is a single number. Without them, conditional items are reported separately.
+    """
+    counts = {}
+    for tier, items in SCORECARD.items():
+        applicable = unresolved = na = 0
+        for _name, types, condition in items:
+            in_scope = types == "all" or (doc_type in types if doc_type else True)
+            if not in_scope:
+                na += 1
+            elif not condition:
+                applicable += 1
+            elif conditions is None:
+                unresolved += 1
+            elif conditions.get(condition):
+                applicable += 1
+            else:
+                na += 1
+        counts[tier] = (applicable, unresolved, na)
+    return counts
+
+
+def scorecard_report(doc_type: str | None, conditions: dict | None = None) -> str:
     """Print applicable / N-A counts and the ⅔ threshold for each tier."""
     t = doc_type or "unspecified"
     lines = [f"scorecard applicability for --type {t}:"]
-    for tier, items in SCORECARD.items():
-        applicable, conditional, na = [], [], []
-        for name, types, condition in items:
-            in_scope = types == "all" or (doc_type in types if doc_type else True)
-            if not in_scope:
-                na.append(name)
-            elif condition:
-                conditional.append(f"{name} (only if {condition})")
-            else:
-                applicable.append(name)
+    if conditions is not None:
+        lines.append("  conditions resolved from this document: " + ", ".join(
+            f"{name}={'yes' if held else 'no'}" for name, held in conditions.items()))
+    for tier, (applicable, unresolved, na) in scorecard_counts(doc_type, conditions).items():
         if tier == "Critical":
-            verdict = (f"all {len(applicable)} applicable must pass"
-                       f"{f'; {len(conditional)} conditional' if conditional else ''}")
+            verdict = f"all {applicable} applicable must pass"
         else:
-            base = len(applicable)
-            need = math.ceil(base * 2 / 3) if base else 0
-            verdict = (f"need {need}/{base} applicable (⅔ rounded up)" if base
+            need = math.ceil(applicable * 2 / 3) if applicable else 0
+            verdict = (f"need {need}/{applicable} applicable (⅔ rounded up)" if applicable
                        else "n/a (0 applicable) — passes trivially")
-            if conditional:
-                verdict += f"; +{len(conditional)} conditional count only when the condition holds"
-        lines.append(f"  {tier:9s} applicable={len(applicable)} conditional={len(conditional)} "
-                     f"n/a={len(na)} -> {verdict}")
+        if unresolved:
+            verdict += f"; +{unresolved} conditional count only when the condition holds"
+        lines.append(f"  {tier:9s} applicable={applicable} conditional={unresolved} "
+                     f"n/a={na} -> {verdict}")
     return "\n".join(lines)
 
 
@@ -912,7 +1153,7 @@ def main(argv: list[str]) -> int:
     if cfg["metadata"].get("location") == "none":
         print("lint_doc: metadata + staleness checks SKIPPED (metadata.location=none)")
     if args.scorecard:
-        print(scorecard_report(args.doc_type))
+        print(scorecard_report(args.doc_type, document_conditions(text)))
     if criticals or (args.strict and warnings):
         return 1
     return 0

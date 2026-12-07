@@ -227,12 +227,17 @@ Every diagram must have:
 
 ### Diagram Complexity Control
 
-- **Node limit**: ≤ 15 nodes per Mermaid diagram. Beyond this, rendering failures increase and readability drops.
+- **Node budget**: ≤ 15 nodes per Mermaid diagram. This is a readability budget, not a renderer
+  limit: Mermaid refuses to render only past its `maxTextSize` (default 50,000 characters) or
+  `maxEdges` (default 500) settings, so a 40-node diagram is far inside both limits and still
+  unreadable.
 - **Split strategy**: If the full picture exceeds 15 nodes, decompose into:
   1. A high-level overview diagram (5–8 nodes, system boundaries only)
   2. Detail sub-diagrams per subsystem (≤ 15 nodes each)
   3. Cross-reference between diagrams: "See §Detail: Payment Flow below"
-- **Test rendering**: After writing a Mermaid block, mentally count nodes. If > 15, split before delivering.
+- **Count before delivering**: after writing a Mermaid block, count its nodes. If > 15, split.
+  Rendering is a separate check — preview the block (GitHub, or the Mermaid Live Editor); a
+  syntax error produces an error message, not a smaller diagram.
 
 ### Mermaid Example
 

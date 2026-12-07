@@ -43,7 +43,7 @@ if [ -n "${SKIPPED_N:-}" ] && [ "$SKIPPED_N" -gt 0 ]; then
         note_skip "no live model configured (${SKIPPED_N} test; set TECH_DOC_EVAL_CMD). \
 Harness plumbing and grader discrimination ARE covered via stub_writer.py; unmeasured here is \
 whether a model following this skill produces a passing document. For the with/without-skill \
-comparison run: TECH_DOC_EVAL_CMD='<model cmd>' python3 scripts/tests/ab_eval.py"
+comparison run: TECH_DOC_EVAL_CMD='<model cmd>' python3 scripts/tests/ab_eval.py --samples 3"
     else
         note_skip "${SKIPPED_N} test(s) skipped (see the -v output above)"
     fi

@@ -21,7 +21,12 @@ Usage
     TECH_DOC_EVAL_CMD='claude -p --model sonnet --tools "" \\
                        --permission-mode dontAsk --strict-mcp-config' \\
       python3 scripts/tests/ab_eval.py [--scenario runbook_write] [--arm with|without] \\
-                                       [--out report.json]
+                                       [--samples 3] [--out report.json]
+
+``--samples N`` runs every scenario × arm cell N times. The 2026-07-30 run used one sample per
+cell, and an identical prompt was seen to follow the ``LOAD:`` protocol in one run and not in the
+next — so a single cell flipping is noise until it repeats. Each cell is reported as passes/N,
+and each failure kind as the number of runs it appeared in.
 
 Exit code is 0 whenever both arms completed, whatever they scored: this is a measurement, not a
 gate. A non-zero exit means the harness itself could not run.
@@ -68,6 +73,7 @@ document.
 from __future__ import annotations
 
 import argparse
+import collections
 import importlib.util
 import json
 import os
@@ -171,6 +177,52 @@ def without_skill(cmd: str, fixture: dict, timeout: int) -> tuple[str, None]:
 ARMS = {"with": with_skill, "without": without_skill}
 
 
+def failure_kind(reason: str) -> str:
+    """Group reasons that differ only in numbers or quoted values, so runs can be compared."""
+    return re.sub(r"\d+", "N", re.sub(r"'[^']*'|`[^`]*`", "…", reason))[:90]
+
+
+def summarise(report: dict, scenarios: list, arms: list) -> dict:
+    """Print passes/N per cell and failure kinds by run count; return the per-arm tally.
+
+    A scenario counts as passing for an arm only when a strict majority of its runs pass. Errored
+    runs are harness failures: they are shown, and excluded from N rather than scored."""
+    print("\n=== summary (passes / graded runs per cell) ===")
+    print(f"{'scenario':24s}" + "".join(f"{a:>14s}" for a in arms))
+    tally = {a: {"majority_pass": 0, "scenarios": 0, "runs_passed": 0, "runs_graded": 0,
+                 "errors": 0} for a in arms}
+    kinds = {a: collections.Counter() for a in arms}
+    for scenario in scenarios:
+        row = f"{scenario:24s}"
+        for arm in arms:
+            runs = report["results"][scenario][arm]
+            graded = [r for r in runs if "error" not in r]
+            errors = len(runs) - len(graded)
+            passes = sum(r["passed"] for r in graded)
+            cell = f"{passes}/{len(graded)}" + (f" +{errors}E" if errors else "")
+            row += f"{cell:>14s}"
+            t = tally[arm]
+            t["runs_passed"] += passes
+            t["runs_graded"] += len(graded)
+            t["errors"] += errors
+            if graded:
+                t["scenarios"] += 1
+                t["majority_pass"] += passes * 2 > len(graded)
+            for r in graded:
+                kinds[arm].update({failure_kind(x) for x in r["reasons"]})
+        print(row)
+    print()
+    for arm in arms:
+        t = tally[arm]
+        print(f"  {arm:8s} {t['majority_pass']}/{t['scenarios']} scenarios pass in a majority of "
+              f"runs; {t['runs_passed']}/{t['runs_graded']} runs pass"
+              + (f"; {t['errors']} harness errors" if t["errors"] else ""))
+    print("\n=== failure kinds (runs affected, per arm) ===")
+    for kind in sorted(set().union(*kinds.values())):
+        print("  " + "".join(f"{kinds[a][kind]:>4d} {a:8s}" for a in arms) + f"  {kind}")
+    return tally
+
+
 def main(argv: list[str]) -> int:
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -179,69 +231,61 @@ def main(argv: list[str]) -> int:
     ap.add_argument("--arm", action="append", choices=sorted(ARMS), help="repeatable; default both")
     ap.add_argument("--timeout", type=int, default=900)
     ap.add_argument("--out", default=None, help="write the full JSON report here")
+    ap.add_argument("--samples", type=int, default=1,
+                    help="runs per scenario × arm cell (default 1; 3+ before quoting a result)")
+    ap.add_argument("--allow-stub", action="store_true",
+                    help="testing only: accept stub_writer.py and label the report a stub run")
     args = ap.parse_args(argv)
+    if args.samples < 1:
+        ap.error("--samples must be at least 1")
 
     cmd = os.environ.get("TECH_DOC_EVAL_CMD")
     if not cmd:
         print("TECH_DOC_EVAL_CMD is unset — e.g. TECH_DOC_EVAL_CMD='claude -p --model sonnet'",
               file=sys.stderr)
         return 2
-    if "stub_writer" in cmd:
+    is_stub = "stub_writer" in cmd
+    if is_stub and not args.allow_stub:
         print("TECH_DOC_EVAL_CMD points at the stub. A stub replays a stored document; it "
               "cannot measure a model.", file=sys.stderr)
         return 2
+    if is_stub:
+        print("STUB RUN — exercises the runner only; these numbers measure no model.")
 
     scenarios = args.scenario or sorted(H.SCENARIOS)
     arms = args.arm or ["with", "without"]
-    report: dict = {"command": cmd, "results": {}}
+    report: dict = {"command": cmd, "stub": is_stub, "samples": args.samples, "results": {}}
 
     for scenario in scenarios:
         fixture = H.load_fixture(H.SCENARIOS[scenario])
-        report["results"][scenario] = {}
+        report["results"][scenario] = {arm: [] for arm in arms}
         for arm in arms:
-            tmp = Path(tempfile.mkdtemp(prefix=f"tdw-ab-{arm}-"))
-            try:
-                output, requested = ARMS[arm](cmd, fixture, args.timeout)
-                passed, reasons = H.grade(output, fixture, tmp, requested=requested)
-            except Exception as exc:                       # harness failure, not a model score
-                print(f"[{scenario}/{arm}] HARNESS ERROR: {exc}", file=sys.stderr)
-                report["results"][scenario][arm] = {"error": str(exc)}
-                continue
-            finally:
-                shutil.rmtree(tmp, ignore_errors=True)
-            report["results"][scenario][arm] = {
-                "passed": passed,
-                "failure_count": len(reasons),
-                "reasons": reasons,
-                "requested_references": sorted(requested) if requested else [],
-                "output_chars": len(output),
-                "output": output,
-            }
-            verdict = "PASS" if passed else f"FAIL ({len(reasons)})"
-            print(f"[{scenario}/{arm}] {verdict}")
-            for reason in reasons:
-                print(f"    - {reason}")
+            for sample in range(1, args.samples + 1):
+                runs = report["results"][scenario][arm]
+                tmp = Path(tempfile.mkdtemp(prefix=f"tdw-ab-{arm}-"))
+                try:
+                    output, requested = ARMS[arm](cmd, fixture, args.timeout)
+                    passed, reasons = H.grade(output, fixture, tmp, requested=requested)
+                except Exception as exc:                   # harness failure, not a model score
+                    print(f"[{scenario}/{arm}#{sample}] HARNESS ERROR: {exc}", file=sys.stderr)
+                    runs.append({"error": str(exc)})
+                    continue
+                finally:
+                    shutil.rmtree(tmp, ignore_errors=True)
+                runs.append({
+                    "passed": passed,
+                    "failure_count": len(reasons),
+                    "reasons": reasons,
+                    "requested_references": sorted(requested) if requested else [],
+                    "output_chars": len(output),
+                    "output": output,
+                })
+                verdict = "PASS" if passed else f"FAIL ({len(reasons)})"
+                print(f"[{scenario}/{arm}#{sample}] {verdict}")
+                for reason in reasons:
+                    print(f"    - {reason}")
 
-    print("\n=== summary ===")
-    header = f"{'scenario':24s}" + "".join(f"{a:>12s}" for a in arms)
-    print(header)
-    tally = {a: [0, 0] for a in arms}
-    for scenario in scenarios:
-        row = f"{scenario:24s}"
-        for arm in arms:
-            r = report["results"][scenario].get(arm, {})
-            if "error" in r:
-                row += f"{'ERROR':>12s}"
-                continue
-            row += f"{('PASS' if r['passed'] else f'FAIL/{r['failure_count']}'):>12s}"
-            tally[arm][0] += 1 if r["passed"] else 0
-            tally[arm][1] += 1
-        print(row)
-    print()
-    for arm in arms:
-        ok, total = tally[arm]
-        print(f"  {arm:8s} {ok}/{total} scenarios pass the grader")
-    report["tally"] = {a: {"passed": t[0], "total": t[1]} for a, t in tally.items()}
+    report["tally"] = summarise(report, scenarios, arms)
 
     if args.out:
         Path(args.out).write_text(json.dumps(report, indent=2, ensure_ascii=False),

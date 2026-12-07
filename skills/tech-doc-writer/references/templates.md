@@ -22,6 +22,7 @@ title: <Document Title>
 owner: <team or person>
 status: draft            # draft | active | needs-update | deprecated
 last_updated: YYYY-MM-DD # must be a real calendar date
+review_cadence: monthly  # monthly: release/deploy/incident | quarterly | biannually
 applicable_versions: <e.g. kubectl 1.29+>  # required when the body pins a version
 ---
 
@@ -46,6 +47,7 @@ applicable_versions: <e.g. kubectl 1.29+>  # required when the body pins a versi
   ```bash
   <copy-paste command>
   ```
+- Verification level: <V1 executed | V2 sourced from file:line | V3 unverified>
 - Expected output:
   ```text
   <key output>
@@ -62,6 +64,9 @@ applicable_versions: <e.g. kubectl 1.29+>  # required when the body pins a versi
 - Rollback steps:
 
 ## 5. Troubleshooting (FAQ)
+
+## 6. Maintenance
+- Update when: <the commands, config keys or versions this runbook depends on change>
 ````
 
 **Minimum viable task doc**: must contain at least Prerequisites, Steps, Expected Output, Verification, Rollback. A task doc missing any of these five is not deliverable.
@@ -78,6 +83,7 @@ title: <Document Title>
 owner: <team or person>
 status: draft            # draft | active | needs-update | deprecated
 last_updated: YYYY-MM-DD # must be a real calendar date
+review_cadence: biannually  # background knowledge; quarterly if the subject moves faster
 ---
 
 # <Noun Phrase, e.g. "Connection Pool Internals">
@@ -129,6 +135,7 @@ title: <Document Title>
 owner: <team or person>
 status: draft            # draft | active | needs-update | deprecated
 last_updated: YYYY-MM-DD # must be a real calendar date
+review_cadence: quarterly  # parameters change with releases
 applicable_versions: <e.g. API v2>
 ---
 
@@ -176,7 +183,7 @@ Content-Type: application/json
 
 | Code | HTTP Status | Trigger Condition | Recommended Action |
 |------|-------------|-------------------|-------------------|
-| <code> | <http> | <trigger> | <action> |
+| <error-code> | <http> | <trigger> | <action> |
 
 ## 5. Compatibility and Version Differences
 
@@ -203,28 +210,36 @@ title: <Document Title>
 owner: <team or person>
 status: draft            # draft | active | needs-update | deprecated
 last_updated: YYYY-MM-DD # must be a real calendar date
+review_cadence: monthly  # incident procedures drift fastest
 ---
 
 # <Failure Symptom, e.g. "Order API 504 Timeouts">
 
-## Incident: <Title>
+## Summary
 - Symptom:
 - Impact:
 - Environment:
 - Root cause: <with evidence — logs, metrics, traces>
 
-#### Resolution Steps
-1. Step (command + expected output)
+## Prerequisites
+- Access: <dashboards, hosts and roles the responder needs>
+- Tools: <CLIs, with versions where behaviour differs>
+
+## Resolution Steps
+1. Step (command + expected output + verification level V1/V2/V3)
 2. ...
 
-#### Verification
+## Verification
 - Command:
 - Pass criteria:
 
-#### Prevention
+## Prevention
 - Monitoring:
-- Alert threshold:
+- Alert threshold: <metric, threshold and duration, e.g. p99 > 800 ms for 5 min>
 - Process improvement:
+
+## Maintenance
+- Update when: <the alert, the resolution commands or the service topology change>
 ````
 
 **Quality bar**: every troubleshooting doc must have evidence for the root cause (not "might be X"). Resolution steps must be executable with expected output. Prevention must include at least one monitoring item.
@@ -241,6 +256,7 @@ title: <Document Title>
 owner: <team or person>
 status: draft            # draft | active | needs-update | deprecated
 last_updated: YYYY-MM-DD # must be a real calendar date
+review_cadence: biannually  # a decision record changes when it is superseded
 ---
 
 # <RFC/ADR Number>: <Title>

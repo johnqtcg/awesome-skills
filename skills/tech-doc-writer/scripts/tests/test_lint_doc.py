@@ -99,8 +99,13 @@ class LintDocTests(unittest.TestCase):
             ("|:------|-----:|", True),
             ("| :---: | ---- |", True),
             ("|       |      |", False),   # blank data row
-            ("|   -   |      |", False),   # single dash is not an alignment cell
+            ("|   -   |      |", False),   # the blank second cell disqualifies the row
             ("| a | b |", False),
+            # GFM §4.10: one hyphen is a delimiter cell, and the outer pipes are optional.
+            ("|-|-|", True),
+            ("| :-: | - |", True),
+            ("--- | ---", True),
+            ("---", False),                # thematic break / setext underline: no pipe
         ):
             with self.subTest(line=line):
                 self.assertEqual(want, lint_doc.is_separator_row(line))
@@ -744,6 +749,276 @@ class ConfigTests(unittest.TestCase):
             for key in ("metadata", "staleness", "location", "aliases",
                         "reference_required_columns"):
                 self.assertIn(key, proc.stdout)
+
+
+REFERENCE_HEAD = """---
+title: Order API Parameter Reference
+owner: api-team
+status: active
+last_updated: 2026-06-11
+review_cadence: quarterly
+---
+
+# Order API Parameter Reference
+
+## Parameters
+
+"""
+
+
+def critical_checks(doc, doc_type="reference"):
+    return [f.check for f in lint(doc, doc_type) if f.severity == lint_doc.CRITICAL]
+
+
+class GfmTableTests(unittest.TestCase):
+    """Both Critical table checks recognised a table only by a leading `|` and a `---`
+    delimiter. GFM makes the outer pipes optional and accepts a single hyphen, so two tables
+    that render identically on GitHub to a checked one were invisible: a parameter table with
+    `TBD`, an empty cell and three of four required columns missing produced zero findings."""
+
+    def test_table_without_outer_pipes_is_checked(self):
+        doc = REFERENCE_HEAD + "Field | Description\n----- | -----------\nitem_id | TBD\nquantity |\n"
+        names = critical_checks(doc)
+        self.assertIn("table-columns", names)
+        self.assertGreaterEqual(names.count("table-cells"), 2, "TBD and the empty cell")
+
+    def test_single_hyphen_delimiter_row_is_a_table(self):
+        doc = REFERENCE_HEAD + "| Field | Description |\n|-|-|\n| item_id | the item |\n"
+        self.assertIn("table-columns", critical_checks(doc))
+
+    def test_escaped_pipe_is_not_a_cell_boundary(self):
+        self.assertEqual(["a \\| b", "c"], lint_doc.row_cells("| a \\| b | c |"))
+        doc = (REFERENCE_HEAD + "| Field | Type | Required | Default | Description |\n"
+               "|---|---|---|---|---|\n| mode | string | no | `a \\| b` | either value |\n")
+        self.assertEqual([], critical_checks(doc))
+        # One real cell in a two-column table: a split on the escaped pipe would see two.
+        short = REFERENCE_HEAD + "| Field | Default |\n|---|---|\n| a \\| b |\n"
+        hits = [f.message for f in lint(short, "reference") if f.check == "table-cells"]
+        self.assertTrue(any("1 of 2 cells" in m for m in hits), hits)
+
+    def test_short_row_counts_as_empty_cells(self):
+        doc = REFERENCE_HEAD + "| Field | Type | Description |\n|---|---|---|\n| port | int |\n"
+        hits = [f for f in lint(doc, "reference") if f.check == "table-cells"]
+        self.assertTrue(any("2 of 3 cells" in f.message for f in hits), [str(f) for f in hits])
+
+    def test_pipe_line_without_a_delimiter_row_is_not_a_table(self):
+        """GitHub renders it as a paragraph, so it has no cells to be empty."""
+        doc = GOOD_DOC + "\n| this line is not a table |  |\n"
+        self.assertNotIn("table-cells", checks(lint(doc, "task")))
+
+    def test_a_table_ends_at_a_blank_line(self):
+        doc = GOOD_DOC + "\n| A | B |\n|---|---|\n| 1 | 2 |\n\nplain paragraph\n"
+        self.assertNotIn("table-cells", checks(lint(doc, "task")))
+
+    def test_aligned_padding_in_a_pipe_less_table_is_not_a_spacing_error(self):
+        doc = GOOD_DOC + "\n字段   | Value\n------ | -----\n端口  6379 | x\n"
+        self.assertEqual([], [f for f in lint(doc, "task") if f.check == "pangu-spacing"])
+
+
+class PlaceholderTests(unittest.TestCase):
+    """Gate 0 forbids unfilled `<placeholders>`, and the templates fill every slot with one —
+    yet `<team or person>` passed as an owner and `<type>`/`<default>` passed the Critical
+    parameter-table check. A `<…>` value is exactly as non-empty as a real one."""
+
+    def test_placeholder_cells_are_critical_in_a_reference_doc(self):
+        doc = (REFERENCE_HEAD + "| Field | Type | Required | Default | Description |\n"
+               "|---|---|---|---|---|\n| item_id | <type> | <yes/no> | <default> | <constraint> |\n")
+        hits = [f for f in lint(doc, "reference") if f.check == "table-cells"]
+        self.assertEqual(4, len(hits), [str(f) for f in hits])
+        self.assertTrue(all(f.severity == lint_doc.CRITICAL for f in hits))
+
+    def test_a_value_in_inline_code_is_not_a_placeholder(self):
+        doc = (REFERENCE_HEAD + "| Field | Type | Required | Default | Description |\n"
+               "|---|---|---|---|---|\n| conn | *Conn | no | `<nil>` | pool handle |\n")
+        self.assertEqual([], critical_checks(doc))
+
+    def test_placeholder_recognition(self):
+        for value, want in (
+            ("<default>", True), ("<yes/no>", True), ("<e.g. kubectl 1.29+>", True),
+            ("<team or person>", True), ("<br>", False), ("<img src=a.png>", False),
+            ("<https://example.com>", False), ("<ops@example.com>", False),
+            ("`<nil>`", False), ("List<String>", False), ("default", False),
+        ):
+            with self.subTest(value=value):
+                self.assertEqual(want, lint_doc.is_placeholder(value))
+
+    def test_placeholder_metadata_is_critical(self):
+        doc = GOOD_DOC.replace("owner: alice", "owner: <team or person>")
+        hits = [f for f in lint(doc, "task") if f.check == "metadata"]
+        self.assertEqual(1, len(hits))
+        self.assertEqual(lint_doc.CRITICAL, hits[0].severity)
+        self.assertIn("unfilled template placeholder", hits[0].message)
+        self.assertEqual("owner", hits[0].message.split("`")[1])
+
+    def test_placeholder_applicable_versions_does_not_silence_the_version_check(self):
+        doc = GOOD_DOC.replace("applicable_versions: Redis 7.2+",
+                               "applicable_versions: <e.g. Redis 7.2+>")
+        doc = doc.replace("## Maintenance", "Requires Redis 7.2.1.\n\n## Maintenance")
+        self.assertIn("applicable-versions", checks(lint(doc, "task")))
+
+
+class FrontmatterRobustnessTests(unittest.TestCase):
+    """False Criticals block a correct document, which is worse than a miss."""
+
+    def test_byte_order_mark_does_not_hide_the_frontmatter(self):
+        self.assertEqual([], lint("\ufeff" + GOOD_DOC, "task"))
+
+    def test_block_list_owner_is_read(self):
+        for owner in ("owner:\n  - alice\n  - bob", "owner:\n- alice\n- bob"):
+            with self.subTest(owner=owner):
+                doc = GOOD_DOC.replace("owner: alice", owner)
+                self.assertEqual([], [f for f in lint(doc, "task") if f.check == "metadata"])
+                fm, _b, _o = lint_doc.split_frontmatter(doc)
+                self.assertEqual("alice, bob", fm["owner"])
+
+    def test_folded_block_scalar_title_is_read(self):
+        doc = GOOD_DOC.replace("title: Deploy Redis Cluster",
+                               "title: >\n  Deploy Redis\n  Cluster")
+        self.assertEqual([], lint(doc, "task"))
+
+    def test_empty_value_with_no_items_is_still_missing(self):
+        doc = GOOD_DOC.replace("owner: alice", "owner:")
+        self.assertIn("metadata", checks(lint(doc, "task")))
+
+
+class ListFenceTests(unittest.TestCase):
+    """A fence inside a list item is indented relative to the item's content column. `1.  Step`
+    puts that column at 4, so the code under it sits four spaces in — which a margin-relative
+    `^ {0,3}` read as prose: the Chinese comment inside was reported as a pangu violation and
+    the untagged fence was never reported."""
+
+    LIST_DOC = GOOD_DOC + "\n1.  重启服务：\n\n    ```\n    # 重启order服务\n    systemctl restart order\n    ```\n"
+
+    def test_fence_inside_a_list_item_is_code(self):
+        findings = lint(self.LIST_DOC, "task")
+        self.assertEqual([], [f for f in findings if f.check == "pangu-spacing"],
+                         [str(f) for f in findings])
+        self.assertIn("code-fence-lang", checks(findings))
+        self.assertNotIn("fence-balance", checks(findings))
+
+    def test_unclosed_fence_inside_a_list_item_is_critical(self):
+        doc = GOOD_DOC + "\n1.  Restart:\n\n    ```bash\n    systemctl restart order\n"
+        self.assertIn("fence-balance", checks(lint(doc, "task")))
+
+    def test_four_spaces_outside_a_list_is_an_indented_block_not_a_fence(self):
+        doc = GOOD_DOC + "\nParagraph.\n\n    ```\n    literal\n"
+        names = checks(lint(doc, "task"))
+        self.assertNotIn("fence-balance", names)
+        self.assertNotIn("code-fence-lang", names)
+
+    def test_fence_as_the_first_content_of_a_list_item(self):
+        rows = list(lint_doc.scan("- ```bash\n  ls 中文\n  ```\nafter\n"))
+        self.assertEqual([True, True, True, False], [r[2] for r in rows])
+
+    def test_every_fence_consumer_agrees(self):
+        """fence-balance and code-fence-lang used to keep their own fence loops."""
+        events = [(e, info) for *_rest, e, info in lint_doc.walk(self.LIST_DOC)]
+        opens = [info for e, info in events if e == "open"]
+        self.assertEqual(["bash", ""], opens, "GOOD_DOC's ```bash, then the list item's fence")
+        self.assertEqual(2, [e for e, _ in events].count("close"))
+        untagged = [f for f in lint(self.LIST_DOC, "task") if f.check == "code-fence-lang"]
+        self.assertEqual(opens.count(""), len(untagged))
+
+
+class VersionSensitivityTests(unittest.TestCase):
+    """`version-sensitive` decides both a warning and a scorecard denominator. The linter knew
+    12 products and required a dotted version, while SKILL.md said "pins a concrete version":
+    nginx 1.25.3, PostgreSQL 16 and JDK 21 were not version-sensitive to the tool, and a writer
+    who followed the prose was graded as having the wrong denominator."""
+
+    POSITIVE = ("nginx 1.25.3", "PostgreSQL 16", "Node.js 20", "JDK 21", "Spring Boot 3.2.1",
+                "Elasticsearch 8.11", "Ubuntu 22.04", "Oracle 19c", "`Go 1.24`", "v1.29.0",
+                "Redis 7.2.1", "Python 3")
+    NEGATIVE = ("3 Redis nodes", "Kafka 3 brokers", "In spring 2025 we migrated",
+                "node 3 is NotReady", "go 2 steps back", "Python", "Figure 1.2 shows",
+                "run `python3 scripts/check.py`")   # an executable name, not a release
+
+    def test_versions_are_recognised(self):
+        for text in self.POSITIVE:
+            with self.subTest(text=text):
+                self.assertIsNotNone(lint_doc.version_mention(f"Requires {text} here.\n"))
+
+    def test_counts_and_ordinary_words_are_not_versions(self):
+        for text in self.NEGATIVE:
+            with self.subTest(text=text):
+                self.assertIsNone(lint_doc.version_mention(f"{text}.\n"))
+
+    def test_versions_in_fenced_code_and_urls_do_not_count(self):
+        body = "See https://redis.io/docs/7.2.1/ for details.\n\n```yaml\nimage: redis:7.2.1\n```\n"
+        self.assertIsNone(lint_doc.version_mention(body))
+
+    def test_the_warning_and_the_scorecard_condition_agree(self):
+        """One definition: the grader's denominator and the warning cannot disagree."""
+        for text in self.POSITIVE + self.NEGATIVE:
+            doc = GOOD_DOC.replace("applicable_versions: Redis 7.2+\n", "").replace(
+                "使用 Redis 集群部署 3 个节点。", f"{text}.")
+            with self.subTest(text=text):
+                warned = "applicable-versions" in checks(lint(doc, "task"))
+                self.assertEqual(warned,
+                                 lint_doc.document_conditions(doc)["version-sensitive"])
+
+    def test_scorecard_resolves_conditions_from_the_document(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "doc.md"
+            path.write_text(GOOD_DOC, encoding="utf-8")
+            out = subprocess.run(
+                [sys.executable, str(SCRIPT), str(path), "--type", "task", "--scorecard",
+                 "--today", "2026-06-15"], capture_output=True, text=True).stdout
+        self.assertIn("version-sensitive=no", out, "versions only in metadata, not the body")
+        self.assertRegex(out, r"Hygiene\s+applicable=3 conditional=0 n/a=4")
+        doc = GOOD_DOC.replace("## Maintenance", "Requires Redis 7.2.1.\n\n## Maintenance")
+        counts = lint_doc.scorecard_counts("task", lint_doc.document_conditions(doc))
+        self.assertEqual((4, 0, 3), counts["Hygiene"])
+
+
+class TitleFillerTests(unittest.TestCase):
+    """SKILL.md defines filler as articles and padding openers. The linter also listed
+    `simple`, `basic` and `complete`, and matched a capital `A` anywhere — so `Simple Queue
+    Service`, `Basic Auth` and `Plan A Rollout` were warned as padded titles."""
+
+    def filler(self, title):
+        doc = GOOD_DOC.replace("title: Deploy Redis Cluster", f"title: {title}").replace(
+            "# Deploy Redis Cluster", f"# {title}")
+        return [f for f in lint(doc, "task") if "filler" in f.message]
+
+    def test_names_are_not_filler(self):
+        for title in ("Simple Queue Service Setup", "Configure Basic Auth", "Plan A Rollout",
+                      "Complete Payment Callback Flow"):
+            with self.subTest(title=title):
+                self.assertEqual([], self.filler(title))
+
+    def test_filler_is_still_caught(self):
+        for title in ("A Guide to Redis", "Deploy the Service", "The Redis Cache",
+                      "An Overview of Sharding", "关于缓存", "Comprehensive Redis Guide",
+                      "Deploy The Service"):
+            with self.subTest(title=title):
+                self.assertTrue(self.filler(title))
+
+
+class ConfigKeyTests(unittest.TestCase):
+    """docs-as-code.md admitted that a typo in a *field* name was silently ignored: `max_age_day`
+    left the 365-day default in force while the author believed they had set 30."""
+
+    def load(self, raw):
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = Path(tmp) / ".techdocrc.json"
+            cfg.write_text(json.dumps(raw), encoding="utf-8")
+            return lint_doc.load_config(str(cfg), Path(tmp) / "doc.md")
+
+    def test_unknown_key_inside_a_section_is_rejected(self):
+        for raw in ({"staleness": {"max_age_day": 30}}, {"pangu": {"enable": False}}):
+            with self.subTest(raw=raw):
+                with self.assertRaisesRegex(ValueError, "unknown key"):
+                    self.load(raw)
+
+    def test_a_section_must_be_an_object(self):
+        with self.assertRaisesRegex(ValueError, "must be an object"):
+            self.load({"title": 5})
+
+    def test_user_keyed_maps_are_not_second_guessed(self):
+        cfg, _path = self.load({"metadata": {"aliases": {"owner": ["maintainer"]}},
+                                "staleness": {"cadence_days": {"weekly": 7}}})
+        self.assertEqual(7, cfg["staleness"]["cadence_days"]["weekly"])
 
 
 class ContractGuardTests(unittest.TestCase):

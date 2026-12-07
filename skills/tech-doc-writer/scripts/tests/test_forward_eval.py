@@ -113,23 +113,11 @@ def document_conditions(doc: str) -> dict:
 
     Accepting any denominator inside min..max was too weak: for a concept doc both `2/2` and
     `2/3` passed, so the check could not tell whether a conditional item genuinely applied.
-    These predicates make the denominator exact."""
-    lint_doc = _load_lint_doc()
-    text = doc or ""
-    fm, body, _off = lint_doc.split_frontmatter(text)
-    return {
-        # A diagram is a mermaid block, an embedded image, or an explicit figure reference.
-        # Flags go in the `flags=` argument: an inline `(?im)` mid-pattern is a PatternError
-        # on modern Python.
-        "diagrams present": bool(
-            re.search(r"```mermaid|!\[[^\]]*\]\(|^\s*(figure|diagram)\s*\d*\s*[:.]",
-                      text, re.I | re.M)),
-        # Version-sensitive iff the body pins a concrete version (same rule the linter uses).
-        "version-sensitive": bool(lint_doc.VERSION_MENTION_RE.search(body)),
-        # Error codes apply to an API reference: HTTP statuses or a machine-readable code column.
-        "api doc": bool(
-            re.search(r"(?i)\b(HTTP\s*status|status\s*code|error\s*code)s?\b|\b[45]\d{2}\b", text)),
-    }
+
+    The predicates live in lint_doc.py, the same function `lint_doc.py --scorecard` prints for
+    the writer. This file used to carry its own copy, which searched code blocks for versions
+    while the linter searched prose — the writer and the grader could not agree."""
+    return _load_lint_doc().document_conditions(doc or "")
 
 
 def applicable_bounds(tier: str, doc_type, doc: str | None = None):
@@ -744,6 +732,33 @@ class LiveHarnessPlumbingTest(unittest.TestCase):
 
     def test_stub_exists_and_is_runnable(self):
         self.assertTrue(self.STUB.is_file(), f"missing {self.STUB}")
+
+    def _ab(self, *extra, stub_mode=None):
+        env = dict(os.environ)
+        env["TECH_DOC_EVAL_CMD"] = f"{sys.executable} {self.STUB}"
+        env.pop("STUB_MODE", None)
+        if stub_mode:
+            env["STUB_MODE"] = stub_mode
+        return subprocess.run(
+            [sys.executable, str(TESTS_DIR / "ab_eval.py"), "--scenario", "runbook_write",
+             "--arm", "with", *extra],
+            env=env, capture_output=True, text=True, timeout=300, errors="replace")
+
+    def test_ab_runner_counts_every_sample(self):
+        """One sample per cell could not separate an effect from run-to-run variance; the
+        runner must actually repeat the cell and report passes out of N."""
+        good = self._ab("--allow-stub", "--samples", "2")
+        self.assertEqual(0, good.returncode, good.stderr[-2000:])
+        self.assertRegex(good.stdout, r"runbook_write\s+2/2")
+        self.assertEqual(2, good.stdout.count("[runbook_write/with#"))
+        bad = self._ab("--allow-stub", "--samples", "2", stub_mode="bad")
+        self.assertRegex(bad.stdout, r"runbook_write\s+0/2")
+        self.assertRegex(bad.stdout, r"(?m)^\s+2 with\s+.*lint_doc\.py critical")
+
+    def test_ab_runner_refuses_a_stub_unless_told(self):
+        proc = self._ab()
+        self.assertEqual(2, proc.returncode)
+        self.assertIn("cannot measure a model", proc.stderr)
 
     def test_harness_passes_on_replayed_good_exemplars(self):
         proc = self._run()

@@ -9,7 +9,7 @@ description: >
   staleness detection (age against review cadence, not merely a date field).
   Supports concept docs, task docs, reference docs, troubleshooting docs, and
   design docs (RFC/ADR).
-allowed-tools: Read, Write, Edit, Grep, Glob, Bash(git log*), Bash(git diff*), Bash(git show*), Bash(go vet*), Bash(go build*), Bash(go test*), Bash(make -n*), Bash(kubectl explain*), Bash(helm template*), Bash(terraform validate*), Bash(docker compose config*), Bash(*lint_doc.py*)
+allowed-tools: Read, Write, Edit, Grep, Glob
 ---
 
 # Tech Doc Writer
@@ -60,15 +60,12 @@ Gates are serial. Each must pass before the next. If a gate cannot be executed, 
 #### The Verification Ladder
 
 This skill documents runbooks for stacks it cannot execute — `kubectl`, `docker`, `npm`,
-`psql`, `terraform apply`. Only read-only and dry-run probes are granted (see
-`allowed-tools`), so "the command was executed" is not achievable for most task docs. Two
-different properties were previously conflated under one Critical item, which made the top
-quality tier unreachable by construction for exactly the documents this skill exists to write.
-They are now separate:
+`psql`, `terraform apply` — so "the command was executed" is not achievable for most task docs.
+Whether a command *runs* and whether it is *right* are therefore separate properties:
 
 | Level | Meaning | How it is established |
 |---|---|---|
-| **V1 executed** | Ran it; the pasted output is real | A granted read-only/dry-run probe, or output the user supplied |
+| **V1 executed** | Ran it; the pasted output is real | You ran it after the user approved the permission prompt, or the user ran it and pasted the output |
 | **V2 sourced** | Traced to a checked-in artefact | `Grep`/`Read` a Makefile target, CI workflow, deploy script, or existing runbook — **cite the file and line** |
 | **V3 unverified** | Neither | Must carry `<!-- UNVERIFIED: <what could not be checked> -->` |
 
@@ -81,6 +78,10 @@ They are now separate:
   version-specific behaviour): ask the user to run it and paste the output, or to grant the
   specific command. Do not silently downgrade to V3 and present the doc as complete.
 - Never upgrade a level because the command "obviously works".
+- **No command is pre-approved** (`allowed-tools` grants no `Bash`). Each candidate — `git log`,
+  `go vet`, `make -n`, `kubectl explain`, even the bundled linter — has a flag that writes a file
+  or runs a program, so whether any of them runs, `lint_doc.py` included, is decided by the
+  user's own permission settings.
 
 ### Gate 1: Repo Context Scan
 
@@ -125,27 +126,25 @@ Run after writing/reviewing. Results must be reported in the output.
 of doc types, or `[..., when X]`. Score like this:
 
 1. **Determine applicability first.** An item is `N/A` when its tag excludes this doc type, or
-   when its `when` condition does not hold. Resolve each condition **from the document you
-   produced**, by the same rule the tooling uses — not from intent:
+   when its `when` condition does not hold. Do not decide the conditions yourself: run
+   `scripts/lint_doc.py <file> --type <t> --scorecard`, which resolves each one **from the
+   document** and prints the applicable and N/A counts per tier. The grader uses the same
+   function, so its denominator and yours cannot disagree.
 
    | Condition | Holds when the document… |
    |---|---|
    | `diagrams present` | contains a Mermaid block, an embedded image, or a numbered figure |
-   | `version-sensitive` | **the body** pins a concrete version (`Redis 7.2.1`, `Go 1.24`). Filling `applicable_versions` does not by itself make the item applicable — a live run counted it as applicable on that basis and over-stated its denominator by one |
+   | `version-sensitive` | **prose outside code blocks** names a product with a version — `Redis 7.2.1`, `nginx 1.25.3`, `PostgreSQL 16`, `JDK 21`, `Oracle 19c`, `v1.29.0` (the product list is `VERSION_MENTION_RE` in the linter). Filling `applicable_versions` does not by itself make the item applicable |
    | `api doc` | documents HTTP statuses or a machine-readable error-code column |
    | `a related doc exists` | n/a — this item is unconditional; declaring the document standalone satisfies it |
 2. **`N/A` items leave the denominator.** The threshold is a ratio of *applicable* items, not a
    fixed count: the Standard and Hygiene tiers each need **≥ ⅔ of their applicable items**,
-   rounded up.
+   rounded up. (A fixed count could never be met by a Concept doc, which has 2 applicable
+   Standard items.)
 3. **A tier with 0 applicable items passes trivially** — record `Standard: n/a (0 applicable)`.
 4. **Critical is per-item, not a ratio**: every *applicable* Critical item must pass. An `N/A`
    Critical item is not a failure.
 5. **Report the arithmetic**, not just a verdict: `Standard: 2/2 applicable (4 N/A) → PASS`.
-
-Why a ratio and not `≥ 4/6`: with a fixed count the tier was **unpassable** for three of the
-five doc types — a Concept doc has only 2 applicable Standard items, Reference 3, Design 2, so
-`≥ 4/6` could never be met no matter how good the document was. `scripts/lint_doc.py --type <t>`
-prints the applicable counts so the denominator is not guessed.
 
 **Critical (any FAIL → document not deliverable)**
 - [ ] Commands are copy-paste-runnable **in form** and each carries a verification level (Gate 0); no V3 command is presented as verified [task, troubleshooting] or code is marked as snippet [concept]
@@ -171,12 +170,7 @@ prints the applicable counts so the denominator is not guessed.
 - [ ] Maintenance trigger conditions noted (when must this doc be updated?) [task, troubleshooting]
 - [ ] Prevention section with quantifiable monitoring/alerting thresholds [troubleshooting]
 
-Critical failures block delivery. Record scorecard results in output.
-
-Two items were absolutes that no design doc could satisfy: **80 % structured information** suits
-a reference or runbook and harms an argument carried in prose, so it is type-scoped and paired
-with a scannability item; **zero synonym mixing** is now consistency *after* first definition, so
-a bilingual doc may name a thing once in both languages. Both are mirrored in
+Critical failures block delivery. Record scorecard results in output. The tiers are mirrored in
 `lint_doc.SCORECARD`; a contract test fails if the two drift.
 
 ## Degradation Strategy
@@ -197,8 +191,8 @@ Each step runs only if the previous one failed.
 already declined to specify. **Absence of a reply inside one turn is not "cannot ask"** — if you
 have asked, wait; do not ask and then answer yourself in the same turn.
 
-So the earlier rule "unclear audience → STOP and ASK" is **R2**, and Level 2 is **R3**. They are
-sequential states, never alternatives. Recording which step resolved it is mandatory (see below).
+"Unclear audience → ask" is **R2**, and Level 2 is **R3**. They are
+sequential states, never alternatives. Recording which step resolved it is mandatory.
 
 | Level | Condition | Behavior |
 |-------|-----------|----------|
@@ -249,7 +243,9 @@ Apply these rules while writing:
   interaction is linear (A calls B calls C) or when the components are named once and never
   referenced again. A diagram that restates a single sentence costs maintenance and pays nothing.
 - Prefer Mermaid (GitHub/GitLab native) or ASCII art (diffable).
-- **Mermaid complexity limit**: Keep diagrams ≤ 15 nodes. If logic requires more, split into multiple sub-diagrams with cross-references. Overly complex Mermaid frequently fails to render.
+- **Mermaid readability budget**: keep diagrams ≤ 15 nodes; split larger logic into
+  sub-diagrams with cross-references. The budget is for the reader — Mermaid itself refuses to
+  render only beyond `maxTextSize` (50,000 characters) or `maxEdges` (500), its defaults.
 - Every diagram: title + legend + naming consistent with prose.
 
 **Title — SPA Principle**:
@@ -296,9 +292,9 @@ Run the scorecard in two layers:
 
    | Check | Severity | What it decides |
    |---|---|---|
-   | `metadata` / `status-value` / `date-format` | critical | required fields present, status in vocabulary, date a real calendar date |
+   | `metadata` / `status-value` / `date-format` | critical | required fields present and not a `<placeholder>`, status in vocabulary, date a real calendar date |
    | `fence-balance` | critical | no unclosed fence (an unclosed one blinds every later check) |
-   | `table-cells` | critical for `reference` | no `TBD` or empty cells |
+   | `table-cells` | critical for `reference` | no `TBD`, `<placeholder>` or empty cells, in any GFM table (outer pipes optional; a short row counts as empty cells) |
    | `table-columns` | critical for `reference` | a parameter table actually declares Type / Required / Default / Description |
    | `staleness` | warning | age measured against the declared `review_cadence`, or the 365-day default; future dates flagged |
    | `maintenance` | warning | a task/troubleshooting doc says when it must be revised |
@@ -401,7 +397,7 @@ When the document requires diagrams, flowcharts, or visual structure:
 → Load `references/writing-quality-guide.md` §Visual Expression for diagram type selection (sequence, flowchart, ER, state), Mermaid syntax conventions, and diagram placement rules.
 
 When the user explicitly asks about doc CI pipelines, PR templates, auto-generation, or doc-as-code infrastructure:
-→ Load `references/docs-as-code.md` for CI check configurations, PR template structure, auto-generation tooling options, and doc ownership policies. **Do not load** for normal Write/Review/Improve tasks — adds ~780 tokens with no benefit for document creation.
+→ Load `references/docs-as-code.md` for CI check configurations, PR template structure, auto-generation tooling options, and doc ownership policies. **Do not load** for normal Write/Review/Improve tasks — it is CI and tooling material with no bearing on the document itself.
 
 ## Output Contract
 
@@ -430,8 +426,8 @@ maintenance:    cadence: <monthly|quarterly|biannually>; triggers: <comma-separa
 assumptions:    [list of anything inferred rather than confirmed, or "none"]
 ```
 
-Example — note the denominators differ from a fixed 6 because `task` docs have 4 applicable
-Critical, 5 Standard, and 3 unconditional Hygiene items:
+Example — a `task` doc with no diagram and no pinned version, so `--scorecard` resolves both
+conditional Hygiene items to N/A (a contract test recomputes every number here):
 
 ```
 ── tech-doc-writer output ──
@@ -441,7 +437,7 @@ degradation:    Level 1 (Full)
 doc_type:       task
 audience:       backend dev / deploy service / knows Docker basics
 scorecard:      Critical: 4/4 applicable (1 N/A) | Standard: 5/5 applicable (1 N/A) |
-                Hygiene: 3/3 applicable (2 conditional, 1 N/A)
+                Hygiene: 3/3 applicable (4 N/A)
 files:          [docs/deploy-user-service.md]
 maintenance:    cadence: monthly; triggers: deploy script change, infra version bump
 assumptions:    [assumed reader has VPN access based on repo context]
@@ -470,8 +466,8 @@ Run `scripts/run_regression.sh` to verify skill integrity:
 - **Cross-layer drift**: `rationale/` and `evaluate/` still describe *this* skill; the Phase 4
   check table and the linter agree in both directions
 - **Linter self-check**: the bundled reference docs pass the linter they ship with
-- **Coverage matrix**: `scripts/tests/COVERAGE.md`, including false-positive rates measured
-  against a real 987-file corpus
+- **Coverage matrix**: `scripts/tests/COVERAGE.md`, including old-vs-new finding counts over
+  the repository's markdown corpus for every check that changed
 
 The forward evaluation needs a model and is opt-in:
 

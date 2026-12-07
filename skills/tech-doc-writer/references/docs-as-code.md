@@ -13,7 +13,7 @@ Treat documentation with the same rigor as code. Add these checks to the CI pipe
 | Scorecard floor + staleness | `scripts/lint_doc.py` | Metadata, table completeness, fences, Pangu spacing, and document age vs. review cadence |
 | Markdown format | markdownlint | Heading levels, list indentation, blank lines |
 | Spelling | cspell / aspell | Catch typos in mixed Chinese/English text |
-| Link validity | markdown-link-check | Detect dead links and 404s |
+| Link validity | lychee | Detect dead links and 404s |
 | Code block compilation | `go vet` / `go build` | Ensure Go code examples actually compile |
 | Terminology consistency | Vale (custom rules) | Detect synonym mixing (e.g. "集群" vs "cluster") |
 
@@ -23,7 +23,8 @@ Treat documentation with the same rigor as code. Add these checks to the CI pipe
    has gone stale. Run it over changed docs on every PR, and over the whole tree on a schedule
    (staleness is a function of the clock, so it surfaces with no commit to trigger it).
 2. **markdownlint** — catches 80% of formatting issues with near-zero setup.
-3. **markdown-link-check** — dead links are the fastest path to reader distrust.
+3. **lychee** — dead links are the fastest path to reader distrust. It is the checker the
+   workflow below uses; any maintained link checker serves.
 4. **cspell** — add a `.cspell.json` with custom dictionary for domain terms.
 5. **Vale** — higher setup cost but catches terminology drift.
 6. **Code block compilation** — extract blocks into `_example_test.go` files.
@@ -61,8 +62,9 @@ Drop a `.techdocrc.json` beside your docs — the nearest one to the linted file
 | `pangu.*` | English-only repos (`"enabled": false`), or a house style that tolerates loose spacing |
 | `tables.reference_required_columns` | Your parameter tables genuinely need a different column set |
 
-Verify the merge before trusting it — a typo in a section name is rejected rather than silently
-ignored, but a typo in a *field* name is not:
+A typo in a section or field name (`"max_age_day"`) is rejected with exit code 3 rather than
+silently ignored; only the keys of the user-keyed maps (`aliases`, `cadence_days`) are free.
+Print the effective merge to confirm what the linter will enforce:
 
 ```bash
 python3 scripts/lint_doc.py docs/some-page.md --print-config
