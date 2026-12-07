@@ -555,13 +555,22 @@ class TestToolPinsAgree(unittest.TestCase):
     v2.13.2 in the CI skill, v2.6.2 in bestpractice), so `make lint` locally and
     the CI lint job ran different linters over the same tree. The sibling check
     skips when go-ci-workflow is not installed next to this skill.
+
+    On the go-ci-workflow side only its pinned-tools table is read. That skill
+    names the table its single source of truth and its own
+    TestToolVersionCurrency binds every example install to it. The first
+    version of this test grepped the example shapes instead
+    (`govulncheck@vX.Y.Z`, the installer's version argument), and went red when
+    go-ci-workflow removed the govulncheck install from its workflows in favour
+    of `make install-tools` (8acd0cf) — the pin had not changed, only where it
+    was written.
     """
 
     LINT = re.compile(r"GOLANGCI_LINT_VERSION\s*\?=\s*(v\d+\.\d+\.\d+)")
     VULN = re.compile(r"GOVULNCHECK_VERSION\s*\?=\s*(v\d+\.\d+\.\d+)")
-    CI_LINT = (re.compile(r"GOLANGCI_LINT_VERSION\s*\?=\s*(v\d+\.\d+\.\d+)"),
-               re.compile(r"golangci-lint-install\.sh\"\s+-b\s+\S+\s+(v\d+\.\d+\.\d+)"))
-    CI_VULN = re.compile(r"golang\.org/x/vuln/cmd/govulncheck@(v\d+\.\d+\.\d+)")
+    # A table row: | govulncheck | `golang.org/x/vuln/cmd/govulncheck` | `v1.8.0` | 2026-09-16 |
+    CI_LINT = re.compile(r"^\|\s*golangci-lint\s*\|\s*`[^`]+`\s*\|\s*`(v\d+\.\d+\.\d+)`\s*\|", re.M)
+    CI_VULN = re.compile(r"^\|\s*govulncheck\s*\|\s*`[^`]+`\s*\|\s*`(v\d+\.\d+\.\d+)`\s*\|", re.M)
 
     @staticmethod
     def _sources(root):
@@ -594,11 +603,12 @@ class TestToolPinsAgree(unittest.TestCase):
             self.skipTest("go-ci-workflow is not installed next to this skill")
         for name, ours_pat, theirs_pats in (
                 ("golangci-lint", self.LINT, self.CI_LINT),
-                ("govulncheck", self.VULN, (self.CI_VULN,))):
+                ("govulncheck", self.VULN, self.CI_VULN)):
             with self.subTest(tool=name):
                 ours = set(self._pins(SKILL_DIR, ours_pat))
-                theirs = set(self._pins(sibling, *theirs_pats))
-                self.assertTrue(theirs, f"no {name} pin found in go-ci-workflow — pattern is stale")
+                theirs = set(self._pins(sibling, theirs_pats))
+                self.assertTrue(theirs, f"no {name} row found in go-ci-workflow's pinned-tools "
+                                        f"table — the table moved or the pattern is stale")
                 self.assertEqual(ours, theirs,
                                  f"{name}: go-makefile-writer pins {sorted(ours)}, "
                                  f"go-ci-workflow pins {sorted(theirs)}")

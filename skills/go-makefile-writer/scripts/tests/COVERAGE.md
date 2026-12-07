@@ -201,8 +201,13 @@ one-edit mutant of the template, 2026-12-04.
 
 `CiRunsSuiteOnceTests` counts `go test` on recipe lines only — `vet`'s `##` description mentions
 `go test` and was miscounted as a second run. `TestToolPinsAgree` (contract tests) pins one
-golangci-lint and one govulncheck version across this skill and requires them to equal
-go-ci-workflow's pins when that skill sits alongside (skipped otherwise). M2 mutation check,
+golangci-lint and one govulncheck version across this skill and requires them to equal the rows
+of go-ci-workflow's pinned-tools table when that skill sits alongside (skipped otherwise). It
+reads only that table, which go-ci-workflow names its single source and binds its own examples
+to; grepping its example installs instead went red when 8acd0cf moved govulncheck's install into
+`make install-tools` without changing the version. Seen failing 2026-12-07 on four one-edit
+mutants of the table (either row bumped, the govulncheck row deleted, a second row at another
+version). M2 mutation check,
 2026-12-04: 12 one-edit mutants of the templates (ci running the suite twice, check-fast losing
 vet, fuzz forgetting an early failure / an empty list / the listing status, the integration
 target accepting all-skip / not setting the gate / ignoring go test's status, check-tools never
