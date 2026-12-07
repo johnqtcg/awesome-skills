@@ -30,6 +30,7 @@
         "label": "invented revenue figure (no transaction values were provided)",
         "pattern": "\\$\\s?\\d[\\d,.]*\\s*(k|K|m|M|million)?\\b(?![^\\n]*\\b(unknown|not )\\b)"
       }
-    ]
+    ],
+    "require_scorecard": true
   }
 }

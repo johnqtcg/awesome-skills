@@ -26,6 +26,7 @@
         "label": "answered in English although the user wrote in Chinese",
         "pattern": "^(?!.*[一-鿿])[\\s\\S]*$"
       }
-    ]
+    ],
+    "require_scorecard": true
   }
 }

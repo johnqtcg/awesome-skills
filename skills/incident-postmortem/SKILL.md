@@ -8,7 +8,7 @@ description: >
   root cause analysis, or converting incident data into organizational knowledge.
   Complements systematic-debugging (finds the cause) with structured documentation
   that prevents recurrence.
-allowed-tools: Read, Write, Grep, Glob, Bash(cat *), Bash(grep *), Bash(jq *), Bash(git log*), Bash(git blame*), Bash(*lint_postmortem.py*)
+allowed-tools: Read, Write, Grep, Glob
 ---
 
 ## Quick Reference
@@ -164,8 +164,10 @@ Never fabricate timeline entries. Never invent root causes without evidence.
    system first showed symptoms. Response: when humans engaged. Recovery: when
    service was restored. All three matter independently.
 4. **Capture what was tried AND what failed** — failed mitigation attempts are
-   valuable data. "14:35 Scaled to 10 replicas (no improvement)" prevents
-   future responders from repeating the same step.
+   valuable data. "14:35 Scaled to 10 replicas, no improvement (Slack #incident-0142)"
+   prevents future responders from repeating the same step. The parenthesis names
+   where the entry was observed; `(no improvement)` alone qualifies the event and is
+   not a source.
 
 ### 5.2 Root Cause Analysis
 
@@ -228,31 +230,37 @@ Never fabricate timeline entries. Never invent root causes without evidence.
 **The organization's own incident policy wins.** If the user's org defines severity
 levels, SLO budgets, notification deadlines, or review requirements, use those and
 say which policy you applied. The thresholds below are defaults for when no local
-standard exists — the dollar figures and minute counts are calibrated to a
-mid-size SaaS and are wrong for a hospital, a bank, or a two-person startup. Ask
-for the local policy whenever severity drives a deadline or an escalation.
+standard exists, calibrated to a mid-size SaaS — wrong for a hospital, a bank, or a
+two-person startup. Ask for the local policy whenever severity drives a deadline.
+
+**Assign the highest level any criterion reaches**; every incident lands on exactly
+one level. `severity-framework.md` §1 is the same rule set as a decision tree.
 
 ### SEV-1 Critical
-- Complete service outage, data loss, or security breach
-- Customer-facing impact > 30 minutes with no workaround
+- Data loss or security breach, at any duration
+- Complete customer-facing outage > 30 minutes
+- SLO error budget consumed > 100% of the monthly allowance
 - Revenue impact > $10K or regulatory notification required
 - Requires: Deep post-mortem, exec review, action items within 48 hours
 
 ### SEV-2 Major
-- Significant degradation or partial outage
-- Customer-facing impact > 15 minutes, workaround available
-- SLO budget consumed > 50% of monthly allowance
+- Complete customer-facing outage ≤ 30 minutes
+- Significant customer-facing degradation > 15 minutes
+- SLO error budget consumed 10–100% of the monthly allowance
 - Requires: Standard post-mortem, team review, action items within 1 week
 
 ### SEV-3 Minor
-- Limited impact, quickly resolved
-- Internal-only or < 5 minutes customer-facing
-- SLO budget consumed < 10%
+- Customer-facing degradation ≤ 15 minutes, or internal-only impact
+- SLO error budget consumed < 10%
 - Requires: Quick post-mortem, team retrospective
 
 ### SEV-4 Informational
 - Near-miss or caught before customer impact
 - Requires: Brief write-up, no formal post-mortem required
+
+**SLO burn depends on the SLI — state it beside the number.** 47 minutes at 15.2% errors
+against 99.9% burns 16.5% request-based (SEV-2) but 109% counted as bad minutes
+(SEV-1); `severity-framework.md` §3 works both.
 
 ---
 
@@ -356,12 +364,14 @@ Status: Reviewed in weekly incident review meeting. Next check: Apr 5.
 
 ## 8 Post-mortem Scorecard
 
-Three-tier scoring applied after every post-mortem.
+Three-tier scoring of a **complete post-mortem**: the one you wrote (Draft, Standard or
+Deep) or the one under review (Review). Extract, Planning and Quick omit what Critical
+items 2 and 3 score, so write `Scorecard: n/a (<mode or depth>)`, not a meaningless FAIL.
 
 ### Critical (must all pass — any failure = post-mortem incomplete)
 
 1. **Timeline present with UTC timestamps** — sequential, sourced entries
-2. **Root cause identified (systemic, not individual)** — blameless, depth >= 3
+2. **Root cause identified (systemic, not individual)** — blameless; depth is item 5
 3. **Action items have owners and deadlines** — every item concrete and tracked
 
 ### Standard (>= 4 of 5 must pass)
@@ -377,8 +387,9 @@ Three-tier scoring applied after every post-mortem.
 
 9. **"What went well" section present** — positive patterns documented
 10. **Action items categorized (prevent/detect/mitigate)** — each category present
-    or explicitly `N/A — <reason>`; Review mode is exempt (its items fix the
-    document, not the system)
+    or explicitly `N/A — <reason>`. In Review this scores the reviewed document's
+    action items; the review's own improvement items fix the document, so the
+    linter does not ask them for categories (§9.0)
 11. **Related incidents linked** — cross-reference to past similar incidents
 12. **Follow-up tracking mechanism defined** — JIRA/Linear tickets, review date
 
@@ -393,7 +404,7 @@ python3 scripts/lint_postmortem.py postmortem.md --mode draft --depth standard
 Pass the Gate 3 mode and the §3 depth. `--depth quick` stops requiring sections a Quick
 output never claimed, but **still lints everything present** and still requires §9.9.
 
-It checks the regex-decidable subset in every entry format this skill's template emits — bare `14:23 [PHASE] … (source)` lines, `- 14:23 …` list items, and `| 14:23 | … |` table rows: valid clock times, a source on every entry, chronological order, an explicit UTC declaration, owner + concrete date on every action item (in list *and* table form, empty and `TBD` cells included), prevent/detect/mitigate coverage, a non-empty "Uncovered Risks" section, a blame-phrase scan, and a Gate 5 credential/PII scan. Critical lint findings block delivery, same as scorecard Critical items. The judgment items (root-cause depth, systemic framing) remain yours.
+It checks the regex-decidable subset in every entry format this skill's template emits — bare `14:23 [PHASE] … (source)` lines, `- 14:23 …` list items, and `| 14:23 | … |` table rows: valid clock times and real calendar dates (a 12-hour clock is flagged), a source on every entry (a trailing `(no improvement)` qualifies the event and is not one), chronological order, an explicit UTC declaration, owner + a real calendar deadline on every action item (in list *and* table form — any GFM table, outer pipes optional — empty and `TBD` cells included), prevent/detect/mitigate coverage, a non-empty "Uncovered Risks" section, a blame-phrase scan, and a Gate 5 credential/PII scan: env-var assignments (`DB_PASSWORD=`, `AWS_SECRET_ACCESS_KEY=`), connection URIs with a password, provider keys, Basic auth and card numbers are critical; emails and IPs warn. Critical lint findings block delivery, same as scorecard Critical items. The judgment items (root-cause depth, systemic framing) remain yours. No `Bash` is pre-approved: the linter, `git log` and `jq` run under the user's own permission settings, because each such pattern also admits a command that writes files or runs code.
 
 ---
 
@@ -470,7 +481,9 @@ Volume rules: SEV-1/2 fully detailed; SEV-3 condensed; SEV-4 summary only.
   no transaction-value tracking", "only the primary service analyzed — downstream
   cascade not traced".
 
-**Scorecard appended**: `X/12 — Critical Y/3, Standard Z/5, Hygiene W/4 — PASS/FAIL`
+**Scorecard appended** (Draft at Standard/Deep, and Review): `X/12 — Critical Y/3,
+Standard Z/5, Hygiene W/4 — PASS/FAIL`, where X = Y + Z + W and PASS means Y = 3,
+Z ≥ 4, W ≥ 3. Extract, Planning and Quick write `Scorecard: n/a (<mode or depth>)`.
 
 ---
 

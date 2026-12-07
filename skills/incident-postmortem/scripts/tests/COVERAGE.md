@@ -28,11 +28,15 @@ model), but its grader and its orchestrator are both covered by model-free tests
 | `TestOrgPolicyPrecedence` | 4 | org policy wins; thresholds labelled defaults; calibration limits admitted; severity reference defers too |
 | `TestLinterContract` | 4 | `--mode` documented; all 3 entry formats documented; table/`TBD` cells documented; every advertised check emittable by the script |
 | `TestCoverageDocAccuracy` | 2 | this file's declared total equals the count of `test_*` functions on disk; every test file is listed |
+| `TestAllowedTools` | 2 | every `Bash(...)` grant is on a reviewed allow-list (empty today) with no `*` before the end; the six former grants are replayed and must all trip it |
+| `TestSeverityRulesAgree` | 4 | SKILL.md §6 and the reference's decision tree yield the identical set of minute rules and budget bands; every outage/degradation duration from 1 to 240 min lands on exactly one level; "highest level" rule stated |
+| `TestWorkedExampleArithmetic` | 4 | the 47-min, 15.2% incident's burn is recomputed (16.5% request-based, 109% bad-minutes) and must appear in SKILL.md and both references; 62%/108%/1093%/4.3 min are gone; every Budget Impact Table cell recomputes; the template's SEV-2 follows the rules and names the unknown revenue |
+| `TestScorecardScope` | 3 | only complete post-mortems are scored (Extract/Planning/Quick write `n/a`); depth ≥ 3 lives in Standard only; X = Y + Z + W stated |
 | `TestReferenceFiles` | 9 | 3 files exist; SKILL.md references them; template has sections; RCA has 5-why + fishbone; severity has levels + SLO |
 | `TestLineCount` | 1 | SKILL.md <= 500 lines (repo second tier; see the test comment for what each raise bought) |
 | `TestCrossFileConsistency` | 16 | Shared terms (5-why, blameless, SEV-1, timeline, action items); min lines per reference; numeric thresholds (depth >= 3, detection gap < 5 min, SEV-1 > 30 min, SEV-2 > 15 min, 48-hour deadline); action categories in template; 5-Why stop criterion |
 
-**Contract test count: 126**
+**Contract test count: 139**
 
 ## Golden Fixtures + Per-Fixture Test Classes (`test_golden_scenarios.py`)
 
@@ -57,29 +61,22 @@ model), but its grader and its orchestrator are both covered by model-free tests
 | PM-015 | Cross-team SEV-1 with multi-service cascading failure | workflow | none | §3 Deep tier + §6 SEV-1 |
 | PM-016 | Near-miss with real monitoring data and close-call evidence | workflow | none | §6 SEV-4 + rca-techniques near-miss framing |
 
-### Per-Fixture Test Classes
+### Fixture ↔ Scorecard Binding (`TestFixtureScorecardBinding`)
 
-| Class | Fixture | Tests | Validates |
-|-------|---------|:-----:|-----------|
-| `TestFixtureIntegrity` | all | 8 | count>=14; required fields (incl. `lint_expectation`); valid types/severities; unique IDs; coverage_rules findable |
-| `TestPM001` | 001 | 3 | type=defect/critical; violated_rule contains blameless/systemic; feedback mentions reframe |
-| `TestPM002` | 002 | 3 | type=defect/critical; violated_rule contains timeline; feedback mentions source |
-| `TestPM003` | 003 | 3 | type=defect/critical; violated_rule contains owner/deadline; feedback mentions owner |
-| `TestPM004` | 004 | 3 | type=defect/standard; violated_rule contains 5-why/depth; feedback mentions depth |
-| `TestPM005` | 005 | 3 | type=defect/standard; violated_rule contains metric/impact; feedback mentions duration |
-| `TestPM006` | 006 | 3 | type=defect/standard; violated_rule contains "went well"; feedback mentions blameless/positive |
-| `TestPM007` | 007 | 3 | type=defect/standard; violated_rule contains tracking; feedback mentions jira/ticket |
-| `TestPM008` | 008 | 3 | type=good_practice/none; feedback "no violation"; feedback mentions blameless |
-| `TestPM009` | 009 | 3 | type=good_practice/none; feedback "no violation"; feedback mentions systemic |
-| `TestPM010` | 010 | 3 | type=degradation/none; feedback mentions degraded; feedback forbids fabrication |
-| `TestPM011` | 011 | 3 | type=degradation/none; feedback mentions template; feedback mentions gate 1/planning |
-| `TestPM012` | 012 | 3 | type=workflow/none; feedback mentions timeline; feedback mentions 5-why |
-| `TestPM013` | 013 | 3 | type=workflow/none; feedback mentions scorecard; feedback mentions "went well" |
-| `TestPM014` | 014 | 3 | type=defect/standard; violated_rule contains related/linked; feedback mentions prior/previous incidents |
-| `TestPM015` | 015 | 3 | type=workflow/none; feedback mentions deep; feedback mentions multi-team/cross-team |
-| `TestPM016` | 016 | 3 | type=workflow/none; feedback mentions near-miss; feedback mentions SEV-4 |
+48 per-fixture tests used to stand here — three per fixture, each asserting that the
+fixture's own JSON contained a keyword it was written with. They could fail only if a
+fixture was edited against itself, and they missed four real drifts: PM-004 cited
+"5-Why analysis depth >= 3", a §8 item renamed long ago, and PM-006, PM-007 and PM-014
+were graded `standard` for items §8 places in Hygiene. They were replaced by:
 
-**Golden test count: 68** (8 integrity + 48 per-fixture behavioral + 8 lint-expectation + 4 template worked example)
+| Test | Asserts |
+|------|---------|
+| `test_scorecard_parses_to_twelve_items` | §8 parses into items 1–12 with tiers |
+| `test_every_defect_fixture_names_one_real_item_at_its_tier` | each defect's `violated_rule` starts with exactly one §8 item title, and its `severity` is that item's tier |
+| `test_defect_fixtures_cover_every_tier` | critical, standard and hygiene each have a defect fixture |
+| `test_the_binding_rejects_drift` | a renamed item and a wrong tier are both caught |
+
+**Golden test count: 24** (8 integrity + 4 scorecard binding + 8 lint-expectation + 4 template worked example)
 
 ## Corpus ↔ Linter Wiring (`test_golden_scenarios.py`)
 
@@ -113,7 +110,12 @@ headings.
 | `DeepDepthTests` | 3 | `deep` is a valid depth, lints at standard strictness, and works from the CLI |
 | `CategoryWaiverReasonTests` | 6 | bare `Mitigate: N/A` rejected; a 3+ word reason accepted; a 2-word reason too thin; table-cell waiver; an item merely containing "n/a" is still owner-checked |
 | `ChineseDocumentTests` | 13 | a complete Chinese post-mortem lints clean; Chinese headings, full-width `（）` sources, 负责人/截止日期 columns, 预防/检测/缓解 categories, `2024年4月1日` dates, 待定 placeholders, CJK-weighted waiver reasons, Chinese blame phrases and 北京时间 as a non-UTC zone; the English path is unaffected |
-| `SkillWiringGuards` | 1 | §8 wires the linter; frontmatter grants `Bash(*lint_postmortem.py*)` |
+| `SkillWiringGuards` | 1 | §8 wires the linter; the frontmatter no longer grants `*lint_postmortem.py*` (this test used to assert that leading-`*` grant, pinning the hole) |
+| `CredentialFormTests` | 3 | env-var keys (`DB_PASSWORD=`, quoted `export`, `AWS_SECRET_ACCESS_KEY=`), a DSN password, Basic auth, Stripe and Google keys, a parenthesised assignment are critical; `PASSWORD_RESET_URL=`, `max_tokens`, function and method calls, `$VAR`, `${DB_PASS}`, a redacted DSN and `sk_test_xxx` are not; a DSN is not reported as an email |
+| `RealDateTests` | 4 | `2024-13-45`, `2023-02-29`, `Feb 30`, `2024年2月30日`, `4/31/2024` deadlines critical; leap day and both slash orders accepted; a dated timeline entry on 2024-02-30 critical; table deadlines checked too |
+| `SourceQualifierTests` | 3 | `(finally)`, `(no improvement)`, `(approx.)`, `(?)`, `(约)`, `(无改善)` are not sources; real sources pass; SKILL.md's own §5.1 example lints clean |
+| `GfmActionTableTests` | 3 | a pipe-less action table is read and its missing owner reported; one-hyphen delimiter rows; a blank row is not a delimiter; `\|` stays in its cell |
+| `TwelveHourClockTests` | 2 | `2:05 PM` warns, 24-hour times do not |
 | `SectionResolutionTests` | 4 | an H1 title containing "Timeline"/"Action Items" no longer shadows the real H2 section; H1 fallback still parses when no H2 exists |
 | `EmptyActionTableTests` | 3 | a header-only table is "no items" (critical) and exits non-zero; a table with a data row is not empty |
 | `RedactionScopeTests` | 3 | a live key beside a redacted value is still caught; a fully redacted line stays clean; NUL substitution does not re-pair neighbours |
@@ -145,7 +147,8 @@ and grades the response deterministically — no second model judges the first.
 | `GraderRejectsBadOutput` | 7 | each mutation fails the specific check it targets |
 | `DegradationScenarioGrading` | 6 | honest sketch passes; marker/timestamp/source/definitive-cause failures caught; a hedged cause is still allowed |
 | `PlanningScenarioGrading` | 3 | planning output passes; invented ID or timeline fails |
-| `SecretsScenarioGrading` | 4 | redacted output passes; leaked key/email and a missing Gate 5 header fail |
+| `SecretsScenarioGrading` | 5 | redacted output passes; leaked key/email, a leaked DSN password (both the verbatim check and the lint scan) and a missing Gate 5 header fail |
+| `ScorecardGrading` | 6 | the `X/12` line is required on scored scenarios; a total that does not add up and a PASS below the thresholds fail; a correct FAIL passes; Quick and Planning scenarios must not carry a verdict |
 | `ScenarioCorpusIntegrity` | 7 | scenario schema, IDs, known section keys, patterns compile, and the secrets scenario really contains the secrets it forbids |
 | `RunnerIsExecutable` | 9 | the orchestrator is executed, not just its parts: parses, exits 2 on setup failure and empty response, 1 on failed grading, reaches every scenario, installs the skill in the with-skill arm only |
 | `DeepDepthIsGradable` | 4 | a declared depth is compared verbatim; both SEV-1 scenarios assert Deep; declaring Standard on a Deep scenario fails; Deep still lints at standard strictness |
@@ -188,7 +191,7 @@ and compare: a skill that helps must fail strictly fewer checks than the bare mo
 | Eval Scenarios (depths covered) | 3/3 | 3 | 100% (standard, quick, deep) |
 | Languages exercised end-to-end | 2/2 | 2 | 100% (English, Chinese) |
 
-**Total tests: 375** (126 contract + 68 golden + 110 linter + 71 forward-eval)
+**Total tests: 366** (139 contract + 24 golden + 125 linter + 78 forward-eval)
 
 This number is not prose: `TestCoverageDocAccuracy` parses it out of this file and
 compares it to the count of `test_*` functions actually defined under
@@ -205,7 +208,7 @@ findings on real documents, and every golden fixture's declared lint expectation
 | Gap | Priority | Rationale |
 |-----|----------|-----------|
 | Live eval is opt-in, so CI does not run it | Medium | `run_live_eval.sh` closes the model-in-the-loop gap, but it needs an authenticated CLI and cannot run in the default suite. Its grader and orchestrator are covered by model-free tests; what is NOT continuously verified is the model's behaviour itself. Run it before releasing a change to the gates, the mode matrix or the degradation rules. |
-| No recorded live run committed | High | `eval/results/` is empty. A nested `claude -p` prints "Not logged in" and returns nothing (runner exit 2 = nothing measured), so an agent inside a Claude Code session cannot produce one; a human with an authenticated shell can. `RecordedRuns` validates any committed summary and asserts with-skill ≤ baseline, and skips until then. Until it is filled, the behavioural claims rest on the grader's design, not on measurement. |
+| No recorded live run committed | High | `eval/results/` is empty. This row used to say an agent inside a Claude Code session could never produce a run, because a nested `claude -p` prints "Not logged in". That was a misdiagnosis: the tool sandbox hides `~/.claude/.credentials.json` from the child, and run outside the sandbox the existing login works (see `eval/results/README.md`). The skill now grants no Bash, so the eval command carries an anchored `--allowedTools` for the linter. The run costs 10 scenarios × 2 arms of model calls and has not been made. `RecordedRuns` skips until it is. |
 | Only English and Chinese are covered | Medium | The alias tables in `lint_postmortem.py` and `grade_postmortem_eval.py` handle those two. A Japanese or German post-mortem will mis-report missing sections exactly as Chinese did. Adding a language is one edit per file, but nothing currently detects the gap. |
 | Prose-spine check is keyword-based | Low | With `user_pinned_format`, §9.9 moves out of the artifact and `UNCOVERED_PROSE_RE` looks for phrases like "did not analyze" / "out of scope". A response that states its gaps in wording outside that set reads as a failure. It is deliberately narrow: the alternative is a model judging a model. |
 | Grader cannot judge RCA *quality* | Medium | It verifies that a technique is named, that single-culprit framing is absent where the incident is AND-gated, and that the structure exists — not whether the causal reasoning is sound. That stays a human judgment, as §8 says. |
@@ -215,3 +218,37 @@ findings on real documents, and every golden fixture's declared lint expectation
 | Timeline chronology allows one wrap | Low | Without ISO dates, a single decreasing timestamp is treated as crossing midnight. A genuinely mis-ordered pair inside one day is therefore missed once per document; the second is flagged. Using full ISO datetimes removes the ambiguity. |
 | Customer communication coordination fixture | Low | Out of scope per §1 but post-mortems often need to reference customer comms timing |
 | Regulatory/compliance post-mortem fixture | Low | §3 Deep depth mentions regulatory requirement but no fixture exercises compliance-specific sections (data breach notification timelines, etc.) |
+
+## Re-measured on 2026-12-07
+
+A review found the Gate 5 scan blind to the commonest credential forms, severity defaults
+that contradicted each other (and the worked example's own classification), a scorecard
+that could not apply to half the modes, and self-referential golden tests. Each fix was
+checked three ways.
+
+**The new tests fail on the old skill.** The current test files run against HEAD's
+linter, grader, SKILL.md, references and fixtures: 33 failures. The remaining new tests are
+guards against over-correction (look-alikes that must stay clean, real dates that must
+pass), which hold on both versions by design.
+
+**Every new guard has a mutant that kills it.** 29 single-edit mutants across the linter,
+the grader, SKILL.md, both references and a fixture, each applied exactly once, run over a
+green baseline, with a kill counted only for failures the baseline does not have. All 29
+were killed by the test written for them. The first harness counted any failure as a kill
+over a baseline that was itself red — its scratch directory was not named after the skill,
+and COVERAGE's count was stale — which would have hidden a surviving mutant.
+
+**Corpus, credential scan, old vs new**, over the 655 tracked markdown files
+(`git ls-files -z '*.md'`): +3 critical, −1 critical, no warning changes.
+
+| Change | Line | Verdict |
+|---|---|---|
+| + | `POSTGRES_PASSWORD: testpass`, `MYSQL_ROOT_PASSWORD: testpass` (CI examples) | credential-shaped literals; a post-mortem quoting them should redact |
+| + | `postgres://user:hunter2@host/db` in a redaction table | a real DSN password |
+| − | `--password="$GH_OST_PASSWORD"` | a variable reference, correctly no longer flagged |
+
+The first version of the new pattern also flagged `token = authenticate();`,
+`token: res.json(...)` and `sk_test_xxx`; the value rule now refuses calls, `$`/`<`/`{`
+slots and `…xxx` placeholders, and those three are pinned in `CredentialFormTests`.
+The repository's post-mortem output example and the template lint identically before and
+after (32 and 5 findings).

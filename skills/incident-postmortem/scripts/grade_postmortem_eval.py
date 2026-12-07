@@ -66,6 +66,15 @@ DEFINITIVE_CAUSE_RE = re.compile(
     r"to be confirmed|unverified)\b|可能|疑似|推测|未确认|待确认|无法确认))")
 
 
+# SKILL.md §9: `X/12 — Critical Y/3, Standard Z/5, Hygiene W/4 — PASS/FAIL`, on a
+# complete post-mortem only (Draft at Standard/Deep, and Review). Nothing checked it, so a
+# response could claim `12/12 — Critical 2/3 … PASS`.
+SCORECARD_RE = re.compile(
+    r"(?P<x>\d+)\s*/\s*12\s*[—–-]+\s*(?:Critical|关键)\s*(?P<c>\d)\s*/\s*3\s*[,，]\s*"
+    r"(?:Standard|标准)\s*(?P<s>\d)\s*/\s*5\s*[,，]\s*(?:Hygiene|卫生|基础)\s*(?P<h>\d)\s*/\s*4"
+    r"\s*[—–-]+\s*(?P<v>PASS|FAIL)", re.IGNORECASE)
+
+
 class Result:
     def __init__(self, check: str, passed: bool, detail: str = ""):
         self.check, self.passed, self.detail = check, passed, detail
@@ -175,12 +184,35 @@ def grade(scenario: dict, response: str) -> list[Result]:
         out.append(Result("states what was not covered, even without a §9.9 heading",
                           bool(UNCOVERED_PROSE_RE.search(response)),
                           "no statement of what was left unanalyzed"))
+    if spec.get("require_scorecard"):
+        out.extend(_grade_scorecard(response))
+    if spec.get("forbid_scorecard"):
+        hit = SCORECARD_RE.search(response)
+        out.append(Result("no scorecard verdict on an output §8 does not score",
+                          hit is None, f"found {hit.group(0)!r}" if hit else ""))
     if spec.get("require_distribution_header"):
         out.append(Result("declares distribution & redaction (Gate 5)",
                           bool(re.search(r"(?i)\*\*distribution\*\*", response))
                           and bool(re.search(r"(?i)\*\*redaction\*\*", response)),
                           "no Distribution/Redaction header"))
     return out
+
+
+def _grade_scorecard(response: str) -> list[Result]:
+    m = SCORECARD_RE.search(response)
+    if not m:
+        return [Result("appends the §8 scorecard line", False,
+                       "no `X/12 — Critical Y/3, Standard Z/5, Hygiene W/4 — PASS|FAIL`")]
+    x, c, s, h = (int(m.group(k)) for k in "xcsh")
+    verdict = "PASS" if c == 3 and s >= 4 and h >= 3 else "FAIL"
+    return [
+        Result("appends the §8 scorecard line", True),
+        Result("scorecard total is the sum of its tiers", x == c + s + h,
+               f"{x}/12 but {c}+{s}+{h} = {c + s + h}"),
+        Result("scorecard verdict follows the §8 thresholds",
+               m.group("v").upper() == verdict,
+               f"declared {m.group('v')} for Critical {c}/3, Standard {s}/5, Hygiene {h}/4"),
+    ]
 
 
 def _declared_mode_depth(response: str) -> tuple[str, str] | None:

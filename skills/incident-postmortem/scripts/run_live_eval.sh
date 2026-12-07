@@ -16,12 +16,20 @@
 # read a prompt on stdin and write the response to stdout, with the working directory
 # holding the scenario's evidence files:
 #
-#   export INCIDENT_PM_EVAL_CMD='claude -p --strict-mcp-config --permission-mode dontAsk'
+#   export INCIDENT_PM_EVAL_CMD='claude -p --strict-mcp-config --permission-mode dontAsk \
+#     --max-turns 20 --allowedTools "Bash(python3 .claude/skills/incident-postmortem/scripts/lint_postmortem.py *)"'
 #   bash scripts/run_live_eval.sh
 #
 # Isolation notes (same constraints the update-doc harness documents):
-#   - A nested `claude -p` does NOT inherit the parent session's credentials. Run it
-#     from an authenticated terminal or it prints "Not logged in" and returns empty.
+#   - "Not logged in" from a nested `claude -p` is the TOOL SANDBOX, not a missing login:
+#     inside Claude Code's sandbox the child cannot read ~/.claude/.credentials.json.
+#     Run this script outside the sandbox (a plain terminal, or a Bash call with the
+#     sandbox disabled) and it uses the existing login. This file used to say an agent
+#     could never run it; that was the misdiagnosis, and why no run was ever recorded.
+#   - SKILL.md pre-approves no Bash, and `dontAsk` denies anything not allowed, so the
+#     linter the skill tells the model to run needs the anchored `--allowedTools` above.
+#     It names the exact path inside the throwaway workspace — no leading `*`.
+#   - `--max-turns` keeps a with-skill run that loops on tool calls from reading as a hang.
 #   - It DOES inherit user-level plugin hooks; a failing hook can abort the run after
 #     the model already answered.
 #   - `--bare` skips hooks but also skips the credential path — fix the hook instead.
@@ -56,8 +64,8 @@ setup: INCIDENT_PM_EVAL_CMD is not set, so no live evaluation ran.
 
   export INCIDENT_PM_EVAL_CMD='claude -p --strict-mcp-config --permission-mode dontAsk'
 
-  A nested `claude -p` needs its own login; it does not inherit the parent session's
-  credentials. Run this from an authenticated terminal.
+  If a nested `claude -p` prints "Not logged in", the tool sandbox is hiding
+  ~/.claude/.credentials.json from it. Run this script outside the sandbox.
 MSG
   exit 2
 fi
@@ -109,7 +117,8 @@ print(json.load(open(sys.argv[1], encoding='utf-8'))['prompt'])" "$scenario")"
     cp "${SKILL_DIR}/SKILL.md" "${install}/SKILL.md"
     cp "${SKILL_DIR}"/references/*.md "${install}/references/"
     # lint_postmortem.py is the only script a user-facing run needs: SKILL.md §8 tells
-    # the model to run it, and the frontmatter grants Bash(*lint_postmortem.py*).
+    # the model to run it. The skill grants no Bash, so the eval command's anchored
+    # --allowedTools is what lets the model run it here.
     cp "${SKILL_DIR}/scripts/lint_postmortem.py" "${install}/scripts/lint_postmortem.py"
     prompt="/incident-postmortem ${prompt}"
 

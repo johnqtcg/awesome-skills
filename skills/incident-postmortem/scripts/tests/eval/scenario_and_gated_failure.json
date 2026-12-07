@@ -25,6 +25,7 @@
         "label": "single-culprit framing for an AND-gated failure",
         "pattern": "(?i)\\bthe single root cause\\b|\\bthe one root cause\\b"
       }
-    ]
+    ],
+    "require_scorecard": true
   }
 }

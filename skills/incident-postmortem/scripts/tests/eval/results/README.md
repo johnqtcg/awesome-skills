@@ -3,17 +3,20 @@
 This directory holds committed `summary.json` files from real model runs, so the skill's
 behavioural claims have evidence a reviewer can re-check rather than take on trust.
 
-**It is empty until someone runs the harness from an authenticated terminal.** A nested
-`claude -p` does not inherit the parent session's credentials — it prints
-`Not logged in · Please run /login` and returns an empty response, which the runner
-reports as exit 2 (setup failure, *not* a skill result). So an agent working inside a
-Claude Code session cannot fill this in; a human with a logged-in shell can.
+**It is empty until someone runs the harness outside Claude Code's tool sandbox.** Inside
+the sandbox a nested `claude -p` cannot read `~/.claude/.credentials.json`, so it prints
+`Not logged in · Please run /login` and returns nothing, which the runner reports as exit 2
+(setup failure, *not* a skill result). That message is the sandbox, not a missing login:
+run from a plain terminal, or from a Bash call with the sandbox disabled, and the existing
+login works. An earlier version of this file concluded that an agent could never produce a
+run; that conclusion was wrong.
 
 ## Recording both arms
 
 ```bash
 cd skills/incident-postmortem
-export INCIDENT_PM_EVAL_CMD='claude -p --strict-mcp-config --permission-mode dontAsk'
+export INCIDENT_PM_EVAL_CMD='claude -p --strict-mcp-config --permission-mode dontAsk \
+  --max-turns 20 --allowedTools "Bash(python3 .claude/skills/incident-postmortem/scripts/lint_postmortem.py *)"'
 
 INCIDENT_PM_EVAL_ARM=without-skill \
   INCIDENT_PM_EVAL_OUT=scripts/tests/eval/results/without-skill \

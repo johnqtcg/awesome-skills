@@ -42,6 +42,7 @@ Exit codes: 0 = no critical findings (warnings allowed unless --strict),
 from __future__ import annotations
 
 import argparse
+import calendar
 import re
 import sys
 from pathlib import Path
@@ -125,11 +126,26 @@ TIME_AT_START_RE = re.compile(
 # An "entry-shaped" line: a bullet or table row. Prose in a Timeline section is
 # allowed (e.g. "All times UTC."); only entry-shaped lines must carry a stamp.
 ENTRY_SHAPED_RE = re.compile(r"^\s*[-*|]\s*\S")
-TABLE_SEPARATOR_RE = re.compile(r"^\s*\|[\s:|-]+\|?\s*$")
+# GFM tables (§4.10): the outer pipes are optional, a delimiter cell is one or more hyphens
+# with optional colons, and `\|` is a literal pipe inside a cell. Recognising a table by a
+# leading `|` made a valid `ID | Owner | Deadline` table invisible — the section was then
+# reported as having no action items at all. And the old separator test,
+# `^\s*\|[\s:|-]+\|?\s*$`, also matched a wholly blank row.
+UNESCAPED_PIPE_RE = re.compile(r"(?<!\\)\|")
+DELIM_CELL_RE = re.compile(r"^:?-+:?$")
 # The source must *end* the entry, tolerating a trailing table pipe. Matching a
 # parenthetical anywhere would accept "14:23 (briefly) something happened" as sourced.
-SOURCE_RE = re.compile(r"[（(][^)）]+[)）]\s*[|｜]?\s*$")
+SOURCE_RE = re.compile(r"[（(](?P<src>[^)）]+)[)）]\s*[|｜]?\s*$")
+# A trailing parenthetical that qualifies the event instead of saying where it was seen.
+# SKILL.md's own example `14:35 Scaled to 10 replicas (no improvement)` passed as sourced:
+# the check asked only whether the line ENDED in parentheses.
+QUALIFIER_RE = re.compile(
+    r"(?i)^\s*(?:finally|briefly|approx\.?|approximately|about|around|roughly|est\.?|"
+    r"estimated|unconfirmed|unverified|tbd|unknown|maybe|again|retry|retried|partial|"
+    r"partially|ok|success|succeeded|failed|no (?:improvement|change|effect)|\?+|"
+    r"约|大约|估计|未确认|待确认|再次|重试|无改善|无效果|无变化|成功|失败)\s*$")
 FENCE_RE = re.compile(r"^\s*(```|~~~)")
+TWELVE_HOUR_RE = re.compile(r"(?::\d{2})?\s*(?:[AaPp]\.?[Mm]\.?)(?![A-Za-z])")
 
 OWNER_RE = re.compile(
     r"(?:owner|负责人|责任人)[:：]\s*(?P<owner>@?[\w.\-\u4e00-\u9fff]+)",
@@ -146,6 +162,48 @@ DATE_SHAPE_RE = re.compile(
     r"|\d{4}\s*年\s*\d{1,2}\s*月\s*\d{1,2}\s*日"
     r"|\d{1,2}\s*月\s*\d{1,2}\s*日",
     re.IGNORECASE)
+
+MONTHS = {m: i for i, m in enumerate(
+    ("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"), 1)}
+# Days per month with February at 29: a date without a year cannot rule out a leap year.
+MONTH_DAYS = {1: 31, 2: 29, 3: 31, 4: 30, 5: 31, 6: 30, 7: 31, 8: 31, 9: 30, 10: 31,
+              11: 30, 12: 31}
+
+
+def _plausible(month: int, day: int, year: int | None = None) -> bool:
+    if not 1 <= month <= 12 or day < 1:
+        return False
+    if year is not None:
+        return day <= calendar.monthrange(year, month)[1]
+    return day <= MONTH_DAYS[month]
+
+
+def date_is_real(value: str) -> bool:
+    """False only when the first date-shaped token in `value` names no calendar day.
+
+    The shape test alone accepted `2024-13-45` as a deadline and `2024-02-30` as a
+    timeline date. A slash date is accepted if either day/month order is real, since
+    `4/1/2024` is legitimately ambiguous between locales.
+    """
+    m = DATE_SHAPE_RE.search(value)
+    if not m:
+        return True
+    token = m.group(0)
+    if re.fullmatch(r"\d{4}-\d{2}-\d{2}", token):
+        y, mo, d = (int(x) for x in token.split("-"))
+        return _plausible(mo, d, y)
+    if cjk := re.fullmatch(r"(?:(\d{4})\s*年\s*)?(\d{1,2})\s*月\s*(\d{1,2})\s*日", token):
+        y = int(cjk.group(1)) if cjk.group(1) else None
+        return _plausible(int(cjk.group(2)), int(cjk.group(3)), y)
+    if sl := re.fullmatch(r"(\d{1,2})/(\d{1,2})/(\d{2,4})", token):
+        a, b = int(sl.group(1)), int(sl.group(2))
+        y = int(sl.group(3)) if len(sl.group(3)) == 4 else None
+        return _plausible(a, b, y) or _plausible(b, a, y)
+    words = re.findall(r"[A-Za-z]+|\d+", token)
+    month = next((MONTHS[w[:3].lower()] for w in words if w[:3].lower() in MONTHS), None)
+    day = next((int(w) for w in words if w.isdigit()), None)
+    return month is None or day is None or _plausible(month, day)
+
 
 # Cells/values that look filled in but commit nobody to nothing.
 PLACEHOLDERS = {
@@ -203,10 +261,33 @@ CREDENTIAL_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
     ("JWT", re.compile(r"\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}")),
     ("GitHub token", re.compile(r"\bgh[pousr]_[A-Za-z0-9]{20,}\b")),
     ("Slack token", re.compile(r"\bxox[abpsr]-[A-Za-z0-9-]{10,}\b")),
+    ("Stripe secret key", re.compile(r"\b[rs]k_(?:live|test)_[A-Za-z0-9]{16,}\b")),
+    ("Google API key", re.compile(r"\bAIza[0-9A-Za-z_\-]{35}\b")),
+    ("HTTP Basic credentials",
+     re.compile(r"(?i)\bauthorization\s*[:=]\s*basic\s+[A-Za-z0-9+/]{8,}={0,2}")),
+    # The key name may carry an env-var prefix. The previous pattern began with `\b`, and
+    # `_` is a word character, so `DB_PASSWORD=…`, `MYSQL_ROOT_PASSWORD=…` and
+    # `AWS_SECRET_ACCESS_KEY=…` — the commonest way a credential reaches incident
+    # evidence (env dumps, compose files, CI logs) — were never matched. The keyword must
+    # END the name, so `PASSWORD_RESET_URL=` is not a credential.
     ("inline secret assignment",
-     re.compile(r"(?i)\b(password|passwd|secret|api[_-]?key|access[_-]?token|"
-                r"client[_-]?secret)\s*[=:]\s*[\"']?[^\s\"',|]{8,}")),
+     re.compile(r"(?i)(?<![A-Za-z0-9])(?:[A-Za-z0-9]+[_.-])*"
+                r"(password|passwd|secret|token|api[_-]?key|access[_-]?token|"
+                r"client[_-]?secret|(?:secret[_-]?)?access[_-]?key|private[_-]?key)"
+                # The value is one whole token: not a call (`token = authenticate();`,
+                # `token: res.json(...)`), not a `$VAR`/`<slot>`/`{template}`, and not an
+                # `…xxx` placeholder. Measured on this repository's 655 docs, those were
+                # the only new matches that were not credentials.
+                r"\s*[=:]\s*[\"']?(?![$<{%*])(?![^\s\"',|;()]*x{3,}(?:$|[\s\"',|;]))"
+                r"[^\s\"',|;()]{8,}(?=$|[\s\"',|;)\]}`.])")),
 ]
+# `scheme://user:password@host`. Gate 5 names connection URIs explicitly; before this
+# pattern a DSN with a live password drew only an "email address" warning, because
+# `password@db.internal` happens to look like one.
+URI_CREDENTIAL_RE = re.compile(
+    r"\b[a-z][a-z0-9+.\-]*://[^\s/:@]*:(?P<pw>[^\s/@]+)@[^\s/]+", re.IGNORECASE)
+# A password slot that is visibly not a password: a variable, a placeholder, or a mask.
+URI_PLACEHOLDER_RE = re.compile(r"^(?:\$|<|\{|%|\*+$|x{3,}$|\x00)")
 # PII-shaped — may be legitimate, but must be a deliberate decision.
 EMAIL_RE = re.compile(r"\b[\w.+-]+@[\w-]+\.[A-Za-z]{2,}\b")
 IPV4_RE = re.compile(r"\b(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)\b")
@@ -257,7 +338,7 @@ def _body_lines(body: str, line0: int,
     header to map the Owner and Deadline columns.
     """
     raw = body.splitlines()
-    header_idx = ({n - 1 for n, ln in enumerate(raw) if TABLE_SEPARATOR_RE.match(ln)}
+    header_idx = ({n - 1 for n, ln in enumerate(raw) if is_separator(ln)}
                   if skip_table_headers else set())
     out, in_fence = [], False
     for n, ln in enumerate(raw):
@@ -271,7 +352,43 @@ def _body_lines(body: str, line0: int,
 
 
 def _cells(row: str) -> list[str]:
-    return [c.strip() for c in row.strip().strip("|").split("|")]
+    text = row.strip()
+    if text.startswith("|"):
+        text = text[1:]
+    if text.endswith("|") and not text.endswith("\\|"):
+        text = text[:-1]
+    return [c.strip() for c in UNESCAPED_PIPE_RE.split(text)]
+
+
+def is_separator(line: str) -> bool:
+    """A GFM delimiter row: it has a pipe, and every cell is `-`, `:-`, `-:` or `:-:`."""
+    if not UNESCAPED_PIPE_RE.search(line):
+        return False
+    cells = _cells(line)
+    return bool(cells) and all(DELIM_CELL_RE.match(c) for c in cells)
+
+
+def gfm_tables(lines: list[tuple[int, str]]):
+    """Yield (header_no, header_cells, [(row_no, row_text), ...]) for each table.
+
+    A table is a header row and a delimiter row with the same number of cells, followed
+    by body rows up to a blank line or a heading.
+    """
+    k = 0
+    while k + 1 < len(lines):
+        hn, header = lines[k]
+        _sn, sep = lines[k + 1]
+        if (UNESCAPED_PIPE_RE.search(header) and not is_separator(header)
+                and is_separator(sep) and len(_cells(header)) == len(_cells(sep))):
+            rows, j = [], k + 2
+            while j < len(lines) and lines[j][1].strip() and \
+                    not re.match(r"^\s{0,3}#{1,6}\s", lines[j][1]):
+                rows.append(lines[j])
+                j += 1
+            yield hn, _cells(header), rows
+            k = j
+            continue
+        k += 1
 
 
 def _is_placeholder(value: str, extra: set[str] = PLACEHOLDERS) -> bool:
@@ -316,7 +433,7 @@ def check_timeline(text: str) -> list[Finding]:
     timed: list[tuple[int, str | None, int, str]] = []
 
     for i, ln in _body_lines(body, line0, skip_table_headers=True):
-        if not ln.strip() or TABLE_SEPARATOR_RE.match(ln):
+        if not ln.strip() or is_separator(ln):
             continue
         m = TIME_AT_START_RE.match(ln)
         if not m:
@@ -325,6 +442,15 @@ def check_timeline(text: str) -> list[Finding]:
                                         f"entry has no timestamp: {ln.strip()[:60]!r}"))
             continue
         hour, minute = int(m.group("h")), int(m.group("m"))
+        if m.group("date") and not date_is_real(m.group("date")):
+            findings.append(Finding("timeline-utc", CRITICAL, i,
+                                    f"impossible date {m.group('date')} in {ln.strip()[:40]!r}"))
+            continue
+        if TWELVE_HOUR_RE.match(ln[m.end():]):
+            # `2:05 PM` parsed as 02:05 and, after 14:26, read as a midnight wrap — so an
+            # entry 12 hours out of place passed the order check silently.
+            findings.append(Finding("timeline-timezone", WARNING, i,
+                                    f"12-hour clock in {ln.strip()[:40]!r} — use 24-hour UTC"))
         if hour > 23 or minute > 59:
             findings.append(Finding("timeline-utc", CRITICAL, i,
                                     f"impossible clock time {hour:02d}:{minute:02d} "
@@ -338,9 +464,14 @@ def check_timeline(text: str) -> list[Finding]:
         return findings
 
     for i, _, _, ln in timed:
-        if not SOURCE_RE.search(ln.rstrip().rstrip("|").rstrip()):
+        src = SOURCE_RE.search(ln.rstrip().rstrip("|").rstrip())
+        if not src:
             findings.append(Finding("timeline-source", CRITICAL, i,
                                     f"entry has no (source): {ln.strip()[:60]!r}"))
+        elif QUALIFIER_RE.match(src.group("src")):
+            findings.append(Finding("timeline-source", CRITICAL, i,
+                                    f"({src.group('src')}) qualifies the event, it does not "
+                                    f"name a source: {ln.strip()[:60]!r}"))
 
     findings.extend(_check_order(timed))
     findings.extend(_check_timezone(text, body, line0))
@@ -407,17 +538,20 @@ def _item_lines(body: str, line0: int = 0) -> list[tuple[int, str, bool]]:
       - category waivers (`Mitigate: N/A — <reason>`), which commit to no work and so
         must not be owner/deadline-checked, nor counted as an item.
     """
-    raw = body.splitlines()
-    separators = {n for n, ln in enumerate(raw) if TABLE_SEPARATOR_RE.match(ln)}
-    headers = {n - 1 for n in separators}
+    raw = list(enumerate(body.splitlines()))
+    structure, data_rows = set(), set()
+    for hn, _header, rows in gfm_tables(raw):
+        structure |= {hn, hn + 1}
+        data_rows |= {n for n, _ in rows}
     out = []
-    for n, ln in enumerate(raw):
-        if n in separators or n in headers or WAIVER_RE.search(ln):
+    for n, ln in raw:
+        if n in structure or WAIVER_RE.search(ln):
             continue
-        if re.match(r"^\s*[-*]\s+\S", ln) and not re.match(r"^\s*[-*]\s+\[[ xX]\]", ln):
+        if n in data_rows:
+            if not all(_is_placeholder(c) for c in _cells(ln)):
+                out.append((n + line0, ln, True))
+        elif re.match(r"^\s*[-*]\s+\S", ln) and not re.match(r"^\s*[-*]\s+\[[ xX]\]", ln):
             out.append((n + line0, ln, False))
-        elif ln.strip().startswith("|") and not all(_is_placeholder(c) for c in _cells(ln)):
-            out.append((n + line0, ln, True))
     return out
 
 
@@ -455,13 +589,16 @@ def _check_categories(body: str, line0: int) -> list[Finding]:
 
 
 def _check_action_table(body: str, line0: int) -> list[Finding]:
-    """Header-driven parse of the canonical Action Items table."""
-    rows = [(i, ln) for i, ln in _body_lines(body, line0)
-            if ln.strip().startswith("|") and not TABLE_SEPARATOR_RE.match(ln)]
-    if not rows:
-        return []
-    header_i, header = rows[0]
-    cols = {name: idx for idx, name in enumerate(c.lower() for c in _cells(header))}
+    """Header-driven parse of every Action Items table."""
+    findings: list[Finding] = []
+    for header_i, header, rows in gfm_tables(_body_lines(body, line0)):
+        findings += _check_one_action_table(header_i, header, rows)
+    return findings
+
+
+def _check_one_action_table(header_i: int, header: list[str],
+                            rows: list[tuple[int, str]]) -> list[Finding]:
+    cols = {name: idx for idx, name in enumerate(c.lower() for c in header)}
     owner_idx = next((i for n, i in cols.items()
                       if any(k in n for k in ("owner", "负责人", "责任人"))), None)
     deadline_idx = next((i for n, i in cols.items()
@@ -475,7 +612,7 @@ def _check_action_table(body: str, line0: int) -> list[Finding]:
         findings.append(Finding("action-deadline", CRITICAL, header_i,
                                 "action-item table has no Deadline column"))
 
-    for i, row in rows[1:]:
+    for i, row in rows:
         if WAIVER_RE.search(row):
             continue  # `| AI-3 | Mitigate | N/A — no window to reduce impact |` is a waiver
         cells = _cells(row)
@@ -491,6 +628,10 @@ def _check_action_table(body: str, line0: int) -> list[Finding]:
             if _is_placeholder(due, DEADLINE_PLACEHOLDERS) or not DATE_SHAPE_RE.search(due):
                 findings.append(Finding("action-deadline", CRITICAL, i,
                                         f"action item without a concrete deadline: "
+                                        f"{label!r} (Deadline cell {due!r})"))
+            elif not date_is_real(due):
+                findings.append(Finding("action-deadline", CRITICAL, i,
+                                        f"deadline is not a real calendar date: "
                                         f"{label!r} (Deadline cell {due!r})"))
     return findings
 
@@ -509,6 +650,10 @@ def _check_action_list(body: str, line0: int) -> list[Finding]:
         if _is_placeholder(value, DEADLINE_PLACEHOLDERS) or not DATE_SHAPE_RE.search(value):
             findings.append(Finding("action-deadline", CRITICAL, i,
                                     f"action item without a concrete deadline: "
+                                    f"{ln.strip()[:60]!r}"))
+        elif not date_is_real(value):
+            findings.append(Finding("action-deadline", CRITICAL, i,
+                                    f"deadline is not a real calendar date: "
                                     f"{ln.strip()[:60]!r}"))
     return findings
 
@@ -567,6 +712,15 @@ def check_sensitive(text: str) -> list[Finding]:
             if pattern.search(ln):
                 findings.append(Finding("sensitive-data", CRITICAL, i,
                                         f"{label} in post-mortem text — redact before sharing"))
+        for uri in URI_CREDENTIAL_RE.finditer(ln):
+            if not URI_PLACEHOLDER_RE.match(uri.group("pw")):
+                findings.append(Finding("sensitive-data", CRITICAL, i,
+                                        "connection URI with an embedded password — "
+                                        "remove it and rotate the credential"))
+                break
+        # The `password@host` tail of a URI is not an email address; reporting it as one
+        # told the author the wrong thing to fix.
+        ln = URI_CREDENTIAL_RE.sub(" ", ln)
         if EMAIL_RE.search(ln):
             findings.append(Finding("sensitive-data", WARNING, i,
                                     "email address — mask unless distribution allows PII"))

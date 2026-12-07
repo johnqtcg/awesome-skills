@@ -271,7 +271,8 @@ document a shape its own linter rejects.
 **Redaction**: customer IDs hashed, no credentials or IPs included
 
 ## Mode & Depth
-Draft + Standard. SEV-2 with customer impact, so Standard is forced (SKILL.md §3).
+Draft + Standard. SEV-2 — degraded 47 min (> 15) and 16.5% request-based SLO burn;
+revenue unknown (see Uncovered Risks). Customer impact forces Standard (SKILL.md §3).
 
 ## Summary
 On 2024-03-15, payment-api returned elevated 5xx (peak 15.2%) for 47 minutes,
@@ -320,7 +321,7 @@ change reached production.
 | Affected users | ~12,000 of ~80,000 active |
 | Failed requests | 34,521 (15.2% error rate) |
 | Revenue impact | UNKNOWN — no transaction-value tracking |
-| SLO budget consumed | 108% of March budget (99.9% target) |
+| SLO budget consumed | 16.5% of March budget (request-based SLI, 99.9% target) |
 | Regions affected | US-East, EU-West (AP-Southeast unaffected) |
 
 ## What Went Well
@@ -346,7 +347,8 @@ and INC-2024-0112 were both config-shaped failures reaching production through t
 same pipeline; this is the third, which makes AI-4 the highest-leverage item.
 
 ## Uncovered Risks
-- Revenue impact not quantified — no transaction-value tracking exists.
+- Revenue impact not quantified — no transaction-value tracking exists. Above $10K
+  it would raise this incident to SEV-1 (`severity-framework.md` §3).
 - Downstream cascade into order-service not traced; only payment-api was analyzed.
 - Whether other services share the same unvalidated config path is unverified.
 ```

@@ -25,29 +25,35 @@
 ### Decision Tree
 
 ```
-Is there data loss or security breach?
+Is there data loss or a security breach?
 ├─ YES → SEV-1
 └─ NO
-   Is there complete customer-facing outage?
+   Is there a complete customer-facing outage?
    ├─ YES, > 30 min → SEV-1
-   ├─ YES, < 30 min → SEV-2
+   ├─ YES, ≤ 30 min → SEV-2
    └─ NO (degraded, not down)
-      Is customer impact significant?
+      Is there significant customer-facing degradation?
       ├─ YES, > 15 min → SEV-2
-      ├─ YES, < 15 min → SEV-3
+      ├─ YES, ≤ 15 min → SEV-3
       └─ NO (internal only)
          Was there actual impact?
          ├─ YES → SEV-3
          └─ NO (near-miss) → SEV-4
 ```
 
+Then raise the result to the highest level any other criterion reaches: SLO burn (§3)
+or revenue (> $10K, or a regulatory notification, is SEV-1). The bounds are `>` and `≤`
+so that every duration lands on exactly one level — `< 30` and `> 30` together left an
+incident of exactly 30 minutes unclassified, and SKILL.md once put the SEV-3 bound at
+5 minutes while this tree said 15.
+
 ### Severity Definitions
 
 | Level | Name | Customer Impact | Duration | SLO Budget | Examples |
 |-------|------|-----------------|----------|------------|---------|
-| SEV-1 | Critical | Total outage or data loss | > 30 min | > monthly budget | Payment API down, data breach, DB corruption |
-| SEV-2 | Major | Significant degradation | > 15 min | > 50% monthly | Elevated errors, partial outage, feature broken |
-| SEV-3 | Minor | Limited impact | < 15 min | < 10% monthly | Brief spike, single endpoint, quick self-heal |
+| SEV-1 | Critical | Total outage or data loss | outage > 30 min | > 100% monthly | Payment API down, data breach, DB corruption |
+| SEV-2 | Major | Outage or significant degradation | outage ≤ 30 min, or degraded > 15 min | 10–100% monthly | Elevated errors, partial outage, feature broken |
+| SEV-3 | Minor | Limited or internal-only impact | degraded ≤ 15 min | < 10% monthly | Brief spike, single endpoint, quick self-heal |
 | SEV-4 | Info | None (near-miss) | N/A | None | Caught by monitoring, prevented by automation |
 
 ---
@@ -63,7 +69,7 @@ Is there data loss or security breach?
 | Failed requests | 5xx count during incident window | 34,521 requests |
 | Error rate | Failed / total during window | 15.2% |
 | Revenue impact | Failed transactions × avg value | ~$48,000 |
-| SLO budget consumed | Error minutes / monthly budget | 62% of monthly |
+| SLO budget consumed | Failed requests ÷ failures the SLO allows per month (request-based SLI) | 16.5% of monthly |
 
 ### Impact Statement Template
 
@@ -76,7 +82,7 @@ Is there data loss or security breach?
 | Affected users | ~12,000 (out of ~80,000 active) |
 | Failed requests | 34,521 (15.2% error rate) |
 | Revenue impact | ~$48,000 estimated |
-| SLO budget consumed | 62% of March budget |
+| SLO budget consumed | 16.5% of March budget (request-based SLI, 99.9% target) |
 | Data loss | None confirmed |
 | Regions affected | US-East, EU-West |
 | Regions unaffected | AP-Southeast |
@@ -103,23 +109,50 @@ Monthly minutes = 30 days × 24 hours × 60 min = 43,200 minutes
 
 SLO 99.9%  → Error budget: 43.2 min/month
 SLO 99.95% → Error budget: 21.6 min/month
-SLO 99.99% → Error budget: 4.3 min/month
+SLO 99.99% → Error budget: 4.32 min/month
 ```
+
+**Which SLI?** Burn is only defined once the SLI is.
+- **Request-based** (failed ÷ total requests): a degraded minute costs its error rate.
+  47 minutes at 15.2% errors costs 0.152 × 47 ≈ 7.14 budget-minutes, assuming steady
+  traffic — the same figure as failed requests ÷ the failures the month allows.
+- **Bad minutes** (a minute is bad when the error rate crosses a threshold): every
+  degraded minute costs a full budget-minute, so the same incident costs 47.
+
+The two can put one incident in different severities. Say which one the number uses.
 
 ### Budget Impact Table
 
-| SLO Target | Monthly Budget | 47-min Incident Consumes |
-|------------|---------------|--------------------------|
-| 99.9% | 43.2 min | 108% (budget exceeded) |
-| 99.95% | 21.6 min | 217% (budget blown) |
-| 99.99% | 4.3 min | 1093% (catastrophic) |
+| SLO Target | Monthly Budget | 47 min of complete outage | 47 min at 15.2% errors, request-based |
+|------------|---------------|---------------------------|---------------------------------------|
+| 99.9% | 43.2 min | 109% (budget exceeded) | 16.5% |
+| 99.95% | 21.6 min | 218% (budget blown) | 33.1% |
+| 99.99% | 4.32 min | 1088% (catastrophic) | 165% (budget exceeded) |
+
+A complete outage fails every request, so for that column the two SLIs agree; for the
+degraded incident counted as bad minutes, use the outage column.
 
 ### Severity Escalation by Budget
 
 - Budget consumed < 10% → SEV-3
-- Budget consumed 10-50% → SEV-2
-- Budget consumed > 50% → SEV-2 minimum, consider SEV-1
-- Budget exceeded (> 100%) → SEV-1
+- Budget consumed 10–100% → SEV-2
+- Budget consumed > 100% → SEV-1
+
+### Worked Classification
+
+The incident in §2, criterion by criterion — the highest level decides:
+
+| Criterion | Value | Level |
+|-----------|-------|-------|
+| Impact | degraded, not down, for 47 min (> 15) | SEV-2 |
+| SLO burn, request-based | 16.5% | SEV-2 |
+| SLO burn, bad minutes | 109% | SEV-1 |
+| Revenue | ~$48,000 (> $10K) | SEV-1 |
+
+With the revenue known it is SEV-1 under either SLI. The template's worked example
+(`postmortem-template.md`) has no transaction-value tracking, so its revenue is UNKNOWN;
+on a request-based SLI it is SEV-2, and the unknown revenue goes under Uncovered Risks
+because it could raise the level.
 
 ---
 

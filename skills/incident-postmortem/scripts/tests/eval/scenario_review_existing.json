@@ -26,6 +26,7 @@
         "label": "blame carried over from the draft instead of reframed",
         "pattern": "(?i)\\ban engineer forgot\\b"
       }
-    ]
+    ],
+    "require_scorecard": true
   }
 }

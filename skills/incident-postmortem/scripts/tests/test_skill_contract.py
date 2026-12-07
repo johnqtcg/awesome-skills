@@ -57,6 +57,202 @@ class TestFrontmatter:
 
 
 # ──────────────────────────────────────────────────────────────────────
+class TestAllowedTools:
+    """A `Bash(...)` grant auto-approves every command its pattern matches, flags included.
+    Each one must therefore be reviewed for flags that write or execute, and the list is an
+    allow-list: a new grant fails here until someone records why it is safe."""
+
+    REVIEWED_BASH_GRANTS: dict = {}
+
+    # What this skill granted until 2026-12-07, and why each grant failed review.
+    FORMER = ("Read, Write, Grep, Glob, Bash(cat *), Bash(grep *), Bash(jq *), "
+              "Bash(git log*), Bash(git blame*), Bash(*lint_postmortem.py*)")
+    WHY_REJECTED = {
+        "cat *": "the Read tool already reads files; nothing a post-mortem needs is lost",
+        "grep *": "the Grep tool already searches; nothing is lost",
+        "jq *": "reads the environment (`$ENV`) into the output; prompt instead",
+        "git log*": "--output=<file> writes any file",
+        "git blame*": "reviewed as low-risk but not needed: git log evidence is prompted",
+        "*lint_postmortem.py*": "a leading * matches `python3 -c '…' lint_postmortem.py`",
+    }
+
+    @staticmethod
+    def violations(allowed: str, reviewed: dict) -> list:
+        out = []
+        for entry in (e.strip() for e in allowed.split(",")):
+            m = re.fullmatch(r"Bash\((.*)\)", entry)
+            if not m:
+                continue
+            if "*" in m.group(1)[:-1]:
+                out.append(f"{entry}: a `*` before the end can absorb another command")
+            if m.group(1) not in reviewed:
+                out.append(f"{entry}: not in REVIEWED_BASH_GRANTS")
+        return out
+
+    def test_every_bash_grant_was_reviewed(self):
+        m = re.search(r"^allowed-tools:\s*(.+)$", SKILL_MD, re.M)
+        assert m, "allowed-tools missing"
+        assert self.violations(m.group(1), self.REVIEWED_BASH_GRANTS) == []
+
+    def test_the_review_rejects_every_former_grant(self):
+        """Grade the guard: each grant it replaced must trip it."""
+        found = self.violations(self.FORMER, self.REVIEWED_BASH_GRANTS)
+        rejected = {re.match(r"Bash\((.*?)\):", v).group(1) for v in found}
+        assert rejected == set(self.WHY_REJECTED)
+        assert sum("lint_postmortem.py" in v for v in found) == 2
+
+
+# ──────────────────────────────────────────────────────────────────────
+def _skill_section(number: int) -> str:
+    return SKILL_MD.split(f"## {number} ")[1].split("\n## ")[0]
+
+
+def _sev_blocks() -> list:
+    return re.findall(r"### SEV-(\d)[^\n]*\n(.*?)(?=\n### |\n\*\*|\Z)",
+                      _skill_section(6), re.S)
+
+
+def _skill_budget_rules() -> set:
+    rules = set()
+    for level, block in _sev_blocks():
+        for line in block.splitlines():
+            if "budget" in line:
+                rules |= {(lo, hi, int(level)) for lo, hi, _ in _budget_rules(line)
+                          if isinstance(lo, int)}
+                rules |= {(op, n, int(level)) for op, n, _ in _budget_rules(line)
+                          if isinstance(op, str)}
+    return rules
+
+
+def _skill_minute_rules() -> set:
+    """(kind, op, minutes, level) from the SEV bullets of SKILL.md §6."""
+    rules = set()
+    for level, block in _sev_blocks():
+        for line in block.splitlines():
+            kind = "outage" if "outage" in line else "degradation" if "degradation" in line else None
+            for op, n in re.findall(r"([>≤<])\s*(\d+)\s*minutes", line):
+                if kind:
+                    rules.add((kind, op, int(n), int(level)))
+    return rules
+
+
+def _tree_minute_rules() -> set:
+    tree = _ref("severity-framework.md").split("### Decision Tree")[1].split("```")[1]
+    rules, kind = set(), None
+    for line in tree.splitlines():
+        if "?" in line:
+            kind = ("outage" if "outage" in line else
+                    "degradation" if "degradation" in line else None)
+        m = re.search(r"([>≤<])\s*(\d+)\s*min\s*→\s*SEV-(\d)", line)
+        if m and kind:
+            rules.add((kind, m.group(1), int(m.group(2)), int(m.group(3))))
+    return rules
+
+
+def _budget_rules(text: str) -> set:
+    rules = set()
+    for line in text.splitlines():
+        if "budget" not in line.lower():
+            continue
+        level = re.search(r"SEV-(\d)", line)
+        for lo, hi in re.findall(r"(\d+)\s*[–-]\s*(\d+)%", line):
+            rules.add((int(lo), int(hi), int(level.group(1)) if level else None))
+        for op, n in re.findall(r"([<>])\s*(\d+)%", line):
+            rules.add((op, int(n), int(level.group(1)) if level else None))
+    return rules
+
+
+class TestSeverityRulesAgree:
+    """SKILL.md §6 put the SEV-3 bound at 5 minutes while the reference tree said 15, and
+    left 5–15 minutes, a 20-minute outage without a workaround, and 10–50% SLO burn with no
+    level at all. The old tests only checked that "15 min" appeared somewhere in each file."""
+
+    def test_minute_thresholds_are_identical(self):
+        skill, tree = _skill_minute_rules(), _tree_minute_rules()
+        assert len(skill) == 4, f"expected 4 minute rules in §6, parsed {skill}"
+        assert skill == tree
+
+    def test_every_duration_lands_on_exactly_one_level(self):
+        rules = _skill_minute_rules()
+        for kind in ("outage", "degradation"):
+            for minutes in range(1, 241):
+                hits = {lvl for k, op, n, lvl in rules if k == kind and
+                        ((op == ">" and minutes > n) or (op in "≤" and minutes <= n))}
+                assert len(hits) == 1, f"{kind} {minutes} min -> {hits or 'no level'}"
+
+    def test_budget_thresholds_are_identical(self):
+        skill = _skill_budget_rules()
+        ref = _ref("severity-framework.md").split("### Severity Escalation by Budget")[1]
+        ref_rules = _budget_rules(ref.split("###")[0].replace("Budget consumed", "budget"))
+        assert skill == {("<", 10, 3), (10, 100, 2), (">", 100, 1)}
+        assert ref_rules == skill
+
+    def test_highest_level_rule_is_stated(self):
+        assert "highest level any criterion reaches" in SKILL_FLAT
+
+
+class TestWorkedExampleArithmetic:
+    """The one incident used throughout (47 min, 15.2% errors, 99.9% SLO) burned 62% in
+    one section, 108% in another and in the template, and was called SEV-2 while the
+    same file mapped > 100% to SEV-1. Every figure is now recomputed here."""
+
+    MINUTES, ERROR_RATE, MONTH = 47, 0.152, 30 * 24 * 60
+
+    def budget(self, target: float) -> float:
+        return self.MONTH * (1 - target)
+
+    def test_request_based_burn_is_stated_everywhere(self):
+        burn = f"{100 * self.ERROR_RATE * self.MINUTES / self.budget(0.999):.1f}%"
+        assert burn == "16.5%"
+        for text in (SKILL_MD, _ref("severity-framework.md"), _ref("postmortem-template.md")):
+            assert burn in text
+        bad_minutes = f"{100 * self.MINUTES / self.budget(0.999):.0f}%"
+        assert bad_minutes in SKILL_MD and bad_minutes in _ref("severity-framework.md")
+
+    def test_superseded_figures_are_gone(self):
+        for name in ("severity-framework.md", "postmortem-template.md"):
+            for stale in ("62%", "108%", "1093%", "4.3 min"):
+                assert stale not in _ref(name), f"{name} still says {stale}"
+
+    def test_budget_table_rows_recompute(self):
+        table = _ref("severity-framework.md").split("### Budget Impact Table")[1]
+        rows = re.findall(r"^\| (99\.\d+)% \| ([\d.]+) min \| (\d+)% [^|]*\| ([\d.]+)%",
+                          table, re.M)
+        assert len(rows) == 3
+        for target, budget, outage, degraded in rows:
+            b = self.budget(float(target) / 100)
+            assert abs(b - float(budget)) < 0.01, f"{target}: budget {budget} != {b:.2f}"
+            assert round(100 * self.MINUTES / b) == int(outage), f"{target} outage column"
+            want = 100 * self.ERROR_RATE * self.MINUTES / b
+            assert abs(want - float(degraded)) < 0.5, f"{target}: {degraded}% != {want:.1f}%"
+
+    def test_template_severity_follows_the_rules(self):
+        """Impact: degraded 47 > 15 -> SEV-2. Burn 16.5% in 10–100 -> SEV-2. Revenue
+        unknown. Highest = SEV-2, and the unknown revenue must be named as a risk."""
+        template = _ref("postmortem-template.md")
+        worked = template.split("# Post-mortem: payment-api elevated error rate")[1]
+        example = worked.split("## Mode & Depth")[1]
+        assert "SEV-2" in example.split("##")[0]
+        assert "UNKNOWN" in example and "SEV-1" in example.split("## Uncovered Risks")[1]
+
+
+class TestScorecardScope:
+    def test_only_complete_post_mortems_are_scored(self):
+        scorecard = _flat(_skill_section(8))
+        assert "scorecard: n/a (<mode or depth>)" in scorecard
+        for mode in ("extract", "planning", "quick"):
+            assert mode in scorecard
+
+    def test_depth_is_scored_in_one_tier_only(self):
+        critical = _skill_section(8).split("### Critical")[1].split("### Standard")[0]
+        standard = _skill_section(8).split("### Standard")[1].split("### Hygiene")[0]
+        assert ">= 3" not in critical and ">= 3" in standard
+
+    def test_output_contract_states_the_verdict_arithmetic(self):
+        assert "x = y + z + w" in SKILL_FLAT
+
+
+# ──────────────────────────────────────────────────────────────────────
 class TestMandatoryGates:
 
     def test_section_exists(self):
@@ -686,9 +882,14 @@ class TestActionCategoryPolicy:
     def test_empty_category_still_a_finding(self):
         assert "an empty category is a finding; a justified n/a is an answer." in SKILL_FLAT
 
-    def test_review_mode_exempt_from_categories(self):
-        """Review-mode action items fix the document, not the system."""
-        assert "review mode is exempt" in SKILL_FLAT
+    def test_review_scores_the_reviewed_documents_categories(self):
+        """§8 item 10 used to say "Review mode is exempt". But in Review the scorecard
+        scores the post-mortem UNDER review, whose action items are system fixes and do
+        need categories. Only the review's own improvement items (the linter's view of a
+        Review output) are exempt."""
+        assert "review mode is exempt" not in SKILL_FLAT
+        assert "in review this scores the reviewed document's action items" in SKILL_FLAT
+        assert "the linter does not ask them for categories" in SKILL_FLAT
 
 
 # ──────────────────────────────────────────────────────────────────────

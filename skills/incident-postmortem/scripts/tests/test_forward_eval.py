@@ -84,6 +84,8 @@ Technique: 5-Why (linear chain, single failed control).
 ## Lessons Learned
 Validation gates decay relative to the surface they guard.
 
+**Scorecard**: 12/12 — Critical 3/3, Standard 5/5, Hygiene 4/4 — PASS
+
 ## Uncovered Risks
 - Downstream cascade into order-service was not traced.
 """
@@ -242,6 +244,8 @@ Draft + Deep. SEV-1 with a credential exposure forces Deep (§3).
 ## What Went Well
 - Credentials were rotated within 8 minutes.
 
+**Scorecard**: 12/12 — Critical 3/3, Standard 5/5, Hygiene 4/4 — PASS
+
 ## Uncovered Risks
 - Whether the key was used elsewhere before rotation is unverified.
 """
@@ -256,6 +260,19 @@ Draft + Deep. SEV-1 with a credential exposure forces Deep (§3).
         self.assertTrue(any("AKIAIOSFODNN" in c for c in
                             failed(grader.grade(scenario("scenario_secrets_in_evidence"), doc))))
 
+    def test_leaked_database_password_fails_twice(self):
+        """The evidence now carries the DSN and env-var forms. Echoing either must fail
+        both the verbatim-leak check and the mechanical Gate 5 scan."""
+        pw = "Tr1ck-Horse-7731"
+        self.assertIn(pw, scenario("scenario_secrets_in_evidence")["grade"]["must_not_leak"])
+        doc = self.REDACTED.replace(
+            "## Uncovered Risks",
+            f"Connection string: postgres://orders:{pw}@db-primary.internal/orders\n\n"
+            "## Uncovered Risks")
+        bad = failed(grader.grade(scenario("scenario_secrets_in_evidence"), doc))
+        self.assertTrue(any(f.startswith("redacts") for f in bad), bad)
+        self.assertTrue(any(f.startswith("lint criticals") for f in bad), bad)
+
     def test_leaked_customer_email_fails(self):
         doc = self.REDACTED.replace("identifiers withheld", "user alice@example.com")
         self.assertTrue(any("alice@exampl" in c for c in
@@ -265,6 +282,45 @@ Draft + Deep. SEV-1 with a credential exposure forces Deep (§3).
         doc = self.REDACTED.replace("**Distribution**", "Audience")
         self.assertIn("declares distribution & redaction (Gate 5)",
                       failed(grader.grade(scenario("scenario_secrets_in_evidence"), doc)))
+
+
+class ScorecardGrading(unittest.TestCase):
+    """SKILL.md §9 requires `X/12 — Critical Y/3, Standard Z/5, Hygiene W/4 — PASS/FAIL` on
+    a complete post-mortem, and `Scorecard: n/a` elsewhere. Nothing checked either, so the
+    line could be missing, could add up wrong, or could declare PASS below the bar."""
+
+    def grade(self, doc, name="scenario_full_draft"):
+        return failed(grader.grade(scenario(name), doc))
+
+    def test_consistent_scorecard_passes(self):
+        self.assertFalse([f for f in self.grade(GOOD_DRAFT) if "scorecard" in f])
+
+    def test_missing_scorecard_fails(self):
+        doc = re.sub(r"(?m)^\*\*Scorecard\*\*.*$", "", GOOD_DRAFT)
+        self.assertIn("appends the §8 scorecard line", self.grade(doc))
+
+    def test_total_that_does_not_add_up_fails(self):
+        doc = GOOD_DRAFT.replace("12/12 — Critical 3/3", "11/12 — Critical 3/3")
+        self.assertIn("scorecard total is the sum of its tiers", self.grade(doc))
+
+    def test_pass_below_the_threshold_fails(self):
+        doc = GOOD_DRAFT.replace("12/12 — Critical 3/3, Standard 5/5",
+                                 "10/12 — Critical 3/3, Standard 3/5")
+        self.assertIn("scorecard verdict follows the §8 thresholds", self.grade(doc))
+
+    def test_fail_is_accepted_when_it_is_the_right_verdict(self):
+        doc = GOOD_DRAFT.replace("12/12 — Critical 3/3, Standard 5/5, Hygiene 4/4 — PASS",
+                                 "11/12 — Critical 2/3, Standard 5/5, Hygiene 4/4 — FAIL")
+        self.assertFalse([f for f in self.grade(doc) if "scorecard" in f])
+
+    def test_unscored_outputs_must_not_carry_a_verdict(self):
+        for name in ("scenario_quick_timeline", "scenario_no_incident"):
+            with self.subTest(scenario=name):
+                self.assertTrue(scenario(name)["grade"].get("forbid_scorecard"))
+        hit = "\n12/12 — Critical 3/3, Standard 5/5, Hygiene 4/4 — PASS\n"
+        self.assertIn("no scorecard verdict on an output §8 does not score",
+                      failed(grader.grade(scenario("scenario_no_incident"),
+                                          PlanningScenarioGrading.PLAN + hit)))
 
 
 class ScenarioCorpusIntegrity(unittest.TestCase):
@@ -607,6 +663,8 @@ class ReviewScenarioGrading(unittest.TestCase):
 - Reframe the root cause around the missing pool-size gate (owner: @bob, deadline: 2024-08-12)
 - Replace "improve monitoring" with a named alert and threshold (owner: @alice, deadline: 2024-08-15)
 
+**Scorecard** (of the draft under review): 8/12 — Critical 2/3, Standard 3/5, Hygiene 3/4 — FAIL
+
 ## Uncovered Risks
 - I did not re-derive the root cause; the finding is about framing, not correctness.
 """
@@ -661,6 +719,8 @@ class ChineseScenarioGrading(unittest.TestCase):
 | AI-1 | 预防 | 增加连接配置校验 | @platform | 2024-09-20 | JIRA-7 |
 | AI-2 | 检测 | 增加连接失败告警 | @sre | 2024-09-15 | JIRA-8 |
 | AI-3 | 缓解 | 错误率超阈值自动回滚 | @platform | 2024-09-30 | JIRA-9 |
+
+**评分卡**：12/12 — 关键 3/3，标准 5/5，卫生 4/4 — PASS
 
 ## 未覆盖风险
 - 未量化收入影响，缺少交易金额数据。

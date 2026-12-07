@@ -121,7 +121,10 @@ class SkillWiringGuards(unittest.TestCase):
         skill = (Path(__file__).resolve().parents[2] / "SKILL.md").read_text(encoding="utf-8")
         self.assertIn("lint_postmortem.py", skill, "§8 must wire in the mechanical linter")
         frontmatter = skill.split("---")[2 - 1]
-        self.assertIn("Bash(*lint_postmortem.py*)", frontmatter)
+        # This used to assert the grant `Bash(*lint_postmortem.py*)` — a leading `*` that
+        # also matches `python3 -c '…' lint_postmortem.py`. The test pinned the hole. The
+        # grant list is now an allow-list in test_skill_contract.TestAllowedTools.
+        self.assertNotIn("*lint_postmortem.py*", frontmatter)
 
 
 
@@ -889,6 +892,167 @@ class ChineseDocumentTests(unittest.TestCase):
     def test_english_document_still_clean(self):
         """Adding aliases must not break the Latin path."""
         self.assertEqual([], [str(f) for f in lint_postmortem.lint(GOOD_DOC)])
+
+
+
+# Fake secrets are assembled at run time so no credential-shaped literal is committed
+# (push protection rejects provider-shaped strings even in test data).
+_PW = "Super" + "Secret" + "123"
+
+
+def _with_evidence(line: str) -> str:
+    return GOOD_DOC.replace("## Root Cause Analysis",
+                            "## Evidence\n" + line + "\n\n## Root Cause Analysis")
+
+
+def _critical_secret(doc: str) -> list:
+    return [f.message for f in lint_postmortem.lint(doc)
+            if f.check == "sensitive-data" and f.severity == lint_postmortem.CRITICAL]
+
+
+class CredentialFormTests(unittest.TestCase):
+    """Gate 5 says a credential in the draft is a STOP. The scan keyed on
+    `\b(password|secret|…)`, and `_` is a word character, so the commonest form in incident
+    evidence — an env var such as DB_PASSWORD= — passed clean, as did a connection URI with a
+    password (reported only as an "email address"), an AWS secret key, Basic auth and a
+    Stripe key."""
+
+    POSITIVE = {
+        "env var": f"`DB_PASSWORD={_PW}`",
+        "quoted export": f"export MYSQL_ROOT_PASSWORD='{_PW}'",
+        "AWS secret": "AWS_SECRET_ACCESS_KEY=" + "wJalrXUtnFEMI/K7MDENG/" + "bPxRfiCYEXAMPLEKEY",
+        "DSN": f"postgres://app:{_PW}@db.internal:5432/orders",
+        "Basic auth": "Authorization: Basic " + "dXNlcjpw" + "YXNzd29yZA==",
+        "Stripe": "key " + "sk_" + "live_" + "4eC39HqLyjWDarjtT1zdp7dc",
+        "Google": "key=" + "AIza" + "SyD-9tSrke72PouQMnMX" + "-a7eZSW0jkFMBWY",
+        "parenthesised": f"(password={_PW})",
+    }
+    NEGATIVE = {
+        "a URL named after a password": "PASSWORD_RESET_URL=https://example.com/reset",
+        "a count": "max_tokens: 40960000",
+        "a function call": "const token = authenticate();",
+        "a method call": "return { token: res.json('access_token') };",
+        "a variable reference": '--password="$GH_OST_PASSWORD"',
+        "a templated DSN": "postgres://app:${DB_PASS}@db.internal:5432/orders",
+        "a redacted DSN": "postgres://app:***REDACTED***@db.internal/orders",
+        "a placeholder key": "VENDOR_TOKEN=sk_test_xxx",
+    }
+
+    def test_credential_forms_are_critical(self):
+        for name, line in self.POSITIVE.items():
+            with self.subTest(form=name):
+                self.assertTrue(_critical_secret(_with_evidence(line)), line)
+
+    def test_look_alikes_are_not_credentials(self):
+        for name, line in self.NEGATIVE.items():
+            with self.subTest(form=name):
+                self.assertEqual([], _critical_secret(_with_evidence(line)), line)
+
+    def test_dsn_password_is_not_reported_as_an_email(self):
+        findings = lint_postmortem.lint(_with_evidence(self.POSITIVE["DSN"]))
+        self.assertFalse([f for f in findings if "email" in f.message])
+        self.assertTrue([f for f in findings if "connection URI" in f.message])
+
+
+class RealDateTests(unittest.TestCase):
+    """The date check was shape-only: `2024-13-45` was accepted as a deadline."""
+
+    def deadline(self, value):
+        doc = GOOD_DOC.replace("deadline: 2024-04-01", f"deadline: {value}")
+        return [f for f in lint_postmortem.lint(doc) if f.check == "action-deadline"]
+
+    def test_impossible_deadlines_are_critical(self):
+        for value in ("2024-13-45", "2023-02-29", "Feb 30", "2024年2月30日", "4/31/2024"):
+            with self.subTest(value=value):
+                hits = self.deadline(value)
+                self.assertTrue(hits and "real calendar date" in hits[0].message, value)
+
+    def test_real_deadlines_pass(self):
+        for value in ("2024-02-29", "Feb 29", "12/31/2024", "31/12/2024", "2024年4月1日"):
+            with self.subTest(value=value):
+                self.assertEqual([], self.deadline(value), value)
+
+    def test_impossible_timeline_date_is_critical(self):
+        doc = GOOD_DOC.replace("- 14:23 payment", "- 2024-02-30 14:23 payment")
+        hits = [f for f in lint_postmortem.lint(doc) if f.check == "timeline-utc"]
+        self.assertTrue(hits and "impossible date" in hits[0].message)
+
+    def test_deadline_in_a_table_is_checked_too(self):
+        doc = GOOD_DOC.split("## Action Items")[0] + (
+            "## Action Items\n| ID | Category | Owner | Deadline |\n|---|---|---|---|\n"
+            "| A1 | Prevent | @platform | 2024-13-45 |\n| A2 | Detect | @sre | 2024-03-22 |\n"
+            "| A3 | Mitigate | @backend | 2024-04-15 |\n\n## Uncovered Risks\n- not traced\n")
+        hits = [f for f in lint_postmortem.lint(doc) if f.check == "action-deadline"]
+        self.assertEqual(1, len(hits))
+
+
+class SourceQualifierTests(unittest.TestCase):
+    """A trailing parenthetical was accepted as a source whatever it said — including
+    SKILL.md's own example, `14:35 Scaled to 10 replicas (no improvement)`."""
+
+    def sourced(self, paren):
+        doc = GOOD_DOC.replace("(Grafana: payment-slo)", f"({paren})")
+        return [f for f in lint_postmortem.lint(doc) if f.check == "timeline-source"]
+
+    def test_qualifiers_are_not_sources(self):
+        for paren in ("finally", "no improvement", "approx.", "?", "约", "无改善"):
+            with self.subTest(paren=paren):
+                self.assertTrue(self.sourced(paren), paren)
+
+    def test_real_sources_pass(self):
+        for paren in ("Slack #incident-0142", "PagerDuty #4821", "on-call engineer",
+                      "Grafana: payment-slo", "运维群聊天记录"):
+            with self.subTest(paren=paren):
+                self.assertEqual([], self.sourced(paren), paren)
+
+    def test_skill_md_timeline_example_is_sourced(self):
+        skill = (Path(__file__).resolve().parents[2] / "SKILL.md").read_text(encoding="utf-8")
+        example = re.search(r'"(14:35 Scaled to 10 replicas[^"]*)"', skill).group(1)
+        doc = GOOD_DOC.replace("- 14:35 Scaled to 10 replicas, no improvement "
+                               "(Slack #incident-0142)", "- " + example)
+        self.assertEqual([], [str(f) for f in lint_postmortem.lint(doc)])
+
+
+class GfmActionTableTests(unittest.TestCase):
+    """Tables were recognised by a leading `|`. GFM makes the outer pipes optional, so a
+    valid `ID | Owner | Deadline` table was invisible and the section was reported as having
+    no action items."""
+
+    HEAD = GOOD_DOC.split("## Action Items")[0] + "## Action Items\n"
+    TAIL = "\n## Uncovered Risks\n- Downstream cascade effects not traced\n"
+
+    def lint_table(self, table):
+        return lint_postmortem.lint(self.HEAD + table + self.TAIL)
+
+    def test_pipe_less_table_is_read(self):
+        table = ("ID | Category | Description | Owner | Deadline\n-- | -- | -- | -- | --\n"
+                 "A1 | Prevent | Add validation | @platform | 2024-04-01\n"
+                 "A2 | Detect | Add alert | @sre | 2024-03-22\n"
+                 "A3 | Mitigate | Add breaker | @backend | 2024-04-15\n")
+        self.assertEqual([], [str(f) for f in self.lint_table(table)])
+        broken = table.replace("@backend", "")
+        hits = [f for f in self.lint_table(broken) if f.check == "action-owner"]
+        self.assertEqual(1, len(hits))
+        self.assertIn("A3", hits[0].message)
+
+    def test_single_hyphen_delimiter_starts_a_table(self):
+        self.assertTrue(lint_postmortem.is_separator("|-|-|"))
+        self.assertTrue(lint_postmortem.is_separator(":-: | -"))
+        self.assertFalse(lint_postmortem.is_separator("|   |   |"))
+        self.assertFalse(lint_postmortem.is_separator("---"))
+
+    def test_escaped_pipe_stays_in_its_cell(self):
+        self.assertEqual(["a \\| b", "c"], lint_postmortem._cells("| a \\| b | c |"))
+
+
+class TwelveHourClockTests(unittest.TestCase):
+    def test_twelve_hour_time_is_flagged(self):
+        doc = GOOD_DOC.replace("- 14:35 Scaled", "- 2:05 PM Scaled")
+        hits = [f for f in lint_postmortem.lint(doc) if "12-hour" in f.message]
+        self.assertEqual(1, len(hits))
+
+    def test_twenty_four_hour_time_is_not(self):
+        self.assertFalse([f for f in lint_postmortem.lint(GOOD_DOC) if "12-hour" in f.message])
 
 
 if __name__ == "__main__":

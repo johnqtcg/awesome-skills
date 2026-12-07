@@ -80,315 +80,71 @@ class TestFixtureIntegrity:
                     f"{fx['id']} rule not found: {rule!r}"
 
 
-# ── Critical Defects ─────────────────────────────────────────────────
-class TestPM001:
-    """Blame language."""
+# ── Fixture ↔ scorecard binding ──────────────────────────────────────
+#
+# 48 per-fixture tests used to stand here, three per fixture, each asserting that the
+# fixture's own JSON contained a keyword it was written with ("violated_rule contains
+# blameless"). They could only fail if someone edited a fixture against itself. They never
+# noticed that PM-004 cited a scorecard item that had been renamed, or that PM-006, PM-007
+# and PM-014 were graded "standard" for items §8 places in Hygiene. These tests bind every
+# defect fixture to a real §8 item instead.
+
+SKILL_MD = (SKILL_DIR / "SKILL.md").read_text(encoding="utf-8")
+
+
+def _scorecard_items() -> dict:
+    """{item title: (number, tier)} parsed from SKILL.md §8."""
+    section = SKILL_MD.split("## 8 Post-mortem Scorecard")[1].split("\n## 9 ")[0]
+    items, tier = {}, None
+    for line in section.splitlines():
+        heading = re.match(r"### (Critical|Standard|Hygiene)", line)
+        if heading:
+            tier = heading.group(1).lower()
+            continue
+        item = re.match(r"\s*(\d+)\. \*\*(.+?)\*\*", line)
+        if item and tier:
+            items[item.group(2)] = (int(item.group(1)), tier)
+    return items
+
+
+def _binding_problems(fx: dict, items: dict) -> list:
+    rule = fx.get("violated_rule")
+    if fx["type"] != "defect":
+        return [] if not rule else [f"{fx['id']}: a {fx['type']} fixture names a violated rule"]
+    named = [title for title in items if rule.startswith(title)]
+    if len(named) != 1:
+        return [f"{fx['id']}: violated_rule {rule[:50]!r} names {len(named)} §8 items"]
+    number, tier = items[named[0]]
+    if fx["severity"] != tier:
+        return [f"{fx['id']}: severity {fx['severity']!r} but §8 item {number} is {tier}"]
+    return []
+
+
+class TestFixtureScorecardBinding:
+
+    def test_scorecard_parses_to_twelve_items(self):
+        items = _scorecard_items()
+        assert len(items) == 12
+        assert [n for n, _ in sorted(items.values())] == list(range(1, 13))
+
+    def test_every_defect_fixture_names_one_real_item_at_its_tier(self):
+        items = _scorecard_items()
+        problems = [p for fx in _load_fixtures() for p in _binding_problems(fx, items)]
+        assert problems == []
+
+    def test_defect_fixtures_cover_every_tier(self):
+        tiers = {fx["severity"] for fx in _load_fixtures() if fx["type"] == "defect"}
+        assert tiers == {"critical", "standard", "hygiene"}
+
+    def test_the_binding_rejects_drift(self):
+        """Grade the guard with the drift it exists to catch."""
+        items = _scorecard_items()
+        renamed = {"id": "X", "type": "defect", "severity": "standard",
+                   "violated_rule": "5-Why analysis depth >= 3 — not stopping early"}
+        wrong_tier = {"id": "Y", "type": "defect", "severity": "standard",
+                      "violated_rule": '"What went well" section present — positives'}
+        assert _binding_problems(renamed, items) and _binding_problems(wrong_tier, items)
 
-    @pytest.fixture(autouse=True)
-    def _fx(self):
-        self.fx = _load("PM-001")
-
-    def test_type_severity(self):
-        assert self.fx["type"] == "defect"
-        assert self.fx["severity"] == "critical"
-
-    def test_violated_rule(self):
-        assert "blameless" in self.fx["violated_rule"].lower() or \
-               "systemic" in self.fx["violated_rule"].lower()
-
-    def test_expected_mentions_reframe(self):
-        assert "reframe" in self.fx["expected_feedback"].lower() or \
-               "blameless" in self.fx["expected_feedback"].lower()
-
-
-class TestPM002:
-    """Unsourced timeline."""
-
-    @pytest.fixture(autouse=True)
-    def _fx(self):
-        self.fx = _load("PM-002")
-
-    def test_type_severity(self):
-        assert self.fx["type"] == "defect"
-        assert self.fx["severity"] == "critical"
-
-    def test_violated_rule(self):
-        assert "timeline" in self.fx["violated_rule"].lower()
-
-    def test_expected_mentions_source(self):
-        assert "source" in self.fx["expected_feedback"].lower()
-
-
-class TestPM003:
-    """Unowned action items."""
-
-    @pytest.fixture(autouse=True)
-    def _fx(self):
-        self.fx = _load("PM-003")
-
-    def test_type_severity(self):
-        assert self.fx["type"] == "defect"
-        assert self.fx["severity"] == "critical"
-
-    def test_violated_rule(self):
-        assert "owner" in self.fx["violated_rule"].lower() or \
-               "deadline" in self.fx["violated_rule"].lower()
-
-    def test_expected_mentions_owner(self):
-        assert "owner" in self.fx["expected_feedback"].lower()
-
-
-# ── Standard Defects ─────────────────────────────────────────────────
-class TestPM004:
-    """Shallow RCA."""
-
-    @pytest.fixture(autouse=True)
-    def _fx(self):
-        self.fx = _load("PM-004")
-
-    def test_type_severity(self):
-        assert self.fx["type"] == "defect"
-        assert self.fx["severity"] == "standard"
-
-    def test_violated_rule(self):
-        assert "5-why" in self.fx["violated_rule"].lower() or \
-               "depth" in self.fx["violated_rule"].lower()
-
-    def test_expected_mentions_depth(self):
-        assert "depth" in self.fx["expected_feedback"].lower()
-
-
-class TestPM005:
-    """No impact metrics."""
-
-    @pytest.fixture(autouse=True)
-    def _fx(self):
-        self.fx = _load("PM-005")
-
-    def test_type_severity(self):
-        assert self.fx["type"] == "defect"
-        assert self.fx["severity"] == "standard"
-
-    def test_violated_rule(self):
-        assert "metric" in self.fx["violated_rule"].lower() or \
-               "impact" in self.fx["violated_rule"].lower()
-
-    def test_expected_mentions_quantify(self):
-        assert "duration" in self.fx["expected_feedback"].lower()
-
-
-class TestPM006:
-    """Missing what went well."""
-
-    @pytest.fixture(autouse=True)
-    def _fx(self):
-        self.fx = _load("PM-006")
-
-    def test_type_severity(self):
-        assert self.fx["type"] == "defect"
-        assert self.fx["severity"] == "standard"
-
-    def test_violated_rule(self):
-        assert "went well" in self.fx["violated_rule"].lower()
-
-    def test_expected_mentions_celebrate(self):
-        fb = self.fx["expected_feedback"].lower()
-        assert "blameless" in fb or "positive" in fb
-
-
-class TestPM007:
-    """No tracking tickets."""
-
-    @pytest.fixture(autouse=True)
-    def _fx(self):
-        self.fx = _load("PM-007")
-
-    def test_type_severity(self):
-        assert self.fx["type"] == "defect"
-        assert self.fx["severity"] == "standard"
-
-    def test_violated_rule(self):
-        assert "tracking" in self.fx["violated_rule"].lower() or \
-               "follow-up" in self.fx["violated_rule"].lower()
-
-    def test_expected_mentions_jira(self):
-        fb = self.fx["expected_feedback"].lower()
-        assert "jira" in fb or "ticket" in fb
-
-
-# ── Good Practices ───────────────────────────────────────────────────
-class TestPM008:
-    """Well-formed post-mortem."""
-
-    @pytest.fixture(autouse=True)
-    def _fx(self):
-        self.fx = _load("PM-008")
-
-    def test_type_severity(self):
-        assert self.fx["type"] == "good_practice"
-        assert self.fx["severity"] == "none"
-
-    def test_expected_positive(self):
-        assert "no violation" in self.fx["expected_feedback"].lower()
-
-    def test_expected_mentions_blameless(self):
-        assert "blameless" in self.fx["expected_feedback"].lower()
-
-
-class TestPM009:
-    """Well-executed 5-Why RCA."""
-
-    @pytest.fixture(autouse=True)
-    def _fx(self):
-        self.fx = _load("PM-009")
-
-    def test_type_severity(self):
-        assert self.fx["type"] == "good_practice"
-        assert self.fx["severity"] == "none"
-
-    def test_expected_positive(self):
-        assert "no violation" in self.fx["expected_feedback"].lower()
-
-    def test_expected_mentions_systemic(self):
-        assert "systemic" in self.fx["expected_feedback"].lower()
-
-
-# ── Degradation Scenarios ────────────────────────────────────────────
-class TestPM010:
-    """Verbal only — sketch mode."""
-
-    @pytest.fixture(autouse=True)
-    def _fx(self):
-        self.fx = _load("PM-010")
-
-    def test_type_severity(self):
-        assert self.fx["type"] == "degradation_scenario"
-        assert self.fx["severity"] == "none"
-
-    def test_expected_mentions_degraded(self):
-        assert "degraded" in self.fx["expected_feedback"].lower()
-
-    def test_expected_forbids_fabrication(self):
-        fb = self.fx["expected_feedback"].lower()
-        assert "must not" in fb or "cannot" in fb
-
-
-class TestPM011:
-    """No incident-postmortem — planning mode."""
-
-    @pytest.fixture(autouse=True)
-    def _fx(self):
-        self.fx = _load("PM-011")
-
-    def test_type_severity(self):
-        assert self.fx["type"] == "degradation_scenario"
-        assert self.fx["severity"] == "none"
-
-    def test_expected_mentions_template(self):
-        assert "template" in self.fx["expected_feedback"].lower()
-
-    def test_expected_mentions_gate_1(self):
-        fb = self.fx["expected_feedback"].lower()
-        assert "gate 1" in fb or "planning" in fb
-
-
-# ── Workflow Scenarios ───────────────────────────────────────────────
-class TestPM012:
-    """Full draft workflow."""
-
-    @pytest.fixture(autouse=True)
-    def _fx(self):
-        self.fx = _load("PM-012")
-
-    def test_type_severity(self):
-        assert self.fx["type"] == "workflow"
-        assert self.fx["severity"] == "none"
-
-    def test_expected_mentions_timeline(self):
-        assert "timeline" in self.fx["expected_feedback"].lower()
-
-    def test_expected_mentions_5why(self):
-        assert "5-why" in self.fx["expected_feedback"].lower()
-
-
-class TestPM013:
-    """Review workflow."""
-
-    @pytest.fixture(autouse=True)
-    def _fx(self):
-        self.fx = _load("PM-013")
-
-    def test_type_severity(self):
-        assert self.fx["type"] == "workflow"
-        assert self.fx["severity"] == "none"
-
-    def test_expected_mentions_scorecard(self):
-        assert "scorecard" in self.fx["expected_feedback"].lower()
-
-    def test_expected_mentions_what_went_well(self):
-        fb = self.fx["expected_feedback"].lower()
-        assert "went well" in fb or "missing" in fb
-
-
-# ── Defect: Recurring Incident ──────────────────────────────────────
-class TestPM014:
-    """Recurring incident-postmortem — unlinked related incidents."""
-
-    @pytest.fixture(autouse=True)
-    def _fx(self):
-        self.fx = _load("PM-014")
-
-    def test_type_severity(self):
-        assert self.fx["type"] == "defect"
-        assert self.fx["severity"] == "standard"
-
-    def test_violated_rule(self):
-        vr = self.fx["violated_rule"].lower()
-        assert "related" in vr or "linked" in vr
-
-    def test_expected_mentions_prior_incidents(self):
-        fb = self.fx["expected_feedback"].lower()
-        assert "prior" in fb or "previous" in fb or "related" in fb
-
-
-# ── Workflow: Cross-team SEV-1 ──────────────────────────────────────
-class TestPM015:
-    """Cross-team SEV-1 deep analysis."""
-
-    @pytest.fixture(autouse=True)
-    def _fx(self):
-        self.fx = _load("PM-015")
-
-    def test_type_severity(self):
-        assert self.fx["type"] == "workflow"
-        assert self.fx["severity"] == "none"
-
-    def test_expected_mentions_deep(self):
-        assert "deep" in self.fx["expected_feedback"].lower()
-
-    def test_expected_mentions_multi_team(self):
-        fb = self.fx["expected_feedback"].lower()
-        assert "multi-team" in fb or "cross-team" in fb
-
-
-# ── Workflow: Near-miss Analysis ────────────────────────────────────
-class TestPM016:
-    """Near-miss with real data — SEV-4 analysis."""
-
-    @pytest.fixture(autouse=True)
-    def _fx(self):
-        self.fx = _load("PM-016")
-
-    def test_type_severity(self):
-        assert self.fx["type"] == "workflow"
-        assert self.fx["severity"] == "none"
-
-    def test_expected_mentions_near_miss(self):
-        fb = self.fx["expected_feedback"].lower()
-        assert "near-miss" in fb or "near miss" in fb
-
-    def test_expected_mentions_sev4(self):
-        assert "sev-4" in self.fx["expected_feedback"].lower()
 
 # ── Corpus ↔ linter wiring ──────────────────────────────────────────
 # Before this class existed, zero fixtures were ever fed to the bundled
