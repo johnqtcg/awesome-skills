@@ -360,6 +360,51 @@ class FmtCheckContractTests(_ContractCase):
                     self.assertIn("broken.go", combined,
                                   f"{r.origin} [{leg}] failed without naming the file: {combined!r}")
 
+    # Added 2026-12-07. `gofmt -l .` walks every directory, so the recipe failed on
+    # files the go tool itself never builds: measured, a deliberately invalid
+    # testdata fixture exited 2 and an unformatted vendor/ file exited 1, while
+    # `go vet`, `go test` and `go fmt ./...` were all clean.
+
+    def test_files_the_go_tool_skips_are_ignored(self):
+        (self.proj / "ok.go").write_text("package fixture\n\nfunc G() {}\n")
+        skipped = {
+            "pkg/testdata/invalid_fixture.go": "package broken\n\nfunc {\n",
+            "vendor/example.com/dep/dep.go": "package dep\nfunc  X( ) {}\n",
+            "_scratch/s.go": "package s\nfunc  S( ) {}\n",
+            ".hidden/h.go": "package h\nfunc  H( ) {}\n",
+        }
+        for rel, body in skipped.items():
+            f = self.proj / rel
+            f.parent.mkdir(parents=True, exist_ok=True)
+            f.write_text(body)
+        (self.proj / "pkg" / "pkg.go").write_text("package pkg\n\nfunc P() {}\n")
+        for r in recipes_named("fmt-check"):
+            with self.subTest(origin=r.origin):
+                self.assert_passes(r, "fmt-check",
+                                   why="the only bad files are in testdata/, vendor/, _scratch/ "
+                                       "and .hidden/, which the go tool never builds")
+
+    def test_a_real_package_next_to_testdata_is_still_checked(self):
+        """The exclusion must not widen into the package that owns the fixture."""
+        (self.proj / "pkg" / "testdata").mkdir(parents=True)
+        (self.proj / "pkg" / "testdata" / "input.go").write_text("package broken\n\nfunc {\n")
+        (self.proj / "pkg" / "broken.go").write_text("package pkg\nfunc broken( { }\n")
+        for r in recipes_named("fmt-check"):
+            with self.subTest(origin=r.origin):
+                self.assert_fails(r, "fmt-check", why="pkg/broken.go does not parse")
+        (self.proj / "pkg" / "broken.go").write_text("package pkg\nfunc   Ugly( ) {  }\n")
+        for r in recipes_named("fmt-check"):
+            with self.subTest(origin=r.origin, case="unformatted"):
+                self.assert_fails(r, "fmt-check", why="pkg/broken.go is unformatted")
+
+    def test_tree_without_go_files_passes(self):
+        """`gofmt -l` with no file argument reads stdin; a recipe that could call it
+        with an empty list would hang here until run_make's timeout."""
+        (self.proj / "README.md").write_text("no Go here\n")
+        for r in recipes_named("fmt-check"):
+            with self.subTest(origin=r.origin):
+                self.assert_passes(r, "fmt-check", why="there is nothing to format")
+
 
 class InstallToolsContractTests(_ContractCase):
     """`curl ... | sh` reports only sh's status, and sh given no input exits 0."""
@@ -769,13 +814,15 @@ class DuplicatedCapabilityTests(unittest.TestCase):
     #  target -> substrings every copy must contain, and why.
     INVARIANTS = {
         "fmt-check": [("2>&1", "gofmt's parse error goes to stderr"),
-                      ("exit", "must exit non-zero, not just print")],
+                      ("exit", "must exit non-zero, not just print"),
+                      ("-name testdata", "gofmt walks testdata/; the go tool does not"),
+                      ("-name vendor", "vendored code is not this repo's to format")],
         "generate-check": [("hash-object", "porcelain cannot see untracked content"),
                            ("--others", "untracked files must be in the snapshot")],
         "install-tools": [("-o", "download to a file rather than piping into sh")],
         "bench": [("-run=", "without it every unit test runs before the benchmarks")],
-        "check-fast": [("'^ok '", "exit 0 alone is not evidence that a test ran"),
-                       ("-count=1", "a cached PASS is not a run")],
+        "check-fast": [("'^--- PASS: '", "an ok line is printed even when no test ran"),
+                       ("-count=1 -v", "a cached PASS is not a run, and --- PASS lines exist only under -v")],
         "test-api-integration": [("INTERNAL_API_INTEGRATION=1", "invoking the target is the opt-in"),
                                  ("--- PASS: [^ ]*Integration", "exit 0 when every test skipped is not a pass"),
                                  ("-count=1", "a cached PASS is not an integration run")],
@@ -974,7 +1021,10 @@ class CheckFastContractTests(_ContractCase):
     The negative that matters most is the one where every command exits 0:
     `go test ./...` on a module with no test files prints `[no test files]` and
     exits 0, so a recipe that trusts the exit status passes a change no test
-    ever ran. The recipe must see an `ok` line as well.
+    ever ran. An `ok` line is not enough either (2026-12-07): with `-run=^$` or
+    `-skip=.` inherited through GOFLAGS go prints `ok  pkg  [no tests to run]`,
+    and with `-bench` added it drops even that marker. The recipe must see a
+    `--- PASS:` line, which only a test that ran prints.
     """
 
     SRC = ("package fixture\n\n// Clamp limits v to [lo, hi].\n"
@@ -1022,6 +1072,38 @@ class CheckFastContractTests(_ContractCase):
                 self.assert_fails(r, "check-fast",
                                   why="go test exited 0 but no test ran — exit 0 alone is not evidence")
 
+    def test_inherited_goflags_that_select_no_test_fail(self):
+        """The failure the `ok`-line check shipped with: a broken test, a selection
+        that runs none of it, exit 0, and an `ok` line on stdout."""
+        (self.proj / "clamp.go").write_text(self.SRC.replace("return hi", "return lo"))
+        for goflags in ("-mod=mod -run=^$", "-mod=mod -skip=.", "-mod=mod -run=^$ -bench=."):
+            for r in self._copies():
+                with self.subTest(origin=r.origin, goflags=goflags):
+                    self.assert_fails(r, "check-fast", env={"GOFLAGS": goflags},
+                                      why=f"GOFLAGS={goflags!r} runs no test, so nothing was verified")
+
+    def test_failure_is_in_the_last_lines_a_stop_hook_shows(self):
+        """The Stop hook that runs this target shows the agent the last 40 lines
+        of its output. `-v` prints a RUN and a PASS line per test, so unfiltered,
+        a later package with many tests pushes the failure out of that window."""
+        (self.proj / "clamp.go").write_text(self.SRC.replace("return hi", "return lo"))
+        zz = self.proj / "zz"
+        zz.mkdir()
+        (zz / "zz.go").write_text("package zz\n\nfunc One() int { return 1 }\n")
+        # gofmt-clean on purpose: fmt-check is a prerequisite and would stop first.
+        tests = "".join(f"\nfunc TestOne{i:03d}(t *testing.T) {{\n\tif One() != 1 {{\n"
+                        f"\t\tt.Fatal(\"no\")\n\t}}\n}}\n" for i in range(60))
+        (zz / "zz_test.go").write_text("package zz\n\nimport \"testing\"\n" + tests)
+        for r in self._copies():
+            for leg in self.POSITIVE_LEGS:
+                with self.subTest(origin=r.origin, leg=leg):
+                    self._write(r, leg=leg)
+                    out = run_make(self.proj, "check-fast")
+                    self.assertNotEqual(0, out.returncode)
+                    tail = "\n".join((out.stdout + out.stderr).splitlines()[-40:])
+                    self.assertIn("--- FAIL: TestClamp", tail,
+                                  f"{r.origin} [{leg}]: the failure is not in the last 40 lines")
+
     def test_vet_finding_fails(self):
         # copylocks, deliberately: `go test` already runs a vet subset (printf
         # among it), so a printf finding fails the test step and would hide a
@@ -1055,7 +1137,7 @@ class CheckFastContractTests(_ContractCase):
         for r in self._copies():
             with self.subTest(origin=r.origin):
                 self.assertNotIn("grep -q", r.text,
-                                 f"{r.origin}: use `grep ... >/dev/null`, not `grep -q`, behind a pipe")
+                                 f"{r.origin}: use `grep -c` or `grep ... >/dev/null`, not `grep -q`, behind a pipe")
 
 
 @unittest.skipUnless(GO, "requires the go toolchain")

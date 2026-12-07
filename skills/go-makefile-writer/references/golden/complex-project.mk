@@ -116,8 +116,14 @@ fmt: ## Format Go source files
 
 # `|| status=$$?`, not `; status=$$?`: under -e a failing `out=$$(...)` exits
 # the shell on the spot, and the captured parse error is never printed.
+# `find`, not `gofmt -l .`: gofmt walks every directory, so a deliberately invalid
+# fixture under testdata/ or an unformatted file under vendor/ failed the check.
+# Pruned here as the go tool skips them: testdata, vendor, and directories
+# starting with `.` or `_`. `-exec ... +` batches the files (no ARG_MAX limit, no
+# stdin read on a tree with no .go file) and makes find exit non-zero when gofmt does.
 fmt-check: ## Check formatting (no write); fails on unformatted OR unparsable files
-	@status=0; out=$$(gofmt -l . 2>&1) || status=$$?; \
+	@status=0; out=$$(find . \( -name testdata -o -name vendor -o -name '.?*' -o -name '_*' \) -prune \
+		-o -type f -name '*.go' -exec gofmt -l {} + 2>&1) || status=$$?; \
 	if [ $$status -ne 0 ]; then \
 		echo "gofmt could not parse the tree (exit $$status):"; echo "$$out"; exit $$status; \
 	fi; \
@@ -235,16 +241,22 @@ ci: fmt-check vet lint cover-check generate-check ## Run full CI pipeline locall
 
 # The gate a coding agent's Stop hook runs before the agent may declare work
 # done. Faster than `ci` (no lint, no coverage profile) but no weaker on
-# evidence: `go test` exits 0 when no test ran at all, so an `ok` line is
-# required too. `grep` without -q on purpose: under pipefail, `grep -q` exits
-# at the first match and can SIGPIPE `printf`, turning a pass into a failure.
+# evidence: `go test` exits 0 when no test ran, and still prints
+# `ok  pkg  [no tests to run]` when GOFLAGS carries `-run=^$` or `-skip=.` (add
+# `-bench` and even that marker disappears), so an `ok` line proves nothing. `-v`
+# makes every passing test print `--- PASS:`, and at least one is required. The
+# per-test RUN/PASS lines are filtered from what is shown, so a failure stays in
+# the last lines a Stop hook reports. `grep -c`/`-v`, never `-q`: under pipefail
+# `grep -q` exits at the first match and can SIGPIPE `printf`.
 check-fast: fmt-check vet ## Fast gate for agent Stop hooks: fmt-check, vet, race tests that actually ran
-	@status=0; out=$$($(GO) test -race -count=1 ./... 2>&1) || status=$$?; \
-	echo "$$out"; \
+	@status=0; out=$$($(GO) test -race -count=1 -v ./... 2>&1) || status=$$?; \
+	printf '%s\n' "$$out" | grep -Ev '^(=== (RUN|PAUSE|CONT|NAME) |[[:space:]]*--- (PASS|SKIP): )' || true; \
 	if [ $$status -ne 0 ]; then exit $$status; fi; \
-	if ! printf '%s\n' "$$out" | grep '^ok ' >/dev/null; then \
-		echo "check-fast: go test exited 0 but no package ran a test"; exit 1; \
-	fi
+	passed=$$(printf '%s\n' "$$out" | grep -c '^--- PASS: ' || true); \
+	if [ "$$passed" -eq 0 ]; then \
+		echo "check-fast: go test exited 0 but no test passed - none ran (check GOFLAGS for -run/-skip) or none exist"; exit 1; \
+	fi; \
+	echo "check-fast: $$passed top-level tests passed"
 
 # ---------- container ----------
 

@@ -653,5 +653,55 @@ class LibraryOnlyProjectTests(unittest.TestCase):
         self.assertNotIn("build-", (self.repo / "Makefile").read_text(),
                          "a library Makefile must not carry build-* targets")
 
+
+
+@unittest.skipUnless(GO, "requires the go toolchain")
+class GoVersionTableClaimsTests(unittest.TestCase):
+    """SKILL.md's Go version table states two behaviours as measured (2026-12-07).
+    Run them, so a toolchain that behaves differently turns this red instead of
+    leaving the table quietly wrong. Offline: the tool is a package of the module
+    itself, and GOPROXY=off."""
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.repo = Path(self._tmp.name)
+        self.env = {**os.environ, "GOCACHE": str(self.repo / ".gocache"),
+                    "GOMODCACHE": str(self.repo / ".gomodcache"),
+                    "GOFLAGS": "", "GOPROXY": "off", "GOTOOLCHAIN": "local"}
+        (self.repo / "cmd" / "hello").mkdir(parents=True)
+        (self.repo / "cmd" / "hello" / "main.go").write_text(
+            'package main\n\nimport "fmt"\n\nfunc main() { fmt.Println("hello from go tool") }\n')
+
+    def _go(self, *args: str) -> subprocess.CompletedProcess:
+        return subprocess.run([GO, *args], cwd=self.repo, env=self.env,
+                              capture_output=True, text=True, timeout=120)
+
+    def test_tool_directive_runs_the_recorded_tool(self):
+        (self.repo / "go.mod").write_text("module example.com/t\n\ngo 1.24\n")
+        add = self._go("mod", "edit", "-tool=example.com/t/cmd/hello")
+        self.assertEqual(0, add.returncode, add.stderr)
+        self.assertIn("tool example.com/t/cmd/hello", (self.repo / "go.mod").read_text())
+        out = self._go("tool", "hello")
+        self.assertEqual(0, out.returncode, out.stderr)
+        self.assertIn("hello from go tool", out.stdout)
+
+    def test_tidy_diff_checks_without_rewriting(self):
+        (self.repo / "go.mod").write_text("module example.com/t\n\ngo 1.24\n")
+        clean = self._go("mod", "tidy", "-diff")
+        self.assertEqual(0, clean.returncode, clean.stderr)
+        stale = "module example.com/t\n\ngo 1.24\n\nrequire example.com/unused v1.0.0\n"
+        (self.repo / "go.mod").write_text(stale)
+        dirty = self._go("mod", "tidy", "-diff")
+        self.assertNotEqual(0, dirty.returncode, "tidy -diff must fail when go.mod would change")
+        self.assertEqual(stale, (self.repo / "go.mod").read_text(), "tidy -diff rewrote go.mod")
+
+    def test_the_claims_are_still_the_tables(self):
+        """The two tests above are only worth keeping while SKILL.md makes the claims."""
+        text = (SKILL_DIR / "SKILL.md").read_text(encoding="utf-8")
+        self.assertIn("| ≥ 1.24 | `tool` directive", text)
+        self.assertIn("`go tool <name>` runs that pinned version", text)
+        self.assertIn("`go mod tidy -diff` changes nothing and exits 1", text)
+
 if __name__ == "__main__":
     unittest.main()

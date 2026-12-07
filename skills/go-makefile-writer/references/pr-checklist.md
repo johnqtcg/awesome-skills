@@ -42,7 +42,14 @@ run the same recipe under different shells.
 - **Checks branch on exit status, not just output.** Put a file that does not
   parse in the tree and run `make fmt-check`: it must fail **and name the
   file**. `gofmt -l` prints the parse error to stderr, nothing to stdout, and
-  exits 2, so an output-only check passes a tree that does not compile.
+  exits 2, so an output-only check passes a tree that does not compile. The
+  reverse matters too: a deliberately invalid fixture under `testdata/`, or an
+  unformatted file under `vendor/`, must **not** fail it — `gofmt -l .` walks
+  both, the go tool builds neither.
+- **`check-fast` (or any "tests ran" gate) counts tests, not `ok` lines.** With
+  `GOFLAGS=-run=^$` inherited, `go test ./...` exits 0 and prints
+  `ok  pkg [no tests to run]`; with `-bench` added the marker disappears. Ask for
+  a count of `--- PASS:` lines under `-v`, or `go test -json` pass events.
 - **A status is captured with `|| status=$$?`, not `; status=$$?`.** Under `-e`
   (make 4.x with `.SHELLFLAGS := -euo pipefail -c`) a failing `out=$$(…)` exits
   the shell before the next statement; the target fails with only

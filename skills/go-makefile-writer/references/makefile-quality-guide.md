@@ -10,7 +10,7 @@ Recommended baseline:
 - `cover`, `cover-check`
 - `vet`, `lint`
 - `ci` (`fmt-check vet lint cover-check`, plus `generate-check` with codegen)
-- `check-fast` (the agent Stop-hook gate: `fmt-check`, `vet`, race tests that must print an `ok` line)
+- `check-fast` (the agent Stop-hook gate: `fmt-check`, `vet`, race tests under `-v` that must print at least one top-level `--- PASS:` line — an `ok` line also appears when no test ran)
 - `clean`
 - `swagger` (optional)
 - `generate`, `generate-check` (when `go generate` or protobuf/wire/mockgen detected)
@@ -188,8 +188,14 @@ test runs first.
 # No `test`: cover-check -> cover already runs the full -race suite once.
 ci: fmt-check vet lint cover-check ## Run full CI pipeline locally
 
+# `find`, not `gofmt -l .`: gofmt walks every directory, so a deliberately invalid
+# fixture under testdata/ or an unformatted file under vendor/ failed the check.
+# Pruned here as the go tool skips them: testdata, vendor, and directories
+# starting with `.` or `_`. `-exec ... +` batches the files (no ARG_MAX limit, no
+# stdin read on a tree with no .go file) and makes find exit non-zero when gofmt does.
 fmt-check: ## Check formatting (no write); fails on unformatted OR unparsable files
-	@status=0; out=$$(gofmt -l . 2>&1) || status=$$?; \
+	@status=0; out=$$(find . \( -name testdata -o -name vendor -o -name '.?*' -o -name '_*' \) -prune \
+		-o -type f -name '*.go' -exec gofmt -l {} + 2>&1) || status=$$?; \
 	if [ $$status -ne 0 ]; then \
 		echo "gofmt could not parse the tree (exit $$status):"; echo "$$out"; exit $$status; \
 	fi; \
@@ -198,7 +204,7 @@ fmt-check: ## Check formatting (no write); fails on unformatted OR unparsable fi
 	fi
 ```
 
-> `gofmt -l .` recursively checks all `.go` files under the current directory without needing git. This works identically in CI containers and local dev.
+> **Check the files the go tool builds, not every `.go` file on disk.** `gofmt -l .` walks every directory, so it fails on a deliberately invalid fixture under `testdata/` (exit 2) and on an unformatted file under `vendor/` (exit 1) while `go vet`, `go test` and `go fmt ./...` are all clean — measured on Go 1.26.1. The recipe prunes what the go tool skips (`testdata`, `vendor`, and directories starting with `.` or `_`) and batches the rest with `find … -exec gofmt -l {} +`, which needs no git, has no `ARG_MAX` limit, never calls `gofmt` with an empty list (that would read stdin), and makes `find` exit non-zero when `gofmt` does.
 >
 > **Check gofmt's exit status, not only its output.** On a file that does not
 > parse, `gofmt -l` prints the error to **stderr**, prints **nothing** on stdout,
@@ -390,6 +396,16 @@ check-tools: ## Verify required tools are installed
 `install-tools` puts every tool in `$(go env GOPATH)/bin`. If that directory is
 not on `PATH`, a fresh install still reads as "not found" — the messages above
 say so instead of sending the user back to `install-tools` in a loop.
+
+**Go 1.24+ can pin tools in `go.mod` instead.** `go get -tool <pkg>@<version>`
+adds a `tool` line, and `go tool <name>` runs exactly that version — no
+`install-tools` step, nothing on `PATH`, and the pin is reviewed with every other
+dependency. Measured on Go 1.26.1: `go mod edit -tool=example.com/t/cmd/hello`
+then `go tool hello` ran it. Recipes then call `go tool swag init …` rather than
+`swag`. Two limits: the tool's dependencies join the module graph (a heavy tool
+can force upgrades on your own dependencies), and golangci-lint should stay on
+its official binary install, as point 3 above says. Gate it on the toolchain
+that runs `make` (`go version`), not only on the `go` directive.
 
 ## 12. Robustness Rules
 

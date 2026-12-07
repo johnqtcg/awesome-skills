@@ -1,7 +1,7 @@
 ---
 name: go-makefile-writer
 description: Canonical skill for Go Makefiles. Create/refactor root Makefiles for Go repositories with standardized build/test/lint/run targets, self-documenting help output, predictable artifacts, and maintainable target naming. Use when asked to write, fix, refactor or review a Makefile in a Go repository.
-allowed-tools: Read, Write, Edit, Grep, Glob, Bash(make*), Bash(go version*), Bash(go env*), Bash(go list*), Bash(go test*), Bash(go generate*), Bash(go install*), Bash(go build*), Bash(go mod*), Bash(go fmt*), Bash(git diff*), Bash(git status*)
+allowed-tools: Read, Write, Edit, Grep, Glob, Bash(make help), Bash(make -qp*), Bash(make test), Bash(make fmt-check), Bash(make vet), Bash(make check-fast), Bash(make build-*), Bash(go version*), Bash(go env GO*), Bash(go list*), Bash(go test*), Bash(go build*), Bash(git diff), Bash(git diff -- *), Bash(git status*)
 ---
 
 # Go Makefile Writer
@@ -58,7 +58,7 @@ Select a mode before starting and state it in the output report.
    - core targets: `help`, `fmt`, `tidy`, `test`, `cover`, `vet`, `lint`, `clean`
    - version targets (**programs only**): `version` (print embedded version info)
    - CI target: `ci` (fmt-check + vet + lint + cover-check, plus generate-check when codegen exists). Not `vuln`: govulncheck fetches the vulnerability database, so a local `make ci` would need network — CI runs `make vuln` on push and on a schedule. Do not also list `test`: `cover-check` depends on `cover`, which already runs the full `-race` suite, so `test` there runs every test twice
-   - agent gate target: `check-fast` (fmt-check + vet + `go test -race -count=1` that must print at least one `ok` line). A coding agent's Stop hook runs it before the agent may declare work done, so it drops lint and coverage for speed but never accepts exit 0 alone as proof that a test ran. Copy it from the golden templates
+   - agent gate target: `check-fast` (fmt-check + vet + `go test -race -count=1 -v` that must print at least one top-level `--- PASS:` line). A coding agent's Stop hook runs it before the agent may declare work done, so it drops lint and coverage for speed but never accepts exit 0 alone as proof that a test ran — nor an `ok` line, which go prints as `ok  pkg [no tests to run]` when an inherited `GOFLAGS=-run=^$` selects nothing (and without even that marker once `-bench` is added). Copy it from the golden templates
    - optional targets: `swagger`, `generate`, `install-tools`, `bench`, `vuln`; `test-api-integration` (internal API integration tests — this exact name, shared with api-integration-test and go-ci-workflow; sets the run gate and fails when no Integration test passed); `fuzz` (only when the repo has `Fuzz*` tests — the scheduled lane; fails on an empty target list)
    - build targets (**programs only**): `build-all` plus per-binary targets, with `-ldflags` version injection unless the project already has a version mechanism
    - run targets: per-binary `run-*` targets
@@ -196,6 +196,9 @@ Read `go.mod` for the `go` directive before composing the Makefile. Record as `G
 | ≥ 1.20 | `go build -cover` + `GOCOVERDIR` enable whole-program / integration coverage; consider a `cover-integration` target |
 | ≥ 1.21 | `go.mod` `toolchain` directive (automatic toolchain selection); built-in `min`/`max`/`clear` |
 | ≥ 1.22 | Per-iteration loop variable semantics; no Makefile impact but note in output |
+| ≥ 1.24 | `tool` directive: `go get -tool <pkg>@<version>` records a tool in `go.mod`, `go tool <name>` runs that pinned version — version pinning without an `install-tools` target or a `tools.go`. Use it for tools that build cleanly as module dependencies (`stringer`, `mockgen`, `govulncheck`); keep golangci-lint on its official binary install, which its maintainers recommend over building from source |
+
+The table keys on the **toolchain** that runs `make`, not only on the `go` directive: on Go 1.26.1 `go tool <name>` ran a `tool` entry in a module that declared `go 1.23`. Also available on current toolchains (measured on 1.26.1; check `go help mod tidy` on an older one): `go mod tidy -diff` changes nothing and exits 1 when `go.mod`/`go.sum` would change — a non-mutating `tidy` check for `ci`, where `go mod tidy && git diff --exit-code` would rewrite the files it is checking.
 
 If `go.mod` is not found or not readable, record `Go version: unknown` and use conservative defaults (no version-specific features).
 
@@ -338,8 +341,8 @@ Create — no existing Makefile found
 
 ### New targets
 help, build-api, build-all, run-api, fmt, fmt-check, tidy,
-test, cover, cover-check, vet, lint, vuln, ci, check-fast, version,
-install-tools, check-tools, clean
+test, test-norace, test-short, cover, cover-check, vet, lint, vuln, ci,
+check-fast, version, install-tools, check-tools, clean
 
 ### Deprecated/aliased targets
 (none — new Makefile)
@@ -349,7 +352,7 @@ install-tools, check-tools, clean
 - Version info injected into `main.version`, `main.commit`, `main.buildTime`
 
 ### Validation
-✓ make help       — 16 targets listed
+✓ make help       — 21 targets listed
 ✓ make test       — all tests pass with -race
 ✓ make build-api  — binary at bin/api
 ✓ ./bin/api --version — version=v0.1.0-dirty commit=abc1234 buildTime=… (injection reached the artifact)

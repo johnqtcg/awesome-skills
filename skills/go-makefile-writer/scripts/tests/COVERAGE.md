@@ -65,6 +65,13 @@ Covers the 6 SKILL.md sections that previously had no independent contract tests
 ### `TestAllowedTools` (5 tests)
 
 `allowed-tools` is an auto-approval list, not a denylist, so it is checked in both directions.
+**2026-12-07:** `make*`, `go mod*`, `go generate*`, `go install*`, `go fmt*`, `go env*` and
+`git diff*` were replaced by the commands Inspect and Validate actually run. The old list
+auto-approved `make docker-push` (a target this skill generates), `make release`/`deploy`,
+`go mod edit`/`tidy`, `go generate`, `go install`, `go fmt`, `go env -w` and
+`git diff --output=` — all eleven are now in `FORBIDDEN`, and each was checked to be approved
+by the old list. Not claimed: that nothing writes. `go build -o`, `go test -exec` and
+`go list -mod=mod` are flags of approved commands, which no prefix pattern can exclude.
 
 | Test | Verifies |
 |------|----------|
@@ -73,6 +80,13 @@ Covers the 6 SKILL.md sections that previously had no independent contract tests
 | `test_workflow_commands_are_approved` | every command SKILL.md tells the agent to run is approved |
 | `test_dangerous_commands_are_not_approved` | chained commands riding on an approved substring, `go get`, `go run` |
 | `test_refactor_mode_can_edit_in_place` | `Edit` is approved, so minimal-diff refactors are not pushed toward whole-file `Write` |
+
+### `TestExampleOutputMatchesTemplate` (2 tests)
+
+| Test | Verifies |
+|------|----------|
+| `test_listed_targets_are_the_single_binary_templates` | the Create-mode example's target list is exactly the `##` targets of `simple-project.mk` (it had omitted `test-norace`/`test-short`) |
+| `test_stated_count_is_the_list_length` | "`make help` — N targets listed" equals the list's length (it said 16 over 19 names) |
 
 ## Golden Fixtures (`golden/*.json`)
 
@@ -134,11 +148,11 @@ refuted. With the leg, all three copies went red and were fixed.
 
 | Capability | Negative cases (must fail) | Positive cases (must pass) |
 |---|---|---|
-| `fmt-check` | unformatted file; file that does not parse — which must also be **named** in the output, on every leg | gofmt-clean tree |
+| `fmt-check` | unformatted file; file that does not parse — which must also be **named** in the output, on every leg; a real package **next to** a `testdata/` fixture that does not parse / is unformatted (the exclusion must not widen) | gofmt-clean tree; a deliberately invalid `testdata/` fixture, an unformatted file under `vendor/`, `_scratch/` and `.hidden/` (the go tool builds none of them — `gofmt -l .` failed on the first two, 2026-12-07); a tree with no `.go` file (`gofmt` with an empty list would read stdin) |
 | `install-tools` | download fails (curl exit 22); download is empty | installer downloads and runs |
 | `generate-check` | rewritten tracked file; rewritten **untracked** file; further change to an already-dirty file; generator deletes a tracked file; generator itself fails | no-op generator; unrelated pre-existing dirt; unrelated pre-existing **deletion** |
 | `cover-check` | real module at 50%, threshold 90 | same module, threshold 10 |
-| `check-fast` | a failing test **next to a passing package** (so the `ok` check cannot mask an ignored exit status); **no test ran at all** (`go test` exits 0 — the reason the recipe requires an `ok` line); a `go vet` finding **outside `go test`'s built-in vet subset** (copylocks — a printf finding fails `go test` too and would hide a lost `go vet` line); an unformatted file (via the `fmt-check` prerequisite) | formatted, vet-clean module whose test passes |
+| `check-fast` | a failing test **next to a passing package** (so the evidence check cannot mask an ignored exit status); **no test ran at all** (`go test` exits 0); a failing test with **inherited `GOFLAGS`** `-run=^$`, `-skip=.` and `-run=^$ -bench=.` (go prints `ok … [no tests to run]`, and with `-bench` not even that marker — the `ok`-line check shipped until 2026-12-07 passed all three); the failure must sit in the **last 40 lines** of output with 60 passing tests in a later package (what the Stop hook shows the agent); a `go vet` finding **outside `go test`'s built-in vet subset** (copylocks — a printf finding fails `go test` too and would hide a lost `go vet` line); an unformatted file (via the `fmt-check` prerequisite) | formatted, vet-clean module whose test passes |
 | `check-tools`, `lint`, `swagger`, `vuln` | the recipe's **own** first guarded tool absent, the rest present | every guarded tool present |
 | `fuzz` | a crash in the **first** package's target while a later target passes (the loop must not forget it); **no Fuzz target at all** — and the output must say "no Fuzz targets found" (without the check an empty list still fails, but by accident, on `go test ""`); a listing failure in a package **other than** the target's (so the list is not empty and only the status check can catch it) | two clean targets, `FUZZTIME=20x` |
 | `test-api-integration` | every Integration test skipped (`go test` exits 0); `-run Integration` selects nothing; a failing Integration test **next to a passing one** (so only the exit-status check can catch it) | a gate-checking Integration test passes — it fails unless the target set `INTERNAL_API_INTEGRATION=1` itself |
@@ -177,10 +191,10 @@ repo and must stand alone) — to the same answer on five repo shapes, including
 contains the construct that decides pass/fail, that every `go build` line uses
 `$(BUILD_FLAGS)` (a copy passing `-ldflags` alone drops `-trimpath`), and that no
 `cover-check` calls `bc` (absent on Alpine; its fallback fails with a false reason).
-For `check-fast` the deciding constructs are the `'^ok '` evidence check, `-count=1`
+For `check-fast` the deciding constructs are the `'^--- PASS: '` count, `-count=1 -v`
 and the `fmt-check` + `vet` prerequisites (read from the prerequisite list, not the text: the
 `##` description also says "fmt-check, vet", so a substring check passed with both deleted); `test_evidence_reader_never_exits_early` also pins
-that the evidence check is `grep … >/dev/null`, never `grep -q` (under pipefail an
+that no evidence reader is `grep -q` (`grep -c` and `grep -v` read all input; under pipefail an
 early-exiting reader can SIGPIPE the writer and fail a passing run — too timing-bound
 to provoke in a fixture). The six `check-fast` guards were each seen failing on a
 one-edit mutant of the template, 2026-12-04.
@@ -207,15 +221,19 @@ also requires the "no Fuzz targets found" message).
 | Metric | Count |
 |--------|-------|
 | Total golden fixtures | 16 (12 TP defects + 4 FP) |
-| Contract tests (`test_skill_contract.py`) | 64 |
+| Contract tests (`test_skill_contract.py`) | 67 |
 | Golden-review tests (`test_golden_reviews.py`) | 24 |
-| Executable-asset tests (`test_executable_assets.py`) | 32 |
-| Shipped-recipe contract tests (`test_shipped_recipes.py`) | 62 |
-| **Total** | **182** |
+| Executable-asset tests (`test_executable_assets.py`) | 35 |
+| Shipped-recipe contract tests (`test_shipped_recipes.py`) | 67 |
+| **Total** | **193** |
 
 These counts are checked against live discovery by
 `test_skill_contract.py::TestCoverageCountsAreNotStale`, so a stale figure
-fails the regression instead of quietly misreporting coverage.
+fails the regression instead of quietly misreporting coverage. Discovery is not
+execution: `run_regression.sh` runs each file as a script, so a test class placed
+after the `if __name__ == "__main__":` block is counted here and never run.
+`TestRunnerReachesEveryTest` fails on any code after the guard (2026-12-07: three
+appended tests had read as 35/35 while the runner ran 32).
 
 Executable-asset tests run real `make` / `go` / `git` (skipped when a toolchain is
 absent). Coverage:
@@ -227,6 +245,11 @@ absent). Coverage:
 - a real build injects and verifies **all three** `-X` vars (version/commit/buildTime) via a
   `--version` CLI; a fixed `SOURCE_DATE_EPOCH` gives a reproducible `buildTime`; and identical
   source at two different paths produces a **byte-identical** binary (proves `-trimpath`);
+- the Go version table's two measured claims run against the local toolchain
+  (`GoVersionTableClaimsTests`, 2026-12-07, offline): a `tool` line written by
+  `go mod edit -tool` runs under `go tool`, and `go mod tidy -diff` exits 0 on a tidy module,
+  non-zero on a stale `require`, and leaves `go.mod` untouched; a third test fails if SKILL.md
+  stops making the claims;
 - `clean` spares hand-written docs; and `generate-check` (a) ignores unrelated pre-existing
   dirt, (b) **fails** when `make generate` errors (`set -e`), and (c) detects a content change
   to an already-dirty file (status+diff snapshot).
