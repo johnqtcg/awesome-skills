@@ -54,7 +54,22 @@ route:
 ```
 
 **Key rules:**
-- Every alert must match a route — orphan alerts indicate a routing gap
+- **There are no orphan alerts in Alertmanager; there are alerts that fall through.** The root
+  route must name a receiver (`amtool check-config` rejects a config without one: "root route
+  must specify a default receiver"), and anything no child route matches is delivered there.
+  So "the root has a catch-all" is always true and checks nothing. The real gap is a
+  page-worthy alert falling through to a root receiver nobody watches at 3AM — a typo like
+  `severity: crit`, or a team that labels pages `severity: page`. Route-test every severity
+  value in use, and make the page path fail loudly:
+
+  ```bash
+  amtool config routes test --config.file=alertmanager.yml severity=critical   # prints the receiver
+  amtool config routes test --config.file=alertmanager.yml \
+      --verify.receivers=pagerduty-oncall severity=critical   # exit 1 if it resolves elsewhere
+  ```
+
+  Against the config above, `severity=crit` resolves to `default-slack` and the
+  `--verify.receivers=pagerduty-oncall` form exits 1 (`test_yaml_artifacts.py` runs both).
 - Matcher operators: `=` exact, `!=` negated, `=~` regex, `!~` negated regex. A `=~`
   matcher is anchored, so `service =~ "payments|auth"` needs no `^...$`
 - Child routes inherit parent's `group_by` / intervals unless overridden

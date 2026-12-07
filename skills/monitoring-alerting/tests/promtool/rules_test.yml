@@ -1,4 +1,4 @@
-# Temporal unit tests for the SLO burn-rate alert.
+# Temporal unit tests for the rules in rules.yml (copied verbatim from the docs).
 #
 # Why these exist: `promtool check rules` proves the PromQL parses. It says nothing about
 # whether the alert FIRES when it should and STAYS SILENT when it should not -- and a wrong
@@ -22,14 +22,14 @@ tests:
         values: '0+10x120'          # 10 bad req/min -> 10% bad
     alert_rule_test:
       - eval_time: 90m
-        alertname: SLOBurnRateCritical
+        alertname: SLOBurnRateHigh
         exp_alerts:
           - exp_labels:
               severity: critical
               job: api
             exp_annotations:
-              summary: 'SLO burn rate 14.4x - 2% of 30-day budget spent in 1h (exhausts in ~50h if sustained)'
-              runbook_url: 'https://wiki/runbooks/slo-burn-rate'
+              summary: "Error budget burn rate 14.4x — 2% of the 30-day budget spent in 1h (exhausts in ~50h if sustained)"
+              runbook_url: "https://wiki.example.com/runbooks/slo-burn-rate"
 
   # ── 2. Clean traffic: MUST stay silent ──────────────────────────────────────────
   - interval: 1m
@@ -39,7 +39,7 @@ tests:
         values: '0+100x120'
     alert_rule_test:
       - eval_time: 90m
-        alertname: SLOBurnRateCritical
+        alertname: SLOBurnRateHigh
         exp_alerts: []
 
   # ── 3. THE point of multi-window: a 3-minute spike MUST stay silent ─────────────
@@ -55,7 +55,7 @@ tests:
         values: '0+0x60 0+30x3 90+0x57'   # zero, then 3 min of errors, then flat again
     alert_rule_test:
       - eval_time: 65m
-        alertname: SLOBurnRateCritical
+        alertname: SLOBurnRateHigh
         exp_alerts: []
 
   # ── 4. Health checks must NOT count: an all-5xx probe path is excluded ──────────
@@ -69,7 +69,7 @@ tests:
         values: '0+100x120'          # a failing probe endpoint, deliberately noisy
     alert_rule_test:
       - eval_time: 90m
-        alertname: SLOBurnRateCritical
+        alertname: SLOBurnRateHigh
         exp_alerts: []
 
   # ── 5. The short window's real job: STOP alerting after recovery ────────────────
@@ -87,8 +87,16 @@ tests:
         values: '0+10x60 600+0x20'
     alert_rule_test:
       - eval_time: 68m
-        alertname: SLOBurnRateCritical
+        alertname: SLOBurnRateHigh
         exp_alerts: []
+    # ...while the LONG window alone would still page (bad ratio in per-mille: 88, against a
+    # 14.4 threshold). This is what proves the short window, and nothing else, cleared it.
+    promql_expr_test:
+      - expr: round(1000 * sli:http_requests_bad:rate1h / sli:http_requests_valid:rate1h)
+        eval_time: 68m
+        exp_samples:
+          - labels: '{job="api"}'
+            value: 88
 
   # ── 6. ALL targets reporting down: AllReplicasDown MUST fire ────────────────────
   # This is the case `count(up == 1) == 0` gets wrong. Kept as an explicit test because the
@@ -211,3 +219,146 @@ tests:
       - eval_time: 15m
         alertname: HighErrorRate
         exp_alerts: []
+
+  # ── 11. The 6x page tier: a 1% burn pages on SLOBurnRateElevated, not on the 14.4x tier ──
+  # 1% bad sits between the two thresholds (6 x 0.1% = 0.6% and 14.4 x 0.1% = 1.44%), so the
+  # tiers must disagree: the slow tier fires, the fast tier stays silent. Its severity is the
+  # table's "Page" -- the doc example once said `warning`, which sends this burn to chat.
+  - interval: 1m
+    name: a 1% burn fires the 6x tier only
+    input_series:
+      - series: 'http_requests_total{job="api",path="/pay",code="200"}'
+        values: '0+99x120'
+      - series: 'http_requests_total{job="api",path="/pay",code="500"}'
+        values: '0+1x120'
+    alert_rule_test:
+      - eval_time: 45m
+        alertname: SLOBurnRateElevated
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              job: api
+            exp_annotations:
+              summary: "Error budget burn rate 6x — 5% of the 30-day budget spent in 6h (exhausts in ~5 days if sustained)"
+              runbook_url: "https://wiki.example.com/runbooks/slo-burn-rate"
+      - eval_time: 45m
+        alertname: SLOBurnRateHigh
+        exp_alerts: []
+
+  # ── 12. The 6x tier clears on its 30m short window while the 6h window is still high ──
+  # 120 minutes at 1%, then 40 minutes clean. At 160m the 30m window holds no errors; the 6h
+  # window still reads 0.75% (above 0.6%). Removing the short-window clause turns this red.
+  - interval: 1m
+    name: the 6x tier clears after recovery
+    input_series:
+      - series: 'http_requests_total{job="api",path="/pay",code="200"}'
+        values: '0+99x120 11880+100x40'
+      - series: 'http_requests_total{job="api",path="/pay",code="500"}'
+        values: '0+1x120 120+0x40'
+    alert_rule_test:
+      - eval_time: 160m
+        alertname: SLOBurnRateElevated
+        exp_alerts: []
+    promql_expr_test:
+      - expr: round(10000 * sli:http_requests_bad:rate6h / sli:http_requests_valid:rate6h)
+        eval_time: 160m
+        exp_samples:
+          - labels: '{job="api"}'
+            value: 75
+
+  # ── 13. Latency SLI: numerator and denominator from one histogram, same exclusions ──
+  # 95 of 100 valid requests per minute finish under 400ms. Cancelled requests (code 499) are
+  # fast and numerous: if the `fast` rule dropped `code!="499"` while the denominator kept it,
+  # the ratio would read (95+50)/100 = 1.45 -- the "fast/valid > 1" defect §1.1 describes.
+  - interval: 1m
+    name: latency SLI is a proportion and excludes cancelled requests on both sides
+    input_series:
+      - series: 'http_request_duration_seconds_bucket{job="api",path="/pay",code="200",le="0.4"}'
+        values: '0+95x30'
+      - series: 'http_request_duration_seconds_bucket{job="api",path="/pay",code="200",le="+Inf"}'
+        values: '0+100x30'
+      - series: 'http_request_duration_seconds_bucket{job="api",path="/pay",code="499",le="0.4"}'
+        values: '0+50x30'
+      - series: 'http_request_duration_seconds_bucket{job="api",path="/pay",code="499",le="+Inf"}'
+        values: '0+50x30'
+      - series: 'http_request_duration_seconds_bucket{job="api",path="/healthz",code="200",le="0.4"}'
+        values: '0+0x30'
+      - series: 'http_request_duration_seconds_bucket{job="api",path="/healthz",code="200",le="+Inf"}'
+        values: '0+500x30'
+    promql_expr_test:
+      - expr: round(100 * sli:http_requests_fast:rate5m / sli:http_requests_latency_valid:rate5m)
+        eval_time: 20m
+        exp_samples:
+          - labels: '{job="api"}'
+            value: 95
+
+  # ── 14. Worker SLI: the denominator is attempts (succeeded + failed) ──
+  # 95 succeeded and 5 failed per minute: the failure ratio is 5%. The tempting
+  # `failed / processed`, with `processed` counting successes only, reads 5.26% -- the
+  # overstatement sli-slo-patterns.md warns about, asserted here rather than claimed.
+  - interval: 1m
+    name: worker failure ratio uses the attempts denominator
+    input_series:
+      - series: 'events_succeeded_total{consumer_group="billing"}'
+        values: '0+95x30'
+      - series: 'events_failed_total{consumer_group="billing"}'
+        values: '0+5x30'
+    promql_expr_test:
+      - expr: round(1000 * sli:events_bad:rate5m / sli:events_valid:rate5m)
+        eval_time: 20m
+        exp_samples:
+          - labels: '{consumer_group="billing"}'
+            value: 50
+      - expr: round(1000 * sum by (consumer_group) (rate(events_failed_total[5m])) / sum by (consumer_group) (rate(events_succeeded_total[5m])))
+        eval_time: 20m
+        exp_samples:
+          - labels: '{consumer_group="billing"}'
+            value: 53
+
+  # ── 15. Batch SLI: on-time runs over SCHEDULED runs, counted by the scheduler ──
+  # Two scheduled runs per hour, one of them on time: the on-time ratio is 50%.
+  - interval: 1h
+    name: batch on-time ratio is over scheduled runs
+    input_series:
+      - series: 'batch_runs_scheduled_total{job="nightly-etl"}'
+        values: '0+2x48'
+      - series: 'batch_runs_succeeded_within_sla_total{job="nightly-etl"}'
+        values: '0+1x48'
+    promql_expr_test:
+      - expr: round(100 * sli:batch_runs_ontime:increase1d / sli:batch_runs_scheduled:increase1d)
+        eval_time: 30h
+        exp_samples:
+          - labels: '{job="nightly-etl"}'
+            value: 50
+
+  # ── 16. absent() fires one evaluation after a staleness marker ──
+  # alert-anti-patterns.md §0 once said a series goes stale "~5m after its last sample". That
+  # is the lookback when NO marker exists. Prometheus writes a staleness marker when a scrape
+  # stops returning the series or the target is removed, and absent() then fires at once.
+  - interval: 1m
+    name: absent() after a staleness marker
+    input_series:
+      - series: 'job_heartbeat{job="x"}'
+        values: '1 1 1 stale'
+    promql_expr_test:
+      - expr: absent(job_heartbeat{job="x"})
+        eval_time: 4m
+        exp_samples:
+          - labels: '{job="x"}'
+            value: 1
+
+  # ── 17. ...and five minutes after the last sample when no marker was written ──
+  - interval: 1m
+    name: absent() with no staleness marker waits out the 5m lookback
+    input_series:
+      - series: 'job_heartbeat{job="x"}'
+        values: '1 1 1'
+    promql_expr_test:
+      - expr: absent(job_heartbeat{job="x"})
+        eval_time: 6m
+        exp_samples: []
+      - expr: absent(job_heartbeat{job="x"})
+        eval_time: 8m
+        exp_samples:
+          - labels: '{job="x"}'
+            value: 1

@@ -31,7 +31,7 @@
 | MON-006 | High-cardinality label | defect | standard | No high-cardinality labels |
 | MON-007 | Well-formed SLO monitoring | good_practice | none | — |
 | MON-008 | Good RED-method dashboard | good_practice | none | — |
-| MON-009 | Degraded — no service context | degradation_scenario | none | — |
+| MON-009 | Minimal — rules only, no service context | degradation_scenario | none | — |
 | MON-010 | Greenfield monitoring design | workflow | none | — |
 | MON-011 | No alert grouping | defect | standard | Grouping/deduplication configured |
 | MON-012 | No inhibition rules — alert cascade | defect | standard | Inhibition rules prevent alert cascade |
@@ -138,8 +138,12 @@ parser-level guard has no linter rule id and would otherwise be invisible to the
 
 ## 2.52 Temporal behaviour, not just syntax (closed 2026-08-13)
 
-`promtool test rules` now runs 5 cases against the skill's own burn-rate alert
-(`tests/promtool/`). `check rules` proves the PromQL parses; only these prove it *behaves*:
+`promtool test rules` runs the cases in `tests/promtool/rules_test.yml` (the runner prints the
+current count) against `tests/promtool/rules.yml`, which since 2026-12-07 carries **every rule
+`sli-slo-patterns.md` ships, verbatim** — the §1.1 event set and window pairs, the worker and
+batch rules, both page tiers — plus AE-1 (`DocRulesAreTheExecutedRules` holds each pair equal
+as parsed data). `check rules` proves the PromQL parses; only these prove it *behaves*. The
+original five, against the 14.4x tier:
 
 | Case | What breaks it |
 |---|---|
@@ -154,12 +158,31 @@ multi-window, so case 3 cannot detect a deleted short-window gate. Only "burn st
 stop paging" can. Five rule mutations verified — same-window-twice, dropped exclusion,
 single-window, `for: 2m`→`2h`, unreachable threshold — all caught.
 
+Added 2026-12-07, each verified by reintroducing the defect it targets (6/6 caught):
+
+| Case | What breaks it |
+|---|---|
+| A 1% burn fires the 6x tier, not the 14.4x one | the 6x tier labelled `warning` (what the doc shipped) |
+| The 6x tier clears on its 30m window while the 6h window still reads 0.75% | deleting its short-window clause |
+| Latency ratio is 0.95 with fast cancelled requests present | dropping `code!="499"` from the `fast` rule only (reads 1.45) |
+| Worker failure ratio is 5% on the attempts denominator; `failed/succeeded` reads 5.3% | denominator reduced to successes |
+| Batch on-time ratio is 50% of scheduled runs | dividing by on-time runs |
+| `absent()` fires one evaluation after a staleness marker, 5m after the last sample without one | removing the marker from the input |
+
+Case 5 also asserts the 1h window alone still reads 8.8% at the moment the alert has cleared,
+so "the short window cleared it" is measured rather than inferred.
+
 ## 2.55 External validators — now executing
 
 Closed 2026-08-12. Both binaries are installed and the suite runs them:
 
-- `promtool check rules` over every alert fragment (`PromtoolTests`)
-- `amtool check-config` over every routing fragment (`AmtoolTests`)
+- `promtool check rules --lint-fatal` over every rule fragment, recording rules included, and
+  over each doc's blocks pasted into one file (`PromtoolTests`). Until 2026-12-07 only `- alert:`
+  lists were collected, and without `--lint-fatal` a duplicate rule prints `FAILED` yet exits 0,
+  so §1.1's windows block silently re-recorded the 5m pair of the block above it.
+- `amtool check-config` over every routing fragment, and `amtool config routes test` on the
+  route-tree example: each severity reaches its receiver, `severity=crit` falls through to the
+  root receiver, and `--verify.receivers` exits 1 on that fall-through (`AmtoolTests`)
 
 **It found real defects on the first run.** Five expressions used `...` as a placeholder
 inside PromQL (`histogram_quantile(0.99, ...) > 0.5`), which parses as YAML and is rejected by
@@ -279,10 +302,12 @@ Two design points worth keeping:
   never shown to *fail* is not a check. That meta-assertion caught `names_sli` shipping with
   only a passing case.
 
-## 3.3 Behavioural eval — executed 2026-08-13
+## 3.3 Behavioural eval — executed 2026-08-13 and 2026-12-07
 
-`scripts/eval_forward.py --run` now works; results and their honest reading are in
-`tests/eval/RESULTS.md`. Two operational facts that cost a round each: `--max-turns` is
+`scripts/eval_forward.py --run` works; results and their honest reading are in
+`tests/eval/RESULTS.md`. Since 2026-12-07 both arms run one command and differ only in the
+inlined skill; `test_eval_harness.py` holds that, the isolation flags, the CLAUDE.md-free working
+directory and the manifest hash. Two operational facts that cost a round each: `--max-turns` is
 mandatory (an unbounded with-skill arm looks like a hang), and `Not logged in` from a nested
 `claude -p` is the tool sandbox denying `~/.claude/.credentials.json`, not a login problem.
 
@@ -312,8 +337,8 @@ Binary operators match series one-to-one on their full label set, and an error c
 carries a label the request counter lacks (`code`). Measured with promtool at 10 req/s and 5%
 errors: that form returns an empty vector and never fires; `sum by (job)` on both sides fires.
 Case 9 of `tests/promtool/rules_test.yml` asserts both, case 10 the silent side, and
-`tests/promtool/rules.yml` holds the rule that `test_ae1_right_example_is_the_tested_rule` keeps
-equal to SKILL.md character for character. `MA021` rejects the bare form in every `expr:`
+`tests/promtool/rules.yml` holds the rule that `DocRulesAreTheExecutedRules` keeps equal to
+SKILL.md (as parsed data since 2026-12-07; character for character before). `MA021` rejects the bare form in every `expr:`
 outside a WRONG half and in `rules.yml`; exempt are `on()`/`ignoring()`, a scalar divisor, and
 `_sum / _count` of one histogram. Three mutations cover it (SKILL.md, AE-8, `rules.yml`), and
 `RatioRuleTests` pins the shapes it must leave alone.
@@ -340,20 +365,46 @@ Skill is valid!
 
 `name` and `description` are *required*; `allowed-tools` is among the permitted optional
 properties. It is also load-bearing here — §5.5 instructs the reader to run `promtool` and
-`amtool`, and `Bash(promtool*)` / `Bash(amtool*)` pre-approve exactly that.
-`test_allowed_tools_declared` asserts it stays.
+`amtool`, and the frontmatter pre-approves exactly those subcommands
+(`test_needed_validators_are_preapproved`).
 
 `allowed-tools` pre-approves; it does not restrict. Whatever it names runs without a prompt while
 the skill is active, so on 2026-12-04 `Write` was removed: the procedure reads files and runs the
 two validators, and writing a rule file should still ask.
-`test_allowed_tools_preapproves_nothing_that_writes` fails if `Write`, `Edit` or an unscoped
-`Bash` comes back.
+`test_nothing_that_changes_a_running_system_is_preapproved` fails if `Write`, `Edit` or an
+unscoped `Bash` comes back.
+
+**2026-12-07: the two Bash patterns were themselves too wide.** `Bash(amtool*)` approved
+`amtool silence add|expire|import|update` and `alert add`, which write to whatever Alertmanager
+`~/.config/amtool/config.yml` names — no flag needed to reach production; `Bash(promtool*)`
+approved `promtool push metrics <remote-write-url>`. Narrowed to `promtool check rules *`,
+`promtool test rules *`, `amtool check-config *`, `amtool config routes *`. The test runs both
+directions over a matcher (needed commands approved, seven live-system writes not) and
+`test_matcher_reproduces_the_hole_it_guards` proves the matcher says yes to the old patterns.
+Not claimed: that nothing writes — `promtool test rules --junit=<file>` writes a local report.
 
 The same review suggested adding `agents/openai.yaml`. skill-creator's own `agents/` directory
 holds markdown subagent definitions (`analyzer.md`, `comparator.md`, `grader.md`), and the string
 `openai.yaml` appears nowhere in it. A sibling skill in this repo shipped a **dangling**
 `agents/openai.yaml` index entry, which was removed as a defect and is now guarded against
 reappearing. Not adopted.
+
+## 3.6 The 2026-12-07 review, and what now guards each finding
+
+| Finding | Guard |
+|---|---|
+| Scorecard had no N/A rule: Minimal mode forbids routing/SLO verdicts, yet two Critical items are those verdicts | §7 applicability table + thresholds over applicable items; `TestScorecardApplicability` (incl. the rounding examples recomputed from the stated percentages) |
+| MON-009 labelled Degraded (rules only = Minimal), "one error every 100 seconds" at 10 QPS (10x off), bare ratio in its input never expected | fixture rewritten; `MA023` checks traffic arithmetic by value in docs and fixtures, `MA024` requires a fixture to expect the unaggregated ratio its input carries |
+| 6x tier "Page" in the table, `severity: warning` in the YAML | `MA025`; promtool case 11; `DocRulesAreTheExecutedRules` |
+| AE-3 RIGHT had no severity label | `MA022` on every alert outside a WRONG half |
+| §1.1 blocks redefined the same series; recording rules never reached promtool | blocks split; `test_one_docs_rule_blocks_pasted_together_have_no_duplicates` |
+| Runner told users to `go install .../cmd/promtool@latest`, which cannot work, and a test required it | release-tarball instructions; `test_install_commands_offered` now forbids that form |
+| `absent()` row said "stale ~5m after its last sample" | rewritten from promtool cases 16–17 |
+| "No orphan alerts / root has a catch-all" checks nothing (amtool rejects a root without a receiver) | §5.4 item 11 and `alertmanager-config-patterns.md` §1 now route-test severities; `test_route_tree_example_routes_every_severity_as_documented` |
+| Eval arms differed in tools as well as skill; no `--setting-sources local`; nothing showed the skill was read | skill inlined, one command for both arms, CLAUDE.md-free cwd, `manifest.json`; `test_eval_harness.py` |
+
+Each new lint rule has a mutation in `test_lint_mutations.py` that reintroduces the shipped
+defect; each new structural test was seen failing on its defect before being kept.
 
 ## 4. Known Coverage Gaps
 
@@ -362,6 +413,6 @@ reappearing. Not adopted.
 | Log-based alerting (Loki/ELK) fixture | Low | Out of scope (Prometheus-focused); mentioned peripherally |
 | Multi-cluster monitoring fixture | Low | Advanced pattern; not primary checklist |
 | Synthetic monitoring / uptime check fixture | Low | External probing pattern; separate concern |
-| **A discriminating behavioural eval** | **Medium** (the eval runs; it is not yet a gate) | `tests/eval/RESULTS.md` records a complete 7-fixture x 2-arm run (raw arms retained, re-gradable for free): **PASS, 1 win (`requires_runbook`), 0 regressions**, but **7 of 8 criteria UNINFORMATIVE**. Notably `up_zero_not_auto_critical` ties because MON-014's context *states* the replica count, handing the model the deciding fact — a fixture that supplies the answer measures reading comprehension, not judgement. Next iteration: write both criteria and fixture *context* against what the base model gets wrong |
-| **The basis rule does not reach the model in workflow scenarios** | Medium | Both arms produced `Remaining budget = 0.67 minutes/day` unlabelled. A real skill gap surfaced by the eval, not a grader artifact, and still open. (The *fixture* defects that run also exposed — a 10x premise error and "page at 5% remaining" — are fixed and now enforced by `MA016` / `MA019`.) 2026-12-04: §8.3 now carries a Basis column; not yet re-measured against the model. |
+| **A discriminating behavioural eval** | **Medium** (the eval runs; it is not yet a gate) | Run 2 (2026-12-07, `tests/eval/RESULTS.md`, raw answers kept and re-gradable): **PASS, 2 wins (`states_budget_basis`, `names_valid_events`), 0 regressions, 10 of 12 criteria UNINFORMATIVE**. The first grade said 3 wins and 1 regression; both errors were in the grader and were fixed against the raw answers before the result was accepted. Arms now differ only in the inlined skill, with `--setting-sources local` (measured: LEAK without it). Still haiku-only, one run, and MON-009 (Minimal mode) has no criteria |
+| ~~The basis rule does not reach the model in workflow scenarios~~ | Closed (directional) | Run 1: both arms quoted unlabelled minutes. After §8.3 gained a Basis column (2026-12-04), Run 2's with-skill MON-013 answer labels its minutes and the without-skill one does not. One run, one fixture: directional, not proof |
 | PromQL *semantics* against real recorded data | Low | `promtool test rules` now ships for this skill's own alerts (§2.52; `run_regression.sh` prints the current case count rather than this table stating one) and covers fire / silent / recovery / exclusion behaviour on synthetic series, plus the AE-1 ratio under a label mismatch. What remains uncovered is behaviour against *production-shaped* data — cardinality, gaps, staleness — which needs a real Prometheus. Superseded the earlier claim in this table that no unit tests were shipped |

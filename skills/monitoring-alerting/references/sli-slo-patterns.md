@@ -102,20 +102,19 @@ bucket ratio as a valid-request latency SLI when the bucket cannot distinguish v
 **Burn-rate alerts need one pair per window, not one pair total.** A multi-window alert
 compares a long and a short window, so `rate5m` alone cannot express it — and reusing the
 5m pair on both sides silently degrades the alert to "the same window, twice", which looks
-like a multi-window rule and behaves like a single-window one. Emit the pair for every window
-your alert tiers use:
+like a multi-window rule and behaves like a single-window one. Add the pair for every other
+window your alert tiers use. The `5m` pair is already in the block above; do not repeat it
+here. Two groups recording one series is a duplicate rule: `promtool check rules` prints
+`FAILED: lint error ... duplicate rule(s)` for it and still exits 0, unless you pass
+`--lint-fatal` (then it exits 3).
 
 ```yaml
 groups:
   - name: sli_events_windows
     interval: 30s
     rules:
-      # One valid/bad pair per burn-rate window. Same selector everywhere -- that is the
-      # entire point; only the range differs.
-      - record: sli:http_requests_valid:rate5m
-        expr: sum by (job) (rate(http_requests_total{path!~"/health.*|/metrics",code!="499"}[5m]))
-      - record: sli:http_requests_bad:rate5m
-        expr: sum by (job) (rate(http_requests_total{path!~"/health.*|/metrics",code!="499",code=~"5.."}[5m]))
+      # One valid/bad pair per extra burn-rate window. Same selector everywhere -- that is
+      # the entire point; only the range differs.
       - record: sli:http_requests_valid:rate1h
         expr: sum by (job) (rate(http_requests_total{path!~"/health.*|/metrics",code!="499"}[1h]))
       - record: sli:http_requests_bad:rate1h
@@ -311,7 +310,7 @@ budget in a couple of hours, the arithmetic is wrong by more than an order of ma
 
 ### Multi-window, multi-burn-rate (Google SRE pattern)
 
-The four canonical tiers, with the budget each window spends. The long window decides
+Four tiers, with the budget each window spends. The long window decides
 *whether* to alert; the short window is a "still happening now" gate that stops an alert
 from lingering after the burn has stopped.
 
@@ -322,8 +321,15 @@ from lingering after the burn has stopped.
 | Ticket | 3 | 1 d | 2 h | 10% |
 | Ticket | 1 | 3 d | 6 h | 10% |
 
-Each short window is 1/12 of its long window. Reference: Google SRE Workbook,
-"Alerting on SLOs" — https://sre.google/workbook/alerting-on-slos/
+Each short window is 1/12 of its long window. Reference for the multi-window,
+multi-burn-rate method: Google SRE Workbook, "Alerting on SLOs" —
+https://sre.google/workbook/alerting-on-slos/
+
+**The Severity column is what the YAML below must carry.** Under this skill's default mapping
+Page is `severity: critical` and Ticket is `severity: warning`; with the org's own mapping,
+substitute its labels, but keep both page tiers on the paging receiver. Labelling the 6x tier
+`warning` sends a burn that spends 5% of the budget in 6 hours to a chat channel
+(`scripts/lint_monitoring_docs.py` rule MA025 checks the two agree).
 
 ```yaml
 # Page-worthy: high burn rate sustained over the LONG window AND still burning NOW.
@@ -343,7 +349,7 @@ Each short window is 1/12 of its long window. Reference: Google SRE Workbook,
     summary: "Error budget burn rate 14.4x — 2% of the 30-day budget spent in 1h (exhausts in ~50h if sustained)"
     runbook_url: "https://wiki.example.com/runbooks/slo-burn-rate"
 
-# Warning: moderate burn rate over longer window
+# Also a page (table row 2): a slower burn that still spends 5% of the budget in 6h.
 - alert: SLOBurnRateElevated
   expr: |
     (
@@ -353,17 +359,29 @@ Each short window is 1/12 of its long window. Reference: Google SRE Workbook,
     )
   for: 2m
   labels:
-    severity: warning
+    severity: critical
   annotations:
     summary: "Error budget burn rate 6x — 5% of the 30-day budget spent in 6h (exhausts in ~5 days if sustained)"
     runbook_url: "https://wiki.example.com/runbooks/slo-burn-rate"
 ```
 
+During a large incident both page tiers fire for the same `job`. Group them into one
+notification (`group_by: ['job']` on the paging route), or inhibit the 6x alert while the
+14.4x one fires (`alertmanager-config-patterns.md` §3).
+
+These two alerts are the ones `tests/promtool/rules.yml` executes, verbatim; the recording
+rules in §1.1 and the worker and batch rules above are there too (a test holds each pair
+equal).
+
 ### Why multi-window
 
-- **Short window only** (5m): fires on transient spikes → noisy
-- **Long window only** (6h): too slow to detect acute incidents
-- **Both windows**: short window catches acute problems, long window confirms they're sustained
+- **Short window only** (5m): fires on transient spikes → noisy.
+- **Long window only** (1h): fires on a real burn, but keeps firing for most of an hour after
+  the burn stops, because the window still contains the incident.
+- **Both windows**: the long window decides that enough budget was spent to matter; the short
+  window clears the alert within minutes of recovery. `tests/promtool/rules_test.yml` checks
+  both: a 3-minute spike stays silent, and 8 minutes after the burn ends the alert is clear
+  while the 1h window alone still reads 8.8% (threshold 1.44%).
 
 ---
 

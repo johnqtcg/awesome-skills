@@ -9,7 +9,7 @@ description: >
   cardinality management, and on-call routing configuration. Use even for "just add an
   alert" — a poorly designed alert either pages at 3AM for non-issues (alert fatigue)
   or stays silent during real outages (false confidence).
-allowed-tools: Read, Grep, Glob, Bash(promtool*), Bash(amtool*)
+allowed-tools: Read, Grep, Glob, Bash(promtool check rules *), Bash(promtool test rules *), Bash(amtool check-config *), Bash(amtool config routes *)
 ---
 
 # Monitoring & Alerting Design Review
@@ -70,19 +70,7 @@ Execute gates sequentially. Each gate has a **STOP** condition.
 
 **STOP**: The request needs service context that is unavailable *and* unobtainable — no SLI candidates identifiable and the user cannot describe the service. Clarify before proceeding.
 
-**PROCEED**, at the depth the context supports (this gate selects a §4 mode, it does not require full context):
-
-| Context available | Proceed as | Ceiling |
-|---|---|---|
-| Service type **and** traffic pattern | **Full** | no restriction |
-| Service type only | **Degraded** | no precise thresholds or window sizes |
-| Neither — only alert rules pasted in | **Minimal** | static rule review only: syntax, anti-patterns, missing annotations. **No** SLO alignment, threshold, or routing verdicts |
-| Greenfield, requirements only | **Planning** | strategy proposal, no review of existing setup |
-
-Minimal mode is a legitimate entry point, not a gate failure — a pasted alert rule can be
-checked for a missing runbook or an absolute-count expression without knowing the service.
-What Minimal must not do is emit a threshold or an SLO verdict; those go to §8.9 as
-"requires service context". See §4 for the full matrix.
+**PROCEED** at the depth the context supports: this gate selects a §4 mode (Full / Degraded / Minimal / Planning), it does not require full context. Minimal is a legitimate entry point, not a gate failure — a pasted rule can be checked for a missing runbook or an unaggregated ratio without knowing the service.
 
 ### Gate 2: Scope Classification
 
@@ -133,10 +121,10 @@ When context is incomplete, degrade gracefully — never guess traffic patterns.
 
 | Available context | Mode | What you can do | What you cannot do |
 |-------------------|------|-----------------|-------------------|
-| Full (service type, SLIs, traffic, stack, routing) | **Full** | Complete SLI/SLO + alerts + dashboard | — |
-| Service type known, traffic unknown | **Degraded** | SLI selection + alert rules; flag threshold unknowns | Set precise thresholds, window sizes |
-| Only alert rules, no service context | **Minimal** | Static rule review (syntax, anti-patterns) | SLO alignment, routing review |
-| No existing monitoring (greenfield) | **Planning** | Propose monitoring strategy from requirements | Review existing setup |
+| Service type **and** traffic pattern | **Full** | Complete SLI/SLO + alerts + dashboard | — |
+| Service type only | **Degraded** | SLI selection + alert rules; flag threshold unknowns | Precise thresholds, window sizes |
+| Neither — only alert rules pasted in | **Minimal** | Static rule review: syntax, anti-patterns, missing annotations, unaggregated ratios | Any SLO, threshold or routing verdict: write it to §8.9 as "requires service context" and score it `N/A` (§7) |
+| Greenfield, requirements only | **Planning** | Propose a monitoring strategy from requirements | Review an existing setup |
 
 **Hard rule**: Never set alert thresholds without knowing the traffic pattern **and the evaluation window** — a ratio threshold is meaningless without both. At 10 QPS a `[5m]` window sees ~3000 requests, so 1% needs ~30 errors; a `[1m]` window sees ~600, so ~6. At 0.1 QPS the same `[1m]` window sees ~6 requests and a **single** error is ~17%. At 10K QPS 1% means ~100 errors/sec. The rule of thumb: `min_errors_to_trip = threshold x QPS x window_seconds`; when that number is below ~5, the alert is measuring noise. The window also has a floor: `rate()` needs at least two samples in range, so a window shorter than two scrape intervals (`[10s]` at a 15s scrape) returns **no value at all** — the alert is silent, not sensitive. In Degraded mode, flag all thresholds as "requires traffic data to validate" in §8.9.
 
@@ -187,7 +175,7 @@ Execute every item. Mark **PASS** / **WARN** / **FAIL** with evidence.
 
 ### 5.4 Operations & Routing
 
-11. **Alert routing matches severity** — no orphan alerts: every severity value in use resolves to a receiver, and the root route has a catch-all. Verify against the org's own mapping (§5.2 item 6) rather than assuming PagerDuty/Slack. The one non-negotiable: anything defined as page-worthy must reach a channel with an escalation path, not only a chat room.
+11. **Alert routing matches severity** — Alertmanager has no orphan alerts: whatever no child route matches goes to the root receiver, which config validation requires. The gap is a page-worthy alert *falling through* to a root receiver nobody watches (a `severity: crit` typo). Route-test every severity value in use with `amtool config routes test --config.file=alertmanager.yml --verify.receivers=<pager> severity=<value>` (exit 1 on a mismatch; `alertmanager-config-patterns.md` §1), against the org's own mapping (§5.2 item 6) rather than assumed PagerDuty/Slack. Non-negotiable: anything page-worthy reaches a channel with an escalation path, not only a chat room.
 
 12. **Deduplication and grouping configured** — `group_by` does **not** stop alert instances from firing; Prometheus still evaluates and fires one alert per label set, and they all appear in the Alertmanager UI and API. What grouping changes is **notification volume**: instances sharing the `group_by` labels are batched into one notification instead of N. `group_wait` sets how long to wait for more members of a new group, `group_interval` how long before sending an update for a group that already notified. Without grouping, one incident across N instances becomes N pages.
 
@@ -199,13 +187,13 @@ Execute every item. Mark **PASS** / **WARN** / **FAIL** with evidence.
 
 A skill that preaches "no false positives, no silent gaps" must validate its rules mechanically, not by eyeball:
 
-15. **Rules pass `promtool check rules alerts.yml`** — syntax + PromQL validation before any rule ships.
+15. **Rules pass `promtool check rules --lint-fatal alerts.yml`** — syntax + PromQL validation before any rule ships. Without `--lint-fatal` a duplicate rule prints `FAILED` and still exits 0; with it, exit 3.
 
 16. **SLO-critical alerts have `promtool test rules` unit tests** — Prometheus natively asserts "given this input series, this alert fires (or stays silent)". That is the executable form of the sensitivity/specificity tradeoff, and it is the only thing that catches a wrong window pairing or a wrong `for`, both of which parse perfectly. Write at least two cases per SLO-critical alert: one where it MUST fire, one where it MUST stay silent.
 
     A **third** case matters more than either: the alert must **stop** firing once the burn stops. A brief spike is silent whether the rule is single- or multi-window, so only "burn ended, must stop paging" proves the short-window gate is doing anything. Working example with all five cases (fire / silent / spike absorbed / health-checks excluded / clears after recovery), runnable as-is: [`tests/promtool/rules_test.yml`](tests/promtool/rules_test.yml).
 
-17. **Routing config passes `amtool check-config alertmanager.yml`** — validate routing/inhibition changes before deploy.
+17. **Routing config passes `amtool check-config alertmanager.yml`**, and every severity value passes the routes test in item 11 — validate routing/inhibition changes before deploy.
 
 If promtool/amtool are unavailable in the environment, state `Not run — <tool> unavailable` in §8.4 and list the exact commands for the user; never claim rules are validated without running them.
 
@@ -248,10 +236,10 @@ example outside a WRONG block.
 ```yaml
 # WRONG: fires immediately on any spike, resolves in seconds, pages at 3AM
 - alert: HighLatency
-  expr: histogram_quantile(0.99, rate(http_duration_seconds_bucket[5m])) > 1
+  expr: histogram_quantile(0.99, sum by (le, job) (rate(http_duration_seconds_bucket[5m]))) > 1
 # RIGHT: require a sustained condition, and route it
 - alert: HighLatency
-  expr: histogram_quantile(0.99, rate(http_duration_seconds_bucket[5m])) > 1
+  expr: histogram_quantile(0.99, sum by (le, job) (rate(http_duration_seconds_bucket[5m]))) > 1
   for: 5m
   labels:
     severity: warning
@@ -268,10 +256,12 @@ burn an error budget you need the *proportion of requests under the threshold* i
 # WRONG: no annotations, no runbook
 - alert: DatabaseConnectionPoolExhausted
   expr: db_pool_active >= db_pool_max
-# RIGHT: include runbook and summary
+# RIGHT: include runbook and summary -- and a severity, or nothing routes it
 - alert: DatabaseConnectionPoolExhausted
   expr: db_pool_active >= db_pool_max
   for: 2m
+  labels:
+    severity: warning  # a cause; page on the latency/error symptom it produces
   annotations:
     summary: "DB connection pool exhausted on {{ $labels.instance }}"
     runbook_url: "https://wiki.example.com/runbooks/db-pool-exhausted"
@@ -317,10 +307,10 @@ Extended anti-examples (AE-7 through AE-13) in `references/alert-anti-patterns.m
 ### Critical — any FAIL means overall FAIL
 
 - [ ] SLIs defined and measured, **matching the service type** (§5.1) — API: availability + latency + error rate; worker/consumer: lag + processing success rate; batch: on-time completion + correctness; pipeline: freshness + coverage + correctness. Judging a batch job against `availability, latency, error rate` fails a well-designed batch job for lacking SLIs it should not have
-- [ ] Every alert is actionable (clear action when it fires, not just "investigate")
+- [ ] Every alert is actionable (clear action when it fires, not just "investigate") and able to fire: an expression that returns nothing when the condition holds — an unaggregated ratio on mismatched labels, an aggregation over an empty filter — never pages (AE-1, `alert-anti-patterns.md` §0.0)
 - [ ] Alert severity labels match routing — every severity value maps to a receiver under the org's own documented mapping, and page-worthy alerts reach a channel with escalation
 
-### Standard — 4 of 5 must pass
+### Standard — 4 of 5 must pass (when all 5 apply)
 
 - [ ] SLOs set with error budget and stakeholder agreement
 - [ ] `for` duration set on every alert that needs damping, or a stated reason it is omitted (deadman, discrete safety event, expression already integrates over time — §5.2 item 5)
@@ -328,15 +318,22 @@ Extended anti-examples (AE-7 through AE-13) in `references/alert-anti-patterns.m
 - [ ] Dashboard follows USE/RED method with variable templating
 - [ ] No unbounded labels in alert rules or dashboard queries (and the fix is routed to instrumentation, not just to the query)
 
-### Hygiene — 3 of 4 must pass
+### Hygiene — 3 of 4 must pass (when all 4 apply)
 
 - [ ] Alert grouping and deduplication configured (Alertmanager `group_by`)
 - [ ] Inhibition rules prevent alert cascade from single root cause
 - [ ] Alert fatigue metrics tracked (alerts/week, actionability rate)
 - [ ] Burn-rate alerting for SLO-critical services
 
-**Verdict**: `X/12`; Critical: `Y/3`; Standard: `Z/5`; Hygiene: `W/4`.
-PASS requires: Critical 3/3 AND Standard ≥4/5 AND Hygiene ≥3/4.
+**Applicability — decide before scoring.** Score what this review can see; an item it cannot see is `N/A`, which means *not assessed*, never *passed*.
+
+| Mode | `N/A` items |
+|---|---|
+| design, audit | none — producing the missing piece is the job, so a missing dashboard or routing config is a FAIL |
+| review | items whose artifact was not supplied: no dashboard → USE/RED; no Alertmanager config → routing, grouping, inhibition; no SLO in scope → SLOs, burn-rate |
+| Minimal (§4) | also "SLIs match the service type" and "severity labels match routing", the two verdicts §4 forbids in Minimal mode |
+
+Thresholds count applicable items only: every applicable Critical item passes; Standard ≥ 80% and Hygiene ≥ 75% of applicable items, rounded up (Standard 5→4, 4→4, 3→3; Hygiene 4→3, 3→3, 2→2); a tier with none applicable reads `n/a`. Per tier, applicable + `N/A` = the tier's size (3, 5, 4). With any Critical item `N/A` the best verdict is **PASS (partial)**. Every `N/A` goes to §8.9 with the artifact that was missing.
 
 ---
 
@@ -382,7 +379,8 @@ Every monitoring review MUST produce these sections. Write "N/A — [reason]" if
 
 **Scorecard summary** (append after §8.9):
 ```
-Scorecard: X/12 — Critical Y/3, Standard Z/5, Hygiene W/4 — PASS/FAIL
+Scorecard: Critical <passed>/<applicable> (<n> N/A), Standard …, Hygiene … — PASS | PASS (partial) | FAIL
+e.g.       Critical 1/1 (2 N/A), Standard 2/3 (2 N/A), Hygiene n/a (4 N/A) — FAIL
 Data basis: [full context | degraded | minimal | planning]
 ```
 
@@ -390,12 +388,6 @@ Data basis: [full context | degraded | minimal | planning]
 
 ## §9 Reference Loading Guide
 
-§3's depth table sets the baseline. Load one reference early, regardless of depth, when its
-signal appears: `sli-slo-patterns.md` for SLO or burn-rate work, `alert-anti-patterns.md`
-for alert-fatigue investigation, `alertmanager-config-patterns.md` for routing, grouping or
-inhibition.
+§3's depth table sets the baseline. Load one reference early, regardless of depth, when its signal appears: `sli-slo-patterns.md` for SLO or burn-rate work, `alert-anti-patterns.md` for alert-fatigue investigation, `alertmanager-config-patterns.md` for routing, grouping or inhibition.
 
-If a reference reads back truncated or empty (some Read hooks return only a file's first
-line), read it another way (`sed -n '1,400p' <file>`) before concluding anything from it. If
-it still cannot be read, continue with this file's inline rules and anti-examples, and list
-the unread reference in §8.9 so the reader knows which checks ran without it.
+If a reference reads back truncated or empty (some Read hooks return only a file's first line), read it another way (`sed -n '1,400p' <file>`) before concluding anything from it. If it still cannot be read, continue with this file's inline rules and anti-examples, and list the unread reference in §8.9 so the reader knows which checks ran without it.

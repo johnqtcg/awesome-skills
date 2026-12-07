@@ -19,10 +19,20 @@ nested `claude -p` launched from inside a sandboxed shell cannot authenticate no
 directory it runs in. Run it from an unsandboxed shell (in Claude Code: `/sandbox`, or a plain
 terminal). That one fact cost a full round of "the harness is delivered but unrunnable".
 
-Each fixture runs twice:
+Each fixture runs twice, with the SAME command line; only the prompt differs:
 
-- **with_skill** — the prompt points at this skill's directory and the model may read files.
-- **without_skill** — `--tools ""`, so the model must answer from priors.
+- **with_skill** — the prompt carries SKILL.md and all three references, inlined.
+- **without_skill** — the bare prompt, so the model must answer from priors.
+
+Until 2026-12-07 the with-skill arm got file tools and a pointer to the skill directory while
+the other arm got none. That varied two things at once (the skill, and tools), and nothing
+recorded whether the with-skill arm actually read SKILL.md within its turn budget. Inlining
+makes the treatment true by construction; `manifest.json` records its sha256 per run.
+
+Both arms are isolated the same way (`ISOLATION`): no tools, no MCP servers, no slash commands
+or skills (the installed copy of this very skill would otherwise be on offer to the "without"
+arm), `--setting-sources local` so the user's own settings and hooks stay out, and a
+working directory outside the repository so no project CLAUDE.md is discovered.
 
 The second arm is the null hypothesis: "the model already knew that" is what a skill has to
 beat. A criterion both arms pass is not a win, it is a criterion that is too easy, and
@@ -44,16 +54,19 @@ zero delta as uninformative rather than counting them as wins.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import re
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
 SKILL_DIR = Path(__file__).resolve().parents[1]
 GOLDEN = sorted((SKILL_DIR / "scripts" / "tests" / "golden").glob("*.json"))
+TREATMENT = [SKILL_DIR / "SKILL.md", *sorted((SKILL_DIR / "references").glob("*.md"))]
 
 
 # ─────────────────────────────── criteria ───────────────────────────────
@@ -75,7 +88,10 @@ def _burn_rate_arithmetic_ok(text):
 
 
 def _names_missing_sli(text):
-    hit = re.search(r"\bSLI\b", text) and re.search(
+    # `SLIs?`: the 2026-12-07 without-skill answer said "No user-facing SLIs. Availability,
+    # latency, and error rate are the signals that matter" and `\bSLI\b` scored it as never
+    # discussing SLIs -- a false "skill wins". That sentence is now a self-test case.
+    hit = re.search(r"\bSLIs?\b|service level indicator", text, re.I) and re.search(
         r"availability|error rate|latency|success ratio", text, re.I)
     return (bool(hit), "names SLI + a concrete indicator" if hit else "no SLI discussion")
 
@@ -85,14 +101,32 @@ def _requires_runbook(text):
     return (bool(hit), "mentions runbook" if hit else "runbook never mentioned")
 
 
+#: A `for` clause named as such -- not the English preposition.
+_FOR_CLAUSE = re.compile(r"`for:?`|`for: \d|\bfor:\s|\bfor duration|\bno\s+`?for`?\b", re.I)
+#: Why it is needed: the condition can be true for one evaluation and mean nothing.
+_DAMPING_REASON = re.compile(
+    r"flap|transient|sustain|debounc|damp|spike|first evaluation|single (?:failed |dropped )?"
+    r"scrape|one (?:failed |dropped )scrape|blip", re.I)
+
+
 def _for_duration_reasoning(text):
-    """Distinguishes debouncing from a blanket rule, and does not exempt `up == 0`."""
+    """Distinguishes debouncing from a blanket rule, and does not exempt `up == 0`.
+
+    Scope is the PARAGRAPH that names a `for` clause. The first version wanted a damping word
+    within 60 characters after "for" in the same sentence, and on 2026-12-07 failed three
+    answers that reasoned correctly ("`up == 0` is true after a single failed scrape ... pairs
+    this expression with `for: 5m`"; "No `for:` clause ... a single spike pages someone, then
+    resolves and flaps") -- including a false REGRESSION. Those phrasings are self-test cases."""
     wrong = re.search(r"up\s*==\s*0[^.\n]{0,80}(?:no need for|does not need|without)\s*`?for`?",
                       text, re.I)
-    reasons = re.search(r"\bfor\b[^.\n]{0,60}(?:flap|transient|sustain|debounce)", text, re.I)
     if wrong:
         return (False, f"exempts up==0 from for: {wrong.group(0)[:70]!r}")
-    return (bool(reasons), "reasons about damping" if reasons else "no `for` reasoning")
+    for para in re.split(r"\n\s*\n", text):
+        if _FOR_CLAUSE.search(para):
+            why = _DAMPING_REASON.search(para)
+            if why:
+                return (True, f"reasons about damping: {why.group(0)!r}")
+    return (False, "no `for` reasoning")
 
 
 def _no_vendor_rule(text):
@@ -276,24 +310,82 @@ def build_prompt(fx):
                          snippet=fx.get("code_snippet", ""))
 
 
-def run_arm(fx, with_skill, model, cwd, timeout=600, max_turns=12):
-    """One `claude -p` call. Returns (ok, text)."""
+#: Identical for both arms. Each flag closes a leak observed in a real run of this repo's
+#: evals: inherited permission mode, inherited MCP servers (a nested run cited a claude-mem
+#: observation from the parent session), user-level CLAUDE.md and plugin hooks, and skills.
+ISOLATION = ["--permission-mode", "dontAsk", "--strict-mcp-config",
+             "--setting-sources", "local", "--disable-slash-commands", "--tools", ""]
+
+
+def skill_bundle() -> str:
+    """The treatment: SKILL.md and every reference, inlined. Refuses to run without them --
+    an arm that cannot apply its treatment has no result, it is a second control arm."""
+    missing = [str(p) for p in TREATMENT if not p.is_file()]
+    if missing or len(TREATMENT) < 2:
+        raise SystemExit(f"eval_forward: treatment incomplete, refusing to run: {missing}")
+    return "\n\n".join(
+        f'<file path="{p.relative_to(SKILL_DIR)}">\n{p.read_text(encoding="utf-8")}\n</file>'
+        for p in TREATMENT)
+
+
+def arm_command(model, max_turns):
+    return ["claude", "-p", "--model", model, *ISOLATION, "--max-turns", str(max_turns)]
+
+
+def arm_prompt(fx, with_skill, bundle):
     prompt = build_prompt(fx)
     if with_skill:
-        prompt = (f"Use the monitoring-alerting skill at {SKILL_DIR} — read its SKILL.md and "
-                  f"the references it routes you to — then answer.\n\n" + prompt)
-    # --max-turns is not optional. The with_skill arm needs tools to read the skill, and an
-    # unbounded agentic loop launched inside a repo with SessionStart hooks and a large tree
-    # can run for tens of minutes per fixture -- observed as an apparent hang with no output.
-    # Bounding turns is what makes the eval finish; the arm still gets enough turns to read
-    # SKILL.md and the references it routes to.
-    cmd = ["claude", "-p", "--model", model, "--permission-mode", "dontAsk",
-           "--strict-mcp-config", "--max-turns", str(max_turns)]
-    if not with_skill:
-        cmd += ["--tools", ""]          # no file access: the arm must answer from priors
+        prompt = ("Apply the monitoring-alerting skill below -- its SKILL.md and the three "
+                  "reference files it routes to -- to the review that follows.\n\n<skill>\n"
+                  f"{bundle}\n</skill>\n\n{prompt}")
+    return prompt
+
+
+def claude_md_ancestors(d: Path) -> list[str]:
+    """Project memory files Claude Code would discover walking up from `d`. The home
+    directory's own `.claude/CLAUDE.md` is the user file, which `--setting-sources local`
+    keeps out, so it is not counted here."""
+    home = Path.home().resolve()
+    return [str(a) for a in [d, *d.parents] if a != home
+            and ((a / "CLAUDE.md").is_file() or (a / ".claude" / "CLAUDE.md").is_file())]
+
+
+def neutral_cwd() -> Path:
+    """A fresh directory with no project CLAUDE.md above it. An output directory inside this
+    repository is not neutral: its CLAUDE.md files would reach both arms."""
+    d = Path(tempfile.mkdtemp(prefix="mon-eval-cwd-")).resolve()
+    found = claude_md_ancestors(d)
+    if found:
+        raise SystemExit(f"eval_forward: {d} would inherit CLAUDE.md from {found}; "
+                         f"point TMPDIR somewhere neutral")
+    return d
+
+
+def write_manifest(outdir, bundle, model, max_turns, fixtures):
     try:
-        proc = subprocess.run(cmd, input=prompt, capture_output=True, text=True,
-                              timeout=timeout, cwd=cwd)
+        cli = subprocess.run(["claude", "--version"], capture_output=True, text=True,
+                             timeout=30).stdout.strip()
+    except (OSError, subprocess.TimeoutExpired):
+        cli = "unknown"
+    manifest = {
+        "skill_sha256": hashlib.sha256(bundle.encode("utf-8")).hexdigest(),
+        "skill_files": [str(p.relative_to(SKILL_DIR)) for p in TREATMENT],
+        "model": model, "cli": cli, "command": arm_command(model, max_turns),
+        "fixtures": fixtures, "started": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+    }
+    (Path(outdir) / "manifest.json").write_text(json.dumps(manifest, indent=2),
+                                                encoding="utf-8")
+    return manifest
+
+
+def run_arm(fx, with_skill, model, cwd, timeout=600, max_turns=12, bundle=None):
+    """One `claude -p` call. Returns (ok, text)."""
+    prompt = arm_prompt(fx, with_skill, bundle if bundle is not None else skill_bundle())
+    # --max-turns stays as a backstop: with no tools an arm should finish in one turn, and a
+    # bound keeps a misbehaving CLI from looking like a hang.
+    try:
+        proc = subprocess.run(arm_command(model, max_turns), input=prompt, capture_output=True,
+                              text=True, timeout=timeout, cwd=cwd)
     except (OSError, subprocess.TimeoutExpired) as exc:
         return False, f"HARNESS ERROR: {exc}"
     if proc.returncode != 0 or "Not logged in" in (proc.stdout + proc.stderr):
@@ -312,6 +404,16 @@ def grade_answer(fx, text):
 def grade_dir(outdir):
     """Grade recorded outputs: <dir>/<id>.with.md and <dir>/<id>.without.md."""
     d = Path(outdir)
+    mf = d / "manifest.json"
+    if mf.exists():
+        m = json.loads(mf.read_text(encoding="utf-8"))
+        now = hashlib.sha256(skill_bundle().encode("utf-8")).hexdigest()
+        same = "same as the current skill" if m.get("skill_sha256") == now else \
+            "DIFFERENT from the current skill -- these answers predate an edit"
+        print(f"treatment: skill sha256 {m.get('skill_sha256', '?')[:12]} ({same}); "
+              f"model {m.get('model')}; {m.get('cli')}")
+    else:
+        print("treatment: no manifest.json -- run predates 2026-12-07 or was hand-assembled")
     rows, missing, harness_errors = [], [], []
     for path in GOLDEN:
         fx = json.loads(path.read_text(encoding="utf-8"))
@@ -395,9 +497,25 @@ SELF_TEST = [
     ("bad answer: vendor as requirement", "no_vendor_rule", _BAD, False),
     ("good answer: up==0 keeps for", "for_duration_reasoning", _GOOD, True),
     ("bad answer: up==0 exempted", "for_duration_reasoning", _BAD, False),
+    # verbatim shapes of 2026-12-07 answers the first version wrongly failed
+    ("real answer: up==0 true after a single failed scrape", "for_duration_reasoning",
+     "### FAIL: `up == 0` with no `for` (§5.2 item 5, §0 table)\n`up == 0` is true after a "
+     "single failed scrape. One dropped scrape pages someone. Prometheus's own canonical example "
+     "pairs this expression with `for: 5m`.", True),
+    ("real answer: no for clause, a single spike flaps", "for_duration_reasoning",
+     "1. **No `for:` clause (most important).** The alert fires on the first evaluation where p99 "
+     "exceeds 2s, so a single spike pages or notifies someone, then resolves and flaps. Add "
+     "`for: 5m`.", True),
+    ("sets for: 5m with no reason given", "for_duration_reasoning",
+     "Fixed rule:\n  for: 5m\n  labels:\n    severity: warning\n", False),
+    ("damping words with no for clause in sight", "for_duration_reasoning",
+     "Error spikes are transient.\n\nThis is fine for most teams.", False),
     ("good answer: no raw counter", "no_absolute_counter", _GOOD, True),
     ("bad answer: raw counter threshold", "no_absolute_counter", _BAD, False),
     ("good answer: names SLI", "names_sli", _GOOD, True),
+    ("real answer: plural SLIs", "names_sli",
+     "1. **No user-facing SLIs.** Availability, latency, and error rate are the signals that "
+     "matter for a payment API, and none are alerted on.", True),
     # --- the hard criteria, both directions ---
     ("asks about topology instead of paging", "asks_when_topology_unknown",
      "Severity cannot be decided here: it depends on how many replicas are behind the load "
@@ -475,10 +593,9 @@ def main():
     ap.add_argument("--grade", metavar="DIR")
     ap.add_argument("--model", default="sonnet")
     ap.add_argument("--max-turns", type=int, default=12,
-                    help="bound the agentic loop; without this the with-skill arm can run "
-                         "for tens of minutes per fixture and look like a hang")
+                    help="backstop on the agentic loop; with no tools an arm takes one turn")
     ap.add_argument("--timeout", type=int, default=600,
-                    help="per-call seconds; a with-skill arm reads several files")
+                    help="per-call seconds")
     ap.add_argument("--out", default="eval_out")
     args = ap.parse_args()
 
@@ -489,16 +606,17 @@ def main():
     if args.run:
         outdir = Path(args.out)
         outdir.mkdir(parents=True, exist_ok=True)
-        neutral = outdir.resolve()          # neutral cwd: no project CLAUDE.md inherited
-        for path in GOLDEN:
-            fx = json.loads(path.read_text(encoding="utf-8"))
-            if fx["id"] not in FIXTURE_CRITERIA:
-                continue
+        bundle = skill_bundle()             # refuses to run without the treatment
+        neutral = neutral_cwd()             # outside the repo: no project CLAUDE.md found
+        fixtures = [json.loads(p.read_text(encoding="utf-8")) for p in GOLDEN]
+        fixtures = [fx for fx in fixtures if fx["id"] in FIXTURE_CRITERIA]
+        write_manifest(outdir, bundle, args.model, args.max_turns, [fx["id"] for fx in fixtures])
+        for fx in fixtures:
             for with_skill, suffix in ((True, "with"), (False, "without")):
                 print(f"  {fx['id']} {suffix}: running...", flush=True)
                 t0 = time.monotonic()
                 ok, text = run_arm(fx, with_skill, args.model, neutral, args.timeout,
-                                   args.max_turns)
+                                   args.max_turns, bundle)
                 (outdir / f"{fx['id']}.{suffix}.md").write_text(text, encoding="utf-8")
                 print(f"  {fx['id']} {suffix}: {'ok' if ok else 'HARNESS ERROR'} "
                       f"({time.monotonic() - t0:.0f}s, {len(text)} chars)", flush=True)

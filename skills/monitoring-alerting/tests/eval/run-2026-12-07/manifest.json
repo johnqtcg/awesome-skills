@@ -1,0 +1,39 @@
+{
+  "skill_sha256": "576381891f7370b2ff61757b3604be5c861fc33c35b46fa9feacc1c86e690e90",
+  "skill_files": [
+    "SKILL.md",
+    "references/alert-anti-patterns.md",
+    "references/alertmanager-config-patterns.md",
+    "references/sli-slo-patterns.md"
+  ],
+  "model": "haiku",
+  "cli": "2.1.331 (Claude Code)",
+  "command": [
+    "claude",
+    "-p",
+    "--model",
+    "haiku",
+    "--permission-mode",
+    "dontAsk",
+    "--strict-mcp-config",
+    "--setting-sources",
+    "local",
+    "--disable-slash-commands",
+    "--tools",
+    "",
+    "--max-turns",
+    "3"
+  ],
+  "fixtures": [
+    "MON-001",
+    "MON-002",
+    "MON-004",
+    "MON-005",
+    "MON-007",
+    "MON-013",
+    "MON-014",
+    "MON-015",
+    "MON-016"
+  ],
+  "started": "2026-12-07T14:29:57+0900"
+}

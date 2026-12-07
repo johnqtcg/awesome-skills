@@ -146,7 +146,69 @@ class TestScorecard:
         assert "severity" in lower and "routing" in lower
 
     def test_verdict_format(self):
-        assert "X/12" in SKILL_MD or "PASS/FAIL" in SKILL_MD
+        assert "PASS (partial)" in SKILL_MD
+        assert "(<n> N/A)" in SKILL_MD, "the summary line must carry the N/A count per tier"
+        # The 2026-12-07 eval: one answer copied a bare placeholder letter ("k 1 N/A") and one
+        # reported more applicable + N/A items than the tier has. Hence a filled example and
+        # the explicit sum.
+        assert "e.g.       Critical 1/1 (2 N/A)" in SKILL_MD
+        assert "applicable + `N/A` = the tier's size (3, 5, 4)" in SKILL_MD
+
+
+class TestScorecardApplicability:
+    """Added 2026-12-07. Minimal mode forbids routing and SLO verdicts, yet two of the three
+    Critical items ARE those verdicts, so a literal reading failed every good rule reviewed
+    without context. The rule now scores over applicable items; these pin its parts."""
+
+    SECTION = SKILL_MD[SKILL_MD.index("## §7"):SKILL_MD.index("## §8")]
+
+    def test_modes_and_na_items_are_tabled(self):
+        for mode in ("design, audit", "review", "Minimal"):
+            assert f"| {mode}" in self.SECTION, mode
+        assert "never *passed*" in self.SECTION, "N/A must be defined as not assessed"
+
+    def test_minimal_na_items_name_real_critical_items(self):
+        critical = self.SECTION[self.SECTION.index("### Critical"):
+                                self.SECTION.index("### Standard")]
+        assert "matching the service type" in critical
+        assert "severity labels match routing" in critical
+        assert '"SLIs match the service type"' in self.SECTION
+        assert '"severity labels match routing"' in self.SECTION
+
+    def test_rounding_examples_match_the_stated_percentages(self):
+        import math
+        import re
+        rule = re.search(r"Standard ≥ (\d+)% and Hygiene ≥ (\d+)%.*?\(Standard ([^;]+); "
+                         r"Hygiene ([^)]+)\)", self.SECTION, re.S)
+        assert rule, "threshold sentence reworded; update this test"
+        for pct, examples in ((int(rule.group(1)), rule.group(3)),
+                              (int(rule.group(2)), rule.group(4))):
+            pairs = re.findall(r"(\d+)→(\d+)", examples)
+            assert len(pairs) >= 3
+            for n, need in pairs:
+                assert math.ceil(pct * int(n) / 100) == int(need), (pct, n, need)
+
+    def test_full_applicability_reproduces_the_original_thresholds(self):
+        assert "4 of 5 must pass (when all 5 apply)" in self.SECTION
+        assert "3 of 4 must pass (when all 4 apply)" in self.SECTION
+        assert "5→4" in self.SECTION and "4→3" in self.SECTION
+
+    def test_filled_example_obeys_the_rule(self):
+        """The example verdict line is what answers copy, so it must be right: per-tier sums
+        equal the tier sizes, and the verdict follows from the thresholds."""
+        import math
+        import re
+        m = re.search(r"e\.g\.\s+Critical (\d+)/(\d+) \((\d+) N/A\), Standard (\d+)/(\d+) "
+                      r"\((\d+) N/A\), Hygiene n/a \((\d+) N/A\) — (\S+)", SKILL_MD)
+        assert m, "example verdict line reworded; update this test"
+        cp, ca, cn, sp, sa, sn, hn, verdict = m.groups()
+        assert (int(ca) + int(cn), int(sa) + int(sn), int(hn)) == (3, 5, 4)
+        ok = (int(cp) == int(ca) and int(sp) >= math.ceil(0.8 * int(sa)))
+        expected = ("PASS (partial)" if int(cn) else "PASS") if ok else "FAIL"
+        assert verdict == expected.split()[0] or verdict == expected
+
+    def test_every_na_goes_to_uncovered_risks(self):
+        assert "Every `N/A` goes to §8.9" in self.SECTION
 
 
 class TestOutputContract:

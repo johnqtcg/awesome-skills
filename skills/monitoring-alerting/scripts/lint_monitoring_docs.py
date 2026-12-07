@@ -31,8 +31,12 @@ So these rules check **values and structure**, not vocabulary:
   MA019  no fixture recommends paging on a budget *level* with no active burn
   MA020  no "all instances down" alert uses an aggregation-over-empty-vector form
   MA021  a ratio of two vectors aggregates both sides (no bare rate() / rate())
+  MA022  every alert rule outside a WRONG block carries labels.severity
+  MA023  traffic arithmetic agrees: requests = QPS x window, errors = requests x threshold
+  MA024  a fixture whose input has an unaggregated ratio expects that defect in its answer
+  MA025  a burn-rate alert's severity matches its tier in the Page/Ticket table
 
-Scope note: MA001/MA002/MA013/MA016 run over **golden fixtures of every type**, and
+Scope note: MA001/MA002/MA013/MA016/MA023 run over **golden fixtures of every type**, and
 MA014/MA015 over model answers, not just the docs.
 A `good_practice` fixture whose `expected_feedback` is "No violations" *is* the model answer,
 so a defect there is worse than one in prose -- it trains the wrong conclusion. Applying the
@@ -311,12 +315,106 @@ def unaggregated_ratio(expr: str):
     return None
 
 
+# ---- MA023: traffic arithmetic ----
+# A threshold is only meaningful against traffic (SKILL.md §4), so the skill quotes worked
+# numbers -- and one of them shipped 10x wrong: MON-009 said a 1% threshold at 10 QPS "fires on
+# a single error every 100 seconds" (1% of 10 req/s is 0.1 err/s, one every 10 s). A keyword
+# test cannot see that. These shapes are the ones the skill uses; each is checked by value.
+TRAFFIC_QPS = re.compile(r"(\d+(?:\.\d+)?)\s*(K)?[\s-]?QPS\b")
+TRAFFIC_PCT = re.compile(r"(\d+(?:\.\d+)?)\s*%")
+TRAFFIC_CLAIMS = {
+    # "`[5m]` window sees ~3000 requests" -> requests = QPS x window
+    "window": re.compile(r"`?\[(\d+)([smh])\]`?\s+window\s+sees\s+~?([\d,]+)"),
+    # "sees ~3000 requests, so 1% needs ~30 errors" -> errors = requests x pct
+    "errors": re.compile(r"sees\s+~?([\d,]+)(?:\s+requests)?,\s+so\s+(\d+(?:\.\d+)?)%\s+"
+                         r"(?:needs|is)\s+~?([\d,]+)\s+errors"),
+    # "sees ~6 requests and a single error is ~17%" -> pct = 100 / requests
+    "single": re.compile(r"sees\s+~?([\d,]+)\s+requests\s+and\s+a\s+\**single\**\s+error\s+"
+                         r"is\s+~?(\d+(?:\.\d+)?)%"),
+    # "1% means ~100 errors/sec" / "it means ~100 errors/sec" -> errors/s = QPS x pct
+    "per_sec": re.compile(r"means\s+~?([\d,]+)\s+errors/sec"),
+    # "one error every 10 seconds" -> seconds = 1 / (QPS x pct)
+    "every": re.compile(r"(?:one|a single)\s+error\s+every\s+~?(\d+(?:\.\d+)?)\s+seconds"),
+}
+WINDOW_SECONDS = {"s": 1, "m": 60, "h": 3600}
+
+
+def _num(s):
+    return float(s.replace(",", ""))
+
+
+def _off(got, want):
+    return want > 0 and abs(got - want) > TOLERANCE * want
+
+
+def traffic_findings(text):
+    """MA023 findings for one text. A claim is checked against the nearest QPS and
+    percentage stated EARLIER IN THE SAME SENTENCE; a claim with no such anchor is skipped
+    rather than guessed at."""
+    out = []
+    for sent in re.split(r"(?<=[.!?])\s+(?=[A-Z(*`])", text):
+        def last_before(rx, pos):
+            hits = [m for m in rx.finditer(sent) if m.start() < pos]
+            return hits[-1] if hits else None
+
+        def qps_at(pos):
+            m = last_before(TRAFFIC_QPS, pos)
+            return None if m is None else float(m.group(1)) * (1000 if m.group(2) else 1)
+
+        def pct_at(pos):
+            m = last_before(TRAFFIC_PCT, pos)
+            return None if m is None else float(m.group(1))
+
+        for m in TRAFFIC_CLAIMS["window"].finditer(sent):
+            q = qps_at(m.start())
+            if q is not None:
+                want = q * int(m.group(1)) * WINDOW_SECONDS[m.group(2)]
+                if _off(_num(m.group(3)), want):
+                    out.append(f"{q:g} QPS over [{m.group(1)}{m.group(2)}] is ~{want:g} "
+                               f"requests, not {m.group(3)}: {m.group(0)}")
+        for m in TRAFFIC_CLAIMS["errors"].finditer(sent):
+            want = _num(m.group(1)) * float(m.group(2)) / 100
+            if _off(_num(m.group(3)), want):
+                out.append(f"{m.group(2)}% of {m.group(1)} requests is ~{want:g} errors, "
+                           f"not {m.group(3)}: {m.group(0)}")
+        for m in TRAFFIC_CLAIMS["single"].finditer(sent):
+            want = 100 / _num(m.group(1))
+            if _off(float(m.group(2)), want):
+                out.append(f"one error in {m.group(1)} requests is ~{want:.0f}%, "
+                           f"not {m.group(2)}%: {m.group(0)}")
+        for m in TRAFFIC_CLAIMS["per_sec"].finditer(sent):
+            q, pct = qps_at(m.start()), pct_at(m.start())
+            if q is not None and pct is not None:
+                want = q * pct / 100
+                if _off(_num(m.group(1)), want):
+                    out.append(f"{pct:g}% of {q:g} QPS is ~{want:g} errors/sec, "
+                               f"not {m.group(1)}: {m.group(0)}")
+        for m in TRAFFIC_CLAIMS["every"].finditer(sent):
+            q, pct = qps_at(m.start()), pct_at(m.start())
+            if q and pct:
+                want = 1 / (q * pct / 100)
+                if _off(float(m.group(1)), want):
+                    out.append(f"{pct:g}% of {q:g} QPS is one error every ~{want:g} s, "
+                               f"not {m.group(1)} s: {m.group(0)}")
+    return out
+
+
 def lint_docs():
     errors = []
+    burn_alerts = []   # (loc, alert, burn factor, severity) for MA025
+    burn_tiers = {}    # burn factor -> "Page" / "Ticket", read from the tier table
 
     for path in DOCS:
         text = path.read_text(encoding="utf-8")
         rel = path.name
+
+        # ---- MA023: traffic arithmetic ----
+        for msg in traffic_findings(text):
+            errors.append(f"[MA023] {rel}: {msg[:160]}")
+
+        # tier table rows, read here and checked against the YAML after the loop (MA025)
+        for row in re.finditer(r"^\|\s*(Page|Ticket)\s*\|\s*(\d+(?:\.\d+)?)\s*\|", text, re.M):
+            burn_tiers[float(row.group(2))] = row.group(1)
 
         # ---- MA001: percentage-of-budget claims ----
         for m in PCT_CLAIM.finditer(text):
@@ -384,6 +482,14 @@ def lint_docs():
                         errors.append(
                             f"[MA005] {loc}: alert {name} has no annotations.runbook_url, "
                             f"but §5.2 requires one on every alert this skill ships")
+                    sev = re.search(r"^\s*severity:\s*['\"]?(\w+)", rule, re.M)
+                    if not sev:
+                        errors.append(
+                            f"[MA022] {loc}: alert {name} has no labels.severity, so no route "
+                            f"matches it on severity -- §5.2 item 6 requires one on every alert")
+                    burn = re.search(r"\(\s*(\d+(?:\.\d+)?)\s*\*\s*0?\.\d+\s*\)", rule)
+                    if burn and sev:
+                        burn_alerts.append((loc, name, float(burn.group(1)), sev.group(1)))
 
                     em = re.search(r"expr:\s*(\|?)\s*\n?(.*?)(?=\n\s*(?:for|labels|"
                                    r"annotations|record|alert):|\Z)", rule, re.S)
@@ -402,6 +508,32 @@ def lint_docs():
                     ratio = unaggregated_ratio(expr)
                     if ratio:
                         errors.append(ma021_message(loc, ratio))
+
+    # ---- MA025: a burn-rate alert pages or tickets as its tier says ----
+    # The 6x tier was "Page" in the table and `severity: warning` in the YAML under it, which
+    # under the default mapping sends a 5%-in-6h burn to a chat channel.
+    want_sev = {"Page": "critical", "Ticket": "warning"}
+    for loc, name, burn, sev in burn_alerts:
+        tier = burn_tiers.get(burn)
+        if tier and sev != want_sev[tier]:
+            errors.append(
+                f"[MA025] {loc}: alert {name} burns at {burn:g}x, a {tier} tier in the "
+                f"table, but carries severity: {sev} (expected {want_sev[tier]})")
+
+    # ---- MA023 / MA024 over golden fixtures ----
+    for path in GOLDEN:
+        fx = json.loads(path.read_text(encoding="utf-8"))
+        feedback = fx.get("expected_feedback", "")
+        for msg in traffic_findings(feedback):
+            errors.append(f"[MA023] {path.name} ({fx.get('id')}): {msg[:160]}")
+        # A fixture whose INPUT carries a defect the skill detects statically must expect
+        # it: MON-009 reviewed a bare rate()/rate() and its answer never mentioned it.
+        bare = [r for e in rule_exprs(fx.get("code_snippet", "")) if (r := unaggregated_ratio(e))]
+        if bare and not re.search(r"aggregat|sum by|one-to-one", feedback, re.I):
+            errors.append(
+                f"[MA024] {path.name} ({fx.get('id')}): the input has an unaggregated ratio "
+                f"(`{bare[0][:60]}`) that the skill flags without any context (AE-1), but the "
+                f"expected answer does not mention it")
 
     # ---- MA007 / MA008: guard against re-absolutising the softened rules ----
     skill = (SKILL_DIR / "SKILL.md").read_text(encoding="utf-8")
@@ -866,6 +998,24 @@ SELF_TEST_CASES = [
     ("distant refutation does not excuse a new error",
      "That earlier phrasing was wrong.\n\nburn_rate = 6.0 will exhaust budget in 5 hours.",
      "MA002"),
+    # MA023's shipped defect: MON-009's expected answer, verbatim, until 2026-12-07
+    ("MA023 pre-fix: MON-009 10 QPS one error per 100 s",
+     "Cannot validate whether 1% error rate threshold is appropriate — on a 10-QPS service, "
+     "this fires on a single error every 100 seconds; on a 10K-QPS service, it means 100 "
+     "errors/sec.", "MA023"),
+    ("MA023 corrected: MON-009",
+     "Cannot validate whether the 1% threshold is appropriate: on a 10-QPS service a [5m] "
+     "window sees ~3000 requests, so 1% is ~30 errors per window, about one error every 10 "
+     "seconds sustained; on a 10K-QPS service it means ~100 errors/sec.", None),
+    ("MA023 corrected: SKILL.md §4",
+     "At 10 QPS a `[5m]` window sees ~3000 requests, so 1% needs ~30 errors; a `[1m]` window "
+     "sees ~600, so ~6. At 0.1 QPS the same `[1m]` window sees ~6 requests and a **single** "
+     "error is ~17%. At 10K QPS 1% means ~100 errors/sec.", None),
+    ("MA023 wrong request count", "At 10 QPS a `[5m]` window sees ~300 requests.", "MA023"),
+    ("MA023 wrong error count",
+     "a `[5m]` window sees ~3000 requests, so 1% needs ~300 errors", "MA023"),
+    ("MA023 wrong single-error share",
+     "At 0.1 QPS the same `[1m]` window sees ~6 requests and a single error is ~1.7%.", "MA023"),
 ]
 
 #: Rules that operate on whole files rather than a text snippet, so they are graded by
@@ -877,8 +1027,8 @@ FILE_SCOPED_RULES = ("MA003", "MA004", "MA005", "MA006", "MA007", "MA008",
 
 
 def _lint_text(text):
-    """Run only the text-level rules (MA001/MA002/MA016) against a string."""
-    hits = []
+    """Run only the text-level rules (MA001/MA002/MA016/MA023) against a string."""
+    hits = ["MA023"] if traffic_findings(text) else []
     rates = re.findall(r"(?:at|fired at)\s+(\d+(?:\.\d+)?)\s*x", text, re.I)
     hours = re.findall(r"(?:for|past|sustained)\s+(\d+(?:\.\d+)?)\s*(?:hours?|h)\b",
                        text, re.I)

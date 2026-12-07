@@ -6,9 +6,11 @@ Three layers:
 1. Every fenced ``yaml`` block must parse (PyYAML) — always runs.
 2. Structural shape: in GOOD/RIGHT alert examples, every rule with an
    ``alert:`` key must carry ``expr:`` — always runs.
-3. ``promtool check rules`` on every alert-rule fragment, wrapped in a
-   minimal ``groups:`` scaffold — skipped when promtool is not installed
-   (it validates the embedded PromQL, which PyYAML cannot).
+3. ``promtool check rules --lint-fatal`` on every rule fragment, alerting AND
+   recording, wrapped in a minimal ``groups:`` scaffold, plus all of one doc's
+   rule blocks pasted together (duplicate rules) — skipped when promtool is not
+   installed (it validates the embedded PromQL, which PyYAML cannot).
+4. Every rule the docs ship is the rule ``tests/promtool/rules.yml`` executes.
 
 Also guards the fixes this file landed with: allowed-tools present,
 reference-count drift ("Both reference files" with three on disk), and the
@@ -82,22 +84,132 @@ class YamlParseTests(unittest.TestCase):
                                   f"{name}: rule {entry.get('alert')!r} has no expr")
 
 
+def rule_fragments() -> list[tuple[str, list]]:
+    """(label, rules) for every fenced block that is a rule file or a list of rules.
+
+    Recording rules included. The first version collected `- alert:` lists only, so no
+    `record:` block -- the event set every SLI and burn-rate alert derives from -- was ever
+    handed to promtool, and two blocks redefining the same series went unnoticed.
+    """
+    out = []
+    for name, text in yaml_blocks():
+        if re.search(r"^\s*#\s*WRONG", text, re.M | re.I):
+            continue
+        try:
+            doc = yaml.safe_load(text)
+        except yaml.YAMLError:
+            continue
+        rules = []
+        if isinstance(doc, dict) and isinstance(doc.get("groups"), list):
+            for g in doc["groups"]:
+                rules += [r for r in g.get("rules", []) if isinstance(r, dict)]
+        elif isinstance(doc, list):
+            rules = [e for e in doc if isinstance(e, dict) and ("alert" in e or "record" in e)]
+        if rules:
+            out.append((name, rules))
+    return out
+
+
+def promtool_check(path: Path) -> subprocess.CompletedProcess:
+    # --lint-fatal: without it a duplicate rule prints "FAILED" and exits 0 (measured on
+    # promtool 3.13.2), so a check that reads only the exit code passes it.
+    return subprocess.run(["promtool", "check", "rules", "--lint-fatal", str(path)],
+                          capture_output=True, text=True, timeout=60)
+
+
 @requires_yaml
 @unittest.skipUnless(shutil.which("promtool"), "promtool not installed")
 class PromtoolTests(unittest.TestCase):
-    def test_alert_fragments_pass_promtool_check(self) -> None:
+    def test_rule_fragments_pass_promtool_check(self) -> None:
+        frags = rule_fragments()
+        self.assertTrue(any("record" in r for _, rules in frags for r in rules),
+                        "no recording-rule block was collected; the collector regressed")
         failures = []
         with tempfile.TemporaryDirectory() as tmp:
-            for i, (name, doc) in enumerate(alert_rule_fragments()):
-                rules = [e for e in doc if isinstance(e, dict) and "alert" in e]
-                wrapped = {"groups": [{"name": f"g{i}", "rules": rules}]}
+            for i, (name, rules) in enumerate(frags):
                 path = Path(tmp) / f"rules_{i}.yml"
-                path.write_text(yaml.safe_dump(wrapped), encoding="utf-8")
-                proc = subprocess.run(["promtool", "check", "rules", str(path)],
-                                      capture_output=True, text=True, timeout=60)
+                path.write_text(yaml.safe_dump({"groups": [{"name": f"g{i}", "rules": rules}]}),
+                                encoding="utf-8")
+                proc = promtool_check(path)
                 if proc.returncode != 0:
                     failures.append(f"{name}:\n{proc.stdout}{proc.stderr}")
         self.assertEqual([], failures, "promtool rejected:\n" + "\n".join(failures))
+
+    def test_one_docs_rule_blocks_pasted_together_have_no_duplicates(self) -> None:
+        """A reader following sli-slo-patterns.md §1.1 pastes every block into one file. The
+        windows block used to repeat the 5m pair of the block above it: two groups recording
+        one series, which promtool reports as a duplicate-rule lint error."""
+        by_doc: dict[str, list] = {}
+        for name, rules in rule_fragments():
+            by_doc.setdefault(name.split("#")[0], []).append(rules)
+        failures = []
+        with tempfile.TemporaryDirectory() as tmp:
+            for doc, blocks in by_doc.items():
+                groups = [{"name": f"g{i}", "rules": rules} for i, rules in enumerate(blocks)]
+                path = Path(tmp) / f"{doc}.yml"
+                path.write_text(yaml.safe_dump({"groups": groups}), encoding="utf-8")
+                proc = promtool_check(path)
+                if proc.returncode != 0:
+                    failures.append(f"{doc}:\n{proc.stdout}{proc.stderr}")
+        self.assertEqual([], failures, "\n".join(failures))
+
+
+def _norm(value):
+    """Rules compared as data: whitespace inside strings collapsed, so `expr: |` block
+    scalars and one-line exprs compare equal when the PromQL is the same."""
+    if isinstance(value, dict):
+        return {k: _norm(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_norm(v) for v in value]
+    if isinstance(value, str):
+        return " ".join(value.split())
+    return value
+
+
+@requires_yaml
+class DocRulesAreTheExecutedRules(unittest.TestCase):
+    """Every rule sli-slo-patterns.md ships, and SKILL.md AE-1's RIGHT rule, equals its twin
+    in tests/promtool/rules.yml -- name, expr, for, labels, annotations.
+
+    Until 2026-12-07 only AE-1 was bound. The doc's burn-rate YAML and the tested rule had
+    different names and different annotations, so the doc could drift (its 6x tier said
+    `warning` while its own table said Page) with every promtool case still green."""
+
+    RULES_YML = SKILL_DIR / "tests" / "promtool" / "rules.yml"
+
+    def executed(self) -> dict:
+        doc = yaml.safe_load(self.RULES_YML.read_text(encoding="utf-8"))
+        out = {}
+        for g in doc["groups"]:
+            for r in g["rules"]:
+                out[r.get("alert") or r.get("record")] = _norm(r)
+        return out
+
+    def documented(self) -> list[tuple[str, dict]]:
+        out = []
+        for name, rules in rule_fragments():
+            if name.startswith("sli-slo-patterns.md"):
+                out += [(name, _norm(r)) for r in rules]
+        # SKILL.md AE-1: the RIGHT half of the fence
+        text = SKILL_MD.read_text(encoding="utf-8")
+        m = re.search(r"### AE-1:.*?```yaml\n(.*?)```", text, re.S)
+        right = re.split(r"^#\s*RIGHT.*$", m.group(1), flags=re.M)[-1]
+        out += [("SKILL.md AE-1", _norm(r)) for r in yaml.safe_load(right)]
+        return out
+
+    def test_every_documented_rule_is_executed_verbatim(self) -> None:
+        executed = self.executed()
+        documented = self.documented()
+        self.assertGreaterEqual(len(documented), 15,
+                                "fewer documented rules than expected; the collector regressed")
+        for where, rule in documented:
+            key = rule.get("alert") or rule.get("record")
+            with self.subTest(rule=key, doc=where):
+                self.assertIn(key, executed,
+                              f"{key} ({where}) is not in tests/promtool/rules.yml, so no "
+                              f"promtool case runs it")
+                self.assertEqual(rule, executed[key],
+                                 f"{key}: the doc and tests/promtool/rules.yml disagree")
 
 
 def routing_configs() -> list[tuple[str, str]]:
@@ -160,6 +272,53 @@ class AmtoolTests(unittest.TestCase):
                     failures.append(f"{name}:\n{proc.stdout}{proc.stderr}")
         self.assertEqual([], failures, "amtool rejected:\n" + "\n".join(failures))
 
+    def test_route_tree_example_routes_every_severity_as_documented(self) -> None:
+        """alertmanager-config-patterns.md §1 tells the reader to route-test every severity
+        value. This does it on the doc's own route tree: each documented value reaches its
+        receiver, a typo falls through to the root receiver, and --verify.receivers turns
+        that fall-through into exit 1 -- the claims the section makes, executed."""
+        text = (SKILL_DIR / "references" / "alertmanager-config-patterns.md").read_text(
+            encoding="utf-8")
+        block = re.search(r"## 1\. Route Tree Design.*?```yaml\n(.*?)```", text, re.S).group(1)
+        doc = yaml.safe_load(block)
+        receivers = set()
+
+        def collect(node):
+            if isinstance(node, dict):
+                if "receiver" in node:
+                    receivers.add(node["receiver"])
+                for v in node.values():
+                    collect(v)
+            elif isinstance(node, list):
+                for v in node:
+                    collect(v)
+        collect(doc)
+        cfg = {"route": doc["route"], "receivers": [{"name": r} for r in sorted(receivers)]}
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "am.yml"
+            path.write_text(yaml.safe_dump(cfg), encoding="utf-8")
+
+            def route(*labels, verify=None):
+                cmd = ["amtool", "config", "routes", "test", f"--config.file={path}"]
+                if verify:
+                    cmd.append(f"--verify.receivers={verify}")
+                return subprocess.run(cmd + list(labels), capture_output=True, text=True,
+                                      timeout=60)
+
+            for labels, want in ((("severity=critical",), "pagerduty-oncall"),
+                                 (("severity=critical", "service=payments"),
+                                  "pagerduty-platform-critical"),
+                                 (("severity=warning",), "team-slack"),
+                                 (("severity=info",), "blackhole"),
+                                 (("severity=crit",), "default-slack")):
+                with self.subTest(labels=labels):
+                    proc = route(*labels)
+                    self.assertEqual(0, proc.returncode, proc.stderr)
+                    self.assertEqual(want, proc.stdout.strip().splitlines()[-1])
+            self.assertEqual(0, route("severity=critical", verify="pagerduty-oncall").returncode)
+            self.assertEqual(1, route("severity=crit", verify="pagerduty-oncall").returncode,
+                             "--verify.receivers must fail on a fall-through")
+
 
 class ExternalValidatorHonestyTests(unittest.TestCase):
     """The runner must not claim more than it executed.
@@ -185,10 +344,18 @@ class ExternalValidatorHonestyTests(unittest.TestCase):
                       "printing an unqualified pass")
 
     def test_install_commands_offered(self) -> None:
+        """Each offered install route must be one that works.
+
+        This test used to REQUIRE `go install .../cmd/promtool@latest`, which cannot work:
+        prometheus/prometheus's go.mod carries `replace` and `exclude` directives (seen in
+        v0.313.2 = Prometheus 3.13.2), and `go help install` says a module installed as
+        pkg@version must not contain them. alertmanager's go.mod has neither."""
         text = self.RUNNER.read_text(encoding="utf-8")
-        for tool in ("promtool", "amtool"):
-            self.assertIn(f"cmd/{tool}@latest", text,
-                          f"tell the user how to close the gap for {tool}")
+        self.assertIn("github.com/prometheus/prometheus/releases", text,
+                      "tell the user where a working promtool comes from")
+        self.assertNotRegex(text, r"go install \S*cmd/promtool",
+                            "go install cannot build promtool; offer the release tarball")
+        self.assertIn("go install github.com/prometheus/alertmanager/cmd/amtool@latest", text)
 
 
 GOLDEN_DIR = SKILL_DIR / "scripts" / "tests" / "golden"
@@ -566,27 +733,78 @@ class CoverageDocTests(unittest.TestCase):
 
 
 class DocConsistencyGuards(unittest.TestCase):
-    def test_allowed_tools_declared(self) -> None:
-        frontmatter = SKILL_MD.read_text(encoding="utf-8").split("---")[1]
-        self.assertIn("allowed-tools:", frontmatter,
-                      "skill shipped without allowed-tools once")
-        for pattern in ("Bash(promtool*)", "Bash(amtool*)"):
-            self.assertIn(pattern, frontmatter,
-                          f"§5.5 tells the user to run this; pre-approve it: {pattern}")
-
-    def test_allowed_tools_preapproves_nothing_that_writes(self) -> None:
-        """allowed-tools is an auto-approval list, not a restriction: whatever it names runs
-        without a prompt while the skill is active. A review skill needs to read and run the two
-        validators; writing files should still ask."""
+    @staticmethod
+    def bash_patterns() -> list[str]:
         frontmatter = SKILL_MD.read_text(encoding="utf-8").split("---")[1]
         line = re.search(r"^allowed-tools:\s*(.+)$", frontmatter, re.M).group(1)
-        tools = [t.strip() for t in re.split(r",(?![^(]*\))", line)]
+        return re.findall(r"Bash\(([^)]*)\)", line)
+
+    @staticmethod
+    def approves(pattern: str, command: str) -> bool:
+        """Claude Code's Bash rule semantics, as far as this test relies on them: `*` matches
+        any run of characters, and a trailing ` *` also matches the bare command."""
+        rx = re.escape(pattern).replace(r"\ \*", "(?: .*)?").replace(r"\*", ".*")
+        return re.fullmatch(rx, command) is not None
+
+    # The commands §5.5 tells the reviewer to run. Each must run without a prompt.
+    NEEDED = (
+        "promtool check rules --lint-fatal alerts.yml",
+        "promtool test rules rules_test.yml",
+        "amtool check-config alertmanager.yml",
+        "amtool config routes test --config.file=alertmanager.yml "
+        "--verify.receivers=pagerduty-oncall severity=critical",
+    )
+    # Subcommands of the same two binaries that change a RUNNING system. `amtool` reads
+    # alertmanager.url from ~/.config/amtool/config.yml, so a silence needs no flag to reach
+    # production. Until 2026-12-07 `Bash(amtool*)` / `Bash(promtool*)` approved all of these.
+    LIVE_SYSTEM_WRITES = (
+        "amtool silence add alertname=HighErrorRate --comment=noisy",
+        "amtool silence expire 0b1c2d3e",
+        "amtool silence import silences.json",
+        "amtool silence update 0b1c2d3e --duration=24h",
+        "amtool alert add alertname=Test",
+        "promtool push metrics http://prometheus:9090/api/v1/write metrics.txt",
+        "promtool tsdb create-blocks-from rules --start=1h rules.yml",
+    )
+
+    def test_needed_validators_are_preapproved(self) -> None:
+        patterns = self.bash_patterns()
+        for cmd in self.NEEDED:
+            with self.subTest(cmd=cmd):
+                self.assertTrue(any(self.approves(p, cmd) for p in patterns),
+                                f"§5.5 tells the reviewer to run this, but no allowed-tools "
+                                f"pattern approves it: {cmd}")
+
+    def test_nothing_that_changes_a_running_system_is_preapproved(self) -> None:
+        """allowed-tools is an auto-approval list, not a restriction: whatever it names runs
+        without a prompt while the skill is active.
+
+        Proven here: no listed subcommand that silences, injects or pushes to a running
+        Alertmanager or Prometheus is auto-approved, and no file-writing tool is. NOT proven:
+        that nothing writes at all -- `promtool test rules --junit=<file>` writes a local
+        report, and shell redirection is beyond any pattern. Neither reaches a live system."""
+        frontmatter = SKILL_MD.read_text(encoding="utf-8").split("---")[1]
+        line = re.search(r"^allowed-tools:\s*(.+)$", frontmatter, re.M).group(1)
+        tools = [x.strip() for x in re.split(r",(?![^(]*\))", line)]
         for tool in tools:
             with self.subTest(tool=tool):
                 self.assertNotIn(tool, {"Write", "Edit", "MultiEdit", "NotebookEdit"},
                                  f"{tool} would write files without a prompt")
                 self.assertNotRegex(tool, r"^Bash(\(\*?\))?$",
                                     "an unscoped Bash pre-approves every shell command")
+        patterns = self.bash_patterns()
+        for cmd in self.LIVE_SYSTEM_WRITES:
+            with self.subTest(cmd=cmd):
+                hits = [p for p in patterns if self.approves(p, cmd)]
+                self.assertEqual([], hits, f"auto-approved without a prompt: {cmd}")
+
+    def test_matcher_reproduces_the_hole_it_guards(self) -> None:
+        """The emulation must say yes where the old frontmatter said yes; otherwise the test
+        above could pass because the matcher is blind, not because the patterns are narrow."""
+        for cmd in self.LIVE_SYSTEM_WRITES[:5]:
+            self.assertTrue(self.approves("amtool*", cmd), cmd)
+        self.assertTrue(self.approves("promtool*", self.LIVE_SYSTEM_WRITES[5]))
+        self.assertFalse(self.approves("amtool check-config *", "amtool silence add a=b"))
 
     def test_right_blocks_under_ae_headings_are_marked(self) -> None:
         """The linter treats every fence under an `AE-N` heading as an anti-example unless a
@@ -620,15 +838,6 @@ class DocConsistencyGuards(unittest.TestCase):
         self.assertEqual([], unmarked,
                          "a corrected example without a `# RIGHT` line is exempt from every "
                          "lint rule; mark it")
-
-    def test_ae1_right_example_is_the_tested_rule(self) -> None:
-        """AE-1's RIGHT rule is the one tests/promtool executes, character for character.
-        The doc form was silent on a label mismatch for months because nothing ran it."""
-        rules = (SKILL_DIR / "tests" / "promtool" / "rules.yml").read_text(encoding="utf-8")
-        m = re.search(r"- alert: HighErrorRate\n\s+expr: (.+)", rules)
-        self.assertIsNotNone(m, "tests/promtool/rules.yml lost the HighErrorRate rule")
-        self.assertIn("expr: " + m.group(1).strip(), SKILL_MD.read_text(encoding="utf-8"),
-                      "SKILL.md AE-1 RIGHT no longer matches the rule promtool tests")
 
     def test_reference_count_not_stale(self) -> None:
         """Three references exist; the depth table once said 'Both'."""

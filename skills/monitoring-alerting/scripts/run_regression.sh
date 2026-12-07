@@ -14,6 +14,9 @@ TEST_DIR="${SCRIPT_DIR}/tests"
 cd "${SKILL_DIR}"
 
 FAIL=0
+# PYTHON=/path/to/python3 picks the interpreter: the default python3 may lack pytest/PyYAML
+# (seen 2026-12-07: Homebrew 3.15 had neither, /usr/bin/python3 had both).
+PY="${PYTHON:-python3}"
 
 run() {
     local label="$1"; shift
@@ -28,25 +31,25 @@ run() {
 }
 
 run "Semantic doc lint (burn-rate arithmetic, matcher syntax, runbook coverage)" \
-    python3 scripts/lint_monitoring_docs.py
+    "${PY}" scripts/lint_monitoring_docs.py
 
 run "Doc lint graded against the defects it was written for" \
-    python3 scripts/lint_monitoring_docs.py --self-test
+    "${PY}" scripts/lint_monitoring_docs.py --self-test
 
 run "TOC generator self-test" \
-    python3 scripts/gen_toc.py --self-test
+    "${PY}" scripts/gen_toc.py --self-test
 
 run "Reference TOCs up to date (headings vs. anchors)" \
-    python3 scripts/gen_toc.py
+    "${PY}" scripts/gen_toc.py
 
 run "Forward-eval grader calibrated against known-verdict answers" \
-    python3 scripts/eval_forward.py --self-test
+    "${PY}" scripts/eval_forward.py --self-test
 
 # pytest discovers every test_*.py, so newly added test files can never be silently
 # skipped (explicit per-file lists repeatedly caused exactly that across this repo's
 # skills).
 echo "--- Test suite (contract + golden + yaml artifacts + lint mutations) ---"
-if python3 -m pytest "${TEST_DIR}" -q; then
+if "${PY}" -m pytest "${TEST_DIR}" -q; then
     echo "  OK"
 else
     echo "  FAIL: pytest"
@@ -80,6 +83,10 @@ for tool in promtool amtool; do
                 echo "    promtool test rules: FAILED"
                 FAIL=1
             fi
+        else
+            # amtool's checks (check-config on every routing fragment, routes test on the
+            # severity mapping) run inside the pytest stage above, in AmtoolTests.
+            echo "    amtool: exercised by the pytest stage (AmtoolTests)"
         fi
     else
         echo "  ${tool}: NOT INSTALLED — its checks were skipped, not passed"
@@ -89,8 +96,10 @@ echo "  ${EXTERNAL_RAN}/${EXTERNAL_TOTAL} external validators ran"
 if [ "${EXTERNAL_RAN}" -eq 0 ]; then
     echo "  NOTE: zero artifacts were executed. Everything green above is a text-level"
     echo "        result. To close this gap:"
-    echo "          go install github.com/prometheus/prometheus/cmd/promtool@latest"
-    echo "          go install github.com/prometheus/alertmanager/cmd/amtool@latest"
+    echo "          promtool: copy it out of a Prometheus release tarball,"
+    echo "            https://github.com/prometheus/prometheus/releases (prometheus-<ver>.<os>-<arch>.tar.gz)"
+    echo "            ('go install' cannot build it: prometheus's go.mod has replace/exclude directives)"
+    echo "          amtool:   go install github.com/prometheus/alertmanager/cmd/amtool@latest"
 fi
 echo ""
 

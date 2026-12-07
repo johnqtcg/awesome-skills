@@ -425,8 +425,15 @@ class TestMON009:
         fb = self.fix["expected_feedback"].lower()
         assert "must not" in fb or "not claim" in fb
 
-    def test_expected_mentions_degraded(self):
-        assert "degraded" in self.fix["expected_feedback"].lower()
+    def test_expected_names_minimal_mode(self):
+        # Rules only, no service type: that is Minimal in SKILL.md §4. The fixture said
+        # "Degraded" (which needs the service type) until 2026-12-07.
+        fb = self.fix["expected_feedback"].lower()
+        assert "minimal mode" in fb and "degraded mode" not in fb
+
+    def test_expected_scores_context_items_na(self):
+        fb = self.fix["expected_feedback"]
+        assert "N/A" in fb and "PASS (partial)" in fb
 
 
 class TestMON010:

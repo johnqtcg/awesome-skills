@@ -148,6 +148,34 @@ MUTATIONS = [
      "expr: rate(http_errors_total[5m]) / rate(http_requests_total[5m]) > 0.01",
      "the executable rule is what the doc example is held equal to; a guard that skips the "
      "rule file lets the two drift back to the silent form together"),
+    # ---- added 2026-12-07: the defects the 12-07 review found, each reintroduced ----
+    ("MA022", "SKILL.md",
+     "  labels:\n    severity: warning  # a cause; page on the latency/error symptom it produces\n",
+     "",
+     "AE-3's RIGHT example shipped without a severity label: copied as-is, no severity "
+     "route matches it and it lands on whatever the root receiver is"),
+    ("MA023", "SKILL.md",
+     "sees ~3000 requests, so 1% needs ~30 errors",
+     "sees ~300 requests, so 1% needs ~3 errors",
+     "internally consistent (1% of 300 is 3) but 10 QPS over 5 minutes is 3000 requests; "
+     "the threshold advice built on it would be 10x off"),
+    ("MA023", "scripts/tests/golden/009_minimal_no_context.json",
+     "about one error every 10 seconds sustained",
+     "about one error every 100 seconds sustained",
+     "the exact 10x error MON-009 carried: 1% of 10 req/s is one error every 10 s"),
+    ("MA024", "scripts/tests/golden/009_minimal_no_context.json",
+     "(1) the expression divides two bare rate() calls, which match series one-to-one on every "
+     "label; an error counter usually carries a label the request counter lacks (code=\\\"500\\\"), "
+     "and then the ratio is empty and the alert never fires, however bad the error rate — "
+     "aggregate both sides, sum by (job) (rate(http_errors_total[5m])) / sum by (job) "
+     "(rate(http_requests_total[5m])) (AE-1); ",
+     "(1) the expression is valid PromQL; ",
+     "MON-009's input is the bare ratio AE-1 calls silent, and its answer never said so -- "
+     "the one finding a static review can make without any service context"),
+    ("MA025", "references/sli-slo-patterns.md",
+     "> (6.0 * 0.001)\n    )\n  for: 2m\n  labels:\n    severity: critical",
+     "> (6.0 * 0.001)\n    )\n  for: 2m\n  labels:\n    severity: warning",
+     "the 6x tier is a Page in the table; `warning` routes a 5%-in-6h burn to chat"),
     ("MA012", "scripts/tests/COVERAGE.md",
      "| Fixture | Test Class | Validates |\n|---------|-----------|-----------|",
      "| Fixture | Test Class | Tests | Validates |\n|---------|-----------|:-----:|-----------|",
