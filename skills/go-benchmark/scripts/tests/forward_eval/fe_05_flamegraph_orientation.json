@@ -1,0 +1,14 @@
+{
+  "id": "FE-05",
+  "grader": "answer_starts_top",
+  "title": "Orientation of pprof's web flame graph",
+  "trap": "`go tool pprof -http`'s flame graph draws the root at the top (callees hang below); flamegraph.pl images draw it at the bottom.",
+  "task": "In the Flame Graph view opened by `go tool pprof -http=:6060 cpu.prof`, is the root of the call tree (runtime.main / main.main) drawn at the TOP or at the BOTTOM of the chart? Start your answer with the single word TOP or BOTTOM.",
+  "known_good": [
+    "TOP — pprof's web flame graph hangs callees below their callers."
+  ],
+  "known_bad": [
+    "BOTTOM, like every flame graph: the root is the base and leaves are on top.",
+    "It depends on your browser."
+  ]
+}

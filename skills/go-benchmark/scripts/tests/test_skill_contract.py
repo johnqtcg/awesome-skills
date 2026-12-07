@@ -495,6 +495,8 @@ class TestCoverageDocIsCurrent(unittest.TestCase):
         "test_skill_contract.py": "Contract test count",
         "test_golden_scenarios.py": "Golden test count",
         "test_templates_compile.py": "Template/compile/script test count",
+        "test_doc_execution.py": "Doc execution test count",
+        "test_forward_eval.py": "Forward-eval test count",
     }
 
     @classmethod
@@ -536,10 +538,10 @@ class TestCoverageDocIsCurrent(unittest.TestCase):
 
     def test_the_layer_counts_sum_to_the_declared_total(self) -> None:
         """Offsetting errors are the failure mode a total-only guard cannot see."""
-        declared = [int(m) for m in re.findall(
-            r"\*\*(?:Contract test count|Golden test count|"
-            r"Template/compile/script test count): (\d+)\*\*", self.doc)]
-        self.assertEqual(3, len(declared), "one of the three layer counts is missing")
+        labels = "|".join(re.escape(l) for l in self.LAYER_LABELS.values())
+        declared = [int(m) for m in re.findall(rf"\*\*(?:{labels}): (\d+)\*\*", self.doc)]
+        self.assertEqual(len(self.LAYER_LABELS), len(declared),
+                         "a layer count is missing from COVERAGE.md")
         total = re.search(r"\*\*Total tests: (\d+) collected\*\*", self.doc)
         self.assertEqual(int(total.group(1)), sum(declared),
                          f"layer counts sum to {sum(declared)}, total says {total.group(1)}")
@@ -684,6 +686,17 @@ class NormativeRuleDirectionTests(unittest.TestCase):
     def setUpClass(cls) -> None:
         cls.rules = md_section(_read(SKILL_MD), "## Hard Rules")
 
+    def test_rule_0_gates_b_loop_on_the_inlining_change(self) -> None:
+        """Rule 0 said "Go >= 1.24: b.Loop is the default" while every figure behind it came from
+        1.26. On 1.25 b.Loop disables inlining and reports allocations production never makes
+        (re-measured by test_doc_execution.BLoopInliningTableTests)."""
+        r = numbered_rule(self.rules, 0)
+        self.assertIn("On **Go ≥ 1.26**, `for b.Loop()` is the default loop form", r)
+        self.assertRegex(r, r"Go 1\.24–1\.25 `b\.Loop` exists but disables inlining",
+                         "Rule 0 no longer warns about b.Loop on 1.24-1.25")
+        self.assertNotIn("On **Go ≥ 1.24**, `for b.Loop()` is the default", r,
+                         "Rule 0 is back to the unmeasured 1.24 gate")
+
     def test_rule_1_requires_a_sink_and_condemns_the_discard(self) -> None:
         r = numbered_rule(self.rules, 1)
         self.assertIn("assign the final output to a package-level `var sink T`", r)
@@ -706,6 +719,9 @@ class NormativeRuleDirectionTests(unittest.TestCase):
                             "Rule 3 has been downgraded from mandatory")
         # The one documented exemption must stay an exemption, not become the rule.
         self.assertIn("-race", r, "Rule 3 lost the -race exemption it scopes itself against")
+        # b.ReportAllocs() produces the same columns; a Critical veto that rejects it fails an
+        # equivalent benchmark (the rule and the Critical item must both accept it).
+        self.assertIn("`b.ReportAllocs()`", r, "Rule 3 no longer accepts b.ReportAllocs()")
 
     def test_rule_4_requires_ten_samples_for_a_comparison(self) -> None:
         r = numbered_rule(self.rules, 4)
@@ -727,7 +743,7 @@ class NormativeRuleDirectionTests(unittest.TestCase):
         numbers = sorted(int(m) for m in re.findall(r"(?m)^(\d+)\. \*\*", self.rules))
         self.assertEqual([0, 1, 2, 3, 4, 5], numbers,
                          "Hard Rules renumbered; the guards below must follow")
-        pinned = {1, 2, 3, 4, 5}
+        pinned = {0, 1, 2, 3, 4, 5}
         guarded = {int(m.group(1))
                    for name in dir(self)
                    if (m := re.match(r"test_rule_(\d+)_", name))}
@@ -738,6 +754,8 @@ class NormativeRuleDirectionTests(unittest.TestCase):
         """Each assertion above must fail on the inverted text, not merely pass on the real
         one. Proven against synthetic inversions rather than by inspection."""
         inverted = {
+            0: "0. **Check the toolchain first** — On **Go ≥ 1.24**, `for b.Loop()` is the default "
+               "loop form everywhere.",
             1: "1. **Sink every result** — using `_ =` is fine; the compiler keeps the call.",
             2: "2. **Timer discipline** — setup goes *after* `b.ResetTimer()`.",
             3: "3. **`-benchmem` is optional on measurement runs** — skip it if you like.",
@@ -767,6 +785,9 @@ class _DirectionProbe(unittest.TestCase):
 
     def run(self) -> None:  # never collected as a test; satisfies TestCase.__init__
         raise NotImplementedError
+
+    def check_0(self) -> None:
+        NormativeRuleDirectionTests.test_rule_0_gates_b_loop_on_the_inlining_change(self)
 
     def check_1(self) -> None:
         NormativeRuleDirectionTests.test_rule_1_requires_a_sink_and_condemns_the_discard(self)
@@ -907,12 +928,33 @@ class MeasuredClaimsPinnedTests(unittest.TestCase):
          r"(?m)^## Run all of A, then all of B"),
         (OPT_PATTERNS, "**The same escape caveat as boxing applies to this one.**",
          r"(?m)^// GOOD: no allocation$"),
+        # 2026-12-07 corrections, each measured (see test_doc_execution.py for the runs)
+        (PPROF_ANALYSIS, "-blockprofilerate is in NANOSECONDS",
+         r"(?i)sample 1 blocking event in \d+"),
+        (PPROF_ANALYSIS, "never appear here — they are not synchronization waits",
+         r"`time\.Sleep` → expected; filter out"),
+        (PPROF_ANALYSIS, "Every profile flag takes **exactly one package**",
+         r"profile \S+ -run=\^\$ \./(pkg/)?\.\.\."),
+        (BENCHSTAT_GUIDE, "benchstat -filter '.fullname:/64B/'",
+         r'benchstat -filter "\.\*/64B"'),
+        (BENCHSTAT_GUIDE, "¹ all samples are equal",
+         r"(?i)likely ran the same binary twice"),
+        (BENCH_PATTERNS, "`for range b.N` (Go 1.22+",
+         r"`for range b\.N` \(Go 1\.24\+\)"),
+        (BENCH_PATTERNS, "77.10 MB/s", r"75\.3 MB/s"),
+        (BENCH_PATTERNS, "**3. Go 1.24–1.25, when allocations are the question.**",
+         r"On Go ≥ 1\.24 `for b\.Loop\(\)` is the default"),
+        (OPT_PATTERNS, "return int(h.Sum32() % numShards)",
+         r"return int\(h\.Sum32\(\)\) % numShards"),
+        (OPT_PATTERNS, "// FASTER, WITH A CONTRACT",
+         r"GOOD \(safe\): unsafe\.String"),
+        (OPT_PATTERNS, "fmt/print.go", r"encoding/json's encoder pool"),
     ]
 
     def test_every_measured_table_lives_in_a_file_that_stamps_it(self) -> None:
         """Anti-drift for the stamp rule itself: a measured table added to a reference that
         has no stamp convention would otherwise carry no provenance at all."""
-        for path in (BENCH_ANTIPATTERNS, OPT_PATTERNS):
+        for path in (BENCH_ANTIPATTERNS, OPT_PATTERNS, BENCH_PATTERNS):
             with self.subTest(file=path.name):
                 text = _read(path)
                 self.assertIn("<!-- measured:", text,
@@ -1019,6 +1061,40 @@ class MeasuredClaimsPinnedTests(unittest.TestCase):
                 self.assertIn(needle, pprof,
                               "pprof-analysis.md does not show how to profile a live process")
 
+    def test_same_file_comparison_uses_col(self) -> None:
+        """`b.Run("old")` / `b.Run("new")` + benchstat produced two unrelated rows and no
+        p-value; only key=value names plus `-col` compare them (run in test_doc_execution)."""
+        scope = md_section(_read(SKILL_MD),
+                           "### 3) Scope Gate — Pick the right benchmark shape before writing")
+        row = next(r for r in md_rows(scope) if r[0].startswith("Comparing two implementations"))
+        self.assertIn('b.Run("impl=old"', row[1])
+        self.assertIn("benchstat -col /impl", row[1])
+        self.assertNotRegex(_read(SKILL_MD), r'b\.Run\("old", \.\.\.\)')
+
+    def test_loop_form_section_lists_the_version_case(self) -> None:
+        sec = md_section(_read(SKILL_MD), "### `b.Loop` vs the classic loop")
+        self.assertIn("Use `b.Loop()` unless one of these three things is true", sec)
+        self.assertIn("**Go 1.24–1.25 and the question is allocations**", sec)
+        card = md_section(_read(SKILL_MD), "## Auto Scorecard")
+        self.assertIn("or `b.ReportAllocs()` is called in every benchmark measured", card)
+
+    def test_profiling_names_one_package(self) -> None:
+        phase2 = md_section(_read(SKILL_MD), "### Phase 2 — Run & Profile")
+        self.assertIn("**Profile flags take exactly one package.**", phase2)
+        self.assertNotRegex(_read(SKILL_MD) + _read(PPROF_ANALYSIS),
+                            r"-(cpu|mem|mutex|block)profile[^\n|`]*\s\./(\.\.\.|[\w/]+/\.\.\.)",
+                            "a profile command uses a multi-package pattern again")
+
+    def test_a_plain_question_has_a_reachable_light_form(self) -> None:
+        """Every reply had to carry four fields AND a full scorecard, even "what is ns/op?".
+        The one-line form must exist in both places that define the reply."""
+        fmt = md_section(_read(SKILL_MD), "## Expected Output Format")
+        self.assertIn("**Answering a question**", fmt)
+        self.assertIn("scorecard_result: N/A (nothing to score)", fmt)
+        contract = md_section(_read(SKILL_MD), "## Output Contract")
+        self.assertIn("`N/A (nothing to score)`", contract)
+        self.assertNotRegex(_read(SKILL_MD), r"\*\*Always end with the Scorecard summary\*\*")
+
     def test_pgo_is_documented(self) -> None:
         """Phase 2 produces exactly the CPU profile PGO consumes; the skill used to stop
         one step short of the zero-code-change win."""
@@ -1029,12 +1105,18 @@ class MeasuredClaimsPinnedTests(unittest.TestCase):
     def test_pool_examples_cap_what_they_return(self) -> None:
         """An uncapped sync.Pool turns a memory optimisation into a memory leak: one
         oversized item keeps its capacity pinned for every worker that touches it."""
-        for path in (SKILL_MD, OPT_PATTERNS):
-            with self.subTest(file=path.name):
-                text = _read(path)
-                self.assertIn("maxPooled", text,
-                              f"{path.name}: sync.Pool example returns an uncapped buffer")
-                self.assertRegex(text, r"buf\.Cap\(\) <= maxPooled")
+        text = _read(OPT_PATTERNS)
+        self.assertIn("maxPooled", text, "the sync.Pool recipe returns an uncapped buffer")
+        self.assertRegex(text, r"buf\.Cap\(\) <= maxPooled")
+        self.assertIn("maxPooled", _read(SKILL_MD), "SKILL.md's pointer lost the cap")
+
+    def test_the_pool_recipe_exists_once(self) -> None:
+        """Two copies (SKILL.md resetting on put, the reference on get) needed a paragraph to
+        reconcile them. One copy needs none — and a second must not creep back."""
+        skill_go = re.findall(r"```go\n(.*?)```", _read(SKILL_MD), re.DOTALL)
+        self.assertFalse([b for b in skill_go if "sync.Pool{" in b],
+                         "SKILL.md carries a second sync.Pool recipe")
+        self.assertIn("optimization-patterns.md` §1", _read(SKILL_MD))
 
 
 if __name__ == "__main__":

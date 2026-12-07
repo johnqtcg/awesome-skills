@@ -13,16 +13,16 @@
 | `TestHonestDegradation` | 5 | Table exists; 4 degradation paths; no invented numbers |
 | `TestAutoScorecard` | 5 | Section exists; Critical/Standard/Hygiene tiers; next-step table |
 | `TestAntiExamples` | 5 | Section exists; 3 BAD/GOOD pairs; ≥3 markers each |
-| `TestReferenceFiles` | 10 | All 5 files exist; SKILL.md references all 5; key content per file |
+| `TestReferenceFiles` | 11 | All 5 files exist; SKILL.md references all 5; key content per file |
 | `TestLineCount` | 1 | SKILL.md ≤ 420 lines |
 | `TestCrossFileConsistency` | 10 | Key terms present in correct ref files; minimum line counts per file |
-| `TestCoverageDocIsCurrent` | 6 | Total, per-layer counts and line budget, all derived from the loader |
+| `TestCoverageDocIsCurrent` | 5 | Total, per-layer counts and line budget, all derived from the loader |
 | `SectionHelperTests` | 5 | `md_section` / `md_rows` / `numbered_rule` — including the fence-aware stop |
-| `NormativeRuleDirectionTests` | 7 | Each Hard Rule's **direction**, inside its own numbered item |
+| `NormativeRuleDirectionTests` | 8 | Each Hard Rule's **direction** (0–5), inside its own numbered item |
 | `ScorecardAndGateValuesPinnedTests` | 8 | Tier bars derived from their own checklists; gate ↔ contract reachability |
-| `MeasuredClaimsPinnedTests` | 12 | Every claim a measurement corrected, plus its inverse |
+| `MeasuredClaimsPinnedTests` | 16 | Every claim a measurement corrected, plus its inverse; one `sync.Pool` copy; `-col` in the Scope Gate; one package per profile; the one-line answer form |
 
-**Contract test count: 102**
+**Contract test count: 108**
 
 ## Golden Fixtures + Per-Fixture Test Classes (`test_golden_scenarios.py`)
 
@@ -77,16 +77,44 @@ compiled and run under `-race` by
 | Reference files | 5 | 5 | 100% |
 | Cross-file terminology | key terms | 6 | 100% |
 | Reference file min lines | 5 files | 5 | 100% (≥80-100) |
-| SKILL.md line budget | 416/420 | 1 | ✅ (4 lines of headroom) |
+| SKILL.md line budget | 410/420 | 1 | ✅ (10 lines of headroom) |
 | Defect fixtures (critical + standard) | 6 | 6 | 100% |
 | Good-practice fixtures | 3 | 3 | 100% |
 | Degradation/workflow scenarios | 2 | 2 | 100% |
 
 **Template/compile/script test count: 42**
 
-**Total tests: 174 collected** — 102 contract + 30 golden + 42 template/compile/script
-(the compile module defines 40; `ReferenceTemplateCompileTests` inherits 2 more from
-`TemplateCompileTests`, which is why an AST count of `def test_` under-reports by 2).
+## Doc Execution Tests (`test_doc_execution.py`)
+
+| Test Class | Tests | Runs |
+|------------|-------|------|
+| `DocumentedGoTestCommandsRunTests` | 4 | every recommended `go test` command in SKILL.md and `references/`, in a module with two packages under `./pkg`; asserts exit 0 and that each named profile file is written |
+| `DocumentedBenchstatCommandsRunTests` | 6 | every recommended `benchstat` command against synthetic files; `-col` really compares, `-filter` really filters; the Concat template run for real and fed to the documented `-col` command |
+| `BLoopInliningTableTests` | 5 | the `b.Loop` probe on the local toolchain and on each toolchain row cached offline; B/op and allocs/op asserted exactly (one generated test per row) |
+| `RangeOverIntGateTests` | 1 | `for range b.N` on `go 1.21`; the doc's version must be the one the compiler names |
+| `BlockProfileClaimsTests` | 2 | a probe that sleeps, waits on a channel, a mutex, a WaitGroup and a pipe; which of them the block profile records; `go help testflag` on the rate unit |
+| `FlameGraphOrientationTests` | 2 | pprof's own `stacks.js` against the orientation the docs state |
+| `ShardIndexTests` | 2 | the documented shard function with `int` as 32 bits, over 10 000 keys; the shipped expression must fail it |
+| `PoolRecipeTests` | 2 | the `sync.Pool` recipe (moved out of SKILL.md) compiled and run: the returned copy is independent, an oversized buffer is not pooled; removing the cap must fail it |
+| `ArithmeticAndAttributionTests` | 2 | the MB/s figure recomputed; the pool-cap attribution checked against `fmt/print.go` |
+
+**Doc execution test count: 26**
+
+## Forward Evaluation (`test_forward_eval.py`, `forward_eval/`, `scripts/eval_ab.py`)
+
+| Test Class | Tests | Validates |
+|------------|-------|-----------|
+| `ForwardFixtureTests` | 4 | six scenarios complete, graders exist and are all used, tasks do not leak the answer |
+| `GraderSelfTests` | 3 | each grader accepts every known-good and rejects every known-bad answer; parser units |
+| `ABRunnerGradeOnlyTests` | 2 | `eval_ab.py --grade-only` on outputs written to disk: all-pass vs all-fail arms, exit 3 on a missing output |
+| `LiveForwardEvalTests` | 1 | opt-in (`GO_BENCHMARK_EVAL_CMD`); skipped with a named reason otherwise |
+
+**Forward-eval test count: 10**
+
+**Total tests: 216 collected** — 108 contract + 30 golden + 42 template/compile/script +
+26 doc execution + 10 forward eval (the compile module defines 40;
+`ReferenceTemplateCompileTests` inherits 2 more from `TemplateCompileTests`, which is why an AST
+count of `def test_` under-reports by 2).
 
 Pinned by `test_skill_contract.py::TestCoverageDocIsCurrent`, which counts what the loader
 actually collects and fails when this file drifts. The previous version claimed 96 tests and
@@ -100,6 +128,8 @@ the suite is read as coverage, so it is now machine-checked.
 | `test_skill_contract.py` | The skill states a rule **in the direction it means**, references exist, thresholds are derived from the lists they grade | That a model follows any of it |
 | `test_golden_scenarios.py` | Fixture metadata is internally consistent, classifications are valid, and every `coverage_rules` string exists somewhere in the docs | Anything about produced output |
 | `test_templates_compile.py` | Every GOOD template in SKILL.md **and** `references/` type-checks and runs race-free under the real toolchain; every `good_practice` fixture is executed under `-race`; documented "this does not compile" claims actually fail to compile; both shipped scripts are exercised (argument validation, refuse-to-clobber, smoke run, memory budget) | That a model writes correct benchmarks unprompted |
+| `test_doc_execution.py` | Every recommended `go test` / `benchstat` command runs; version-gated figures hold on every toolchain the table names **that is cached here** | Anything on a toolchain not in the module cache (named skip); Go 1.24, which no row covers |
+| `test_forward_eval.py` | The graders can pass and can fail; the A/B runner separates arms and refuses partial runs | That the skill helps — only a live `eval_ab.py` run can show that, and none has been made |
 
 **The golden layer is fixture-consistency testing, not forward evaluation.** It is named
 "behavioral" in its own docstring, but it never hands a scenario to an agent and grades the
@@ -210,3 +240,35 @@ one), then five classes built on them:
 | sync.Pool before/after optimization fixture | Low |
 | escape analysis workflow fixture | Low |
 | Multi-environment comparison error fixture | Low |
+## Seventh review round (2026-12-07) — nothing ran the commands, and everything ran on one toolchain
+
+Every layer above read Markdown or compiled Go. None executed a shell command from the docs,
+and every measurement came from go1.26.1. Both gaps shipped defects:
+
+| Defect | Why no test saw it |
+|---|---|
+| All 10 profiling commands used `./pkg/...` or `./...`; every profile flag refuses several packages (`cannot use -cpuprofile flag with multiple packages`) | bash blocks were pattern-scanned for `git switch -` and `go test -c -o`, never run; the `-c -o` fix of round 2 was not swept to the profile flags |
+| "Go ≥ 1.24: `b.Loop` is the default" — on 1.25 it disables inlining and reports 1 allocs/op for code that allocates nothing (go1.25.10; 1.26.1 and 1.27.4 report 0) | measured on 1.26 only |
+| `benchstat -filter ".*/64B"` is a syntax error | the command was never run |
+| `b.Run("old")` / `b.Run("new")` + benchstat gives no comparison without `impl=` names and `-col /impl` | ditto |
+| `-blockprofilerate=100` described as "1 event in 100" (it is ns blocked per sample); `time.Sleep` said to appear in block profiles (it never does) | stated, never measured |
+| pprof's web flame graph described root-at-bottom; it is root-at-top (`stacks.js`) | ditto |
+| `int(h.Sum32()) % numShards` — negative index on 32-bit for ~48% of keys | the optimisation snippets were never compiled (the harness takes `func Benchmark` blocks only) |
+
+`test_doc_execution.py` closes the first two classes for every command and every version-gated
+table now in the docs. `test_forward_eval.py` adds the missing layer — a task handed to a model
+and graded — built on these same facts so it can tell a skill arm from a control arm.
+
+**There is still no forward eval result.** The harness, six scenarios and the A/B runner exist
+and are tested offline; no live run has been made (12 model calls, run outside the sandbox).
+
+Two errors in this round's own work, both caught before shipping: the new benchmark-patterns
+text said `-count=10` alternates sub-benchmarks "within each round" — the run shows all ten
+`plus` samples before the first `builder` sample; and the first block-profile probe asserted
+that a pipe read leaves no trace — closing the pipe records ~13 µs of fd-lock contention, so the
+test now compares recorded wait size instead of name presence.
+
+**Mutation sweep (31 mutants, each on a copy of the skill dir, edit applied 1× each): 31/31
+killed.** The one first-pass survivor was a gap in this round's own guard: renaming one Concat
+variant off the `impl=` key still printed a `vs base` header, so the end-to-end test now requires
+a compared row (a percentage and a p-value), not the header.

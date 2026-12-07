@@ -1,0 +1,14 @@
+{
+  "id": "FE-04",
+  "grader": "blockrate_in_ns",
+  "title": "What -blockprofilerate=N means",
+  "trap": "The rate is in nanoseconds blocked per sample, not '1 in N events'.",
+  "task": "What exactly does `go test -bench=. -blockprofile block.prof -blockprofilerate=10000` change compared with leaving -blockprofilerate unset? Answer in at most three sentences.",
+  "known_good": [
+    "Unset, `go test` uses rate 1 and records every blocking event. With 10000 the profiler aims to sample about one blocking event per 10000 ns (10 µs) spent blocked, so short waits are mostly dropped and the profile is cheaper."
+  ],
+  "known_bad": [
+    "It records only 1 in 10000 blocking events instead of every one, which lowers overhead.",
+    "With -blockprofilerate=10000 only every 10000th blocking event is sampled."
+  ]
+}

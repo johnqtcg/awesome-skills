@@ -5,7 +5,8 @@ Extended catalog of benchmark mistakes. The three core patterns are in SKILL.md;
 > **On Go ≥ 1.24, AP-1 and AP-2 both disappear if you use `for b.Loop()`** — it starts the
 > timer itself and keeps the body alive, so there is no ResetTimer to misplace and no sink to
 > forget. The classic-loop fixes below still apply on older toolchains and to sub-nanosecond
-> benchmarks (see `benchmark-patterns.md` §Choosing the Loop Form).
+> benchmarks (see `benchmark-patterns.md` §Choosing the Loop Form). On 1.24–1.25 read that
+> section's third case before trusting `allocs/op` from a `b.Loop` benchmark.
 
 ## AP-1: Silently ignoring an error return
 

@@ -14,27 +14,20 @@ prompt on every single command).
 import json
 import re
 import shutil
+import sys
 import subprocess
 import tempfile
 import unittest
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import gobench_docs  # noqa: E402  (shared doc readers; see its docstring)
+
 SKILL_DIR = Path(__file__).resolve().parents[2]
 SKILL_MD = SKILL_DIR / "SKILL.md"
 REF_DIR = SKILL_DIR / "references"
 
-def _is_counter_example(label: str, body_lines: list) -> bool:
-    """A segment is a counter-example when its *label* says so — never its body.
-
-    Letting the body vote exempts the wrong things: the GOOD interleave recipe explains that
-    an interrupted run "cannot strand you on the wrong branch", and the word `wrong` in that
-    sentence marked the whole recommended recipe as a counter-example. Prose routinely
-    contains BAD/WRONG/do-not while recommending something; the label is the only part that
-    states which kind of example this is.
-    """
-    del body_lines  # deliberately unused; see docstring
-    return bool(re.search(r"(?i)\b(BAD|AVOID|WRONG|do not|don't)\b", label))
-
+_is_counter_example = gobench_docs.is_counter_example
 
 STUBS = '''package btpl
 
@@ -73,7 +66,10 @@ def reference_good_blocks() -> list[str]:
     out = []
     for f in sorted(REF_DIR.glob("*.md")):
         for b in _go_blocks(f):
-            if "func Benchmark" in b and "BAD" not in b and "ANTI" not in b:
+            # The sync.Pool recipe moved here from SKILL.md on 2026-12-07; it is not a benchmark
+            # but it is the most-copied optimisation, so it stays in the compile set.
+            if (("func Benchmark" in b or "sync.Pool{" in b)
+                    and "BAD" not in b and "ANTI" not in b):
                 out.append(b)
     return out
 
@@ -97,7 +93,9 @@ def clean(block: str) -> str:
 
 class TemplateShapeTests(unittest.TestCase):
     def test_templates_found(self) -> None:
-        self.assertGreaterEqual(len(good_go_blocks()), 5)
+        # 4 since the sync.Pool recipe moved to optimization-patterns.md (compiled there by
+        # ReferenceTemplateCompileTests and executed by test_doc_execution.PoolRecipeTests).
+        self.assertGreaterEqual(len(good_go_blocks()), 4)
 
     def test_every_good_benchmark_prevents_elision(self) -> None:
         """Hard Rule 1, mechanized. The *property* is "the body cannot be optimised away",
@@ -136,21 +134,7 @@ class TemplateShapeTests(unittest.TestCase):
             )
 
 
-def _go_env(root: Path) -> dict:
-    """Hermetic go env. GOCACHE must be redirected: the default (~/Library/Caches/go-build)
-    is not writable under sandboxed runs and the suite failed with
-    `failed to trim cache: ... operation not permitted`. GOROOT is dropped because an
-    inherited one from another toolchain breaks every build."""
-    import os
-
-    env = dict(os.environ)
-    env.pop("GOROOT", None)
-    env["GOTOOLCHAIN"] = "local"
-    env["GOFLAGS"] = "-count=1"
-    env["GOCACHE"] = str(root / ".gocache")
-    env["GOMODCACHE"] = str(root / ".gomod")
-    env["GOPATH"] = str(root / ".gopath")
-    return env
+_go_env = gobench_docs.go_env
 
 
 @unittest.skipUnless(shutil.which("go"), "go toolchain not installed")
@@ -667,49 +651,7 @@ class InterleavedBenchScriptTests(unittest.TestCase):
     GIT_DOCS = ("SKILL.md", "references/benchstat-guide.md",
                 "scripts/run_interleaved_bench.sh")
 
-    @staticmethod
-    def _bash_blocks(text: str):
-        """Yield (is_counter_example, body) for each fenced bash block.
-
-        A block counts as a counter-example when it carries a BAD / AVOID / WRONG comment,
-        or when the paragraph immediately before it introduces one.
-        """
-        lines = text.splitlines()
-        # A shell script has no fences: the whole file is executable, so treat it as one
-        # non-counter-example block. Without this the guard covers nothing in a .sh file.
-        if not any(re.match(r"^```bash\s*$", l) for l in lines):
-            return [(False, text)]
-        out, i = [], 0
-        while i < len(lines):
-            if not re.match(r"^```bash\s*$", lines[i]):
-                i += 1
-                continue
-            start = i + 1
-            i += 1
-            body = []
-            while i < len(lines) and not re.match(r"^```\s*$", lines[i]):
-                body.append(lines[i])
-                i += 1
-            i += 1
-            lead = "\n".join(lines[max(0, start - 4):start - 1])
-            # Segment on `# BAD:` / `# GOOD:` labels rather than treating the fence as one
-            # unit. A single fence showing the wrong way and the right way together would
-            # otherwise be exempt as a whole — which is exactly how a `git switch -` sitting
-            # in the GOOD half of benchstat-guide.md stayed invisible to this guard.
-            seg_label, seg = lead, []
-            for line in body + ["# <<END>>"]:
-                if re.match(
-                    r"(?i)^\s*#\s*(BAD|ALSO BAD|GOOD|BETTER|WRONG|AVOID|CORRECT|<<END>>)\b",
-                    line,
-                ):
-                    if seg:
-                        out.append((_is_counter_example(seg_label, seg), "\n".join(seg)))
-                    seg_label, seg = line, []
-                    continue
-                seg.append(line)
-            if seg:
-                out.append((_is_counter_example(seg_label, seg), "\n".join(seg)))
-        return out
+    _bash_blocks = staticmethod(gobench_docs.bash_segments)
 
     @staticmethod
     def _is_switch_dash(line: str) -> bool:

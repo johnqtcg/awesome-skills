@@ -8,7 +8,7 @@ Deep-dive patterns for benchmark code. The sink pattern, basic templates, and be
 
 | Method | Purpose | Notes |
 |--------|---------|-------|
-| `b.N` | Loop iteration count | Use `for i := 0; i < b.N; i++` (all versions) or `for range b.N` (Go 1.24+) |
+| `b.N` | Loop iteration count | Use `for i := 0; i < b.N; i++` (all versions) or `for range b.N` (Go 1.22+: range over an integer) |
 | `b.ResetTimer()` | Restart the clock | Call after one-time setup |
 | `b.StopTimer()` | Pause timing | Use for per-iteration teardown |
 | `b.StartTimer()` | Resume timing | Pair with StopTimer |
@@ -51,10 +51,16 @@ func BenchmarkEncode(b *testing.B) {
 ```
 
 ### Comparing two implementations
+
+Name the variants `key=value`. benchstat compares *columns*, and only a `key=value` component of
+a sub-benchmark name can become one: `-col /impl` turns `impl=plus` and `impl=builder` into two
+columns with a `vs base` and a p-value. Named plain `plus` / `builder`, the same file gives two
+unrelated rows and no comparison at all.
+
 ```go
 func BenchmarkConcat(b *testing.B) {
     input := strings.Repeat("x", 100)
-    b.Run("plus-operator", func(b *testing.B) {
+    b.Run("impl=plus", func(b *testing.B) {
         b.ResetTimer()
         for i := 0; i < b.N; i++ {
             var s string
@@ -62,7 +68,7 @@ func BenchmarkConcat(b *testing.B) {
             sinkString = s
         }
     })
-    b.Run("strings-builder", func(b *testing.B) {
+    b.Run("impl=builder", func(b *testing.B) {
         b.ResetTimer()
         for i := 0; i < b.N; i++ {
             var sb strings.Builder
@@ -74,13 +80,35 @@ func BenchmarkConcat(b *testing.B) {
 }
 ```
 
+```bash
+go test -bench=BenchmarkConcat -benchmem -count=10 -run='^$' ./pkg/mypkg | tee concat.txt
+benchstat -col /impl concat.txt
+```
+
+```
+          │     plus     │               builder               │
+          │    sec/op    │   sec/op     vs base                │
+Concat-10   513.75n ± 4%   99.70n ± 4%  -80.59% (p=0.000 n=10)
+
+          │    plus    │              builder               │
+          │ allocs/op  │ allocs/op   vs base                │
+Concat-10   9.000 ± 0%   1.000 ± 0%  -88.89% (p=0.000 n=10)
+```
+
+<!-- measured: go1.26.1 darwin/arm64, Apple M4, 2026-12-07 -->
+
+The first column named in the file (`plus`) is the base. `-count=10` runs all ten `plus` samples
+before the first `builder` sample (checked in the run above), which is the sequential shape
+interleaving exists to avoid — so this form suits differences well above the noise floor. For a
+close call, put the variants in two binaries and interleave them (`benchstat-guide.md`).
+
 ---
 
 ## Choosing the Loop Form
 
-On Go ≥ 1.24 `for b.Loop()` is the default: it starts the timer at the first call, stops it when
+On Go ≥ 1.26 `for b.Loop()` is the default: it starts the timer at the first call, stops it when
 it returns false, and keeps the body from being optimised away — so neither `b.ResetTimer()` nor
-a sink is needed. Two exceptions:
+a sink is needed. Three exceptions:
 
 **1. Sub-nanosecond operations.** `b.Loop()` costs a real call per iteration. Measured on an
 Apple M4, Go 1.26:
@@ -122,6 +150,55 @@ Without the baseline row, `0.2258` and `0.2882` look like the same measurement. 
 what proves the discard version measured nothing.
 
 **2. Inside `b.RunParallel`** — `b.Loop()` is not usable; `pb.Next()` is the loop condition.
+
+**3. Go 1.24–1.25, when allocations are the question.** `b.Loop` arrived in 1.24, but the way it
+keeps calls alive changed in 1.26. `go doc testing.B.Loop` on 1.25: *"Currently, this is
+implemented by disabling inlining of functions called in a b.Loop loop."* On 1.26: *"…a compiler
+transformation that wraps such variables with a runtime.KeepAlive intrinsic call."* Without
+inlining, escape analysis cannot see that a small constructor's result stays local, so the
+benchmark reports an allocation production code never makes. The probe:
+
+<!-- probe: bloop-inlining -->
+```go
+type T struct{ a [4]int }
+
+// newT is inlinable; once inlined, &T{} does not escape and stays on the stack.
+func newT(i int) *T {
+    t := &T{}
+    t.a[0] = i
+    return t
+}
+
+func BenchmarkInlineLoop(b *testing.B) {
+    i := 0
+    for b.Loop() {
+        sinkInt = newT(i).a[0]
+        i++
+    }
+}
+
+func BenchmarkInlineClassic(b *testing.B) {
+    for i := 0; i < b.N; i++ {
+        sinkInt = newT(i).a[0]
+    }
+}
+```
+
+| Toolchain | `for b.Loop()` | classic `b.N` loop |
+|---|---|---|
+| go1.25.10 | 32 B/op, 1 allocs/op | 0 B/op, 0 allocs/op |
+| go1.26.1 | 0 B/op, 0 allocs/op | 0 B/op, 0 allocs/op |
+| go1.27.4 | 0 B/op, 0 allocs/op | 0 B/op, 0 allocs/op |
+
+<!-- measured: go1.25.10, go1.26.1, go1.27.4 darwin/arm64, Apple M4, 2026-12-07 -->
+
+Time moves with it: on go1.25.10 the `b.Loop` form measured ~11 ns/op against ~0.26 ns/op for
+the classic loop. So on 1.24–1.25, measure `allocs/op` and small inlinable calls with the classic
+loop and a sink; `b.Loop` is still fine there for work that is not inlined into the loop anyway.
+1.24 is not in the table — no 1.24 toolchain was available to measure — so treat it like 1.25
+until it is measured.
+`test_doc_execution.py` re-runs this probe on every toolchain in the table that is in the local
+module cache and fails if the figures above stop matching.
 
 ---
 
@@ -278,4 +355,6 @@ func BenchmarkCompress(b *testing.B) {
 }
 ```
 
-Output: `BenchmarkCompress-8   2000   850000 ns/op   75.3 MB/s   65792 B/op   2 allocs/op`
+Output: `BenchmarkCompress-8   2000   850000 ns/op   77.10 MB/s   65792 B/op   2 allocs/op`
+
+`MB/s` is `bytes per op ÷ ns/op × 1000` with MB = 10⁶ bytes: 65536 B in 850000 ns is 77.10 MB/s.

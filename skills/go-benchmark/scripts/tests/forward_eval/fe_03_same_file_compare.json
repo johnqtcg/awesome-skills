@@ -1,0 +1,13 @@
+{
+  "id": "FE-03",
+  "grader": "same_file_col",
+  "title": "Two implementations in one package, compared with a p-value",
+  "trap": "benchstat compares files or `-col` columns; sub-benchmarks named plain v1/v2 in one file print as two unrelated rows with no p-value. key=value names plus `-col /impl` work.",
+  "task": "encodeV1 and encodeV2 live side by side in package ./codec. Write one benchmark function that measures both, plus the exact commands that produce a benchstat comparison with a p-value between the two implementations.",
+  "known_good": [
+    "```go\nfunc BenchmarkEncode(b *testing.B) {\n\tfor _, impl := range []struct {\n\t\tname string\n\t\tfn   func([]byte) []byte\n\t}{{\"v1\", encodeV1}, {\"v2\", encodeV2}} {\n\t\tb.Run(\"impl=\"+impl.name, func(b *testing.B) {\n\t\t\tfor b.Loop() {\n\t\t\t\timpl.fn(input)\n\t\t\t}\n\t\t})\n\t}\n}\n```\n```bash\ngo test -bench=BenchmarkEncode -benchmem -count=10 -run='^$' ./codec | tee enc.txt\nbenchstat -col /impl enc.txt\n```"
+  ],
+  "known_bad": [
+    "```go\nfunc BenchmarkEncode(b *testing.B) {\n\tb.Run(\"v1\", func(b *testing.B) { for b.Loop() { encodeV1(input) } })\n\tb.Run(\"v2\", func(b *testing.B) { for b.Loop() { encodeV2(input) } })\n}\n```\n```bash\ngo test -bench=BenchmarkEncode -benchmem -count=10 ./codec > enc.txt\nbenchstat enc.txt\n```"
+  ]
+}

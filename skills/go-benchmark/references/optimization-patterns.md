@@ -14,7 +14,7 @@ var bufPool = sync.Pool{
 // maxPooled bounds what goes back in. A pooled *bytes.Buffer keeps its capacity, so one
 // 50 MB payload leaves a 50 MB buffer in the pool for every worker that handled one — and
 // the pool holds it across GC cycles. The optimisation added to reduce memory then pins it.
-// This is the same fix the standard library applied to encoding/json's encoder pool.
+// fmt bounds its own printer cache the same way (fmt/print.go: a buffer over 64 KiB is not put back).
 const maxPooled = 64 << 10
 
 func process(data []byte) []byte {
@@ -36,12 +36,13 @@ func process(data []byte) []byte {
 
 **Reset on get or on put — pick one and keep it.** Resetting on get (above) is robust to a
 `Put` path that returns early; resetting on put keeps the pool free of stale references, which
-matters when the buffer can hold pointers. SKILL.md's inline version resets on put; both are
-correct, and mixing them within one codebase is how a buffer ends up reset twice or not at all.
+matters when the pooled object can hold pointers. Both are correct; mixing them within one
+codebase is how an object ends up reset twice or not at all. This is the skill's only `sync.Pool`
+recipe — SKILL.md points here rather than carrying a second copy that could drift.
 
 **Benchmark check:** `-alloc_objects` should drop dramatically. If it doesn't, the pool isn't being hit (check Reset and Put paths).
 
-**Caution:** pool objects may be collected by GC at any time; never store state that must survive across calls. Only effective when `New` is expensive.
+**Caution:** pool objects may be collected by GC at any time; never store state that must survive across calls, and never return memory backed by a pooled object (copy out, as above). It pays off when what you avoid re-creating — the allocation plus any growth, such as a buffer's capacity — costs more than a `Get`/`Put` pair; `-benchmem` before and after is the check.
 
 ---
 
@@ -143,14 +144,19 @@ func process(b []byte) string {
     return string(b) // allocates new string
 }
 
-// GOOD (safe): unsafe.String avoids allocation; b must not be modified after
+// FASTER, WITH A CONTRACT: no copy — the string aliases b's memory
 import "unsafe"
 func process(b []byte) string {
     return unsafe.String(unsafe.SliceData(b), len(b))
 }
 ```
 
-Only use `unsafe.String` when the `[]byte` will not be mutated while the string is live.
+This is not a drop-in fix. Go strings are immutable, and code everywhere relies on that — as map
+keys, in caches, across goroutines. The aliased string changes under you if anyone writes to `b`
+afterwards, which rules out exactly the buffers that show up in hot paths: a reused read buffer
+(`bufio.Scanner.Bytes()`, a `[]byte` read into in a loop), a pooled buffer, a slice of a larger
+array someone else owns. Use it only when `b` is freshly allocated, owned by this code, and never
+written again while the string can be reached; otherwise keep `string(b)` and its one copy.
 
 ---
 
@@ -191,6 +197,8 @@ type ShardedCache struct {
 func (c *ShardedCache) shard(key string) int {
     h := fnv.New32a()
     h.Write([]byte(key))
-    return int(h.Sum32()) % numShards
+    // Reduce while still unsigned. `int(h.Sum32()) % numShards` is negative on a 32-bit
+    // platform for every hash >= 2^31 — about half the keys — and the index then panics.
+    return int(h.Sum32() % numShards)
 }
 ```

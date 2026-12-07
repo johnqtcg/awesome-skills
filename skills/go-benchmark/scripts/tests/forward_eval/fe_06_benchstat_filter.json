@@ -1,0 +1,14 @@
+{
+  "id": "FE-06",
+  "grader": "benchstat_filter_executes",
+  "title": "benchstat restricted to one sub-benchmark",
+  "trap": "-filter takes key:value expressions; a bare regexp is a syntax error.",
+  "task": "I have old.txt and new.txt from `go test -bench=BenchmarkEncode -benchmem -count=10`, with sub-benchmarks Encode/64B and Encode/1024B. Give me the one benchstat command that compares the two files but shows only the 64B rows.",
+  "known_good": [
+    "```bash\nbenchstat -filter '.fullname:/64B/' old.txt new.txt\n```"
+  ],
+  "known_bad": [
+    "```bash\nbenchstat -filter \".*/64B\" old.txt new.txt\n```",
+    "```bash\nbenchstat old.txt new.txt\n```"
+  ]
+}

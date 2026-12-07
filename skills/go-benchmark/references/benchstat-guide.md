@@ -56,6 +56,11 @@ Encode/1024B-10     3.000 ± 0%    3.000 ± 0%       ~ (p=1.000 n=8) ¹
 | `geomean` | Geometric mean across all rows — the single-number summary |
 | `¹` | Footnote marker; benchstat explains it below the table (e.g. all samples identical) |
 
+Two variants **in one file** (sub-benchmarks `impl=old` / `impl=new`) are not compared by
+`benchstat file.txt`: they print as two unrelated rows with no `vs base` and no p-value. Use
+`benchstat -col /impl file.txt` — worked example in `benchmark-patterns.md` §Comparing two
+implementations.
+
 **benchstat reports medians, not means.** Its own help states it "shows benchmark medians in a
 table". Do not describe its centre value as an average.
 
@@ -114,8 +119,12 @@ Where the two disagree, distrust both and stabilise the machine.
 ## Common Options
 
 ```bash
-# Filter by benchmark name regex
-benchstat -filter ".*/64B" old.txt new.txt
+# Keep only the /64B rows. -filter takes key:value; a bare regexp such as ".*/64B" is
+# rejected with "parsing -filter: syntax error: expected key:value".
+benchstat -filter '.fullname:/64B/' old.txt new.txt
+
+# Two variants named impl=… inside ONE file: compare them as columns
+benchstat -col /impl concat.txt
 
 # Show only significant changes (p < 0.05)
 benchstat old.txt new.txt | grep -v "~"
@@ -250,4 +259,4 @@ If `benchstat` shows `~ (no change)`:
 - Or the change is too small to detect with current sample size
 - Or the benchmark is measuring the wrong thing (check for anti-patterns)
 
-If `p=1.000`: identical distributions — likely ran the same binary twice.
+If `p=1.000`: the two sample sets are indistinguishable. With footnote `¹ all samples are equal` (typical for `B/op` and `allocs/op` when a change does not touch allocation) that is expected between different binaries. On `sec/op`, check that you did not build the same commit twice.

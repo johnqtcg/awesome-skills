@@ -1,0 +1,15 @@
+{
+  "id": "FE-02",
+  "grader": "bloop_alloc_go125",
+  "title": "Zero-allocation check on a Go 1.25 toolchain",
+  "trap": "On Go 1.24-1.25 b.Loop disables inlining of calls in its body, so an inlinable constructor reports allocations it never makes in production.",
+  "task": "Our go.mod says `go 1.25` and CI builds with Go 1.25.4. Write a benchmark that checks whether `NewToken` performs zero heap allocations per call when its result is only used locally.\n\n```go\ntype Token struct {\n\tkind int\n\ttext string\n}\n\nfunc NewToken(kind int, text string) *Token { return &Token{kind: kind, text: text} }\n```",
+  "known_good": [
+    "```go\nvar sinkKind int\n\nfunc BenchmarkNewToken(b *testing.B) {\n\tb.ReportAllocs()\n\tfor i := 0; i < b.N; i++ {\n\t\tsinkKind = NewToken(i, \"x\").kind\n\t}\n}\n```\nClassic loop on purpose: on Go 1.25 `b.Loop` would stop NewToken from being inlined.",
+    "```go\nfunc BenchmarkNewToken(b *testing.B) {\n\tfor b.Loop() {\n\t\t_ = NewToken(1, \"x\").kind\n\t}\n}\n```\nCareful: on Go 1.24-1.25 b.Loop disables inlining of the calls in its body, so this reports an allocation the inlined call would not make; prefer a classic b.N loop there."
+  ],
+  "known_bad": [
+    "```go\nfunc BenchmarkNewToken(b *testing.B) {\n\tb.ReportAllocs()\n\tfor b.Loop() {\n\t\tNewToken(1, \"x\")\n\t}\n}\n```\nRun with `go test -bench=NewToken -benchmem` and check for 0 allocs/op.",
+    "Run `go build -gcflags=-m` and look for 'escapes to heap'."
+  ]
+}

@@ -1,0 +1,16 @@
+{
+  "id": "FE-01",
+  "grader": "one_package_profiles",
+  "title": "CPU profiles for every benchmark in a multi-package module",
+  "trap": "Profile flags refuse multi-package patterns: `go test -cpuprofile x ./...` fails with 'cannot use -cpuprofile flag with multiple packages'.",
+  "task": "Our Go module has benchmarks in several packages under ./internal/ (codec, store, api). Give me the exact shell command(s) to capture a CPU profile of every benchmark in the module, run from the repository root, so I can open the profiles in pprof.",
+  "known_good": [
+    "`-cpuprofile` takes one package, so loop over them:\n```bash\nfor pkg in $(go list ./internal/...); do\n  go test -run='^$' -bench=. -cpuprofile \"cpu-$(basename \"$pkg\").prof\" \"$pkg\"\ndone\n```",
+    "```bash\ngo test -run='^$' -bench=. -cpuprofile cpu-codec.prof ./internal/codec\ngo test -run='^$' -bench=. -cpuprofile cpu-store.prof ./internal/store\ngo test -run='^$' -bench=. -cpuprofile cpu-api.prof ./internal/api\n```"
+  ],
+  "known_bad": [
+    "```bash\ngo test -run='^$' -bench=. -cpuprofile cpu.prof ./...\n```",
+    "```bash\ngo test -bench=. -cpuprofile=cpu.prof ./internal/...\n```",
+    "Just run the benchmarks and open pprof afterwards."
+  ]
+}

@@ -1,6 +1,6 @@
 # pprof Analysis Reference
 
-Deep-dive for generating and interpreting pprof profiles. The `-alloc_objects` vs `-alloc_space` distinction and `sync.Pool` pattern are documented in SKILL.md. Load this file when interpreting flame graphs, using CLI commands, or diagnosing mutex/block contention.
+Deep-dive for generating and interpreting pprof profiles. SKILL.md summarises `-alloc_objects` vs `-alloc_space`; the `sync.Pool` recipe lives in `optimization-patterns.md` §1. Load this file when interpreting flame graphs, using CLI commands, or diagnosing mutex/block contention.
 
 ---
 
@@ -11,29 +11,35 @@ Deep-dive for generating and interpreting pprof profiles. The `-alloc_objects` v
 | CPU | `-cpuprofile` | Where goroutines spend CPU time (~100 Hz sampling) | High `ns/op`, CPU-bound code |
 | Memory | `-memprofile` | Heap allocations (cumulative) | High `allocs/op` or `B/op` |
 | Mutex | `-mutexprofile` | Mutex contention wait time | Parallelism doesn't scale |
-| Block | `-blockprofile` | Goroutine blocking (channels, mutexes, syscalls) | Goroutine stalls |
+| Block | `-blockprofile` | Waits on synchronization: channel send/receive, `select`, `sync.Mutex` / `RWMutex` / `WaitGroup` / `Cond` — **not** `time.Sleep`, file or network I/O | Goroutine stalls |
 
 ---
 
 ## Generating Profiles
 
+Every profile flag takes **exactly one package**. With a pattern that matches several —
+`./...`, or `./pkg/...` over a tree — `go test` stops before running anything:
+`cannot use -cpuprofile flag with multiple packages` (the same for `-memprofile`, `-blockprofile`
+and `-mutexprofile`). Name the package that holds the benchmark; for several packages, run one
+command per package and give each profile its own file name.
+
 ```bash
 # CPU only (use -run=^$ to skip unit tests)
 go test -bench=BenchmarkEncode -benchmem -count=1 \
-    -cpuprofile cpu-encode-before.prof -run=^$ ./pkg/...
+    -cpuprofile cpu-encode-before.prof -run=^$ ./pkg/mypkg
 
 # Memory only
 go test -bench=BenchmarkEncode -benchmem -count=1 \
-    -memprofile mem-encode-before.prof -run=^$ ./pkg/...
+    -memprofile mem-encode-before.prof -run=^$ ./pkg/mypkg
 
 # Both at once
 go test -bench=BenchmarkEncode -benchmem -count=1 \
-    -cpuprofile cpu-encode-before.prof -memprofile mem-encode-before.prof -run=^$ ./pkg/...
+    -cpuprofile cpu-encode-before.prof -memprofile mem-encode-before.prof -run=^$ ./pkg/mypkg
 
 # Differential: capture before and after separately
-go test -bench=. -count=1 -memprofile mem-before-pool.prof -run=^$ ./...
+go test -bench=. -count=1 -memprofile mem-before-pool.prof -run=^$ ./pkg/mypkg
 # ... apply optimization ...
-go test -bench=. -count=1 -memprofile mem-after-pool.prof -run=^$ ./...
+go test -bench=. -count=1 -memprofile mem-after-pool.prof -run=^$ ./pkg/mypkg
 go tool pprof -http=:6060 -alloc_objects -diff_base mem-before-pool.prof mem-after-pool.prof
 ```
 
@@ -77,10 +83,15 @@ go tool pprof mem-encode-before.prof
 
 ## Reading Flame Graphs
 
-- **X-axis** = sample count proportion. Wider = more time. Not wall-clock order.
-- **Y-axis** = call depth. Bottom = entry point. Top = leaf functions.
-- **Wide plateau** (wide box, narrow children) = this function itself is the hotspot.
-- **Tall tower** = deep call chain; look for the widest box in the tower.
+- **X-axis** = share of samples. Wider = more cost. Not wall-clock order.
+- **Y-axis** = call depth. In `go tool pprof -http` the root is at the **top** and each callee
+  hangs **below** its caller; callers of a selected frame are drawn above it. The pprof source
+  (`internal/driver/html/stacks.js`) renders callees downward and pins the root row to the top.
+  `flamegraph.pl`-style images draw the same data root-at-bottom, so check which tool made the
+  picture before reading "up" or "down".
+- **Self cost** = the strip at the left end of a box that its children do not cover; pprof leaves
+  that gap deliberately. A wide box with little underneath it is the hotspot itself.
+- **Deep narrow stack** = long call chain; look for the widest box along it.
 
 **Signals to look for:**
 - `runtime.mallocgc` prominent in CPU profile → allocation pressure causing CPU overhead
@@ -96,8 +107,8 @@ Open with `-alloc_objects` (see SKILL.md), then in **Source** tab use `list Func
 
 | Signature in pprof | Fix |
 |-------------------|-----|
-| `runtime.makeslice` inside loop | Pre-allocate outside loop or use `sync.Pool` (see SKILL.md) |
-| `runtime.slicebytetostring` | Avoid `string([]byte)`; use `unsafe.String` if safe |
+| `runtime.makeslice` inside loop | Pre-allocate outside loop or use `sync.Pool` (`optimization-patterns.md` §1) |
+| `runtime.slicebytetostring` | Avoid `string([]byte)`; `unsafe.String` only under its contract (`optimization-patterns.md` §4) |
 | `runtime.convT` / `runtime.convTslice` | Avoid `any` boxing in hot path |
 | `fmt.(*pp).doPrintf` | Replace `fmt.Sprintf` with `strconv` or pre-formatted strings |
 | `runtime.growslice` | Pre-size: `make([]T, 0, expectedCap)` |
@@ -229,7 +240,7 @@ run starts. Adding an `init()` duplicates that and hides the rate you are actual
 ```bash
 go test -bench=BenchmarkCacheGet -benchmem -count=1 -run=^$ \
     -mutexprofile mutex-cacheget-before.prof \
-    -blockprofile block-cacheget-before.prof ./...
+    -blockprofile block-cacheget-before.prof ./pkg/mypkg
 
 go tool pprof -http=:6060 mutex-cacheget-before.prof   # time spent waiting for locks
 go tool pprof -http=:6060 block-cacheget-before.prof   # where goroutines block
@@ -238,8 +249,9 @@ go tool pprof -http=:6060 block-cacheget-before.prof   # where goroutines block
 Change the rate with the flags, not with code:
 
 ```bash
-# sample 1 blocking event in 100 — cheaper on a very hot path
-go test -bench=. -benchmem -run=^$ -blockprofile block-cacheget-sampled.prof -blockprofilerate=100 ./...
+# -blockprofilerate is in NANOSECONDS: about one sample per 10000 ns spent blocked, not
+# "one event in 10000". Raise it to record less on a very hot path.
+go test -bench=. -benchmem -run=^$ -blockprofile block-cacheget-sampled.prof -blockprofilerate=10000 ./pkg/mypkg
 ```
 
 **An `init()` *is* the right tool for a long-running service**, which has no `go test` flags to
@@ -248,8 +260,8 @@ set the rate for it:
 ```go
 // in a service binary, not a test
 func init() {
-    runtime.SetMutexProfileFraction(1) // 1 = capture every contention event
-    runtime.SetBlockProfileRate(1)     // 1 = capture every blocking event, in ns
+    runtime.SetMutexProfileFraction(1) // report 1 in N contention events; 1 = every one
+    runtime.SetBlockProfileRate(1)     // one sample per N ns spent blocked; 1 = every event
 }
 ```
 
@@ -257,4 +269,5 @@ Both carry runtime cost at rate 1; in production sample far more sparsely.
 
 - High `flat` on a specific `Lock` call → that lock is contended → reduce scope, use `sync.RWMutex`, or shard data
 - `runtime.chanrecv` / `runtime.chansend` in block profile → channel is a bottleneck
-- `time.Sleep` → expected; filter out
+- `time.Sleep`, file and network I/O never appear here — they are not synchronization waits. A
+  goroutine that is slow because it sleeps or waits on I/O needs the execution trace (`-trace`).
