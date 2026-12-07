@@ -128,7 +128,13 @@ class ShippedScriptTests(unittest.TestCase):
         self.assertIn("not a score of 0", self.text)
 
     def test_documents_measured_isolation_facts(self):
-        for token in ("does NOT inherit the parent session's credentials",
+        # The first token used to be "does NOT inherit the parent session's
+        # credentials" — a misdiagnosis this test pinned. "Not logged in" comes from
+        # the tool sandbox hiding the credentials file; outside it the login works.
+        self.assertNotIn("does NOT inherit the parent session's credentials", self.text)
+        for token in ("TOOL SANDBOX",
+                      ".credentials.json",
+                      "--max-turns",
                       "Not logged in",
                       "user-level plugin hooks",
                       "SessionEnd",

@@ -115,9 +115,12 @@ MUTATIONS: tuple[Mutation, ...] = (
              min_occurrences=15),
     # Anchored on govulncheck since golangci-lint left `go install` (it is now
     # installed by `make install-tools` or its binary installer).
-    Mutation("stale_tool_pin", one(GOLDEN_EXAMPLES),
-             "govulncheck@v1.8.0",
-             "govulncheck@v1.1.0",
+    # Repointed 2026-12-07: golden-examples no longer pins govulncheck (the
+    # Make-driven job installs through `make install-tools`), so the pin under test
+    # is the fieldalignment one in §9.
+    Mutation("stale_tool_pin", one(GUIDE),
+             "fieldalignment@v0.50.0",
+             "fieldalignment@v0.20.0",
              "an example installs a tool version the §11 pin table does not declare"),
     Mutation("stale_installer_pin", one(GOLDEN_EXAMPLES),
              '-b "$(go env GOPATH)/bin" v2.13.2',
@@ -315,19 +318,31 @@ MUTATIONS: tuple[Mutation, ...] = (
              "the vulnerability job stops going through the Makefile, so local and "
              "CI runs can diverge (Local Parity)"),
     Mutation("fuzz_job_runs_on_every_pr", one(GUIDE),
-             "  if: github.event_name == 'schedule'\n  steps:\n    - uses: actions/checkout@v7\n\n"
+             "  if: github.event_name == 'schedule'\n  steps:\n    - uses: actions/checkout@v7\n"
+             "      with:\n        persist-credentials: false\n\n"
              "    - name: Set up Go\n      uses: actions/setup-go@v7\n      with:\n"
              "        go-version-file: go.mod\n        cache: true\n\n    - name: Fuzz every target",
-             "  steps:\n    - uses: actions/checkout@v7\n\n"
+             "  steps:\n    - uses: actions/checkout@v7\n"
+             "      with:\n        persist-credentials: false\n\n"
              "    - name: Set up Go\n      uses: actions/setup-go@v7\n      with:\n"
              "        go-version-file: go.mod\n        cache: true\n\n    - name: Fuzz every target",
              "the fuzz job loses its schedule gate and searches for minutes per "
              "target on every PR"),
+    # Repointed 2026-12-07: the probe reports every explicit target now, so the
+    # regression to guard is a return to an allow-list of names.
     Mutation("probe_misses_lane_targets", one(DISCOVER),
-             "|docker-build|test-api-integration|fuzz|vuln):",
-             "|docker-build):",
-             "discovery stops reporting the integration/fuzz/vuln entrypoints, so a "
-             "repo that has them is planned as if it did not"),
+             "grep -E '^[A-Za-z0-9_][A-Za-z0-9_./-]*([[:space:]]+[A-Za-z0-9_][A-Za-z0-9_./-]*)*[[:space:]]*::?([^=]|$)'",
+             "grep -E '^(ci|ci-[a-zA-Z0-9_-]+|docker-build):'",
+             "discovery reports only CI lane names again, so install-tools, test, "
+             "lint, build and the integration/fuzz/vuln entrypoints are invisible"),
+    Mutation("probe_ignores_build_tags", one(DISCOVER),
+             "(/^\\/\\/go:build[ \\t]/ || /^\\/\\/ \\+build[ \\t]/)",
+             "(/^NEVER/)",
+             "build-tagged integration/e2e tests are invisible to discovery again"),
+    Mutation("checkout_persists_credentials", one(GOLDEN_EXAMPLES),
+             "persist-credentials: false",
+             "persist-credentials: true",
+             "every later step can read the job token from disk again"),
     Mutation("core_gate_claims_build", one(GUIDE),
              "- Delegate to `make ci` — fmt-check + vet + lint + cover-check",
              "- Delegate to `make ci` — fmt-check + test + lint + cover-check + build",

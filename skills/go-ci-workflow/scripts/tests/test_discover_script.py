@@ -37,14 +37,14 @@ class DiscoverScriptTests(unittest.TestCase):
     # --- regression: the three repo shapes that killed the set -e version ---
 
     def test_makefile_without_ci_targets_survives(self) -> None:
+        """A Makefile with no `ci` target must not abort the probe — and its targets
+        are still reported. This test used to assert the opposite ("must yield no
+        makefile-target rows"), which pinned the blind spot: `make build` / `make test`
+        are exactly what a workflow delegates to when there is no `ci` target."""
         (self.repo / "Makefile").write_text("build:\n\techo hi\n")
         proc = run_discovery(self.repo)
         self.assertEqual(0, proc.returncode, proc.stderr)
-        rows = tsv_rows(proc)
-        self.assertFalse(
-            any(r[0] == "makefile-target" for r in rows),
-            "a Makefile without ci targets must yield no makefile-target rows",
-        )
+        self.assertIn(("makefile-target", "build", "Makefile"), tsv_rows(proc))
 
     def test_repo_without_scripts_dir_runs_all_probes(self) -> None:
         (self.repo / "Makefile").write_text("ci:\n\techo ok\ndocker-build:\n\techo d\n")
@@ -179,10 +179,58 @@ class DiscoverScriptTests(unittest.TestCase):
         (self.repo / "Makefile").write_text(
             "test-api-integration:\n\t@true\nfuzz:\n\t@true\nvuln:\n\t@true\nlint:\n\t@true\n")
         rows = tsv_rows(run_discovery(self.repo))
-        for target in ("test-api-integration", "fuzz", "vuln"):
+        for target in ("test-api-integration", "fuzz", "vuln", "lint"):
             self.assertIn(("makefile-target", target, "Makefile"), rows)
-        self.assertNotIn(("makefile-target", "lint", "Makefile"), rows,
-                         "only CI entrypoints are reported, not every target")
+
+    def test_every_entrypoint_the_rules_depend_on_is_reported(self) -> None:
+        """SKILL.md says CI calls `make install-tools` when it exists and prefers Make
+        targets over inline steps. The probe reported only an allow-list of CI lane
+        names, so a Makefile with install-tools/test/lint/build/test-integration/e2e
+        produced no makefile-target row at all."""
+        (self.repo / "go.mod").write_text("module x\n\ngo 1.26\n")
+        (self.repo / "Makefile").write_text(
+            "install-tools:\n\tgo install x@v1\ntest:\n\tgo test ./...\nlint:\n\t@true\n"
+            "build:\n\tgo build ./...\ntest-integration:\n\t@true\ne2e:\n\t@true\n")
+        rows = tsv_rows(run_discovery(self.repo))
+        for target in ("install-tools", "test", "lint", "build", "test-integration", "e2e"):
+            with self.subTest(target=target):
+                self.assertIn(("makefile-target", target, "Makefile"), rows)
+
+    def test_non_targets_are_not_reported_as_targets(self) -> None:
+        (self.repo / "Makefile").write_text(
+            ".PHONY: ci test\n"
+            "VERSION := 1.0\nGOFLAGS ?= -mod=readonly\nexport CGO_ENABLED:=0\n"
+            "%.out: %.in\n\tcp $< $@\n"
+            "$(BIN): main.go\n\tgo build\n"
+            "build test: deps\n\techo \"a: b\"\n"
+            "ci:: lint\n\t@true\n"
+            "deps: GOFLAGS = -x\n")
+        rows = tsv_rows(run_discovery(self.repo))
+        targets = [r[1] for r in rows if r[0] == "makefile-target"]
+        self.assertEqual(["build", "test", "ci", "deps"], targets)
+
+    def test_build_tagged_tests_are_reported(self) -> None:
+        """Integration and e2e tests usually sit beside their package behind a build
+        tag, not under tests/integration. The probe saw only the directory layout."""
+        (self.repo / "go.mod").write_text("module x\n\ngo 1.26\n")
+        files = {
+            "store/a_integration_test.go": "//go:build integration && !race\n\npackage store\n",
+            "store/b_integration_test.go": "//go:build integration\n\npackage store\n",
+            "app/e2e_test.go": "// Copyright\n\n// +build e2e\n\npackage app\n",
+            "app/linux_test.go": "//go:build linux && amd64 && go1.22\n\npackage app\n",
+            "app/body_test.go": "package app\n\n//go:build fake\n",
+            "app/gen.go": "//go:build tools\n\npackage app\n",
+            "vendor/x/v_test.go": "//go:build vendored\n\npackage x\n",
+        }
+        for rel, body in files.items():
+            path = self.repo / rel
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(body)
+        rows = [r for r in tsv_rows(run_discovery(self.repo)) if r[1].startswith("build-tag:")]
+        self.assertEqual(
+            [("test-type", "build-tag:e2e", "app/e2e_test.go"),
+             ("test-type", "build-tag:integration", "store/a_integration_test.go")],
+            sorted(rows))
 
     def test_vendored_go_mod_does_not_trigger_multi_module(self) -> None:
         """A vendored dependency's go.mod must not read as a nested module."""

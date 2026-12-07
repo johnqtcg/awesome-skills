@@ -122,6 +122,8 @@ ci:
   timeout-minutes: 15
   steps:
     - uses: actions/checkout@v7
+      with:
+        persist-credentials: false
 
     - name: Set up Go
       uses: actions/setup-go@v7
@@ -190,6 +192,8 @@ docker-build:
   timeout-minutes: 10
   steps:
     - uses: actions/checkout@v7
+      with:
+        persist-credentials: false
 
     - name: Build image
       run: make docker-build
@@ -216,6 +220,8 @@ api-integration:
   timeout-minutes: 20
   steps:
     - uses: actions/checkout@v7
+      with:
+        persist-credentials: false
 
     - name: Set up Go
       uses: actions/setup-go@v7
@@ -232,6 +238,31 @@ Integration tests should be:
 - In a separate `tests/integration/` directory.
 - Run through `make test-api-integration` — the one name go-makefile-writer and api-integration-test also use. The target fails when no Integration test passed, so a job whose tests all skipped (target env missing) is red, not green.
 
+### Build-tagged tests
+
+Many Go repositories keep integration and e2e tests beside their package instead, behind a
+build constraint (`//go:build integration`). The probe reports each custom tag as a
+`test-type  build-tag:<tag>  <first file>` row. A tagged file is invisible to `go test`,
+`go vet` and golangci-lint unless the tag is passed, so two things must both hold:
+
+1. **A job runs the tagged tests** — the Make target that does, or inline
+   `go test -tags=integration ./...` in the lane that owns that environment.
+2. **The core gate compiles them**, even though it does not run them:
+
+   ```yaml
+   - name: Vet tagged test files
+     run: go vet -tags=integration,e2e ./...
+   - name: Lint tagged test files
+     run: golangci-lint run --build-tags=integration,e2e
+   ```
+
+   Without this, nothing compiles a tagged test until its lane runs — often nightly — so
+   a refactor that breaks it is merged green. In a Make-driven repo the `vet`/`lint`
+   targets should pass the tags; when they do not, list it as a missing local entrypoint
+   (`$go-makefile-writer`) rather than adding a second, inline copy to the workflow.
+
+Report the tags and which job compiles and runs each one in the output.
+
 ## 7. E2E Test Job
 
 End-to-end tests are expensive. Run conditionally:
@@ -244,6 +275,8 @@ e2e:
   if: github.event_name == 'push' || github.event_name == 'schedule'
   steps:
     - uses: actions/checkout@v7
+      with:
+        persist-credentials: false
 
     - name: Set up Go
       uses: actions/setup-go@v7
@@ -274,6 +307,8 @@ fuzz:
   if: github.event_name == 'schedule'
   steps:
     - uses: actions/checkout@v7
+      with:
+        persist-credentials: false
 
     - name: Set up Go
       uses: actions/setup-go@v7
@@ -311,6 +346,8 @@ govulncheck:
   timeout-minutes: 10
   steps:
     - uses: actions/checkout@v7
+      with:
+        persist-credentials: false
 
     - name: Set up Go
       uses: actions/setup-go@v7
@@ -318,14 +355,14 @@ govulncheck:
         go-version-file: go.mod
         cache: true
 
-    - name: Install govulncheck
-      run: go install golang.org/x/vuln/cmd/govulncheck@v1.8.0
+    - name: Install tools
+      run: make install-tools
 
     - name: Run govulncheck
       run: make vuln
 ```
 
-Always pin the `govulncheck` version, and keep the pin equal to the Makefile's `GOVULNCHECK_VERSION` (go-makefile-writer's tests check the two agree). The job runs `make vuln`, the same entrypoint as a local run; it is deliberately not part of `make ci`, because govulncheck downloads the vulnerability database. Run it on every push or nightly.
+The Makefile's `GOVULNCHECK_VERSION` is the only copy of the pin: the job installs through `make install-tools` and runs `make vuln`, the same entrypoints as a local run. (This section used to pin govulncheck in the workflow as well and ask for the two pins to be kept equal — a second copy, against §11.) Without a Makefile, install it inline at the version in the §11 table. `vuln` is deliberately not part of `make ci`, because govulncheck downloads the vulnerability database. Run it on every push or nightly.
 
 ## 9. Static Analysis Extras
 
@@ -338,6 +375,8 @@ fieldalignment:
   timeout-minutes: 10
   steps:
     - uses: actions/checkout@v7
+      with:
+        persist-credentials: false
 
     - name: Set up Go
       uses: actions/setup-go@v7
@@ -380,6 +419,8 @@ jobs:
       GOCACHE: /tmp/gocache   # job level: setup-go resolves and saves this path
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
@@ -399,7 +440,7 @@ When there is no such entrypoint, pin in the workflow. **golangci-lint is the ex
 # CI workflow — only when the repo has no install-tools target
 - name: Install golangci-lint
   run: |
-    curl -sSfL https://raw.githubusercontent.com/golangci/golangci-lint/HEAD/install.sh -o "$RUNNER_TEMP/golangci-lint-install.sh"
+    curl -sSfL https://raw.githubusercontent.com/golangci/golangci-lint/v2.13.2/install.sh -o "$RUNNER_TEMP/golangci-lint-install.sh"
     sh "$RUNNER_TEMP/golangci-lint-install.sh" -b "$(go env GOPATH)/bin" v2.13.2
 ```
 
@@ -428,6 +469,9 @@ Rules:
 - When the Makefile has `install-tools`, CI calls it instead of pinning a second copy.
 - Prefer `go install` for Go tools that ship no installer (govulncheck, task, mage). golangci-lint does ship one and does not support source builds — use it.
 - Never `curl … | sh`: download to a file first, so a failed download fails the step.
+- Fetch the installer from the **same tag as the binary** (`…/golangci-lint/v2.13.2/install.sh`),
+  never `HEAD`. Pinning the version argument while running whatever `HEAD/install.sh`
+  is today pins the binary and leaves the script that downloads it mutable.
 - **Re-verify before generating**, exactly as §16 requires for actions — these
   rot on the same clock. The table records when it was last checked, not a
   guarantee that it is still current:
@@ -570,6 +614,15 @@ gh api repos/actions/checkout/releases/latest --jq .tag_name
 
 Or read the releases page (e.g. `https://github.com/actions/setup-go/releases`). If the latest major is higher than the table, prefer it and update the table + examples together.
 
+### Do not leave the token on disk
+
+Every `actions/checkout` in this skill sets `persist-credentials: false`. By default
+checkout persists the job's token on the runner's disk so later `git` commands can
+reuse it — where every later step can also read it: a third-party tool, a downloaded
+installer, a `make` target from the repository. A CI job that never pushes needs no
+persisted credential. Keep the default only in a job that pushes, and give that job
+nothing else to run. (`scripts/tests/test_golden_yaml.py` checks every checkout step.)
+
 ### Two pinning tiers — pick by repository risk
 
 - **Standard repositories — pin the major tag** (`actions/checkout@v7`). Simple, readable, and auto-receives patch/minor security fixes. This is what the examples use.
@@ -577,7 +630,11 @@ Or read the releases page (e.g. `https://github.com/actions/setup-go/releases`).
 
   ```yaml
   - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+    with:
+      persist-credentials: false
   - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+    with:
+      go-version-file: go.mod
   ```
 
   Resolve the SHA for a tag with `gh api repos/actions/checkout/git/refs/tags/v7.0.0 --jq .object.sha` (dereference annotated tags to the commit). GitHub org/repo policy can *require* SHA pins for all actions — honour that setting when it is on.

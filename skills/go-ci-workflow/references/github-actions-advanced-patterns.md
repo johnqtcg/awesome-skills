@@ -148,6 +148,8 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - uses: actions/setup-go@v7
         with:
           go-version-file: ${{ inputs.module-dir }}/go.mod
@@ -217,6 +219,8 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7          # FIRST — see below
+        with:
+          persist-credentials: false
       - uses: ./.github/actions/setup-go-env
       - run: make ci
 ```
@@ -369,6 +373,8 @@ api-integration:
         --health-retries=5
   steps:
     - uses: actions/checkout@v7
+      with:
+        persist-credentials: false
     - uses: actions/setup-go@v7
       with:
         go-version-file: go.mod

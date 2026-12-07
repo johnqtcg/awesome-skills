@@ -8,12 +8,12 @@ change and update the table.
 
 | File | Tests | What it validates |
 |------|------:|-------------------|
-| `test_skill_contract.py` | 90 | Frontmatter **and its auto-approval surface in both directions**, SKILL.md structure, per-gate body content, all reference-file contracts, action/tool/Go-version currency (incl. the golangci-lint **installer** pin), cross-document timeout consistency, cross-reference integrity, run-regression fail-closed **and success-path** behaviour, discovery-script surface; the shared-target contract with go-makefile-writer (`make ci` content, retired `ci-api-integration`) |
-| `test_golden_yaml.py` | 31 | Structural + semantic validation of **every** YAML block in **every** reference; fork guards **evaluated** per event; the fallback format gate **executed** (+ actionlint when installed); every integration / vulnerability / fuzz job parsed and checked to call `make test-api-integration` / `make vuln` / `make fuzz` (fuzz: schedule only, crashers uploaded) |
-| `test_discover_script.py` | 21 | `discover_ci_needs.sh` behaviour against real fixture repos, including the silent-corruption paths: apostrophes, unreadable directories, `.git` leakage, bad roots, GNUmakefile, the CI-lane targets (`test-api-integration`, `fuzz`, `vuln`) |
+| `test_skill_contract.py` | 93 | Frontmatter **and its auto-approval surface as a reviewed allow-list** (writes and execution such as `make`, `yq eval -i`, `docker build -o`, `actionlint -shellcheck=` must prompt), the build-tag rule, SKILL.md structure, per-gate body content, all reference-file contracts, action/tool/Go-version currency (incl. the golangci-lint **installer** pin), cross-document timeout consistency, cross-reference integrity, run-regression fail-closed **and success-path** behaviour, discovery-script surface; the shared-target contract with go-makefile-writer (`make ci` content, retired `ci-api-integration`) |
+| `test_golden_yaml.py` | 35 | Supply chain: every checkout sets `persist-credentials: false`, the golangci installer comes from the binary's own tag, Make-driven jobs never pin a tool a second time, tagged vet/lint use one tag set. Structural + semantic validation of **every** YAML block in **every** reference; fork guards **evaluated** per event; the fallback format gate **executed** (+ actionlint when installed); every integration / vulnerability / fuzz job parsed and checked to call `make test-api-integration` / `make vuln` / `make fuzz` (fuzz: schedule only, crashers uploaded) |
+| `test_discover_script.py` | 24 | `discover_ci_needs.sh` behaviour against real fixture repos, including the silent-corruption paths: apostrophes, unreadable directories, `.git` leakage, bad roots, GNUmakefile; **every** explicit Make target (it used to report only CI lane names, so `install-tools`/`test`/`lint`/`build` were invisible) with assignments, special, pattern and computed targets excluded; custom `//go:build` / `// +build` tags in `*_test.go` headers, with platform/toolchain tags, body comments, non-test files and vendor dropped |
 | `test_golden_scenarios.py` | 12 | 12 golden fixtures, each bound to the SKILL.md section and the scenario-scoped references that must honour it |
 | `test_live_eval_harness.py` | 27 | The live A/B harness and its grader — offline: scenario derivation, treatment assertion, good-vs-bad discrimination, control axes |
-| **Total** | **181** | Two tests are environment-gated, and `run_regression.sh` derives the allowed skip count from what it found: `test_actionlint_when_available` (no `actionlint`) and `test_format_gate_decides_correctly_on_every_shell` (no `go`) |
+| **Total** | **191** | Two tests are environment-gated, and `run_regression.sh` derives the allowed skip count from what it found: `test_actionlint_when_available` (no `actionlint`) and `test_format_gate_decides_correctly_on_every_shell` (no `go`) |
 
 ## Discriminating Power — Measured, Not Claimed
 
@@ -26,8 +26,11 @@ python3 scripts/mutation_sweep.py --verify   # anchors only
 python3 scripts/mutation_sweep.py            # full sweep
 ```
 
-Measured 2026-12-04: **38 of 40 killed, 2 expected survivors, 0 errored**, every
-outcome matching its registered expectation (earlier the same day: 33 of 35; 2026-09-17:
+Measured 2026-12-07: **40 of 42 killed, 2 expected survivors, 0 errored**, every
+outcome matching its registered expectation. Three anchors were repointed after the
+round-4 fixes and three mutations added (probe back to an allow-list of names, build
+tags ignored, a checkout that persists the token). 2026-12-04: 38 of 40 (earlier the
+same day: 33 of 35; 2026-09-17:
 27 of 29). The five newest pin the contract with go-makefile-writer: the integration lane's
 target name, `make vuln`, the fuzz job's schedule gate, discovery of the lane targets, and
 what §4 says `make ci` runs. The six
@@ -66,12 +69,12 @@ broke on harmless restyling while ignoring two empty gate bodies.
 
 ## What Each Layer Proves — and What It Does Not
 
-The 160 tests validate the skill's **authored artifacts** (SKILL.md,
+These tests validate the skill's **authored artifacts** (SKILL.md,
 references, scripts). They are deterministic and offline, and they do **not**
 measure generation quality. That measurement lives in `scripts/run_live_eval.sh`,
 which is a separate, human-run layer — see *Live evaluation* below.
 
-### `test_skill_contract.py` (82)
+### `test_skill_contract.py` (93)
 
 - `TestFrontmatter` — `name`/`description` present; no unsupported frontmatter keys.
 - `TestSkillMdStructure` — 350-line budget, 5 mandatory gates (matched by name,
@@ -111,7 +114,7 @@ which is a separate, human-run layer — see *Live evaluation* below.
 - `TestDiscoveryScript` — 8 categories; pruning, `go-workspace`, `toolchain`,
   app-vs-library signals present in the script source.
 
-### `test_golden_yaml.py` (28)
+### `test_golden_yaml.py` (35)
 
 Extracts every ```yaml``` block from **every** `references/*.md` and classifies
 it before applying rules (complete workflow = `jobs:` **and** a trigger;
@@ -151,7 +154,7 @@ would reject, exempt because it was more broken. Pinned by
 `test_jobmap_fallback_is_not_keyed_on_the_field_it_validates`, which uses
 synthetic input so a compliant corpus cannot mask a revert.
 
-### `test_discover_script.py` (20)
+### `test_discover_script.py` (24)
 
 Executes the probe against real temp repos: Makefile without ci targets, no
 `scripts/` dir, go.mod-only, empty, bad root, vendored modules, dependency
@@ -179,9 +182,11 @@ grades the responses structurally, on four axes reported separately: **shape**
 position), **integrity** (the `Not run in this environment` literal with a reason
 and next commands). A single blended number would hide which axis moved.
 
-It requires an authenticated CLI, supplied via `GO_CI_WORKFLOW_EVAL_CMD`, so it
-does not run in CI and does not run from inside another Claude session — a
-nested `claude -p` does not inherit credentials.
+It needs a CLI supplied via `GO_CI_WORKFLOW_EVAL_CMD`, so it does not run in CI.
+It can run from inside a Claude Code session, but not inside its tool sandbox: there
+the nested `claude -p` cannot read `~/.claude/.credentials.json` and prints "Not logged
+in". That message is the sandbox, not a missing login — an earlier version of this file
+concluded no session could ever run the harness, and that is why nothing was recorded.
 
 Three properties make the result trustworthy rather than decorative:
 
@@ -227,7 +232,7 @@ could exercise it.
 | Gap | Priority | Notes |
 |-----|----------|-------|
 | Prose semantics can still be inverted | **High** | Rewriting a guidance sentence to say the opposite while keeping its keywords. Measured on 2026-09-17 at ~91% survival across 22 such mutations — including inverting the secret fork-gate rule, endorsing `pull_request_target` with secrets, inverting the `permissions`-replacement rule, and hollowing out the Local Parity and Execution Integrity gates. An earlier revision of this file called it "the one mutation that survives"; that understated it by more than tenfold. Two representative inversions are registered in `mutation_sweep.py` with `expected=SURVIVE` so the gap stays visible rather than being quietly claimed as covered. A general phrase-matcher is not the fix — it is satisfied by any rewrite reusing the words. What does work, and is applied to the two highest-stakes claims (§3 setup-go cache, §6 self-hosted trust boundary), is binding a specific known defect to a section-scoped assertion. Everything else is a code-review responsibility. |
-| No measured generation result yet | **High** | `scripts/run_live_eval.sh` now exists and its grader is verified offline, but **no A/B measurement has been recorded**: it needs an authenticated terminal, which a nested session cannot provide. Until someone runs it and commits the numbers, nothing here says the skill improves a model's output — only that the artifacts are internally sound. Do not read "174 tests" or "33/35 killed" as generation quality. |
-| actionlint is optional, not required | Medium | Without it, `${{ }}` expression and context semantics are unverified; the run says so (WARNING + qualified success line). **First actually executed 2026-09-17**, and it failed immediately for two reasons unrelated to the YAML: the test linted illustrative fragments as if they were workflows, and invoking bare `actionlint` with `cwd=tmp` exits 3 ("no project was found") before linting anything — so the test could never have passed. Both fixed; all 6 complete workflows lint clean. Install the release binary if `go install` is blocked by a proxy. |
+| No measured generation result yet | **High** | `scripts/run_live_eval.sh` exists and its grader is verified offline, but **no A/B measurement has been recorded**. The blocker this row used to name — "a nested session cannot provide an authenticated terminal" — was a misdiagnosis: run the harness outside the tool sandbox and the existing login works. It costs 12 scenarios × 2 arms of model calls. Until it is run and committed, nothing here says the skill improves a model's output — only that the artifacts are internally sound; the test count and the mutation score measure the artifacts. |
+| actionlint is optional, not required | Medium | Without it, `${{ }}` expression and context semantics are unverified; the run says so (WARNING + qualified success line). **First actually executed 2026-09-17**, and it failed immediately for two reasons unrelated to the YAML: the test linted illustrative fragments as if they were workflows, and invoking bare `actionlint` with `cwd=tmp` exits 3 ("no project was found") before linting anything — so the test could never have passed. Both fixed; all 6 complete workflows lint clean. Install the release binary if `go install` is blocked by a proxy. **2026-12-07**: v1.7.7 run on the 6 complete workflows (clean) and, as a one-off, on all 17 job fragments wrapped into a minimal workflow by indentation: the only findings were a deliberately elided `steps: '...'` example and an aggregator fragment whose `needs:` names jobs from the block before it. |
 | Versions are point-in-time | Low | Action majors verified 2026-07-16; tool pins 2026-09-16; Go majors and setup-go cache behaviour 2026-09-17. The currency tests keep examples internally consistent with §11/§16 but cannot detect that upstream shipped a newer release — re-verify at generation time. |
 | discover script is a probe, not a classifier | Low | app-vs-library is a heuristic; Taskfile/mage task bodies, CGO, codegen, private modules and cross-platform needs are not inferred; Dockerfiles are found only 4 levels deep; only the documented PRUNE list is excluded. All limits are declared in the script's own LIMITS block, and SKILL.md requires manual confirmation. |

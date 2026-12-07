@@ -21,7 +21,7 @@ Additional examples (load only when needed):
 - **Jobs**:
   - `ci` via `make ci COVER_MIN=80`
   - `docker-build` via `make docker-build`
-  - `govulncheck` via pinned tool install
+  - `govulncheck` via `make install-tools` + `make vuln`
 - **Trigger config**: PR core gate, push broad gate, nightly vuln scan
 - **Local parity**: full
 - **Assumptions**: Makefile has `ci`, `docker-build` and `install-tools` targets. CI installs tools through `make install-tools`, so the golangci-lint pin lives only in the Makefile — a second copy in the workflow is how the two drift apart
@@ -54,6 +54,8 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - name: Set up Go
         uses: actions/setup-go@v7
@@ -73,6 +75,8 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - name: Build image
         run: make docker-build
@@ -84,6 +88,8 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - name: Set up Go
         uses: actions/setup-go@v7
@@ -91,8 +97,8 @@ jobs:
           go-version-file: go.mod
           cache: true
 
-      - name: Install govulncheck
-        run: go install golang.org/x/vuln/cmd/govulncheck@v1.8.0
+      - name: Install tools
+        run: make install-tools
 
       - name: Run govulncheck
         run: make vuln
@@ -106,10 +112,10 @@ jobs:
 | Jobs | ci, docker-build, govulncheck |
 | ci execution path | `make target` → `make ci COVER_MIN=80` |
 | docker-build execution path | `make target` → `make docker-build` |
-| govulncheck execution path | `inline` (tool not managed by Makefile) |
+| govulncheck execution path | `make target` → `make install-tools` + `make vuln` |
 | Trigger | PR: ci + docker-build; push: all; schedule: govulncheck |
 | Permissions | `contents: read` |
-| Tool versions | golangci-lint: pinned by the Makefile's `install-tools`; govulncheck v1.8.0 |
+| Tool versions | golangci-lint and govulncheck: pinned once, by the Makefile's `install-tools` |
 | Missing targets | none |
 | Validation | YAML reviewed, make targets verified |
 
@@ -150,6 +156,8 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - name: Set up Go
         uses: actions/setup-go@v7
@@ -163,7 +171,7 @@ jobs:
       # still exits 0, because a pipeline reports only `sh`'s status.
       - name: Install golangci-lint
         run: |
-          curl -sSfL https://raw.githubusercontent.com/golangci/golangci-lint/HEAD/install.sh -o "$RUNNER_TEMP/golangci-lint-install.sh"
+          curl -sSfL https://raw.githubusercontent.com/golangci/golangci-lint/v2.13.2/install.sh -o "$RUNNER_TEMP/golangci-lint-install.sh"
           sh "$RUNNER_TEMP/golangci-lint-install.sh" -b "$(go env GOPATH)/bin" v2.13.2
 
       # INLINE FALLBACK — no make target available.
@@ -242,6 +250,8 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - name: Set up Go
         uses: actions/setup-go@v7

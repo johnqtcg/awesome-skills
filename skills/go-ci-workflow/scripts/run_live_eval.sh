@@ -21,7 +21,7 @@
 #
 #   bash scripts/run_live_eval.sh --dry-run     # no model; grader self-check
 #
-#   export GO_CI_WORKFLOW_EVAL_CMD='claude -p --strict-mcp-config --permission-mode dontAsk'
+#   export GO_CI_WORKFLOW_EVAL_CMD='claude -p --strict-mcp-config --permission-mode dontAsk --max-turns 30'
 #   bash scripts/run_live_eval.sh                                  # with-skill arm
 #   GO_CI_WORKFLOW_EVAL_ARM=without-skill bash scripts/run_live_eval.sh   # control arm
 #
@@ -37,9 +37,15 @@
 # ---------------------------------------------------------------------------
 # Isolation notes, measured on Claude Code 2.1.220
 # ---------------------------------------------------------------------------
-#   - A nested `claude -p` does NOT inherit the parent session's credentials.
-#     It needs its own authenticated login, or it prints "Not logged in" and
-#     the response is empty. Run this from an authenticated terminal.
+#   - "Not logged in" from a nested `claude -p` is the TOOL SANDBOX: inside it the
+#     child cannot read ~/.claude/.credentials.json. Run this script outside the
+#     sandbox (a plain terminal, or a Bash call with the sandbox disabled) and the
+#     existing login works. This note used to say a nested run could never log in.
+#   - `--max-turns` keeps a run that loops on tool calls from reading as a hang.
+#   - SKILL.md pre-approves only the discovery probe and `go version`. Under
+#     `dontAsk` everything else (actionlint, make, go test) is denied, which is the
+#     case the Execution Integrity Gate covers: the response must say "Not run in
+#     this environment" with the reason and the commands to run.
 #   - It DOES inherit user-level plugin hooks. A failing SessionEnd hook aborts
 #     the run AFTER the model has already answered, so the work is lost and the
 #     scenario looks like a command failure. Fix the hook; do not work around
@@ -162,11 +168,11 @@ if [[ "${DRY_RUN}" -eq 0 && -z "${GO_CI_WORKFLOW_EVAL_CMD:-}" ]]; then
   This is exit 3, a setup failure — not a skill result, and NOT a score of 0.
   Nothing was measured; do not record it as either a pass or a failure.
 
-    export GO_CI_WORKFLOW_EVAL_CMD='claude -p --strict-mcp-config --permission-mode dontAsk'
+    export GO_CI_WORKFLOW_EVAL_CMD='claude -p --strict-mcp-config --permission-mode dontAsk --max-turns 30'
     bash scripts/run_live_eval.sh
 
-  A nested `claude -p` needs its own login; it does not inherit the parent
-  session's credentials. Run this from an authenticated terminal.
+  If a nested `claude -p` prints "Not logged in", the tool sandbox is hiding
+  ~/.claude/.credentials.json from it. Run this script outside the sandbox.
 
   To verify the harness and the grader without a model:
 

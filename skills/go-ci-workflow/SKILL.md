@@ -1,7 +1,7 @@
 ---
 name: go-ci-workflow
 description: Use when creating or refactoring GitHub Actions CI workflows for Go repositories. Covers repository-shape detection, Make-driven delegation with formal fallbacks, Go setup, caching, tool pinning, permissions, reusable workflows, and quality gate design.
-allowed-tools: Read, Write, Edit, Grep, Glob, Bash(bash ${CLAUDE_SKILL_DIR}/scripts/discover_ci_needs.sh*), Bash(actionlint*), Bash(yq eval*), Bash(go version*), Bash(go install*), Bash(go test*), Bash(go build*), Bash(make*), Bash(gosec*), Bash(govulncheck*), Bash(docker build*)
+allowed-tools: Read, Write, Edit, Grep, Glob, Bash(bash ${CLAUDE_SKILL_DIR}/scripts/discover_ci_needs.sh*), Bash(go version*)
 ---
 
 # Go CI Workflow Writer
@@ -77,11 +77,13 @@ Inspect:
 - root and nested `Makefile` / `Taskfile.yml` / `mage` / scripts
 - existing `.github/workflows/*.yml`
 - Dockerfiles and major app directories
-- test layout for unit, integration, and e2e
+- test layout for unit, integration, and e2e — including build-tagged test files
+  (`//go:build integration`), which the probe reports as `build-tag:<tag>` rows
 
 Run `bash ${CLAUDE_SKILL_DIR}/scripts/discover_ci_needs.sh <repo-root>` first, then
 confirm by manual inspection. The script is a probe, not a classifier — read the
-LIMITS block at its top. It prunes `vendor/`, `node_modules/`, `testdata/`, and
+LIMITS block at its top. It lists every explicit Make target (so `install-tools`,
+`test`, `lint` and `build` are visible, not just CI lane names). It prunes `vendor/`, `node_modules/`, `testdata/`, and
 `third_party/`, and finds Dockerfiles only 4 levels below the root; anything
 outside that it will miss or over-report.
 
@@ -153,6 +155,9 @@ Use `references/fallback-and-scaffolding.md`.
   - vulnerability scanning
   - extra static analysis
 - Set `timeout-minutes` on every job: 15 core gate, 10 docker build, 20 integration, 30 e2e. The table in `references/github-actions-advanced-patterns.md` §8 is the source of truth for these numbers.
+- Build-tagged tests (`build-tag:<tag>` rows): a job must run them, and the core gate
+  must compile them (`go vet -tags=…`, golangci-lint `--build-tags=…`), because every
+  tool skips a tagged file whose tag is unset. See `workflow-quality-guide.md` §6.
 - Use `needs:` only when ordering matters.
 - Use `concurrency` to cancel redundant runs, but gate the cancellation on the
   event (`cancel-in-progress: ${{ github.event_name == 'pull_request' }}`) so a
@@ -176,7 +181,7 @@ Do not force all expensive jobs onto every PR unless the repository risk profile
   live in `references/workflow-quality-guide.md` §11 — that table is the single
   source of truth, and like §16 for actions it must be re-verified at generation
   time rather than trusted.
-- When the repo has `make install-tools`, CI calls it rather than pinning tools a second time — two copies of a pin drift. Install golangci-lint with its binary installer, never `go install` (upstream does not support source builds). See §11.
+- When the repo has `make install-tools`, CI calls it rather than pinning tools a second time — two copies of a pin drift; that includes govulncheck. Install golangci-lint with its binary installer fetched from the same tag as the binary, never `HEAD` and never `go install` (upstream does not support source builds). See §11.
 - Pin third-party actions and **re-verify the latest major at generation time** — do not trust an embedded version number. Standard repos pin the major tag (`actions/checkout@v7`); high-security repos pin a full commit SHA with a `# vX.Y.Z` comment and let Dependabot/Renovate bump it. See `references/workflow-quality-guide.md` §16.
 - When `go.mod` is not at the repo root (sub-directory module, matrix over modules, `go.work` workspace), set `cache-dependency-path` on `setup-go` — with `cache: true` and no such path the step **fails**, because it looks for `go.mod` in the repository root only and does not honour `working-directory`. See `references/workflow-quality-guide.md` §3. Treat a `go.work` repo as one workspace, not as independent modules.
 
@@ -187,6 +192,7 @@ Use `references/github-actions-advanced-patterns.md` when needed.
 At minimum:
 
 - set minimal `permissions` (prefer job-level over workflow-level for escalations)
+- set `persist-credentials: false` on every `actions/checkout` unless the job pushes (§16)
 - guard secret-dependent jobs for fork PRs with event and repo checks
 - use matrices only when they add clear value
 - prefer reusable workflows only when duplication is real and inputs/secrets are manageable
@@ -206,7 +212,10 @@ Validate as much as the environment allows:
 - tool versions are pinned
 - cache and concurrency are configured intentionally
 
-If available, run:
+Only the discovery probe and `go version` are pre-approved. `actionlint`, `yq`, `make`
+and `go test` run under the user's permission settings, because each admits a flag
+that writes files or runs a program (`yq eval -i`, `actionlint -shellcheck=`, any
+`make` target). If available, run:
 
 ```bash
 actionlint
@@ -220,7 +229,7 @@ When generating or refactoring a workflow, always return:
 
 - changed files
 - repository shape classification
-- job list and execution path for each job (`make target`, `repo task`, or `inline fallback`)
+- job list and execution path for each job (`make target`, `repo task`, or `inline fallback`), including which job compiles and which runs each build-tagged test set
 - trigger configuration
 - permissions and secret assumptions
 - tool versions used

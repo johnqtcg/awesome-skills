@@ -32,8 +32,14 @@
 #   - Dockerfiles are searched to DOCKERFILE_MAX_DEPTH (4) below the root, which
 #     covers `./Dockerfile`, `build/`, `cmd/<app>/`, and `deployments/docker/<app>/`
 #     but NOT deeper burials — a repo that hides them lower will under-report;
-#   - make targets are read from Makefile, makefile and GNUmakefile; `*.mk`
-#     includes are NOT followed, so a target defined in an include is missed;
+#   - make targets are read from Makefile, makefile and GNUmakefile; EVERY explicit
+#     target is reported (not only CI lanes), but `*.mk` includes are NOT followed, so
+#     a target defined in an include is missed, and pattern rules (`%`) and computed
+#     names (`$(BIN)`) are skipped;
+#   - test categories come from tests/{integration,e2e} directories AND from custom
+#     `//go:build` / `// +build` tags in `*_test.go` headers (reported as
+#     `build-tag:<tag>`); platform, architecture and toolchain tags are dropped. A tag
+#     set only through GOFLAGS or a non-test file is not seen;
 #   - only the PRUNE list below is excluded. A first-party tree with an unusual
 #     name (e.g. `examples/`, `hack/`, generated site output) is still scanned
 #     and can contribute targets the repo does not actually own.
@@ -94,13 +100,22 @@ CDPATH= cd -- "$root" >/dev/null || {
 
 has_nested_go_mod=0
 
-# 1. Root and nested make targets (a Makefile without ci targets is normal).
-#    test-api-integration / fuzz / vuln are the CI lane entrypoints go-makefile-writer ships.
+# 1. Root and nested make targets — EVERY explicit target, once per file.
+#    This used to report only an allow-list of CI lane names (ci, ci-*, docker-build,
+#    test-api-integration, fuzz, vuln). A Makefile with install-tools/test/lint/build
+#    then produced no row at all — while SKILL.md's rules depend on exactly those:
+#    "CI calls `make install-tools`" and "prefer Makefile targets" over inline steps.
+#    Excluded: recipe lines (tab-indented), variable assignments (`X := y`), special
+#    targets (`.PHONY`), pattern rules (`%`) and computed names (`$(X)`), none of which
+#    is an entrypoint a workflow can call.
 while IFS= read -r -d '' makefile; do
   rel="${makefile#./}"
-  grep -E '^(ci|ci-[a-zA-Z0-9_-]+|docker-build|test-api-integration|fuzz|vuln):' "$makefile" 2>>"$ERRLOG" | while IFS=: read -r target _; do
-    printf "makefile-target\t%s\t%s\n" "$target" "$rel"
-  done
+  grep -E '^[A-Za-z0-9_][A-Za-z0-9_./-]*([[:space:]]+[A-Za-z0-9_][A-Za-z0-9_./-]*)*[[:space:]]*::?([^=]|$)' \
+      "$makefile" 2>>"$ERRLOG" \
+    | sed -E 's/[[:space:]]*:.*$//' | tr -s ' \t' '\n\n' | awk 'NF && !seen[$0]++' \
+    | while IFS= read -r target; do
+        printf "makefile-target\t%s\t%s\n" "$target" "$rel"
+      done
 done < <(find . \( "${MAKEFILE_NAMES[@]}" \) -type f "${PRUNE[@]}" -print0 2>>"$ERRLOG" | sort -z)
 
 # 2. Alternative repo task entrypoints
@@ -134,6 +149,35 @@ find . -type d \( -path '*/tests/e2e' -o -path '*/test/e2e' \) \
   "${PRUNE[@]}" -print0 2>>"$ERRLOG" | sort -z | while IFS= read -r -d '' dir; do
   printf "test-type\te2e\t%s\n" "${dir#./}"
 done
+
+# 4b. Build-tagged tests. Go keeps integration and e2e tests beside their package behind
+#     `//go:build integration` far more often than under a tests/integration directory,
+#     and a tagged file is skipped by `go test`, `go vet` and golangci-lint unless the
+#     tag is passed. Reports each custom tag once, citing the first file that uses it.
+#     Platform, architecture and toolchain tags are not test categories and are dropped.
+find . -type f -name '*_test.go' "${PRUNE[@]}" -print0 2>>"$ERRLOG" | sort -z \
+  | xargs -0 -r awk '
+      BEGIN {
+        n = split("linux darwin windows freebsd netbsd openbsd dragonfly solaris illumos " \
+                  "aix android ios js wasip1 plan9 hurd zos unix amd64 arm64 386 arm wasm " \
+                  "riscv64 ppc64 ppc64le s390x mips mipsle mips64 mips64le loong64 cgo gc " \
+                  "gccgo ignore race", skip_list, " ")
+        for (k = 1; k <= n; k++) skip[skip_list[k]] = 1
+      }
+      FNR == 1 { header = 1 }
+      header && /^package[ \t]/ { header = 0 }
+      header && (/^\/\/go:build[ \t]/ || /^\/\/ \+build[ \t]/) {
+        expr = $0
+        sub(/^\/\/(go:build| \+build)[ \t]+/, "", expr)
+        m = split(expr, tok, /[^A-Za-z0-9_.]+/)
+        for (i = 1; i <= m; i++) {
+          t = tok[i]
+          if (t == "" || (t in skip) || t ~ /^go1\.[0-9]+$/) continue
+          file = FILENAME; sub(/^\.\//, "", file)
+          printf "test-type\tbuild-tag:%s\t%s\n", t, file
+        }
+      }' 2>>"$ERRLOG" \
+  | awk -F '\t' '!seen[$2]++'
 
 # 5. Tool config files
 for cfg in .golangci.yaml .golangci.yml; do

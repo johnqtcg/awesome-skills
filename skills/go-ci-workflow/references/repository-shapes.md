@@ -46,6 +46,8 @@ strategy:
     module: [pkg/client, pkg/server, tools/codegen]
 steps:
   - uses: actions/checkout@v7
+    with:
+      persist-credentials: false
   - uses: actions/setup-go@v7
     with:
       go-version-file: ${{ matrix.module }}/go.mod
@@ -137,6 +139,8 @@ jobs:
       worker: ${{ steps.filter.outputs.worker }}
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - uses: dorny/paths-filter@v4
         id: filter
         with:
@@ -157,6 +161,8 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - name: Test API
         run: make ci-api
 
@@ -169,6 +175,8 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - name: Test Worker
         run: make ci-worker
 ```
@@ -250,6 +258,8 @@ docker-build:
           app: migrate
   steps:
     - uses: actions/checkout@v7
+      with:
+        persist-credentials: false
     - name: Build ${{ matrix.app }}
       run: docker build -f ${{ matrix.dockerfile }} -t myapp:${{ matrix.app }}-ci .
 ```

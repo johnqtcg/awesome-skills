@@ -933,6 +933,59 @@ class FormatGateExecutionTests(unittest.TestCase):
 
 
 @unittest.skipIf(yaml is None, "PyYAML not installed")
+@unittest.skipUnless(yaml is not None, "PyYAML not installed (pip install -r requirements.txt)")
+class SupplyChainTests(unittest.TestCase):
+    """Round-4 review findings: every checkout left the job token on disk while later
+    steps ran an installer fetched from `HEAD`, and the govulncheck job pinned the tool
+    in the workflow although the Makefile already did."""
+
+    def test_every_checkout_disables_persisted_credentials(self) -> None:
+        checkouts = [(where, step) for where, step in all_steps()
+                     if str(step.get("uses", "")).startswith("actions/checkout@")]
+        self.assertGreaterEqual(len(checkouts), 20, "checkout steps did not parse")
+        for where, step in checkouts:
+            with self.subTest(step=where):
+                self.assertIs(False, (step.get("with") or {}).get("persist-credentials"),
+                              "checkout persists the token for every later step to read")
+
+    def test_installer_comes_from_the_binarys_own_tag(self) -> None:
+        installs = []
+        for path in ref_files():
+            text = path.read_text()
+            self.assertNotIn("golangci-lint/HEAD/install.sh", text, path.name)
+            installs += re.findall(
+                r"golangci-lint/(v[\d.]+)/install\.sh.*?install\.sh\"?\s+-b\s+(?:\"[^\"]*\"|\S+)\s+(v[\d.]+)",
+                text, re.S)
+        self.assertGreaterEqual(len(installs), 2, "installer examples did not parse")
+        for ref, version in installs:
+            self.assertEqual(ref, version, "installer script and binary come from different tags")
+
+    def test_make_driven_jobs_do_not_pin_tools_a_second_time(self) -> None:
+        """A job that delegates to `make` gets its tools from `make install-tools`, the
+        Makefile's single copy of every pin."""
+        checked = 0
+        for name, job_id, job in job_definitions():
+            runs = [str(st.get("run", "")) for st in job.get("steps") or [] if isinstance(st, dict)]
+            if not any(re.search(r"(^|\s)make\s", r) for r in runs):
+                continue
+            checked += 1
+            for r in runs:
+                with self.subTest(job=f"{name}:{job_id}"):
+                    self.assertNotRegex(r, r"go install |install\.sh",
+                                        "a Make-driven job installs a tool the Makefile pins")
+        self.assertGreaterEqual(checked, 5, "no Make-driven jobs found")
+
+    def test_tagged_test_steps_vet_and_lint_with_the_same_tags(self) -> None:
+        guide = (REF_DIR / "workflow-quality-guide.md").read_text()
+        section = guide.split("### Build-tagged tests")[1].split("\n## ")[0]
+        steps = yaml.safe_load(YAML_BLOCK_RE.search(section).group(1))
+        runs = " ".join(st["run"] for st in steps)
+        vet = re.search(r"go vet -tags=(\S+)", runs)
+        lint = re.search(r"golangci-lint run --build-tags=(\S+)", runs)
+        self.assertTrue(vet and lint, runs)
+        self.assertEqual(vet.group(1), lint.group(1), "vet and lint compile different tag sets")
+
+
 class CrossSkillLaneTests(unittest.TestCase):
     """The CI lanes call the Makefile targets go-makefile-writer ships, by the
     names the test skills use. Parsed from every job in every reference block,
