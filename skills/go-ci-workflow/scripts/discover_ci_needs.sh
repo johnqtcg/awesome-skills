@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Discover CI requirements for a Go project.
 # Prints tab-separated: category<tab>item<tab>source
-# Categories: makefile-target, repo-task, tool, test-type, container, config,
-#             shape, workflow, meta
+# Categories: makefile-target, install-risk, repo-task, tool, test-type,
+#             container, config, shape, workflow, meta
 #
 # This is a PROBE script: most probes are EXPECTED to find nothing on any
 # given repository (no scripts/ dir, no Makefile, no ci targets, ...).
@@ -36,9 +36,16 @@
 #     target is reported (not only CI lanes), but `*.mk` includes are NOT followed, so
 #     a target defined in an include is missed, and pattern rules (`%`) and computed
 #     names (`$(BIN)`) are skipped;
+#   - install-risk rows come from Makefile / makefile / GNUmakefile and `*.mk` files
+#     (comment lines skipped): an installer fetched from a moving reference —
+#     raw.githubusercontent.com/<o>/<r>/{HEAD,master,main}/…, github.com/<o>/<r>/raw/{…}/…,
+#     …/releases/latest/download/… — or a `<module>@latest`. A ref passed through a
+#     variable (`$(REF)`) is not resolved, so `REF ?= HEAD` is NOT reported;
 #   - test categories come from tests/{integration,e2e} directories AND from custom
 #     `//go:build` / `// +build` tags in `*_test.go` headers (reported as
-#     `build-tag:<tag>`); platform, architecture and toolchain tags are dropped. A tag
+#     `build-tag:<tag>`); platform, architecture and toolchain tags are dropped, and so
+#     is a tag that appears only negated (`!integration`, `!(integration || e2e)`):
+#     such a file runs WITHOUT the tag, so it is no reason for a tagged CI lane. A tag
 #     set only through GOFLAGS or a non-test file is not seen;
 #   - only the PRUNE list below is excluded. A first-party tree with an unusual
 #     name (e.g. `examples/`, `hack/`, generated site output) is still scanned
@@ -105,18 +112,38 @@ has_nested_go_mod=0
 #    test-api-integration, fuzz, vuln). A Makefile with install-tools/test/lint/build
 #    then produced no row at all — while SKILL.md's rules depend on exactly those:
 #    "CI calls `make install-tools`" and "prefer Makefile targets" over inline steps.
-#    Excluded: recipe lines (tab-indented), variable assignments (`X := y`), special
+#    Excluded: recipe lines (tab-indented), variable assignments (`X := y`, `X ::= y`,
+#    `X :::= y`), special
 #    targets (`.PHONY`), pattern rules (`%`) and computed names (`$(X)`), none of which
 #    is an entrypoint a workflow can call.
 while IFS= read -r -d '' makefile; do
   rel="${makefile#./}"
-  grep -E '^[A-Za-z0-9_][A-Za-z0-9_./-]*([[:space:]]+[A-Za-z0-9_][A-Za-z0-9_./-]*)*[[:space:]]*::?([^=]|$)' \
+  grep -E '^[A-Za-z0-9_][A-Za-z0-9_./-]*([[:space:]]+[A-Za-z0-9_][A-Za-z0-9_./-]*)*[[:space:]]*::?([^:=]|$)' \
       "$makefile" 2>>"$ERRLOG" \
     | sed -E 's/[[:space:]]*:.*$//' | tr -s ' \t' '\n\n' | awk 'NF && !seen[$0]++' \
     | while IFS= read -r target; do
         printf "makefile-target\t%s\t%s\n" "$target" "$rel"
       done
 done < <(find . \( "${MAKEFILE_NAMES[@]}" \) -type f "${PRUNE[@]}" -print0 2>>"$ERRLOG" | sort -z)
+
+# 1b. Installers that fetch from a moving reference. go-ci-workflow has CI call
+#     `make install-tools`, so whatever URL that recipe downloads is what CI runs. The
+#     golden Makefiles once fetched golangci-lint's `HEAD/install.sh` while the workflow
+#     rule said "never HEAD" — the rule covered the inline path only, and the preferred
+#     path ran the mutable script. Each offending reference is reported once per file.
+while IFS= read -r -d '' mk; do
+  rel="${mk#./}"
+  awk -v rel="$rel" '
+    /^[ \t]*#/ { next }
+    {
+      line = $0
+      while (match(line, /raw\.githubusercontent\.com\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/(HEAD|master|main)\/[^ \t"'\'')]+|github\.com\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/(raw\/(HEAD|master|main)|releases\/latest\/download)\/[^ \t"'\'')]+|[A-Za-z0-9_.~\/-]+@latest/)) {
+        hit = substr(line, RSTART, RLENGTH)
+        if (!seen[hit]++) printf "install-risk\t%s\t%s\n", hit, rel
+        line = substr(line, RSTART + RLENGTH)
+      }
+    }' "$mk" 2>>"$ERRLOG"
+done < <(find . \( "${MAKEFILE_NAMES[@]}" -o -name '*.mk' \) -type f "${PRUNE[@]}" -print0 2>>"$ERRLOG" | sort -z)
 
 # 2. Alternative repo task entrypoints
 for taskfile in Taskfile.yml Taskfile.yaml; do
@@ -155,6 +182,10 @@ done
 #     and a tagged file is skipped by `go test`, `go vet` and golangci-lint unless the
 #     tag is passed. Reports each custom tag once, citing the first file that uses it.
 #     Platform, architecture and toolchain tags are not test categories and are dropped.
+#     So is a tag whose every occurrence is negated: `//go:build !integration` marks the
+#     ordinary unit tests that must NOT run in the integration lane, and reporting it as
+#     `build-tag:integration` once sent the skill off to build a lane that ran nothing.
+#     Polarity is tracked through `!` and through parentheses, so `!(a || b)` negates both.
 find . -type f -name '*_test.go' "${PRUNE[@]}" -print0 2>>"$ERRLOG" | sort -z \
   | xargs -0 -r awk '
       BEGIN {
@@ -169,10 +200,17 @@ find . -type f -name '*_test.go' "${PRUNE[@]}" -print0 2>>"$ERRLOG" | sort -z \
       header && (/^\/\/go:build[ \t]/ || /^\/\/ \+build[ \t]/) {
         expr = $0
         sub(/^\/\/(go:build| \+build)[ \t]+/, "", expr)
-        m = split(expr, tok, /[^A-Za-z0-9_.]+/)
-        for (i = 1; i <= m; i++) {
-          t = tok[i]
-          if (t == "" || (t in skip) || t ~ /^go1\.[0-9]+$/) continue
+        depth = 0; neg[0] = 0; pending = 0; len = length(expr)
+        for (i = 1; i <= len; i++) {
+          c = substr(expr, i, 1)
+          if (c == "!") { pending = 1 - pending; continue }
+          if (c == "(") { depth++; neg[depth] = (neg[depth - 1] + pending) % 2; pending = 0; continue }
+          if (c == ")") { if (depth > 0) depth--; continue }
+          if (c !~ /[A-Za-z0-9_.]/) continue
+          t = c
+          while (i < len && substr(expr, i + 1, 1) ~ /[A-Za-z0-9_.]/) { i++; t = t substr(expr, i, 1) }
+          negated = (neg[depth] + pending) % 2; pending = 0
+          if (negated || (t in skip) || t ~ /^go1\.[0-9]+$/) continue
           file = FILENAME; sub(/^\.\//, "", file)
           printf "test-type\tbuild-tag:%s\t%s\n", t, file
         }

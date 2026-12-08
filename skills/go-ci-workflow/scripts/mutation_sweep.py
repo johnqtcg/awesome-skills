@@ -119,11 +119,11 @@ MUTATIONS: tuple[Mutation, ...] = (
     # Make-driven job installs through `make install-tools`), so the pin under test
     # is the fieldalignment one in §9.
     Mutation("stale_tool_pin", one(GUIDE),
-             "fieldalignment@v0.50.0",
+             "fieldalignment@v0.53.0",
              "fieldalignment@v0.20.0",
              "an example installs a tool version the §11 pin table does not declare"),
     Mutation("stale_installer_pin", one(GOLDEN_EXAMPLES),
-             '-b "$(go env GOPATH)/bin" v2.13.2',
+             '-b "$(go env GOPATH)/bin" v2.15.0',
              '-b "$(go env GOPATH)/bin" v2.6.2',
              "the golangci-lint installer pins a version §11 does not declare — "
              "invisible to the go-install pin check"),
@@ -133,11 +133,16 @@ MUTATIONS: tuple[Mutation, ...] = (
              "the fork guard runs the secret-bearing job for forks ONLY — the exact "
              "inversion a whole-file substring assertion cannot see"),
     Mutation("fork_guard_event_clause_dropped", one(GUIDE),
-             "`if: github.event_name != 'pull_request' || "
-             "github.event.pull_request.head.repo.full_name == github.repository`",
-             "`if: github.event.pull_request.head.repo.full_name == github.repository`",
+             "(github.event_name != 'pull_request' || "
+             "github.event.pull_request.head.repo.full_name == github.repository)`",
+             "(github.event.pull_request.head.repo.full_name == github.repository)`",
              "§12 recommends the fork check alone — false on push and schedule, so the "
              "secret-dependent job silently stops running on main"),
+    Mutation("fork_guard_dependabot_clause_dropped", ALL_REFS,
+             "github.actor != 'dependabot[bot]' &&",
+             "",
+             "the guard admits Dependabot PRs — same-repo branches whose runs get "
+             "Dependabot secrets only, so the job fails on an empty secret"),
     Mutation("concurrency_keyed_on_head_ref", ALL_REFS,
              "github.event.pull_request.number || github.sha",
              "github.head_ref || github.sha",
@@ -149,6 +154,18 @@ MUTATIONS: tuple[Mutation, ...] = (
              "",
              "a local action is used before checkout — the action file does not "
              "exist yet and the step fails"),
+    Mutation("job_runs_make_before_checkout", one(ADVANCED),
+             "  timeout-minutes: 20\n  steps:\n    - uses: actions/checkout@v7\n"
+             "      with:\n        persist-credentials: false\n\n",
+             "  timeout-minutes: 20\n  steps:\n",
+             "the fork-guard job runs setup-go and `make` with no checkout — the "
+             "workspace is empty, so the job fails as written"),
+    Mutation("vuln_job_runs_on_pull_requests", one(GUIDE),
+             "  if: github.event_name == 'push' || github.event_name == 'schedule'\n"
+             "  runs-on: ubuntu-latest\n  timeout-minutes: 10\n",
+             "  runs-on: ubuntu-latest\n  timeout-minutes: 10\n",
+             "govulncheck runs on every PR, so a newly published advisory turns "
+             "unrelated PRs red; the guide's copy contradicts the golden example"),
     Mutation("cache_path_without_gomod", one(SHAPES),
              "        ${{ matrix.module }}/go.mod\n        ${{ matrix.module }}/go.sum",
              "        ${{ matrix.module }}/go.sum",
@@ -188,8 +205,8 @@ MUTATIONS: tuple[Mutation, ...] = (
              "go-version: ['1.22', '1.23']",
              "a Go matrix literal drifts off the §13 supported-majors row"),
     Mutation("go_policy_eol", one(GUIDE),
-             "| `go` | `1.26`, `1.27` | 2026-09-17 |",
-             "| `go` | `1.22`, `1.23` | 2026-09-17 |",
+             "| `go` | `1.26`, `1.27` | 2026-12-08 |",
+             "| `go` | `1.22`, `1.23` | 2026-12-08 |",
              "the §13 policy row itself declares end-of-life Go majors"),
     Mutation("timeout_table_drift", one(ADVANCED),
              "| E2E tests | 30 min |",
@@ -274,6 +291,20 @@ MUTATIONS: tuple[Mutation, ...] = (
              'PRUNE_RE="/(vendor|node_modules|testdata|third_party)/"',
              "the package-main probe regains a hand-written prune list that "
              "omits .git, so a blob under .git/ is cited as the entrypoint"),
+    Mutation("probe_negated_tag_reported", one(DISCOVER),
+             "if (negated || (t in skip)",
+             "if ((t in skip)",
+             "`//go:build !integration` is reported as build-tag:integration, so the "
+             "skill builds an integration lane that runs no tagged test"),
+    Mutation("probe_posix_assignment_is_target", one(DISCOVER),
+             "::?([^:=]|$)",
+             "::?([^=]|$)",
+             "`X ::= y` (a POSIX immediate assignment) is reported as make target X"),
+    Mutation("probe_head_installer_not_reported", one(DISCOVER),
+             "\\/(HEAD|master|main)\\/[^ \\t",
+             "\\/(master)\\/[^ \\t",
+             "a Makefile installer fetched from HEAD/install.sh is not reported, so "
+             "CI keeps running a mutable script through `make install-tools`"),
     Mutation("probe_undetermined_downgraded", one(DISCOVER),
              'printf "shape\\tundetermined\\tpackage-main scan incomplete (unreadable paths)\\n"',
              'printf "shape\\tlikely-library-or-unknown\\tno package main found\\n"',
@@ -287,7 +318,7 @@ MUTATIONS: tuple[Mutation, ...] = (
              "§1 inverts the permissions replacement rule; readers then write "
              "under-scoped blocks and get 403s from checkout"),
     Mutation("secret_gate_causal_model_reverted", one(GUIDE),
-             "**The rule GitHub already enforces, stated plainly:**",
+             "**The rule GitHub enforces by default, stated plainly:**",
              "Gate secret-dependent jobs with `if: github.event_name != 'pull_request'` "
              "to prevent exposure on fork PRs. Rest:",
              "§12 returns to teaching that the event check prevents a fork leak, "
@@ -331,7 +362,7 @@ MUTATIONS: tuple[Mutation, ...] = (
     # Repointed 2026-12-07: the probe reports every explicit target now, so the
     # regression to guard is a return to an allow-list of names.
     Mutation("probe_misses_lane_targets", one(DISCOVER),
-             "grep -E '^[A-Za-z0-9_][A-Za-z0-9_./-]*([[:space:]]+[A-Za-z0-9_][A-Za-z0-9_./-]*)*[[:space:]]*::?([^=]|$)'",
+             "grep -E '^[A-Za-z0-9_][A-Za-z0-9_./-]*([[:space:]]+[A-Za-z0-9_][A-Za-z0-9_./-]*)*[[:space:]]*::?([^:=]|$)'",
              "grep -E '^(ci|ci-[a-zA-Z0-9_-]+|docker-build):'",
              "discovery reports only CI lane names again, so install-tools, test, "
              "lint, build and the integration/fuzz/vuln entrypoints are invisible"),

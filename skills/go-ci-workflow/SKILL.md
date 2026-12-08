@@ -83,7 +83,7 @@ Inspect:
 Run `bash ${CLAUDE_SKILL_DIR}/scripts/discover_ci_needs.sh <repo-root>` first, then
 confirm by manual inspection. The script is a probe, not a classifier — read the
 LIMITS block at its top. It lists every explicit Make target (so `install-tools`,
-`test`, `lint` and `build` are visible, not just CI lane names). It prunes `vendor/`, `node_modules/`, `testdata/`, and
+`test`, `lint` and `build` are visible, not just CI lane names), and reports `install-risk` rows for Makefile installers that fetch a moving reference. It prunes `vendor/`, `node_modules/`, `testdata/`, and
 `third_party/`, and finds Dockerfiles only 4 levels below the root; anything
 outside that it will miss or over-report.
 
@@ -182,6 +182,7 @@ Do not force all expensive jobs onto every PR unless the repository risk profile
   source of truth, and like §16 for actions it must be re-verified at generation
   time rather than trusted.
 - When the repo has `make install-tools`, CI calls it rather than pinning tools a second time — two copies of a pin drift; that includes govulncheck. Install golangci-lint with its binary installer fetched from the same tag as the binary, never `HEAD` and never `go install` (upstream does not support source builds). See §11.
+- That rule holds inside the Makefile too: CI runs whatever `install-tools` downloads. Every `install-risk` row from the probe (a `HEAD`/`master`/`main` installer URL, `releases/latest`, `@latest`) is a finding — fix it in the Makefile with `$go-makefile-writer` and report it, rather than adding a second, pinned install step to the workflow.
 - Pin third-party actions and **re-verify the latest major at generation time** — do not trust an embedded version number. Standard repos pin the major tag (`actions/checkout@v7`); high-security repos pin a full commit SHA with a `# vX.Y.Z` comment and let Dependabot/Renovate bump it. See `references/workflow-quality-guide.md` §16.
 - When `go.mod` is not at the repo root (sub-directory module, matrix over modules, `go.work` workspace), set `cache-dependency-path` on `setup-go` — with `cache: true` and no such path the step **fails**, because it looks for `go.mod` in the repository root only and does not honour `working-directory`. See `references/workflow-quality-guide.md` §3. Treat a `go.work` repo as one workspace, not as independent modules.
 
@@ -193,7 +194,8 @@ At minimum:
 
 - set minimal `permissions` (prefer job-level over workflow-level for escalations)
 - set `persist-credentials: false` on every `actions/checkout` unless the job pushes (§16)
-- guard secret-dependent jobs for fork PRs with event and repo checks
+- guard secret-dependent jobs with actor, event and repo checks — fork PRs and Dependabot-triggered
+  runs both get no Actions secrets (`workflow-quality-guide.md` §12)
 - use matrices only when they add clear value
 - prefer reusable workflows only when duplication is real and inputs/secrets are manageable
 - prefer composite actions over reusable workflows for step-level sharing within one repo

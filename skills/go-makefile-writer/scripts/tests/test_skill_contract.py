@@ -552,7 +552,7 @@ class TestToolPinsAgree(unittest.TestCase):
 
     The Makefile templates and go-ci-workflow both pin golangci-lint and
     govulncheck. They had drifted to three golangci-lint versions (v2.12.2 here,
-    v2.13.2 in the CI skill, v2.6.2 in bestpractice), so `make lint` locally and
+    v2.15.0 in the CI skill, v2.6.2 in bestpractice), so `make lint` locally and
     the CI lint job ran different linters over the same tree. The sibling check
     skips when go-ci-workflow is not installed next to this skill.
 
@@ -568,7 +568,7 @@ class TestToolPinsAgree(unittest.TestCase):
 
     LINT = re.compile(r"GOLANGCI_LINT_VERSION\s*\?=\s*(v\d+\.\d+\.\d+)")
     VULN = re.compile(r"GOVULNCHECK_VERSION\s*\?=\s*(v\d+\.\d+\.\d+)")
-    # A table row: | govulncheck | `golang.org/x/vuln/cmd/govulncheck` | `v1.8.0` | 2026-09-16 |
+    # A table row: | govulncheck | `golang.org/x/vuln/cmd/govulncheck` | `v1.10.0` | 2026-12-08 |
     CI_LINT = re.compile(r"^\|\s*golangci-lint\s*\|\s*`[^`]+`\s*\|\s*`(v\d+\.\d+\.\d+)`\s*\|", re.M)
     CI_VULN = re.compile(r"^\|\s*govulncheck\s*\|\s*`[^`]+`\s*\|\s*`(v\d+\.\d+\.\d+)`\s*\|", re.M)
 

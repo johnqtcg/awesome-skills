@@ -31,6 +31,7 @@ Use this checklist for quick and reliable review of Makefile PRs.
 - Build targets inject version/commit/buildTime via `-ldflags` — **if the project has a binary and no version mechanism of its own**. A library-only repo, or one that already stamps versions elsewhere, is not missing anything here.
 - `version` target exists and prints injected variables (**programs only**).
 - Tool versions are pinned (not `@latest`) for CI reproducibility.
+- Installers are downloaded from the pinned tag (`…/$(GOLANGCI_LINT_VERSION)/install.sh`), not `HEAD`/`master`/`main` — CI runs this recipe.
 
 ## 4b) Error propagation — check these by running them, not by reading them
 

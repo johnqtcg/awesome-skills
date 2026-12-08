@@ -79,7 +79,7 @@ Always use `go-version-file` to read Go version from `go.mod`:
 Never hardcode Go version in the workflow. The `go.mod` file is the single source of truth.
 For multi-module repositories, be explicit about which `go.mod` governs each job.
 
-**Cache key correctness — `cache-dependency-path`.** *Behaviour verified against `actions/setup-go@v7.0.0` source on 2026-09-17. Like the version tables in §11 and §16, re-verify before relying on it — this default changed in v6.3.0.*
+**Cache key correctness — `cache-dependency-path`.** *Behaviour verified against `actions/setup-go@v7.0.0` source on 2026-09-17; re-checked 2026-12-08 against `v7.1.0`, which changes no cache code. Like the version tables in §11 and §16, re-verify before relying on it — this default changed in v6.3.0.*
 
 With `cache: true` and no `cache-dependency-path`, `setup-go` hashes **`go.mod`** — not `go.sum` — and finds it with a **non-recursive listing of `GITHUB_WORKSPACE`**, i.e. the repository root only. A step-level or job-level `working-directory` does not move where it looks. Two consequences:
 
@@ -117,7 +117,7 @@ The primary quality gate. Must be fast and comprehensive:
 
 ```yaml
 ci:
-  name: Format · Test · Lint · Build
+  name: Format · Vet · Lint · Test
   runs-on: ubuntu-latest
   timeout-minutes: 15
   steps:
@@ -158,7 +158,7 @@ exact-version rule as §11:
 ```yaml
     # Taskfile.yml — go-task/task
     - name: Install task
-      run: go install github.com/go-task/task/v3/cmd/task@v3.53.1
+      run: go install github.com/go-task/task/v3/cmd/task@v3.55.0
     - name: Run CI gate
       run: task ci
 
@@ -342,6 +342,9 @@ Key principles:
 ```yaml
 govulncheck:
   name: Dependency Vulnerability Check
+  # Push and nightly only (§2): it downloads the vulnerability database, and a
+  # new advisory would otherwise turn unrelated PRs red.
+  if: github.event_name == 'push' || github.event_name == 'schedule'
   runs-on: ubuntu-latest
   timeout-minutes: 10
   steps:
@@ -362,7 +365,7 @@ govulncheck:
       run: make vuln
 ```
 
-The Makefile's `GOVULNCHECK_VERSION` is the only copy of the pin: the job installs through `make install-tools` and runs `make vuln`, the same entrypoints as a local run. (This section used to pin govulncheck in the workflow as well and ask for the two pins to be kept equal — a second copy, against §11.) Without a Makefile, install it inline at the version in the §11 table. `vuln` is deliberately not part of `make ci`, because govulncheck downloads the vulnerability database. Run it on every push or nightly.
+The Makefile's `GOVULNCHECK_VERSION` is the only copy of the pin: the job installs through `make install-tools` and runs `make vuln`, the same entrypoints as a local run. (This section used to pin govulncheck in the workflow as well and ask for the two pins to be kept equal — a second copy, against §11.) Without a Makefile, install it inline at the version in the §11 table. `vuln` is deliberately not part of `make ci`, because govulncheck downloads the vulnerability database; the `if:` above runs it on push and on the nightly schedule, matching `golden-examples.md` §1.
 
 ## 9. Static Analysis Extras
 
@@ -385,7 +388,7 @@ fieldalignment:
         cache: true
 
     - name: Install fieldalignment
-      run: go install golang.org/x/tools/go/analysis/passes/fieldalignment/cmd/fieldalignment@v0.50.0
+      run: go install golang.org/x/tools/go/analysis/passes/fieldalignment/cmd/fieldalignment@v0.53.0
 
     - name: Run fieldalignment
       run: $(go env GOPATH)/bin/fieldalignment ./...
@@ -440,13 +443,13 @@ When there is no such entrypoint, pin in the workflow. **golangci-lint is the ex
 # CI workflow — only when the repo has no install-tools target
 - name: Install golangci-lint
   run: |
-    curl -sSfL https://raw.githubusercontent.com/golangci/golangci-lint/v2.13.2/install.sh -o "$RUNNER_TEMP/golangci-lint-install.sh"
-    sh "$RUNNER_TEMP/golangci-lint-install.sh" -b "$(go env GOPATH)/bin" v2.13.2
+    curl -sSfL https://raw.githubusercontent.com/golangci/golangci-lint/v2.15.0/install.sh -o "$RUNNER_TEMP/golangci-lint-install.sh"
+    sh "$RUNNER_TEMP/golangci-lint-install.sh" -b "$(go env GOPATH)/bin" v2.15.0
 ```
 
 ```make
 # Makefile — the single source of truth when it exists
-GOLANGCI_LINT_VERSION ?= v2.13.2
+GOLANGCI_LINT_VERSION ?= v2.15.0
 ```
 
 ### Pinned tool versions used throughout this skill (single source of truth)
@@ -458,29 +461,50 @@ The golangci-lint row's path identifies the tool; it is not installed from it.
 
 | Tool | Install path | Pinned | Latest verified |
 |------|--------------|--------|-----------------|
-| golangci-lint | `github.com/golangci/golangci-lint/v2/cmd/golangci-lint` | `v2.13.2` | 2026-09-16 |
-| govulncheck | `golang.org/x/vuln/cmd/govulncheck` | `v1.8.0` | 2026-09-16 |
-| fieldalignment | `golang.org/x/tools/go/analysis/passes/fieldalignment/cmd/fieldalignment` | `v0.50.0` | 2026-09-16 |
-| task | `github.com/go-task/task/v3/cmd/task` | `v3.53.1` | 2026-09-16 |
-| mage | `github.com/magefile/mage` | `v1.17.2` | 2026-09-16 |
+| golangci-lint | `github.com/golangci/golangci-lint/v2/cmd/golangci-lint` | `v2.15.0` | 2026-12-08 |
+| govulncheck | `golang.org/x/vuln/cmd/govulncheck` | `v1.10.0` | 2026-12-08 |
+| fieldalignment | `golang.org/x/tools/go/analysis/passes/fieldalignment/cmd/fieldalignment` | `v0.53.0` | 2026-12-08 |
+| task | `github.com/go-task/task/v3/cmd/task` | `v3.55.0` | 2026-12-08 |
+| mage | `github.com/magefile/mage` | `v1.17.2` | 2026-12-08 |
 
 Rules:
 - Every `go install` in CI must use an exact version tag — never `@latest`.
 - When the Makefile has `install-tools`, CI calls it instead of pinning a second copy.
 - Prefer `go install` for Go tools that ship no installer (govulncheck, task, mage). golangci-lint does ship one and does not support source builds — use it.
 - Never `curl … | sh`: download to a file first, so a failed download fails the step.
-- Fetch the installer from the **same tag as the binary** (`…/golangci-lint/v2.13.2/install.sh`),
-  never `HEAD`. Pinning the version argument while running whatever `HEAD/install.sh`
-  is today pins the binary and leaves the script that downloads it mutable.
+- Fetch the installer from the **same tag as the binary** (`…/golangci-lint/v2.15.0/install.sh`),
+  never `HEAD`, `master` or `main`. Pinning the version argument while running whatever
+  `HEAD/install.sh` is today pins the binary and leaves the script that downloads it mutable.
+- **The rule covers the Makefile too.** When CI calls `make install-tools`, the
+  Makefile's recipe *is* what CI runs, so a `HEAD/install.sh` or an unpinned `@latest`
+  install there defeats every pin in the workflow. The discovery probe reports such lines as
+  `install-risk` rows. Fix them in the Makefile (`…/golangci-lint/$(GOLANGCI_LINT_VERSION)/install.sh`,
+  via `$go-makefile-writer`) and list the change in the output; do not paper over it
+  with a second, correctly pinned install step in the workflow.
+- Three of the pinned releases declare `go 1.26` or later in their `go.mod`
+  (govulncheck `v1.10.0` and fieldalignment's x/tools `v0.53.0`: `go 1.26.0`; task
+  `v3.55.0`: `go 1.26.8`), so `go install` needs a Go 1.26+ toolchain, or
+  `GOTOOLCHAIN=auto` to download one. On an older toolchain pin an earlier release
+  rather than the table's. (Read from each tag's `go.mod` on 2026-12-08.)
 - **Re-verify before generating**, exactly as §16 requires for actions — these
   rot on the same clock. The table records when it was last checked, not a
-  guarantee that it is still current:
+  guarantee that it is still current. `git ls-remote` needs no login or token:
   ```bash
-  gh api repos/golangci/golangci-lint/releases/latest --jq .tag_name
-  gh api repos/golang/vuln/tags --jq '.[0].name'
+  # Highest vX.Y.Z release tag of a GitHub repository. The exact-match grep drops
+  # pre-releases and sub-module tags (x/tools also carries gopls/vX.Y.Z).
+  latest_tag() {
+    git ls-remote --tags --refs "https://github.com/$1.git" \
+      | sed 's|.*refs/tags/||' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -1
+  }
+  latest_tag golangci/golangci-lint   # golangci-lint
+  latest_tag golang/vuln              # govulncheck
+  latest_tag golang/tools             # fieldalignment
+  latest_tag go-task/task             # task
+  latest_tag magefile/mage            # mage
   ```
-  If the real latest is higher, prefer it and update the table and every example
-  together.
+  With an authenticated `gh`, `gh api repos/golangci/golangci-lint/releases/latest --jq .tag_name`
+  gives the same answer. If the real latest is higher, prefer it and update the
+  table and every example together.
 
 ## 12. Secret Management
 
@@ -493,20 +517,32 @@ For jobs that need secrets (deploy, push, API keys):
     API_TOKEN: ${{ secrets.API_TOKEN }}
 ```
 
-**The rule GitHub already enforces, stated plainly:** a `pull_request` run from a **fork** receives **no secrets at all** and a **read-only `GITHUB_TOKEN`**, and cannot write to the base branch's cache scope. A `pull_request` run from a **branch in the same repository** receives secrets normally. You do not need an `if:` to stop a fork from reading a secret — the platform does that.
+**The rule GitHub enforces by default, stated plainly:** a `pull_request` run from a **fork** receives **no secrets at all** and a **read-only `GITHUB_TOKEN`**, and cannot write to the base branch's cache scope. A `pull_request` run from a **branch in the same repository** receives secrets normally — **unless Dependabot triggered it**.
 
-What an `if:` is actually for: a fork PR that reaches a secret-dependent step gets an **empty** secret and fails somewhere confusing (a 401 from an API, a blank registry password). Guard to skip the job cleanly, not to plug a leak.
+Two exceptions decide what the guard must look like:
+
+- **Dependabot runs are treated like fork runs.** Its branches live in the same repository, so the same-repo check passes, but a run that Dependabot triggers (`pull_request`, `push` and a few other events) gets a read-only token and **only Dependabot secrets** — Actions secrets are empty. The restriction survives a re-run by a human. This skill's §16 recommends Dependabot, so every repository that follows it has these runs.
+- **A private or internal repository can opt in to sending secrets to fork PRs** (Settings → Actions → *Fork pull request workflows*: "Send secrets … to workflows from pull requests"). With that on, the platform no longer withholds them, and the `if:` is the only thing keeping fork-authored code away from the secret.
+
+What an `if:` is for, then: on a default-configured repository, a fork or Dependabot run that reaches a secret-dependent step gets an **empty** secret and fails somewhere confusing (a 401 from an API, a blank registry password), so the guard skips the job cleanly. On a repository that opted in, the guard is the access control.
 
 Rules:
 - Never echo or log secrets.
 - Use `${{ secrets.* }}` for all sensitive values.
-- Guard secret-dependent jobs with **both halves** — the event clause and the
-  same-repo check — so the job skips fork PRs and nothing else:
-  `if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository`.
-  Either half alone is wrong. The same-repo check alone is **false on `push` and
-  `schedule`** (there is no `pull_request` in the event), so the job quietly
-  stops running on `main` — and a skipped job passes a required check. The
-  event check alone also skips same-repo PRs, where the secret is present.
+- Guard secret-dependent jobs with **all three clauses** — the Dependabot
+  check, the event clause and the same-repo check — so the job skips exactly
+  the runs that lack the secret:
+  `if: github.actor != 'dependabot[bot]' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)`.
+  Dropping any one of them is wrong. The same-repo check alone is **false on
+  `push` and `schedule`** (there is no `pull_request` in the event), so the job
+  quietly stops running on `main` — and a skipped job passes a required check.
+  The event check alone also skips same-repo PRs, where the secret is present.
+  Without the actor check, every Dependabot PR runs the job with an empty
+  secret and fails. (`github.actor` keeps the original triggering actor on a
+  re-run, which is the same rule GitHub applies to the restriction.)
+- If the job must run on Dependabot PRs too, store the secret a second time as
+  a **Dependabot secret** (Settings → Secrets and variables → Dependabot) and
+  drop the actor clause — say so in a comment next to the `if:`.
 - **`pull_request_target` is the real exposure.** It runs in the *base* branch's
   context with full secrets and a writable token. Never combine it with a
   checkout of the PR head SHA: that executes fork-authored code with your
@@ -523,14 +559,17 @@ Go's support policy covers the **two most recent majors** — an older major rec
 
 | Toolchain | Supported majors | Latest verified |
 |-----------|------------------|-----------------|
-| `go` | `1.26`, `1.27` | 2026-09-17 |
+| `go` | `1.26`, `1.27` | 2026-12-08 |
 
 Every Go-version matrix in this skill uses these majors. When you bump this row, bump every example too — `scripts/tests/test_skill_contract.py::TestGoVersionCurrency` fails if they drift apart, and that failure is the reminder to re-verify.
 
 **Re-verify before generating**, exactly as for §16 — do not trust the numbers above:
 
 ```bash
-curl -s 'https://go.dev/dl/?mode=json' | grep -o '"version": *"go[0-9.]*"' | head -2
+# Newest Go release; it and the major before it are the supported pair.
+git ls-remote --tags --refs https://github.com/golang/go.git \
+  | sed 's|.*refs/tags/||' | grep -E '^go1\.[0-9]+(\.[0-9]+)?$' | sort -V | tail -1
+# or: curl -s 'https://go.dev/dl/?mode=json' | grep -o '"version": *"go[0-9.]*"' | head -2
 ```
 
 ```yaml
@@ -541,9 +580,19 @@ ci:
   runs-on: ubuntu-latest
   timeout-minutes: 15
   steps:
+    - uses: actions/checkout@v7
+      with:
+        persist-credentials: false
+
     - uses: actions/setup-go@v7
       with:
         go-version: ${{ matrix.go-version }}
+
+    - name: Install tools
+      run: make install-tools
+
+    - name: Run CI gate
+      run: make ci
 ```
 
 Use matrix only when:
@@ -593,10 +642,10 @@ Third-party actions run with access to your repository token. Their versions mov
 
 | Action | Pinned major | Latest verified |
 |--------|--------------|-----------------|
-| `actions/checkout` | `v7` | 2026-07-16 |
-| `actions/setup-go` | `v7` | 2026-07-16 |
-| `dorny/paths-filter` | `v4` | 2026-07-16 |
-| `actions/upload-artifact` | `v7` | 2026-07-16 |
+| `actions/checkout` | `v7` | 2026-12-08 |
+| `actions/setup-go` | `v7` | 2026-12-08 |
+| `dorny/paths-filter` | `v4` | 2026-12-08 |
+| `actions/upload-artifact` | `v7` | 2026-12-08 |
 
 Every YAML example in this skill uses these majors. When you bump a row here, bump every example too — `scripts/tests/test_skill_contract.py::TestActionVersionCurrency` fails if they drift apart, and that failure is the reminder to re-verify.
 
@@ -607,7 +656,10 @@ Every YAML example in this skill uses these majors. When you bump a row here, bu
 Newer majors ship often. Before writing a workflow, confirm the current release rather than trusting any embedded number:
 
 ```bash
-# Latest release tag for an action (needs gh auth or a token)
+# Latest release tag for an action — no login needed (latest_tag is defined in §11)
+latest_tag actions/setup-go
+latest_tag actions/checkout
+# With an authenticated gh instead:
 gh api repos/actions/setup-go/releases/latest --jq .tag_name
 gh api repos/actions/checkout/releases/latest --jq .tag_name
 ```
@@ -629,15 +681,15 @@ nothing else to run. (`scripts/tests/test_golden_yaml.py` checks every checkout 
 - **High-security / regulated repositories — pin the full 40-char commit SHA, with the human-readable version in a trailing comment.** A moved tag cannot then swap the code under you (tags are mutable; a SHA is not):
 
   ```yaml
-  - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+  - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
     with:
       persist-credentials: false
-  - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+  - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
     with:
       go-version-file: go.mod
   ```
 
-  Resolve the SHA for a tag with `gh api repos/actions/checkout/git/refs/tags/v7.0.0 --jq .object.sha` (dereference annotated tags to the commit). GitHub org/repo policy can *require* SHA pins for all actions — honour that setting when it is on.
+  Resolve the commit SHA for a tag with `git ls-remote https://github.com/actions/checkout.git refs/tags/v7.0.1 'refs/tags/v7.0.1^{}' | tail -1` — the `^{}` line, present only for an annotated tag, is the commit that tag points at. GitHub org/repo policy can *require* SHA pins for all actions — honour that setting when it is on.
 
 ### Keep pins fresh automatically
 

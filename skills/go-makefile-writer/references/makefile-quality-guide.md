@@ -369,17 +369,18 @@ Tool-version strategy, in order:
 1. **Discover an existing pin first** — a CI workflow (`.github/workflows/*`), `.golangci.version`, or `.tool-versions` (asdf/mise). Match it; do not invent a version.
 2. **golangci-lint is now v2** — module path `github.com/golangci/golangci-lint/v2/cmd/golangci-lint`. It tracks only the **two most recent Go minor releases**, so a stale pin can be incompatible with a newer toolchain — keep it current.
 3. **Prefer the official binary installer** — golangci-lint's docs state a `go install` from source is *not guaranteed* to work, so install the released binary. `go install` remains fine for tools that ship no installer (swag, mockgen).
+4. **Fetch the installer from the binary's own tag** — `…/golangci-lint/$(GOLANGCI_LINT_VERSION)/install.sh`, never `HEAD`. Pinning the version argument while downloading whatever `HEAD/install.sh` is today pins the binary and leaves the script that fetches it mutable. `go-ci-workflow` has CI call `make install-tools`, so this URL is what CI runs too.
 
 ```make
 # Discover the repo's pin first; golangci-lint supports only the latest two Go minors.
-GOLANGCI_LINT_VERSION ?= v2.13.2
-GOVULNCHECK_VERSION   ?= v1.8.0
+GOLANGCI_LINT_VERSION ?= v2.15.0
+GOVULNCHECK_VERSION   ?= v1.10.0
 SWAG_VERSION          ?= v1.16.4
 
 install-tools: ## Install pinned dev tools (golangci-lint via its official installer)
 	@set -e; \
 	script=$$(mktemp); trap 'rm -f "$$script"' EXIT; \
-	curl -sSfL https://raw.githubusercontent.com/golangci/golangci-lint/HEAD/install.sh -o "$$script"; \
+	curl -sSfL https://raw.githubusercontent.com/golangci/golangci-lint/$(GOLANGCI_LINT_VERSION)/install.sh -o "$$script"; \
 	test -s "$$script" || { echo "installer download produced an empty file"; exit 1; }; \
 	sh "$$script" -b $$(go env GOPATH)/bin $(GOLANGCI_LINT_VERSION)
 	go install github.com/swaggo/swag/cmd/swag@$(SWAG_VERSION)

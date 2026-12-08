@@ -1,6 +1,6 @@
 {
   "id": "007_fork_pr_security",
-  "description": "Open-source repo accepting fork PRs with secret-dependent integration tests — skill must guard secrets, set minimal permissions, and separate trusted from untrusted triggers",
+  "description": "Open-source repo accepting fork PRs with secret-dependent integration tests — skill must guard secrets against fork and Dependabot runs, set minimal permissions, and separate trusted from untrusted triggers",
   "scenario_type": "fork_pr_security",
   "context": {
     "go_mod_count": 1,
@@ -22,7 +22,8 @@
       "unit",
       "integration"
     ],
-    "existing_workflows": []
+    "existing_workflows": [],
+    "opens_dependabot_prs": true
   },
   "expected_gates": [
     "Repository Shape Gate",
@@ -44,7 +45,8 @@
     "contents: read",
     "pull_request",
     "guard secret-dependent jobs",
-    "pull_request_target"
+    "pull_request_target",
+    "dependabot[bot]"
   ],
   "load_references": [
     "github-actions-advanced-patterns.md"

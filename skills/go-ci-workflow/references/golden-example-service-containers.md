@@ -27,7 +27,7 @@ permissions:
 
 jobs:
   ci:
-    name: Format · Test · Lint · Build
+    name: Format · Vet · Lint · Test
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:

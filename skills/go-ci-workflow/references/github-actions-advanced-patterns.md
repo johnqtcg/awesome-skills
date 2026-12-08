@@ -81,24 +81,37 @@ Gate secret-dependent jobs with event and repo checks:
 
 ```yaml
 api-integration:
-  # Skips ONLY fork PRs. Runs on push, schedule, workflow_dispatch and
-  # same-repository PRs — every event where the secret is actually present.
+  # Skips the runs that do not get Actions secrets: fork PRs and anything
+  # Dependabot triggers. Runs on push, schedule, workflow_dispatch and
+  # same-repository PRs by people — every run where the secret is present.
   if: >-
-    github.event_name != 'pull_request' ||
-    github.event.pull_request.head.repo.full_name == github.repository
+    github.actor != 'dependabot[bot]' &&
+    (github.event_name != 'pull_request' ||
+     github.event.pull_request.head.repo.full_name == github.repository)
   runs-on: ubuntu-latest
   timeout-minutes: 20
   steps:
+    - uses: actions/checkout@v7
+      with:
+        persist-credentials: false
+
+    - name: Set up Go
+      uses: actions/setup-go@v7
+      with:
+        go-version-file: go.mod
+        cache: true
+
     - name: Run integration tests
       run: make test-api-integration
       env:
         API_TOKEN: ${{ secrets.API_TOKEN }}
 ```
 
-The same-repo comparison is what excludes forks; the event clause is what keeps every other event running. **Do not use either half alone:**
+The same-repo comparison is what excludes forks; the event clause is what keeps every other event running; the actor clause excludes Dependabot. **Do not drop any of the three:**
 
 - The fork check alone is **false on `push` and `schedule`** — there is no `pull_request` in the event, so the job silently stops running on `main`. A skipped job counts as passing for a required status check, so nothing turns red.
 - Listing trusted events (`github.event_name == 'push' || …`) drops whichever ones you forgot — typically `schedule`, the nightly sweep the secret-dependent job was meant for.
+- Without the actor clause, every Dependabot PR passes the same-repo check and runs the job with an empty secret, because Dependabot-triggered runs get only Dependabot secrets (`workflow-quality-guide.md` §12). If the job has to run on those PRs, add the secret as a Dependabot secret and drop the clause instead.
 
 **`pull_request_target` warning:**
 

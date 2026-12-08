@@ -2,7 +2,7 @@
 
 Use these as shape references for final output. Each example includes full context, job architecture, and annotated workflow YAML.
 
-> **Action versions** in these examples (`checkout@v7`, `setup-go@v7`, …) were verified current on 2026-07-16. They are a starting point, not permanent truth — re-verify the latest major and choose your pinning tier (major tag vs. full commit SHA) per `workflow-quality-guide.md` §16 before copying into a repository.
+> **Action versions** in these examples (`checkout@v7`, `setup-go@v7`, …) were verified current on 2026-12-08. They are a starting point, not permanent truth — re-verify the latest major and choose your pinning tier (major tag vs. full commit SHA) per `workflow-quality-guide.md` §16 before copying into a repository.
 
 ## Table of Contents
 
@@ -49,7 +49,7 @@ permissions:
 
 jobs:
   ci:
-    name: Format · Test · Lint · Build
+    name: Format · Vet · Lint · Test
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -171,8 +171,8 @@ jobs:
       # still exits 0, because a pipeline reports only `sh`'s status.
       - name: Install golangci-lint
         run: |
-          curl -sSfL https://raw.githubusercontent.com/golangci/golangci-lint/v2.13.2/install.sh -o "$RUNNER_TEMP/golangci-lint-install.sh"
-          sh "$RUNNER_TEMP/golangci-lint-install.sh" -b "$(go env GOPATH)/bin" v2.13.2
+          curl -sSfL https://raw.githubusercontent.com/golangci/golangci-lint/v2.15.0/install.sh -o "$RUNNER_TEMP/golangci-lint-install.sh"
+          sh "$RUNNER_TEMP/golangci-lint-install.sh" -b "$(go env GOPATH)/bin" v2.15.0
 
       # INLINE FALLBACK — no make target available.
       # Branch on gofmt's exit STATUS: on a file that does not parse it prints
@@ -219,11 +219,11 @@ jobs:
 ## 3) Fork PR Security (Guarded Secrets)
 
 - **Repository shape**: single-module service
-- **Security challenge**: external contributors submit PRs from forks; `pull_request` events CANNOT access repository secrets
+- **Security challenge**: external contributors submit PRs from forks, and Dependabot opens PRs from same-repo branches; neither run gets the repository's Actions secrets
 - **Jobs**: `ci` (always runs) — secret-dependent upload step guarded by `if:` condition
 - **Trigger**: `pull_request` only
 - **Permissions**: `contents: read` (minimum required; no escalation)
-- **Local parity**: full for core gate; partial for fork contributors (secret steps skipped automatically)
+- **Local parity**: full for core gate; partial for fork and Dependabot PRs (secret steps skipped by the guard)
 - **Assumptions**: `make ci` runs full gate without secrets; `CODECOV_TOKEN` needed only for coverage upload
 
 ### Complete Workflow
@@ -262,11 +262,12 @@ jobs:
       - name: Run CI
         run: make ci COVER_MIN=80
 
-      # Skips only fork PRs, which receive no secrets. The event clause keeps the
-      # step running if this workflow later gains `push` or `schedule`: the fork
-      # check alone is false there (no pull_request in the event).
+      # Skips the runs that get no Actions secrets: fork PRs and Dependabot PRs
+      # (same-repo branches, but Dependabot secrets only). The event clause keeps
+      # the step running if this workflow later gains `push` or `schedule`: the
+      # fork check alone is false there (no pull_request in the event).
       - name: Upload Coverage
-        if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+        if: github.actor != 'dependabot[bot]' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
         env:
           CODECOV_TOKEN: ${{ secrets.CODECOV_TOKEN }}
         run: make coverage-upload
@@ -281,7 +282,7 @@ jobs:
 | `ci` execution path | `make target` (full parity) |
 | Trigger | `pull_request` |
 | Permissions | `contents: read` |
-| Fork PR guard | the canonical guard on the Upload Coverage step: event clause OR same-repo check |
-| Local parity | full (core gate); partial (secret steps skipped for fork contributors) |
+| Fork PR guard | the canonical guard on the Upload Coverage step: not Dependabot AND (event clause OR same-repo check) |
+| Local parity | full (core gate); partial (secret steps skipped for fork and Dependabot PRs) |
 | Missing targets | none |
 | Recommended follow-up | never use `pull_request_target` for CI; see `github-actions-advanced-patterns.md` § 2) Fork PR Safety |

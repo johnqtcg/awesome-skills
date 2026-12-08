@@ -204,7 +204,8 @@ class DiscoverScriptTests(unittest.TestCase):
             "$(BIN): main.go\n\tgo build\n"
             "build test: deps\n\techo \"a: b\"\n"
             "ci:: lint\n\t@true\n"
-            "deps: GOFLAGS = -x\n")
+            "deps: GOFLAGS = -x\n"
+            "POSIX ::= 1\nIMMEDIATE :::= 2\n")
         rows = tsv_rows(run_discovery(self.repo))
         targets = [r[1] for r in rows if r[0] == "makefile-target"]
         self.assertEqual(["build", "test", "ci", "deps"], targets)
@@ -231,6 +232,70 @@ class DiscoverScriptTests(unittest.TestCase):
             [("test-type", "build-tag:e2e", "app/e2e_test.go"),
              ("test-type", "build-tag:integration", "store/a_integration_test.go")],
             sorted(rows))
+
+    def test_mutable_installer_references_are_reported(self) -> None:
+        """CI calls `make install-tools`, so a moving URL in that recipe is what CI
+        runs, whatever the workflow pins. go-makefile-writer's golden Makefiles
+        fetched golangci-lint's `HEAD/install.sh` and nothing reported it."""
+        (self.repo / "Makefile").write_text(
+            "# never curl https://raw.githubusercontent.com/o/r/HEAD/install.sh\n"
+            "install-tools:\n"
+            "\tcurl -sSfL https://raw.githubusercontent.com/golangci/golangci-lint/HEAD/install.sh -o \"$$s\"\n"
+            "\tcurl -sSfL \"https://raw.githubusercontent.com/golangci/golangci-lint/$(V)/install.sh\" -o s\n"
+            "\tgo install golang.org/x/vuln/cmd/govulncheck@latest\n"
+            "\tgo install golang.org/x/vuln/cmd/govulncheck@latest\n"
+            "\tcurl -L 'https://github.com/acme/t/raw/main/get.sh' -o g\n"
+            "\tcurl -L https://github.com/acme/t/releases/latest/download/t.tgz | tar xz\n"
+            "\tgo install golang.org/x/tools/cmd/goimports@v0.53.0\n")
+        (self.repo / "build").mkdir()
+        (self.repo / "build" / "tools.mk").write_text(
+            "x:\n\tcurl https://raw.githubusercontent.com/a/b/master/i.sh -o i\n")
+        (self.repo / "vendor" / "x").mkdir(parents=True)
+        (self.repo / "vendor" / "x" / "Makefile").write_text("y:\n\tgo install a/b@latest\n")
+        rows = [r for r in tsv_rows(run_discovery(self.repo)) if r[0] == "install-risk"]
+        self.assertEqual(
+            [("install-risk", "github.com/acme/t/raw/main/get.sh", "Makefile"),
+             ("install-risk", "github.com/acme/t/releases/latest/download/t.tgz", "Makefile"),
+             ("install-risk", "golang.org/x/vuln/cmd/govulncheck@latest", "Makefile"),
+             ("install-risk", "raw.githubusercontent.com/a/b/master/i.sh", "build/tools.mk"),
+             ("install-risk", "raw.githubusercontent.com/golangci/golangci-lint/HEAD/install.sh",
+              "Makefile")],
+            sorted(rows))
+
+    def test_negated_build_tags_are_not_reported(self) -> None:
+        """`//go:build !integration` marks the unit tests that must NOT run in the
+        integration lane. The probe used to split on `!` and report it as
+        `build-tag:integration`, which sends the skill off to add an integration
+        job that runs no tagged test at all."""
+        (self.repo / "go.mod").write_text("module x\n\ngo 1.26\n")
+        files = {
+            "a/unit_test.go": "//go:build !integration\n\npackage a\n",
+            "a/group_test.go": "//go:build !(e2e || smoke) && linux\n\npackage a\n",
+            "a/spaced_test.go": "//go:build ! nightly\n\npackage a\n",
+            "a/old_test.go": "// +build !slow,fast\n\npackage a\n",
+            "a/double_test.go": "//go:build !!chaos\n\npackage a\n",
+            "a/mixed_test.go": "//go:build (load && !race) || !soak\n\npackage a\n",
+        }
+        for rel, body in files.items():
+            path = self.repo / rel
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(body)
+        rows = [r for r in tsv_rows(run_discovery(self.repo)) if r[1].startswith("build-tag:")]
+        self.assertEqual(
+            [("test-type", "build-tag:chaos", "a/double_test.go"),
+             ("test-type", "build-tag:fast", "a/old_test.go"),
+             ("test-type", "build-tag:load", "a/mixed_test.go")],
+            sorted(rows))
+
+    def test_a_tag_negated_in_one_file_and_required_in_another_is_reported(self) -> None:
+        """The usual pair: unit tests say `!integration`, the integration tests say
+        `integration`. The positive file is the one cited."""
+        (self.repo / "go.mod").write_text("module x\n\ngo 1.26\n")
+        (self.repo / "a").mkdir()
+        (self.repo / "a" / "a_test.go").write_text("//go:build !integration\n\npackage a\n")
+        (self.repo / "a" / "b_test.go").write_text("//go:build integration\n\npackage a\n")
+        rows = [r for r in tsv_rows(run_discovery(self.repo)) if r[1].startswith("build-tag:")]
+        self.assertEqual([("test-type", "build-tag:integration", "a/b_test.go")], rows)
 
     def test_vendored_go_mod_does_not_trigger_multi_module(self) -> None:
         """A vendored dependency's go.mod must not read as a nested module."""

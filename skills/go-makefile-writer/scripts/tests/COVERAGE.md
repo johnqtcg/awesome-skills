@@ -149,7 +149,7 @@ refuted. With the leg, all three copies went red and were fixed.
 | Capability | Negative cases (must fail) | Positive cases (must pass) |
 |---|---|---|
 | `fmt-check` | unformatted file; file that does not parse — which must also be **named** in the output, on every leg; a real package **next to** a `testdata/` fixture that does not parse / is unformatted (the exclusion must not widen) | gofmt-clean tree; a deliberately invalid `testdata/` fixture, an unformatted file under `vendor/`, `_scratch/` and `.hidden/` (the go tool builds none of them — `gofmt -l .` failed on the first two, 2026-12-07); a tree with no `.go` file (`gofmt` with an empty list would read stdin) |
-| `install-tools` | download fails (curl exit 22); download is empty | installer downloads and runs |
+| `install-tools` | download fails (curl exit 22); download is empty; installer fetched from a ref other than the binary's version (every copy fetched `HEAD/install.sh` until 2026-12-08 — red on all three, seen 2026-12-08) | installer downloads and runs |
 | `generate-check` | rewritten tracked file; rewritten **untracked** file; further change to an already-dirty file; generator deletes a tracked file; generator itself fails | no-op generator; unrelated pre-existing dirt; unrelated pre-existing **deletion** |
 | `cover-check` | real module at 50%, threshold 90 | same module, threshold 10 |
 | `check-fast` | a failing test **next to a passing package** (so the evidence check cannot mask an ignored exit status); **no test ran at all** (`go test` exits 0); a failing test with **inherited `GOFLAGS`** `-run=^$`, `-skip=.` and `-run=^$ -bench=.` (go prints `ok … [no tests to run]`, and with `-bench` not even that marker — the `ok`-line check shipped until 2026-12-07 passed all three); the failure must sit in the **last 40 lines** of output with 60 passing tests in a later package (what the Stop hook shows the agent); a `go vet` finding **outside `go test`'s built-in vet subset** (copylocks — a printf finding fails `go test` too and would hide a lost `go vet` line); an unformatted file (via the `fmt-check` prerequisite) | formatted, vet-clean module whose test passes |
@@ -229,8 +229,8 @@ also requires the "no Fuzz targets found" message).
 | Contract tests (`test_skill_contract.py`) | 67 |
 | Golden-review tests (`test_golden_reviews.py`) | 24 |
 | Executable-asset tests (`test_executable_assets.py`) | 35 |
-| Shipped-recipe contract tests (`test_shipped_recipes.py`) | 67 |
-| **Total** | **193** |
+| Shipped-recipe contract tests (`test_shipped_recipes.py`) | 68 |
+| **Total** | **194** |
 
 These counts are checked against live discovery by
 `test_skill_contract.py::TestCoverageCountsAreNotStale`, so a stale figure

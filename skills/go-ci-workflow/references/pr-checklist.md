@@ -37,6 +37,10 @@ Use this checklist for quick and reliable review of GitHub Actions CI workflow P
 - All `go install` commands use exact pinned versions (no `@latest`).
 - When the Makefile has `install-tools`, CI calls it — no second copy of a pin
   in the workflow.
+- The Makefile's `install-tools` downloads from pinned references only: no
+  `…/HEAD/install.sh`, `releases/latest`, or `@latest` (the probe's
+  `install-risk` rows). CI runs that recipe, so a mutable URL there undoes every
+  pin in the workflow.
 - golangci-lint comes from its binary installer (downloaded to a file, then
   run), not `go install`.
 - Tools are installed only in the jobs that need them.
@@ -49,9 +53,15 @@ Use this checklist for quick and reliable review of GitHub Actions CI workflow P
 
 ## 7) Secret and Security
 - Secrets use `${{ secrets.* }}` (never hardcoded).
-- Secret-dependent jobs gated against fork PRs with BOTH halves —
-  `github.event_name != 'pull_request' || <same-repo check>` — so `push` and
-  `schedule` still run them. The same-repo check alone skips them there.
+- Secret-dependent jobs gated with all three clauses —
+  `github.actor != 'dependabot[bot]' && (github.event_name != 'pull_request' || <same-repo check>)` —
+  so `push` and `schedule` still run them, and fork and Dependabot runs (which
+  get no Actions secrets) skip them. The same-repo check alone skips `push` and
+  `schedule`; without the actor check every Dependabot PR fails on an empty
+  secret, unless the secret is also stored as a Dependabot secret.
+- On a private repository, check whether *Send secrets to workflows from pull
+  requests* is on: then fork PRs do receive secrets and the `if:` is the only
+  control between fork code and the secret.
 - No sensitive data in job logs.
 - `actions/*` pinned to the majors in `workflow-quality-guide.md` §16 (that
   table is the single source of truth — do not copy a version from here), or to

@@ -453,6 +453,31 @@ class InstallToolsContractTests(_ContractCase):
                 self.assert_fails(r, "install-tools", env=env,
                                   why="the download produced an empty installer")
 
+    def test_installer_comes_from_the_binarys_own_tag(self):
+        """Pinning the version argument while downloading `HEAD/install.sh` pins
+        the binary and leaves the script that fetches it mutable. go-ci-workflow
+        has CI call `make install-tools`, so the URL this recipe downloads is the
+        one CI runs. Every shipped copy fetched HEAD until 2026-12-08."""
+        log = self.proj / "calls.log"
+        env = self._fake_curl(
+            '#!/bin/sh\nout=""\n'
+            f'for a in "$@"; do case "$a" in http*) echo "url $a" >> "{log}";; esac; done\n'
+            'while [ $# -gt 0 ]; do if [ "$1" = "-o" ]; then out="$2"; fi; shift; done\n'
+            "cat > \"$out\" <<'EOS'\n#!/bin/sh\n"
+            f'for a in "$@"; do last="$a"; done\necho "version $last" >> "{log}"\nEOS\nexit 0\n')
+        for r in self._targets():
+            with self.subTest(origin=r.origin):
+                log.unlink(missing_ok=True)
+                self.assert_passes(r, "install-tools", env=env,
+                                   why="the installer downloaded and ran cleanly")
+                lines = log.read_text().splitlines()
+                refs = {re.search(r"/golangci-lint/([^/]+)/install\.sh", l).group(1)
+                        for l in lines if l.startswith("url ")}
+                versions = {l.split(" ", 1)[1] for l in lines if l.startswith("version ")}
+                self.assertTrue(refs and versions, f"no download or install recorded: {lines}")
+                self.assertEqual(versions, refs,
+                                 f"{r.origin}: installer fetched from {refs}, binary {versions}")
+
     def test_successful_download_passes(self):
         env = self._fake_curl(
             '#!/bin/sh\nout=""\nwhile [ $# -gt 0 ]; do '

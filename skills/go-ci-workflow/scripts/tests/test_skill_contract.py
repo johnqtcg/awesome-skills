@@ -27,7 +27,7 @@ GOLDEN_SERVICE_CONTAINERS = REF_DIR / "golden-example-service-containers.md"
 DISCOVER_SCRIPT = SKILL_DIR / "scripts" / "discover_ci_needs.sh"
 RUN_REGRESSION = SKILL_DIR / "scripts" / "run_regression.sh"
 
-# §16 pinning-policy table rows: | `actions/checkout` | `v7` | 2026-07-16 |
+# §16 pinning-policy table rows: | `actions/checkout` | `v7` | 2026-12-08 |
 POLICY_ROW_RE = re.compile(
     r"^\|\s*`(?P<action>[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)`\s*\|\s*`(?P<major>v\d+)`\s*\|",
     re.MULTILINE,
@@ -406,7 +406,30 @@ class TestWorkflowQualityGuide(unittest.TestCase):
         # what let five tool pins rot unnoticed.
         self.assertIn("Re-verify before generating", self.wqg_text)
         self.assertIn("single source of truth", self.wqg_text)
+        # The primary recipe must work without a login: `gh api` needs auth,
+        # and an agent without it skipped the check rather than run it.
+        self.assertIn("latest_tag golangci/golangci-lint", self.wqg_text)
         self.assertRegex(self.wqg_text, r"gh api repos/[\w./-]+/releases/latest")
+
+    def test_latest_tag_recipe_picks_the_highest_release(self) -> None:
+        """Run the shipped `latest_tag` function against canned `git ls-remote`
+        output. A lexical sort picks v2.9.0 over v2.15.0, and without the exact-
+        match grep a pre-release or x/tools' `gopls/v0.99.0` wins."""
+        m = re.search(r"(latest_tag\(\) \{.*?\n\s*\})", self.wqg_text, re.S)
+        self.assertIsNotNone(m, "§11 no longer ships the latest_tag recipe")
+        func = "\n".join(line.strip() for line in m.group(1).splitlines())
+        canned = "\n".join(f"0000000000000000000000000000000000000000\trefs/tags/{tag}" for tag in (
+            "v2.9.0", "v2.15.0", "v2.16.0-beta.1", "gopls/v0.99.0", "v2.10.3", "v10.0.0-rc1"))
+        with tempfile.TemporaryDirectory() as tmp:
+            fake_git = Path(tmp) / "git"
+            fake_git.write_text(f"#!/bin/sh\ncat <<'EOF'\n{canned}\nEOF\n")
+            fake_git.chmod(0o755)
+            out = subprocess.run(
+                ["bash", "-c", func + "\nlatest_tag acme/tool"],
+                capture_output=True, text=True, timeout=30,
+                env={**os.environ, "PATH": f"{tmp}:{os.environ.get('PATH', '')}"})
+        self.assertEqual(0, out.returncode, out.stderr)
+        self.assertEqual("v2.15.0", out.stdout.strip())
 
     def test_wqg_mentions_monorepo(self) -> None:
         self.assertIn("monorepo", self.wqg_text.lower())
@@ -776,9 +799,9 @@ class TestDiscoveryScript(unittest.TestCase):
     def setUpClass(cls) -> None:
         cls.content = DISCOVER_SCRIPT.read_text()
 
-    def test_discover_script_has_8_categories(self) -> None:
-        for category in ("makefile-target", "repo-task", "container", "test-type",
-                         "config", "shape", "workflow", "tool"):
+    def test_discover_script_declares_its_categories(self) -> None:
+        for category in ("makefile-target", "install-risk", "repo-task", "container",
+                         "test-type", "config", "shape", "workflow", "tool"):
             self.assertIn(category, self.content, f"missing category: {category}")
 
     def test_discover_script_handles_shapes(self) -> None:
@@ -1084,13 +1107,13 @@ class TestRunRegression(unittest.TestCase):
 # TestToolVersionCurrency — §11 pin table is the single source of truth
 # ------------------------------------------------------------------
 
-# §11 rows: | golangci-lint | `path/to/cmd` | `v2.13.2` | 2026-09-16 |
+# §11 rows: | golangci-lint | `path/to/cmd` | `v2.15.0` | 2026-12-08 |
 TOOL_ROW_RE = re.compile(
     r"^\|\s*(?P<tool>[a-z0-9-]+)\s*\|\s*`(?P<path>[^`]+)`\s*\|\s*`(?P<version>v[0-9][^`]*)`\s*\|",
     re.MULTILINE,
 )
 GO_INSTALL_RE = re.compile(r"go install (?P<path>[^\s@]+)@(?P<version>[^\s`\"']+)")
-# A bare major tag in a code span. Tool pins always carry dots (`v2.13.2`), so
+# A bare major tag in a code span. Tool pins always carry dots (`v2.15.0`), so
 # anything matching this is an ACTION major — and must come from §16, not from
 # a hand-written example. `pr-checklist.md` recommended `@v4`/`@v5` long after
 # §16 moved to v7, and the old guard never saw it because it only read `uses:`

@@ -39,8 +39,8 @@ BUILD_FLAGS := -trimpath -ldflags "$(LDFLAGS)"
 # .golangci.version / .tool-versions), then install via the official binary
 # installer below — its docs state `go install` from source is not guaranteed.
 # golangci-lint tracks only the two most recent Go minor releases; keep this current.
-GOLANGCI_LINT_VERSION ?= v2.13.2
-GOVULNCHECK_VERSION   ?= v1.8.0
+GOLANGCI_LINT_VERSION ?= v2.15.0
+GOVULNCHECK_VERSION   ?= v1.10.0
 
 # ---------- build ----------
 
@@ -150,7 +150,7 @@ version: ## Print embedded version info
 install-tools: ## Install pinned dev tools (golangci-lint via its official installer)
 	@set -e; \
 	script=$$(mktemp); trap 'rm -f "$$script"' EXIT; \
-	curl -sSfL https://raw.githubusercontent.com/golangci/golangci-lint/HEAD/install.sh -o "$$script"; \
+	curl -sSfL https://raw.githubusercontent.com/golangci/golangci-lint/$(GOLANGCI_LINT_VERSION)/install.sh -o "$$script"; \
 	test -s "$$script" || { echo "installer download produced an empty file"; exit 1; }; \
 	sh "$$script" -b $$(go env GOPATH)/bin $(GOLANGCI_LINT_VERSION)
 	$(GO) install golang.org/x/vuln/cmd/govulncheck@$(GOVULNCHECK_VERSION)

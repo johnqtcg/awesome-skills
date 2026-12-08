@@ -650,11 +650,20 @@ GUARD_REPO = "acme/app"
 TRUSTED_EVENTS = ("push", "schedule", "workflow_dispatch")
 
 
-def event_context(event: str, head_repo: str | None = None) -> dict:
+DEPENDABOT = "dependabot[bot]"
+# Events Dependabot itself can trigger that this skill's examples listen to. Its
+# runs get a read-only token and Dependabot secrets only, on these events and on
+# a re-run by a person (GitHub docs: "Troubleshooting Dependabot on GitHub
+# Actions"). `schedule` and `workflow_dispatch` are never Dependabot-triggered.
+DEPENDABOT_EVENTS = ("pull_request", "push")
+
+
+def event_context(event: str, head_repo: str | None = None, actor: str = "octocat") -> dict:
     payload = {}
     if event == "pull_request":
         payload = {"pull_request": {"head": {"repo": {"full_name": head_repo}}}}
-    return {"github": {"event_name": event, "repository": GUARD_REPO, "event": payload}}
+    return {"github": {"event_name": event, "repository": GUARD_REPO,
+                       "actor": actor, "event": payload}}
 
 
 INLINE_IF_RE = re.compile(r"`if:\s*([^`]+)`")
@@ -719,6 +728,31 @@ def _concurrency_groups(node) -> list[str]:
     return found
 
 
+# A `run:` line that reads the repository. `go install pkg@version`, `go env`
+# and an installer fetched into $RUNNER_TEMP do not, so they are not listed.
+WORKSPACE_RUN_RE = re.compile(
+    r"(?:^|[\s;&|(])(?:make\b|\./|go\s+(?:test|vet|build|generate|mod|run|list|tool)\b"
+    r"|gofmt\b|golangci-lint\s+run\b|govulncheck\b|docker\s+build\b)"
+)
+
+
+def _workspace_need(step: dict) -> str | None:
+    """Why a step needs the repository checked out, or None."""
+    uses = str(step.get("uses", ""))
+    if uses.startswith("./"):
+        return "local action"
+    if uses.startswith("actions/setup-go@"):
+        with_ = step.get("with") or {}
+        # cache defaults to true; it hashes go.mod from the workspace root
+        # and throws when the file is missing. go-version-file is read too.
+        if with_.get("cache", True) is not False or "go-version-file" in with_:
+            return "setup-go cache"
+        return None
+    if WORKSPACE_RUN_RE.search(str(step.get("run", ""))):
+        return "run"
+    return None
+
+
 @unittest.skipUnless(yaml is not None, "PyYAML not installed (pip install -r requirements.txt)")
 class CopyableYamlSemanticsTests(unittest.TestCase):
     """Rules about what a copied block DOES, not how it is shaped. Each one was
@@ -737,6 +771,10 @@ class CopyableYamlSemanticsTests(unittest.TestCase):
         self.assertTrue(_truthy(eval_gha_expression("github.event_name == 'PUSH'", push)),
                         "string comparison is case-insensitive")
         self.assertTrue(_truthy(eval_gha_expression("${{ !(1 == 2) && 'x' }}", push)))
+        bot = event_context("pull_request", GUARD_REPO, actor=DEPENDABOT)
+        actor_clause = "github.actor != 'dependabot[bot]'"
+        self.assertFalse(_truthy(eval_gha_expression(actor_clause, bot)))
+        self.assertTrue(_truthy(eval_gha_expression(actor_clause, same)))
         with self.assertRaises(ValueError):
             eval_gha_expression("contains(github.ref, 'main')", push)
 
@@ -757,25 +795,71 @@ class CopyableYamlSemanticsTests(unittest.TestCase):
                         _truthy(eval_gha_expression(expr, event_context(event))),
                         f"the guard silently skips the job on `{event}` — and a skipped "
                         "job is green for a required check")
+                # Dependabot's branches are in the same repository, so the
+                # same-repo check admits them — but its runs get Dependabot
+                # secrets only, and the job fails on an empty secret.
+                for event in sorted(set(DEPENDABOT_EVENTS) & triggers):
+                    head = GUARD_REPO if event == "pull_request" else None
+                    self.assertFalse(
+                        _truthy(eval_gha_expression(
+                            expr, event_context(event, head, actor=DEPENDABOT))),
+                        f"the guard admits a Dependabot-triggered `{event}` run, which "
+                        "gets no Actions secrets")
 
-    def test_local_action_is_preceded_by_checkout(self) -> None:
-        """`uses: ./…` is read from the workspace; before `actions/checkout`
-        the file does not exist and the step fails."""
-        seen = 0
+    def test_workspace_steps_come_after_a_checkout(self) -> None:
+        """A job starts with an empty workspace. Every step that reads the
+        repository — a local action, `make`, `go test`, setup-go's cache lookup
+        of go.mod — fails until `actions/checkout` has run in the same job.
+
+        This used to check `uses: ./…` only, so it fixed one instance and not
+        the class: the fork-guard job in github-actions-advanced-patterns.md §2
+        ran `make test-api-integration` as its only step, and the §13 matrix
+        job set up Go with the cache on and no checkout. Bare step lists are
+        exempt — they are pasted into a job that already checked out — and so
+        are composite actions, whose caller checked out before invoking them."""
+        kinds: set[str] = set()
         for name, _text, doc in parsed_blocks():
             for label, steps, composite in step_lists(doc):
-                if composite:
-                    continue  # the CALLER checked out before invoking it
+                if composite or label == "steps":
+                    continue
                 checked_out = False
                 for i, step in enumerate(steps):
-                    uses = str(step.get("uses", "")) if isinstance(step, dict) else ""
-                    if uses.startswith("actions/checkout@"):
+                    if not isinstance(step, dict):
+                        continue
+                    if str(step.get("uses", "")).startswith("actions/checkout@"):
                         checked_out = True
-                    if uses.startswith("./"):
-                        seen += 1
-                        self.assertTrue(checked_out,
-                                        f"{name}:{label}[{i}] uses {uses} before any checkout")
-        self.assertGreaterEqual(seen, 1, "no local-action example left — the rule no longer bites")
+                        continue
+                    why = _workspace_need(step)
+                    if why:
+                        kinds.add(why)
+                        self.assertTrue(
+                            checked_out,
+                            f"{name}:{label}[{i}] needs the repository ({why}) "
+                            "before any checkout in its job")
+        # Floor per kind: losing every example of one kind would leave that
+        # branch of _workspace_need asserting nothing while the test stays green.
+        self.assertTrue({"local action", "run", "setup-go cache"} <= kinds,
+                        f"workspace-step kinds seen: {sorted(kinds)}")
+
+    def test_workspace_need_classifier(self) -> None:
+        """The instrument for the test above, checked on known answers."""
+        cases = [
+            ({"uses": "./.github/actions/setup-go-env"}, "local action"),
+            ({"run": "make ci COVER_MIN=80"}, "run"),
+            ({"run": "go test -race ./..."}, "run"),
+            ({"run": "test -z \"$(gofmt -l .)\""}, "run"),
+            ({"run": "./scripts/check.sh"}, "run"),
+            ({"uses": "actions/setup-go@v7", "with": {"go-version": "1.27"}}, "setup-go cache"),
+            ({"uses": "actions/setup-go@v7", "with": {"go-version-file": "go.mod", "cache": False}},
+             "setup-go cache"),  # go-version-file is read from the workspace
+            ({"uses": "actions/setup-go@v7", "with": {"go-version": "1.27", "cache": False}}, None),
+            ({"run": "go install golang.org/x/vuln/cmd/govulncheck@v1.10.0"}, None),
+            ({"run": 'sh "$RUNNER_TEMP/golangci-lint-install.sh" -b "$(go env GOPATH)/bin" v2.15.0'}, None),
+            ({"uses": "actions/upload-artifact@v4"}, None),
+        ]
+        for step, want in cases:
+            with self.subTest(step=step):
+                self.assertEqual(want, _workspace_need(step))
 
     def test_composite_action_does_not_check_out_its_own_repo(self) -> None:
         """A local composite cannot be the step that checks out the repository it
@@ -1018,6 +1102,16 @@ class CrossSkillLaneTests(unittest.TestCase):
                 self.assertIn("make vuln", runs, f"{block}: runs {runs}")
                 self.assertFalse([r for r in runs if r.startswith("govulncheck ")],
                                  f"{block}: calls govulncheck inline instead of `make vuln`")
+                # §2/§8: push and nightly only. The guide's copy once had no `if:`
+                # while its prose said "push or nightly" and the golden example
+                # gated it — the two copies disagreed about PR runs.
+                cond = str(job.get("if", "true"))
+                self.assertFalse(
+                    _truthy(eval_gha_expression(cond, event_context("pull_request", GUARD_REPO))),
+                    f"{block}: govulncheck runs on pull_request")
+                for event in ("push", "schedule"):
+                    self.assertTrue(_truthy(eval_gha_expression(cond, event_context(event))),
+                                    f"{block}: govulncheck skipped on {event}")
 
     def test_fuzz_job_is_scheduled_and_keeps_crashers(self):
         jobs = self._jobs("fuzz")

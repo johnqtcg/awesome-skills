@@ -8,12 +8,12 @@ change and update the table.
 
 | File | Tests | What it validates |
 |------|------:|-------------------|
-| `test_skill_contract.py` | 93 | Frontmatter **and its auto-approval surface as a reviewed allow-list** (writes and execution such as `make`, `yq eval -i`, `docker build -o`, `actionlint -shellcheck=` must prompt), the build-tag rule, SKILL.md structure, per-gate body content, all reference-file contracts, action/tool/Go-version currency (incl. the golangci-lint **installer** pin), cross-document timeout consistency, cross-reference integrity, run-regression fail-closed **and success-path** behaviour, discovery-script surface; the shared-target contract with go-makefile-writer (`make ci` content, retired `ci-api-integration`) |
-| `test_golden_yaml.py` | 35 | Supply chain: every checkout sets `persist-credentials: false`, the golangci installer comes from the binary's own tag, Make-driven jobs never pin a tool a second time, tagged vet/lint use one tag set. Structural + semantic validation of **every** YAML block in **every** reference; fork guards **evaluated** per event; the fallback format gate **executed** (+ actionlint when installed); every integration / vulnerability / fuzz job parsed and checked to call `make test-api-integration` / `make vuln` / `make fuzz` (fuzz: schedule only, crashers uploaded) |
-| `test_discover_script.py` | 24 | `discover_ci_needs.sh` behaviour against real fixture repos, including the silent-corruption paths: apostrophes, unreadable directories, `.git` leakage, bad roots, GNUmakefile; **every** explicit Make target (it used to report only CI lane names, so `install-tools`/`test`/`lint`/`build` were invisible) with assignments, special, pattern and computed targets excluded; custom `//go:build` / `// +build` tags in `*_test.go` headers, with platform/toolchain tags, body comments, non-test files and vendor dropped |
+| `test_skill_contract.py` | 94 | Frontmatter **and its auto-approval surface as a reviewed allow-list** (writes and execution such as `make`, `yq eval -i`, `docker build -o`, `actionlint -shellcheck=` must prompt), the build-tag rule, SKILL.md structure, per-gate body content, all reference-file contracts, action/tool/Go-version currency (incl. the golangci-lint **installer** pin), cross-document timeout consistency, cross-reference integrity, run-regression fail-closed **and success-path** behaviour, discovery-script surface, the no-login `latest_tag` re-verify recipe **executed** against canned `git ls-remote` output; the shared-target contract with go-makefile-writer (`make ci` content, retired `ci-api-integration`) |
+| `test_golden_yaml.py` | 36 | Supply chain: every checkout sets `persist-credentials: false`, the golangci installer comes from the binary's own tag, Make-driven jobs never pin a tool a second time, tagged vet/lint use one tag set. Structural + semantic validation of **every** YAML block in **every** reference; fork guards **evaluated** per event and per actor (fork PRs and Dependabot-triggered `pull_request`/`push` runs must be skipped); every step that reads the repository (local action, `make`/`go`, setup-go's cache) must follow a checkout in its job; the fallback format gate **executed** (+ actionlint when installed); every integration / vulnerability / fuzz job parsed and checked to call `make test-api-integration` / `make vuln` / `make fuzz` (fuzz: schedule only, crashers uploaded; govulncheck: push and schedule only, evaluated) |
+| `test_discover_script.py` | 27 | `discover_ci_needs.sh` behaviour against real fixture repos, including the silent-corruption paths: apostrophes, unreadable directories, `.git` leakage, bad roots, GNUmakefile; **every** explicit Make target (it used to report only CI lane names, so `install-tools`/`test`/`lint`/`build` were invisible) with assignments, special, pattern and computed targets excluded; custom `//go:build` / `// +build` tags in `*_test.go` headers, with platform/toolchain tags, **negated tags** (`!integration`, `!(a || b)`), body comments, non-test files and vendor dropped; `X ::= y` is not a target; `install-risk` rows for Makefile installers fetched from a moving ref (`HEAD`/`master`/`main`, `releases/latest`, `@latest`) |
 | `test_golden_scenarios.py` | 12 | 12 golden fixtures, each bound to the SKILL.md section and the scenario-scoped references that must honour it |
 | `test_live_eval_harness.py` | 27 | The live A/B harness and its grader — offline: scenario derivation, treatment assertion, good-vs-bad discrimination, control axes |
-| **Total** | **191** | Two tests are environment-gated, and `run_regression.sh` derives the allowed skip count from what it found: `test_actionlint_when_available` (no `actionlint`) and `test_format_gate_decides_correctly_on_every_shell` (no `go`) |
+| **Total** | **196** | Two tests are environment-gated, and `run_regression.sh` derives the allowed skip count from what it found: `test_actionlint_when_available` (no `actionlint`) and `test_format_gate_decides_correctly_on_every_shell` (no `go`) |
 
 ## Discriminating Power — Measured, Not Claimed
 
@@ -26,8 +26,13 @@ python3 scripts/mutation_sweep.py --verify   # anchors only
 python3 scripts/mutation_sweep.py            # full sweep
 ```
 
-Measured 2026-12-07: **40 of 42 killed, 2 expected survivors, 0 errored**, every
-outcome matching its registered expectation. Three anchors were repointed after the
+Measured 2026-12-08: **46 of 48 killed, 2 expected survivors, 0 errored**, every
+outcome matching its registered expectation. Six mutations were added for that day's
+fixes (Dependabot clause dropped from the fork guard, a job running `make` before
+checkout, govulncheck on PRs, the probe reporting `!integration` / `X ::= y` / missing a
+`HEAD/install.sh`), and three anchors repointed after the text they bind changed; the
+Dependabot and govulncheck kills were attributed by hand to the test written for them.
+2026-12-07: 40 of 42. Three anchors were repointed after the
 round-4 fixes and three mutations added (probe back to an allow-list of names, build
 tags ignored, a checkout that persists the token). 2026-12-04: 38 of 40 (earlier the
 same day: 33 of 35; 2026-09-17:
@@ -74,7 +79,7 @@ references, scripts). They are deterministic and offline, and they do **not**
 measure generation quality. That measurement lives in `scripts/run_live_eval.sh`,
 which is a separate, human-run layer — see *Live evaluation* below.
 
-### `test_skill_contract.py` (93)
+### `test_skill_contract.py` (94)
 
 - `TestFrontmatter` — `name`/`description` present; no unsupported frontmatter keys.
 - `TestSkillMdStructure` — 350-line budget, 5 mandatory gates (matched by name,
@@ -114,7 +119,7 @@ which is a separate, human-run layer — see *Live evaluation* below.
 - `TestDiscoveryScript` — 8 categories; pruning, `go-workspace`, `toolchain`,
   app-vs-library signals present in the script source.
 
-### `test_golden_yaml.py` (35)
+### `test_golden_yaml.py` (36)
 
 Extracts every ```yaml``` block from **every** `references/*.md` and classifies
 it before applying rules (complete workflow = `jobs:` **and** a trigger;
@@ -139,7 +144,7 @@ them, because each was about what a copied block *does*:
 | Test | Defect it reproduces |
 |---|---|
 | `test_fork_guards_admit_trusted_events_and_reject_forks` | §12 recommended the same-repo check **alone** — false on push/schedule, so the job silently stopped running on main (a skipped job passes a required check); advanced §2 listed `push` and forgot `schedule`. A small GitHub-expression evaluator judges every guard — YAML `if:` **and** inline prose `` `if: …` `` — against push, schedule, workflow_dispatch, a same-repo PR and a fork PR. `test_expression_evaluator_matches_github_semantics` checks the evaluator first. |
-| `test_local_action_is_preceded_by_checkout` / `test_composite_action_does_not_check_out_its_own_repo` | the composite-action usage ran `uses: ./…` with no checkout before it, and the composite checked out its own repo |
+| `test_workspace_steps_come_after_a_checkout` (+ `test_workspace_need_classifier`) / `test_composite_action_does_not_check_out_its_own_repo` | the composite-action usage ran `uses: ./…` with no checkout before it, and the composite checked out its own repo. 2026-12-08: the test covered `uses: ./` only, while the fork-guard job in advanced §2 ran `make` as its only step and the §13 matrix job set up Go (cache on) with no checkout — widened to every step that reads the repository; red on the old §2 |
 | `test_setup_go_cache_path_always_resolves` | the reusable workflow and composite set a non-root `go-version-file` with no `cache-dependency-path` (fails by §3's own claim); and `…/go.sum`-only lists fail for a dependency-free module, which has no go.sum. The old test matched only `${{ matrix.` — narrower than the rule. |
 | `test_concurrency_group_is_unique_per_pull_request` | `github.head_ref` (a bare branch name) in 7 groups: two fork PRs from `patch-1` cancelled each other |
 | `test_no_step_level_go_cache_override` | §10 set `GOCACHE` on a step — setup-go saves only the dirs `go env` reported during its own step |
@@ -154,7 +159,7 @@ would reject, exempt because it was more broken. Pinned by
 `test_jobmap_fallback_is_not_keyed_on_the_field_it_validates`, which uses
 synthetic input so a compliant corpus cannot mask a revert.
 
-### `test_discover_script.py` (24)
+### `test_discover_script.py` (27)
 
 Executes the probe against real temp repos: Makefile without ci targets, no
 `scripts/` dir, go.mod-only, empty, bad root, vendored modules, dependency
@@ -224,8 +229,8 @@ could exercise it.
 | Advanced pattern sections | 9 | 9 | 100% |
 | Golden fixtures (scenario-scoped) | 12 | 12 | 100% |
 | Reference files with YAML validated | 6 | 6 | 100% |
-| YAML blocks parsed | 44 | 44 | 100% |
-| Discover-script categories | 8 | 8 | 100% |
+| YAML blocks parsed | 46 | 46 | 100% |
+| Discover-script categories | 9 | 9 | 100% |
 
 ## Known Gaps
 
@@ -234,5 +239,6 @@ could exercise it.
 | Prose semantics can still be inverted | **High** | Rewriting a guidance sentence to say the opposite while keeping its keywords. Measured on 2026-09-17 at ~91% survival across 22 such mutations — including inverting the secret fork-gate rule, endorsing `pull_request_target` with secrets, inverting the `permissions`-replacement rule, and hollowing out the Local Parity and Execution Integrity gates. An earlier revision of this file called it "the one mutation that survives"; that understated it by more than tenfold. Two representative inversions are registered in `mutation_sweep.py` with `expected=SURVIVE` so the gap stays visible rather than being quietly claimed as covered. A general phrase-matcher is not the fix — it is satisfied by any rewrite reusing the words. What does work, and is applied to the two highest-stakes claims (§3 setup-go cache, §6 self-hosted trust boundary), is binding a specific known defect to a section-scoped assertion. Everything else is a code-review responsibility. |
 | No measured generation result yet | **High** | `scripts/run_live_eval.sh` exists and its grader is verified offline, but **no A/B measurement has been recorded**. The blocker this row used to name — "a nested session cannot provide an authenticated terminal" — was a misdiagnosis: run the harness outside the tool sandbox and the existing login works. It costs 12 scenarios × 2 arms of model calls. Until it is run and committed, nothing here says the skill improves a model's output — only that the artifacts are internally sound; the test count and the mutation score measure the artifacts. |
 | actionlint is optional, not required | Medium | Without it, `${{ }}` expression and context semantics are unverified; the run says so (WARNING + qualified success line). **First actually executed 2026-09-17**, and it failed immediately for two reasons unrelated to the YAML: the test linted illustrative fragments as if they were workflows, and invoking bare `actionlint` with `cwd=tmp` exits 3 ("no project was found") before linting anything — so the test could never have passed. Both fixed; all 6 complete workflows lint clean. Install the release binary if `go install` is blocked by a proxy. **2026-12-07**: v1.7.7 run on the 6 complete workflows (clean) and, as a one-off, on all 17 job fragments wrapped into a minimal workflow by indentation: the only findings were a deliberately elided `steps: '...'` example and an aggregator fragment whose `needs:` names jobs from the block before it. |
-| Versions are point-in-time | Low | Action majors verified 2026-07-16; tool pins 2026-09-16; Go majors and setup-go cache behaviour 2026-09-17. The currency tests keep examples internally consistent with §11/§16 but cannot detect that upstream shipped a newer release — re-verify at generation time. |
+| Versions are point-in-time | Low | Action majors, tool pins and Go majors verified 2026-12-08 with `git ls-remote` (no login); setup-go cache behaviour read from v7.0.0 source 2026-09-17 and re-checked 2026-12-08 (v7.1.0 changes no cache code). The currency tests keep examples internally consistent with §11/§16 but cannot detect that upstream shipped a newer release — re-verify at generation time. |
+| Always-loaded context is large | Low | SKILL.md + `workflow-quality-guide.md` + `golden-examples.md` load on every call: ~53.5 KB on 2026-12-08, up from ~49 KB after the Dependabot, install-risk and re-verify fixes. Splitting the optional jobs (§5–§9, §13) into an on-demand file would cut it, at the cost of rewiring the `§N` cross-references and the section-scoped tests; not done. |
 | discover script is a probe, not a classifier | Low | app-vs-library is a heuristic; Taskfile/mage task bodies, CGO, codegen, private modules and cross-platform needs are not inferred; Dockerfiles are found only 4 levels deep; only the documented PRUNE list is excluded. All limits are declared in the script's own LIMITS block, and SKILL.md requires manual confirmation. |
