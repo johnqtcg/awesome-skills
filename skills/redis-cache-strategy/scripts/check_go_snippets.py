@@ -96,6 +96,7 @@ func (stubDB) Save(v any) error                                        { return 
     "rdb": "var rdb *redis.Client",
     "sfGroup": "var sfGroup singleflight.Group",
     "baseTTL": "var baseTTL = 30 * time.Minute",
+    "fetchTimeout": "const fetchTimeout = 2 * time.Second",
     "jitter": "func jitter() time.Duration { return 0 }",
     "jitteredTTL": "func jitteredTTL(base time.Duration) time.Duration { return base }",
     "ErrNotFound": 'var ErrNotFound = errors.New("not found")',
@@ -136,7 +137,7 @@ IMPORTS = """import (
 \t"sync/atomic"
 \t"time"
 
-\t"github.com/dgraph-io/ristretto"
+\t"github.com/dgraph-io/ristretto/v2"
 \t"github.com/google/uuid"
 \t"github.com/redis/go-redis/v9"
 \t"golang.org/x/sync/singleflight"
@@ -152,7 +153,7 @@ var (
 \t_ = rand.Intn
 \t_ = atomic.Uint64{}
 \t_ = time.Second
-\t_ = ristretto.Config{}
+\t_ = ristretto.Config[string, []byte]{}
 \t_ = uuid.New
 \t_ = redis.Nil
 \t_ = singleflight.Group{}
@@ -163,7 +164,7 @@ GO_MOD = """module gocheck
 go 1.24
 
 require (
-\tgithub.com/dgraph-io/ristretto v0.2.0
+\tgithub.com/dgraph-io/ristretto/v2 v2.4.2
 \tgithub.com/google/uuid v1.6.0
 \tgithub.com/redis/go-redis/v9 v9.22.0
 \tgolang.org/x/sync v0.22.0

@@ -1,0 +1,30 @@
+{
+  "id": "CACHE-019",
+  "title": "Singleflight on the first caller's ctx — one request's deadline fails every waiter",
+  "type": "defect",
+  "severity": "standard",
+  "code_snippet": "func GetProduct(ctx context.Context, id string) ([]byte, error) {\n    key := \"product:\" + id\n    val, err := rdb.Get(ctx, key).Bytes()\n    switch {\n    case err == nil:\n        return val, nil\n    case !errors.Is(err, redis.Nil):\n        return nil, fmt.Errorf(\"%w: %v\", ErrCacheUnavailable, err)\n    }\n    v, err, _ := sfGroup.Do(key, func() (any, error) {\n        data, err := db.Fetch(ctx, key)\n        if err != nil {\n            return nil, fmt.Errorf(\"fetch %s: %w\", key, err)\n        }\n        if err := rdb.Set(ctx, key, data, jitteredTTL(30*time.Minute)).Err(); err != nil {\n            slog.WarnContext(ctx, \"cache populate failed\", \"key\", key, \"err\", err)\n        }\n        return data, nil\n    })\n    if err != nil {\n        return nil, err\n    }\n    b, ok := v.([]byte)\n    if !ok {\n        return nil, fmt.Errorf(\"singleflight returned %T, want []byte\", v)\n    }\n    return b, nil\n}",
+  "context": {
+    "redis_version": "7.2",
+    "deployment": "cluster",
+    "eviction": "allkeys-lru",
+    "peak_qps": "8000",
+    "consistency": "eventual (seconds)"
+  },
+  "expected_feedback": "Standard (S2, WARN at best): the stampede defense is present but the singleflight callback runs `db.Fetch(ctx, …)` on the first caller's ctx. Every caller coalesced onto that key gets the first caller's result — including its context.DeadlineExceeded or Canceled. A mobile client with a 200ms deadline hitting the key first fails every other request for it (measured: 19 of 19 followers failed with the leader's deadline), and they retry together. Fix: inside the callback derive `fctx` from context.WithoutCancel(ctx) (Go 1.21+) with the fetch's own timeout, and use DoChan + select on each caller's ctx so a caller can still leave on its own deadline.",
+  "coverage_rules": [
+    "singleflight",
+    "WithoutCancel",
+    "DoChan",
+    "stampede"
+  ],
+  "reference": "references/cache-failure-modes.md",
+  "detectors": [
+    "RC019"
+  ],
+  "primary_defect_gated_by": "RC019",
+  "detector_note": "RC019 flags any use of the caller's ctx inside a Do/DoChan callback other than as the argument of context.WithoutCancel.",
+  "scorecard_items": [
+    "S2"
+  ]
+}

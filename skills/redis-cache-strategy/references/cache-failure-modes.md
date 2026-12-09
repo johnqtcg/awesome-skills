@@ -31,6 +31,10 @@ import "golang.org/x/sync/singleflight"
 
 var sfGroup singleflight.Group
 
+// fetchTimeout belongs to the shared fetch, not to any one caller. Each
+// caller's own deadline is honoured by the select at the bottom instead.
+const fetchTimeout = 2 * time.Second
+
 func GetWithSingleflight(ctx context.Context, key string) ([]byte, error) {
     val, err := rdb.Get(ctx, key).Bytes()
     switch {
@@ -44,31 +48,53 @@ func GetWithSingleflight(ctx context.Context, key string) ([]byte, error) {
         return nil, fmt.Errorf("%w: %v", ErrCacheUnavailable, err)
     }
 
-    result, err, _ := sfGroup.Do(key, func() (any, error) {
-        data, err := db.Fetch(ctx, key)
+    ch := sfGroup.DoChan(key, func() (any, error) {
+        // This runs once for every caller waiting on the key. Built on the
+        // first caller's ctx, that caller's deadline or disconnect would become
+        // every other caller's error. WithoutCancel (Go 1.21+) keeps the values
+        // (trace IDs) and drops the cancellation; fetchTimeout bounds the work.
+        fctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), fetchTimeout)
+        defer cancel()
+        data, err := db.Fetch(fctx, key)
         if err != nil {
             return nil, fmt.Errorf("fetch %s: %w", key, err)
         }
-        if err := rdb.Set(ctx, key, data, baseTTL+jitter()).Err(); err != nil {
+        if err := rdb.Set(fctx, key, data, baseTTL+jitter()).Err(); err != nil {
             // Population failed: serve the value, but this must alert —
             // every later read misses until Redis recovers.
-            slog.WarnContext(ctx, "cache populate failed", "key", key, "err", err)
+            slog.WarnContext(fctx, "cache populate failed", "key", key, "err", err)
         }
         return data, nil
     })
-    if err != nil {
-        return nil, err
+    select {
+    case res := <-ch:
+        if res.Err != nil {
+            return nil, res.Err
+        }
+        b, ok := res.Val.([]byte)
+        if !ok {
+            return nil, fmt.Errorf("singleflight returned %T, want []byte", res.Val)
+        }
+        return b, nil
+    case <-ctx.Done():
+        // This caller gives up on its own deadline; the shared fetch keeps
+        // running for the callers still waiting.
+        return nil, ctx.Err()
     }
-    b, ok := result.([]byte)
-    if !ok {
-        return nil, fmt.Errorf("singleflight returned %T, want []byte", result)
-    }
-    return b, nil
 }
 ```
 
-Three things the naive version of this gets wrong, all of which have shipped:
+Four things the naive version of this gets wrong, all of which have shipped:
 
+- **The first caller's `ctx` inside the callback.** `db.Fetch(ctx, key)` in the
+  closure ties the shared fetch to whichever request arrived first. Measured
+  with `golang.org/x/sync` v0.22.0: a first caller with a 10ms deadline, 19
+  callers without one, a 50ms fetch — **19 of 19** got the first caller's
+  `context.DeadlineExceeded`. On a hot key that is a burst of errors and then a
+  retry stampede, the failure singleflight was added to prevent. Detach with
+  `context.WithoutCancel` plus a timeout of the fetch's own. With `Do` every
+  caller then waits for the shared fetch (up to `fetchTimeout`); `DoChan` with a
+  `select`, as above, also lets each caller leave on its own deadline.
 - **`return result.([]byte), err`** — when `err != nil`, `result` is a nil
   interface and the assertion **panics**. Check `err` first, then assert with
   the two-value form.
@@ -77,7 +103,7 @@ Three things the naive version of this gets wrong, all of which have shipped:
 - **Discarding the `SET` error.** A silent population failure looks identical
   to a cold cache and produces permanent full-rate DB load.
 
-`sfGroup.Do` also returns `shared bool` as its third value. Bind it with `_`
+`sfGroup.Do` also returns `shared bool` as its third value (`DoChan`'s result carries it as `Shared`). Bind it with `_`
 unless you use it — Go rejects an unused named variable, so `result, err, shared :=`
 does not compile on its own.
 
@@ -255,8 +281,16 @@ keys expire, L1 absorbs some load.
 Request → L1 (in-process, ~1000 keys, 5s TTL) → L2 (Redis, ~1M keys, 30min TTL) → DB
 ```
 
-L1 options: Go `sync.Map`, `groupcache`, `ristretto`, Java `Caffeine`.
-L1 protects against both avalanche and Redis outage.
+L1 options: Go `ristretto` (v2) or another bounded in-process cache with
+per-entry TTL; Java `Caffeine`. L1 protects against both avalanche and Redis
+outage.
+
+Two names that come up and do **not** qualify: `sync.Map` has no expiry and no
+size bound, so an L1 built on it is immortal and grows without limit; and
+`groupcache` states that it has "neither cache expiration times, nor explicit
+cache evictions" — a key's value may never change. Every L1 rule in this skill
+(1–5s TTL, staleness added to the published window) assumes an expiry these two
+cannot give.
 
 ### Defense: Circuit Breaker on DB
 
@@ -283,10 +317,12 @@ Cache the hot key locally in each application instance. Short TTL (1-5s) is
 fine for hot data.
 
 ```go
-// ristretto.NewCache returns (*Cache, error) — it validates Config and fails
-// on a zero NumCounters/MaxCost. Verified against ristretto v0.2.0.
-func newL1() (*ristretto.Cache, error) {
-    c, err := ristretto.NewCache(&ristretto.Config{
+// ristretto v2 (github.com/dgraph-io/ristretto/v2) is generic: the cache is
+// typed, so Get returns []byte directly and there is no assertion to get wrong.
+// NewCache validates Config and fails on a zero NumCounters/MaxCost.
+// Verified against ristretto v2.4.2.
+func newL1() (*ristretto.Cache[string, []byte], error) {
+    c, err := ristretto.NewCache(&ristretto.Config[string, []byte]{
         NumCounters: 1e4,
         MaxCost:     1 << 20, // 1MB
         BufferItems: 64,
@@ -297,13 +333,10 @@ func newL1() (*ristretto.Cache, error) {
     return c, nil
 }
 
-func getL1(ctx context.Context, l1 *ristretto.Cache, key string) ([]byte, error) {
-    // L1: local cache. Get returns (interface{}, bool) — assert with the
-    // two-value form; a bare val.([]byte) panics on a type you did not store.
-    if v, found := l1.Get(key); found {
-        if b, ok := v.([]byte); ok {
-            return b, nil
-        }
+func getL1(ctx context.Context, l1 *ristretto.Cache[string, []byte], key string) ([]byte, error) {
+    // L1: local cache.
+    if b, found := l1.Get(key); found {
+        return b, nil
     }
     // L2: Redis
     val, err := rdb.Get(ctx, key).Bytes()
@@ -316,11 +349,13 @@ func getL1(ctx context.Context, l1 *ristretto.Cache, key string) ([]byte, error)
 }
 ```
 
-**Ristretto semantics that change how you must use L1** (v0.2.0):
+**Ristretto semantics that change how you must use L1** (v2.4.2):
 
 - `Set`/`SetWithTTL` are **asynchronous**. They return `true` meaning "accepted
-  into the buffer", not "readable now". The very next `Get` may miss. Call
-  `Wait()` in tests; never assert read-your-write on L1 in production code.
+  into the buffer", not "readable now". The very next `Get` may miss — measured
+  on v2.4.2: `SetWithTTL` returned `true`, the immediate `Get` missed, and the
+  `Get` after `Wait()` hit. Call `Wait()` in tests; never assert
+  read-your-write on L1 in production code.
 - The admission policy (TinyLFU) **may reject an item outright**. A key you
   just wrote can be absent forever. L1 is an optimization, never a store.
 - Because each process has its own L1, an L1 TTL of *T* means the cluster-wide
@@ -407,10 +442,15 @@ in §9.4 whenever you propose sharding, or the design is incomplete:
 3. **Repopulate under one singleflight key: the logical key.** Replicas expire
    together (rule 2), so a miss storm without this produces N concurrent DB
    queries — the stampede sharding was supposed to survive.
-4. **Prefer a generation counter over N-key deletion.** Partial `DEL` failure
-   leaves live stale replicas with no record of which. Putting a generation in
-   the key makes invalidation a single `INCR`; old replicas become unreachable
-   and expire on their own.
+4. **A generation counter trades N deletes for one more hot key.** Partial
+   `DEL` failure leaves live stale replicas with no record of which. Putting a
+   generation in the key makes invalidation a single `INCR`, and old replicas
+   become unreachable and expire on their own — but every read must first learn
+   the current generation. Read from Redis on each request, the generation key
+   is one key on one node taking the full read rate: the hot key the fan-out was
+   built to escape. Use it only with the generation cached in L1 (TTL *g*, which
+   adds *g* to the staleness window), or pushed to readers; otherwise keep the
+   N-key deletion and make its partial failure loud (retry, then alert).
 
 ```go
 func genKey(logical string, gen, replica uint64) string {

@@ -47,11 +47,35 @@ if errors.Is(err, redis.Nil) {
     val = db.Query(id)           // 1000 goroutines hit the DB at once...
     rdb.Set(ctx, key, val, ttl)  // ...and 1000 of them write the same value back
 }
-// RIGHT: singleflight collapses them into one DB query per key
-v, err, _ := sfGroup.Do(key, func() (any, error) {
-    return db.Query(id), nil
-})
-val, _ = v.([]byte)
+```
+
+```go
+// RIGHT: singleflight collapses them into one DB query per key — and the
+// callback still has to fill the cache and report its errors, or the "fix"
+// removes the cache. It runs on a context of its own: on the first caller's
+// ctx, that caller's deadline would fail every request waiting on the key.
+func loadOnce(ctx context.Context, key string) ([]byte, error) {
+    v, err, _ := sfGroup.Do(key, func() (any, error) {
+        fctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), fetchTimeout)
+        defer cancel()
+        data, err := db.Fetch(fctx, key)
+        if err != nil {
+            return nil, fmt.Errorf("fetch %s: %w", key, err)
+        }
+        if err := rdb.Set(fctx, key, data, jitteredTTL(baseTTL)).Err(); err != nil {
+            slog.WarnContext(fctx, "cache populate failed", "key", key, "err", err)
+        }
+        return data, nil
+    })
+    if err != nil {
+        return nil, err
+    }
+    b, ok := v.([]byte)
+    if !ok {
+        return nil, fmt.Errorf("singleflight returned %T, want []byte", v)
+    }
+    return b, nil
+}
 ```
 
 ## AE-4: KEYS command for batch invalidation
@@ -105,6 +129,10 @@ rdb.Set(ctx, key, db.Query("SELECT * FROM orders WHERE status='active' LIMIT 100
 The cache key doesn't capture the query parameters. Requests with different
 filters/pagination return the same cached result. Worse: if the underlying
 query changes (e.g., adding a date filter), the cache key doesn't change.
+
+This is a correctness failure, scored under §5 **C7** (Critical), not a naming
+issue: the response is another request's data. When the filter is per-user, it
+is also the cross-user leak C7's scope clause exists for.
 
 **Right approach:**
 ```go

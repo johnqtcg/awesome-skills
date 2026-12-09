@@ -114,6 +114,7 @@ ITEMS_WITHOUT_A_FIXTURE = {
 UNGATED_PRIMARY_DEFECTS = {
     "CACHE-001", "CACHE-003", "CACHE-004", "CACHE-011", "CACHE-012",
     "CACHE-013", "CACHE-014", "CACHE-015", "CACHE-016", "CACHE-017",
+    "CACHE-018",
 }
 
 
@@ -312,6 +313,23 @@ class TestScorecardReachability:
             f"  now covered (remove from the declaration): "
             f"{sorted(ITEMS_WITHOUT_A_FIXTURE - uncovered)}"
         )
+
+    def test_anti_example_index_agrees_with_fixtures(self):
+        """SKILL.md §7 maps each AE-n to a §5 item; a fixture that demonstrates
+        AE-n names the items it violates. The two must agree, or the index can
+        grade a defect lower than its own fixture does -- AE-7 (a key missing a
+        query input, i.e. wrong data) sat on Hygiene item H1 until 2026-12-09
+        while the scorecard let a review that found only it print PASS."""
+        index = dict(re.findall(r"^\| (AE-\d+) \|[^\n]*\| (\w\d+) \|$", SKILL_MD, re.M))
+        assert len(index) >= 13, f"§7 index not parsed: {index}"
+        checked = 0
+        for f in FIXTURES:
+            for ae in (r for r in f["coverage_rules"] if re.fullmatch(r"AE-\d+", r)):
+                checked += 1
+                assert index.get(ae) in f["scorecard_items"], (
+                    f"{f['id']} demonstrates {ae} as {f['scorecard_items']}, but the "
+                    f"SKILL.md §7 index maps {ae} to {index.get(ae)}")
+        assert checked >= 1, "no fixture names an anti-example -- the check is vacuous"
 
     def test_every_critical_item_that_has_a_fixture_is_reachable(self):
         """Each Critical item with a fixture must have a *critical* fixture.

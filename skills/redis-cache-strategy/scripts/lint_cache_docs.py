@@ -70,6 +70,16 @@ def blank_wrong_spans(text: str) -> str:
     return "".join(out)
 
 
+def blank_fences(text: str) -> str:
+    """Blank fenced code to spaces, keeping every offset and newline.
+
+    Prose rules used to delete the fences, so every offset after the first code
+    block pointed at the wrong line -- and, once mapped back through the joined
+    document, at the wrong FILE. A finding nobody can locate is not a finding.
+    """
+    return re.sub(r"```.*?```", lambda m: re.sub(r"[^\n]", " ", m.group(0)), text, flags=re.S)
+
+
 def strip_comments(body: str) -> str:
     """Blank out // comment tails, preserving width and line count.
 
@@ -482,6 +492,9 @@ VERSION_GATED: tuple[tuple[str, str, str], ...] = (
     (r"\b(?:allkeys|volatile)-lrm\b", r"8\.6", "*-lrm eviction (8.6+)"),
     (r"\bcompact hash", r"8\.10", "compact hashes (8.10+)"),
     (r"hash-max-listpack", r"7\.0|8\.10|ziplist", "listpack config names (7.0+)"),
+    (r"\bBLESS\b", r"8\.12", "BLESS NO-EVICT (8.12+)"),
+    (r"\bSEXPIRE\b", r"8\.12", "per-member Set TTL SEXPIRE (8.12+)"),
+    (r"\bINCREX\b", r"8\.8", "INCREX (8.8+)"),
 )
 
 
@@ -596,6 +609,132 @@ def rc012(body: str):
         yield m.start(), f"`{m.group(1)}` with expiration 0 — the key never expires"
 
 
+SF_CLOSURE = re.compile(
+    r"\.(Do|DoChan)\(\s*[^,\n]+,\s*func\(\)\s*\((?:any|interface\{\}),\s*error\)\s*\{")
+
+
+@rule(
+    "RC019",
+    "A singleflight callback must not run on the first caller's ctx -- that "
+    "caller's deadline or disconnect becomes the error of every coalesced caller.",
+    "code",
+    violation=(
+        "v, err, _ := sfGroup.Do(key, func() (any, error) {\n"
+        "    return db.Fetch(ctx, key)\n"
+        "})"
+    ),
+)
+def rc019(body: str):
+    # Every singleflight example in this skill shipped this shape until
+    # 2026-12-09, including the exemplar fixture CACHE-007. Measured: a leader
+    # with a 10ms deadline failed 19 of 19 healthy followers with its own
+    # DeadlineExceeded -- a burst of errors on the hottest key, then a retry
+    # stampede. The only allowed use of the caller's ctx inside the callback is
+    # as the argument of context.WithoutCancel, which keeps its values (trace
+    # IDs) and drops its cancellation.
+    for m in SF_CLOSURE.finditer(body):
+        start = m.end() - 1
+        depth, end = 0, len(body)
+        for j in range(start, len(body)):
+            if body[j] == "{":
+                depth += 1
+            elif body[j] == "}":
+                depth -= 1
+                if depth == 0:
+                    end = j
+                    break
+        closure = body[start:end]
+        detached = [d.span() for d in re.finditer(r"context\.WithoutCancel\(\s*ctx\s*\)", closure)]
+        for u in re.finditer(r"\bctx\b", closure):
+            if any(a <= u.start() < b for a, b in detached):
+                continue
+            yield start + u.start(), (
+                f"`{m.group(1)}` callback uses the caller's `ctx`: derive the fetch "
+                f"context from context.WithoutCancel(ctx) with its own timeout")
+            break
+
+
+@rule(
+    "RC020",
+    "`SET … IFEQ` offered as a race or version guard must say that it never "
+    "creates a key -- on an absent key it aborts like XX, so it cannot guard a "
+    "populate after DEL or expiry.",
+    "global",
+    violation=(
+        "To stop the read-populate race, stamp the payload with the row version and "
+        "refuse to overwrite a newer one (`SET … IFEQ` on 8.4+, Lua CAS below)."
+    ),
+)
+def rc020(text: str):
+    # Shipped until 2026-12-09 as the fix for the cache-aside read-populate race,
+    # where the writer has just DELeted the key. setGenericCommand aborts IFEQ on
+    # a missing key in the same branch as XX, so the stale reader's populate was
+    # never guarded at all.
+    prose = blank_fences(text)
+    set_ifeq = re.compile(r"`SET[^`\n]{0,40}IFEQ")
+    guarding = re.compile(
+        r"\brace\b|populate|invert|out-of-order|version[- ]guard|refuse to overwrite", re.I)
+    caveat = re.compile(
+        r"never creates|not create|absent key|key is absent|does not exist|\bXX\b", re.I)
+    offset = 0
+    for para in prose.split("\n\n"):
+        if set_ifeq.search(para) and guarding.search(para) and not caveat.search(para):
+            yield offset + set_ifeq.search(para).start(), (
+                "`SET … IFEQ` offered as a race/version guard without saying it aborts "
+                "on an absent key")
+        offset += len(para) + 2
+
+
+@rule(
+    "RC021",
+    "An L1 option list must not offer a store that cannot expire entries "
+    "(`sync.Map`, `groupcache`) -- every L1 rule here assumes a 1-5s TTL.",
+    "global",
+    violation="L1 options: Go `sync.Map`, `groupcache`, `ristretto`, Java `Caffeine`.",
+)
+def rc021(text: str):
+    # Shipped until 2026-12-09. sync.Map has no expiry or size bound, and
+    # groupcache's README says it has "neither cache expiration times, nor
+    # explicit cache evictions" -- an L1 built on either is immortal.
+    prose = blank_fences(text)
+    ttl_less = re.compile(r"`sync\.Map`|\bgroupcache\b")
+    l1 = re.compile(r"\bL1\b|in-process cache|local cache", re.I)
+    caveat = re.compile(
+        r"no expiry|no TTL|not qualify|cannot expire|neither cache expiration"
+        r"|without (?:an )?expiry|immortal", re.I)
+    offset = 0
+    for para in prose.split("\n\n"):
+        m = ttl_less.search(para)
+        if m and l1.search(para) and not caveat.search(para):
+            yield offset + m.start(), f"{m.group(0)} offered as an L1 cache with no word on expiry"
+        offset += len(para) + 2
+
+
+@rule(
+    "RC022",
+    "A generation counter must not be recommended for invalidation without its "
+    "read cost: every read fetches the generation, which is itself a hot key.",
+    "global",
+    violation=(
+        "Prefer a generation counter over N-key deletion: invalidation becomes a "
+        "single INCR and old replicas expire on their own."
+    ),
+)
+def rc022(text: str):
+    # Shipped until 2026-12-09 in the hot-key section, as the fix for replica
+    # fan-out -- where the single key on every read path is the problem being
+    # solved.
+    prose = blank_fences(text)
+    gen = re.compile(r"generation (?:counter|number|in the key)", re.I)
+    cost = re.compile(r"every read|each read|hot key|read rate|cached in L1", re.I)
+    offset = 0
+    for para in prose.split("\n\n"):
+        m = gen.search(para)
+        if m and not cost.search(para):
+            yield offset + m.start(), "generation counter recommended without its per-read cost"
+        offset += len(para) + 2
+
+
 @rule(
     "RC011",
     "Prose must not recommend hash-of-key shard/replica notation without "
@@ -607,7 +746,7 @@ def rc011(text: str):
     # RC001 is scoped to ```go blocks. The same defect shipped for months in a
     # one-line prose summary -- the surface most readers actually act on --
     # because no rule looked outside code. Scope: paragraphs, code fences removed.
-    prose = re.sub(r"```.*?```", "", text, flags=re.S)
+    prose = blank_fences(text)
     notation = re.compile(r"\{?\s*hash\s*%\s*\w+\s*\}?|crc32\.\w+\([^)]*\)\s*%", re.I)
     # Allow-list the safe shape: naming the notation is fine *when the same
     # paragraph says it is wrong*. Without this the rule would fire on the

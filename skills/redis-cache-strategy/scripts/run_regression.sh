@@ -35,6 +35,19 @@ run_gate() {
 
 cd "${SKILL_DIR}" || exit 1
 
+# pytest is a declared dependency of the suite, not part of the skill. Without
+# it gates 4, 5 and 8 cannot run, which is "unusable" (exit 3, SKIPPED), not a
+# defect in the skill -- they used to report FAIL, which read as a broken skill
+# and pointed at the wrong fix.
+have_pytest() { python3 -c 'import pytest' 2>/dev/null; }
+pytest_gate() {
+    if ! have_pytest; then
+        echo "pytest is not importable by $(command -v python3); pip install -r requirements.txt"
+        return 3
+    fi
+    python3 -m pytest "$@"
+}
+
 # The linter's own selftest runs FIRST: a dead rule reports "clean", so a green
 # lint run means nothing until every rule is proven to still fire.
 run_gate "1/9 Linter selftest (every rule fires on its own violating input)" \
@@ -47,10 +60,10 @@ run_gate "3/9 Go snippet compile gate" \
     python3 scripts/check_go_snippets.py
 
 run_gate "4/9 Contract tests (SKILL.md structure + reference files)" \
-    python3 -m pytest "${TEST_DIR}/test_skill_contract.py" -q
+    pytest_gate "${TEST_DIR}/test_skill_contract.py" -q
 
 run_gate "5/9 Golden scenarios (fixtures drive the real checker)" \
-    python3 -m pytest "${TEST_DIR}/test_golden_scenarios.py" -q
+    pytest_gate "${TEST_DIR}/test_golden_scenarios.py" -q
 
 # The model-facing gates. Neither runs a model here: both check that the
 # measuring apparatus works, so that a real run means something. The runs

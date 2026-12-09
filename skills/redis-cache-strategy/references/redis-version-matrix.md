@@ -3,7 +3,7 @@
 - [1. Why this file exists](#1-why-this-file-exists)
 - [2. Lines that are still shipping patches](#2-lines-that-are-still-shipping-patches)
 - [3. What each release changed for caching](#3-what-each-release-changed-for-caching)
-- [4. The seven version-gated conclusions](#4-the-seven-version-gated-conclusions)
+- [4. The eight version-gated conclusions](#4-the-eight-version-gated-conclusions)
 - [5. When the version is genuinely unknown](#5-when-the-version-is-genuinely-unknown)
 - [6. Verifying a claim in this file](#6-verifying-a-claim-in-this-file)
 
@@ -27,20 +27,22 @@ conclusions that are not.
 
 ## 2. Lines that are still shipping patches
 
-As of 2026-08, the upstream project still cuts patch releases on all of these,
-so all of them are live in production somewhere:
+Read from the upstream tags on 2026-12-09 (`git ls-remote`, §6). The project
+still cuts patch releases on every one of these lines, so all of them are live
+in production somewhere:
 
 | Line | Most recent patch seen | Note |
 |------|------------------------|------|
-| 6.2 | 6.2.23 (2026-07) | Pre-listpack config names; no per-field hash TTL |
-| 7.2 | 7.2.15 (2026-07) | Listpack names and encodings |
-| 7.4 | 7.4.10 (2026-07) | Adds `HEXPIRE` |
-| 8.0 | 8.0.x | First unified distribution |
-| 8.2 | 8.2.8 (2026-07) | |
-| 8.4 | 8.4.5 (2026-07) | |
-| 8.6 | 8.6.5 (2026-07) | |
-| 8.8 | 8.8.1 (2026-07) | |
-| 8.10 | 8.10.0 (2026-07-29) | Newest GA at the time of writing |
+| 6.2 | 6.2.24 | Pre-listpack config names; no per-field hash TTL |
+| 7.2 | 7.2.17 | Listpack names and encodings |
+| 7.4 | 7.4.12 | Adds `HEXPIRE` |
+| 8.0 | 8.0.6 | First unified distribution |
+| 8.2 | 8.2.13 | |
+| 8.4 | 8.4.10 | |
+| 8.6 | 8.6.10 | |
+| 8.8 | 8.8.6 | |
+| 8.10 | 8.10.5 | |
+| 8.12 | 8.12.2 | Newest GA on 2026-12-09 |
 
 Two consequences for a review:
 
@@ -118,9 +120,15 @@ Only entries that change a recommendation in this skill are listed.
     Lua version stays correct and stays necessary below 8.4; on 8.4+ prefer the
     command, because it removes a script from the lock path and cannot be
     misapplied to the wrong `KEYS` arity.
-  - §5 C3 / write-through: `SET key val IFEQ <previous>` gives a version-guarded
-    cache write without Lua, which is the guard `cache-patterns.md` §2 requires
-    to stop two concurrent writers inverting.
+  - §5 C3 / write-through: `SET key val IFEQ <previous>` is an optimistic
+    compare-and-set — read the value, check its version, write only if it is
+    unchanged, retry on mismatch. Two limits decide where it fits. It compares
+    whole values, not versions, so "only if newer" still needs that read. And it
+    **never creates a key**: on an absent key it aborts, exactly like `XX`
+    (`setGenericCommand` in `src/t_string.c`). A first population, or a
+    repopulate after a `DEL` or an expiry, therefore needs `NX` or the
+    compare-version script in `cache-patterns.md` §4 — `IFEQ` cannot guard the
+    read-populate race on its own.
   - `DELEX` (8.4+) returns 1 when it deleted, 0 when the key was absent **or**
     the condition did not match. Those two are not distinguished — if you need
     to tell them apart, check existence separately and accept the race, or keep
@@ -157,7 +165,25 @@ Only entries that change a recommendation in this skill are listed.
   measured on 8.10+ rather than assumed from the older numbers.
 - `HIMPORT` for bulk hash insertion (warmup, §5 H5).
 
-## 4. The seven version-gated conclusions
+### 8.12
+- **`BLESS SET <key> NO-EVICT`** (also `BLESS GET`, `BLESS CLEAR`, `BLESS SCAN`) —
+  a key that is never an eviction candidate under any `maxmemory-policy`.
+  - The right tool for the few keys that must survive memory pressure in a cache
+    instance: a lock's fence counter (`distributed-locks.md` §3, option 2), a
+    feature flag, a rate-limit window. Below 8.12 the only way to protect a key
+    was a `volatile-*` policy and leaving that key without a TTL.
+  - **Not** for cache entries. A blessed entry stops being disposable, which is
+    the property every pattern in this skill relies on (§5 C1).
+  - When blessed keys hold the memory and nothing else can be evicted, the server
+    tolerates used memory up to **1.25× `maxmemory`** before failing writes
+    (`EVICTION_OVERUSE_DIVISOR` in `src/evict.c`). Size the container for that, or
+    a `maxmemory` set close to the container limit becomes an OOM kill.
+- **Per-member TTL on a Set** (8.12+): `SEXPIRE`, `SPEXPIRE`, `SEXPIREAT`, `SPEXPIREAT`,
+  `STTL`, `SPTTL`, `SEXPIRETIME`, `SPEXPIRETIME`, `SPERSIST`. The Set counterpart
+  of `HEXPIRE` (7.4): a "recently seen IDs" or negative-lookup Set no longer has
+  to share one expiry across all members.
+
+## 4. The eight version-gated conclusions
 
 These are the only conclusions in this skill that need the version. Everything
 else is answerable without it.
@@ -171,6 +197,7 @@ else is answerable without it.
 | 5 | `SET … IFEQ`, `DELEX … IFEQ` | 8.4 | Lua CAS — still correct, one more moving part |
 | 6 | `HOTKEYS`; `*-lrm` eviction | 8.6 | `redis-cli --hotkeys` (needs LFU); LRU/LFU/TTL/random only |
 | 7 | Compact-hash memory arithmetic | 8.10 | Hashtable-encoded Hash is larger than the String |
+| 8 | A key exempt from eviction (`BLESS … NO-EVICT`); per-member Set TTL (`SEXPIRE`) | 8.12 | `volatile-*` policy + a TTL-less key; one TTL for the whole Set |
 
 ## 5. When the version is genuinely unknown
 
@@ -202,8 +229,20 @@ recollection or a blog post:
 - Config and policy names: `src/config.c` — `maxmemory_policy_enum[]` for
   eviction policies, `createSizeTConfig(...)` for the listpack names and their
   ziplist aliases.
-- What a minor release contains: the GitHub release body for that tag.
+- What a minor release contains: `00-RELEASENOTES` at that tag, or the GitHub
+  release body.
 
-`redis.io` is frequently unreachable from sandboxed environments; the GitHub API
-is the practical primary source. Re-check before repeating any "Redis cannot X"
+`redis.io` is frequently unreachable from sandboxed environments, and the GitHub
+API needs a token for any volume. Plain `git` needs neither:
+
+```bash
+# The newest tag of every release line (6.2, 7.2, … 8.12)
+git ls-remote --tags --refs https://github.com/redis/redis.git \
+  | sed 's|.*refs/tags/||' | grep -E '^[0-9]+\.[0-9]+\.[0-9]+$' | sort -V \
+  | awk -F. '{last[$1"."$2] = $0} END {for (k in last) print last[k]}' | sort -V
+# One file at one tag, without cloning the repository
+git init -q r && git -C r fetch -q --depth 1 --filter=blob:none \
+  https://github.com/redis/redis.git refs/tags/8.12.2:refs/tags/8.12.2
+git -C r show 8.12.2:src/commands/delex.json | grep '"since"'
+``` Re-check before repeating any "Redis cannot X"
 claim in a review — this file has a shelf life of about six months.

@@ -13,15 +13,15 @@ run exits 3 and is reported as SKIPPED — never as a pass.
 | 1 | `lint_cache_docs.py --selftest` | Every rule still fires on its own violating input — a dead rule reports "clean" |
 | 2 | `lint_cache_docs.py` | Semantic invariants the compiler cannot see |
 | 3 | `check_go_snippets.py` | Every Go snippet in the docs actually compiles |
-| 4 | `test_skill_contract.py` | SKILL.md structure, scorecard arithmetic, reference TOCs |
-| 5 | `test_golden_scenarios.py` | Fixtures drive the real checker, both directions, and every §5 item a defect violates can actually affect the score |
+| 4 | `pytest_gate ${TEST_DIR}/test_skill_contract.py` | **UNDESCRIBED — add it to GATE_CLAIMS** |
+| 5 | `pytest_gate ${TEST_DIR}/test_golden_scenarios.py` | **UNDESCRIBED — add it to GATE_CLAIMS** |
 | 6 | `model_eval.py --calibrate` | The model-eval grader separates on each axis independently — offline, no model |
 | 7 | `trigger_eval.py --check` | The routing corpus is well-formed and its negatives are adversarial |
 | 8 | `mutation_sweep.py` | Each gate rejects the defect it claims to catch |
 | 9 | `gen_coverage.py --check` | This file is generated from the gates, not maintained by hand |
 
-Collected tests: **64** contract · **232** golden.
-Mutations: **25**. Lint rules: **18**.
+Collected tests: **64** contract · **259** golden.
+Mutations: **31**. Lint rules: **22**.
 
 ## 2. Lint rules
 
@@ -46,6 +46,10 @@ Declared as data in `lint_cache_docs.py`; `--selftest` asserts each one fires.
 | `RC016` | global | A delayed second delete must not be prescribed as an in-process sleep or goroutine -- it dies with the process, exactly like AE-2's write-behind. |
 | `RC013` | code | Blocking O(N) or destructive command on a live keyspace (KEYS/FLUSHALL/FLUSHDB) -- single-threaded Redis stalls every other client meanwhile. |
 | `RC012` | code | Cache write with an explicit zero expiration (no TTL) -- the entry never expires, so a missed invalidation is stale forever, not stale until TTL. |
+| `RC019` | code | A singleflight callback must not run on the first caller's ctx -- that caller's deadline or disconnect becomes the error of every coalesced caller. |
+| `RC020` | global | `SET … IFEQ` offered as a race or version guard must say that it never creates a key -- on an absent key it aborts like XX, so it cannot guard a populate after DEL or expiry. |
+| `RC021` | global | An L1 option list must not offer a store that cannot expire entries (`sync.Map`, `groupcache`) -- every L1 rule here assumes a 1-5s TTL. |
+| `RC022` | global | A generation counter must not be recommended for invalidation without its read cost: every read fetches the generation, which is itself a hot key. |
 | `RC011` | global | Prose must not recommend hash-of-key shard/replica notation without repudiating it (RC001 only sees code blocks). |
 
 ## 3. Golden fixtures
@@ -74,8 +78,10 @@ recorded per fixture rather than left silent.
 | CACHE-015 | Redis outage masked as a cache miss — degradation policy silently bypassed | defect | critical | `RC004`, `RC012` | — |
 | CACHE-016 | Read-populate races write-invalidate — cache-aside restores a stale value permanently | defect | critical | `RC004`, `RC012` | — |
 | CACHE-017 | Lock TTL expires mid-work — well-formed lock, no fencing, duplicated external effect | defect | critical | — | — |
+| CACHE-018 | Cache key omits a query parameter — one request's result served to another | defect | critical | — | — |
+| CACHE-019 | Singleflight on the first caller's ctx — one request's deadline fails every waiter | defect | standard | `RC019` | `RC019` |
 
-**3/13** defect fixtures have their headline defect
+**4/15** defect fixtures have their headline defect
 mechanically gated. The rest depend on the model reading SKILL.md — that is
 the honest limit of a static gate, stated rather than hidden.
 
@@ -100,6 +106,8 @@ a test failure rather than a footnote.
 | CACHE-015 | critical | C4 |
 | CACHE-016 | critical | C2, C3 |
 | CACHE-017 | critical | C9, S7 |
+| CACHE-018 | critical | C7 |
+| CACHE-019 | standard | S2 |
 
 §5 defines **21** items; **12** are
 exercised by a fixture. Uncovered: `C1`, `S1`, `S5`, `S6`, `H1`, `H2`, `H3`, `H4`, `H5`. That list is derived as `items − exercised`, not counted from

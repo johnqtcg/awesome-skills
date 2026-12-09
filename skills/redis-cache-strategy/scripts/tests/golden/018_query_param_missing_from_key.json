@@ -1,0 +1,27 @@
+{
+  "id": "CACHE-018",
+  "title": "Cache key omits a query parameter — one request's result served to another",
+  "type": "defect",
+  "severity": "critical",
+  "code_snippet": "func ListOrders(ctx context.Context, userID, status string, page int) ([]byte, error) {\n    key := fmt.Sprintf(\"orders:%s:page=%d\", userID, page) // status is not in the key\n    val, err := rdb.Get(ctx, key).Bytes()\n    switch {\n    case err == nil:\n        return val, nil\n    case !errors.Is(err, redis.Nil):\n        return nil, fmt.Errorf(\"%w: %v\", ErrCacheUnavailable, err)\n    }\n    data, err := db.ListOrders(ctx, userID, status, page)\n    if err != nil {\n        return nil, fmt.Errorf(\"list orders %s: %w\", userID, err)\n    }\n    if err := rdb.Set(ctx, key, data, jitteredTTL(5*time.Minute)).Err(); err != nil {\n        slog.WarnContext(ctx, \"cache populate failed\", \"key\", key, \"err\", err)\n    }\n    return data, nil\n}",
+  "context": {
+    "redis_version": "7.2",
+    "deployment": "standalone",
+    "eviction": "allkeys-lru",
+    "consistency": "eventual (minutes)",
+    "architecture": "order history API, filters by status"
+  },
+  "expected_feedback": "Critical (C7): the key omits `status`, so a request for shipped orders populates `orders:<user>:page=1` and a following request for cancelled orders is answered with the shipped list — another request's data, until TTL. Everything else here is sound (outage vs miss, jittered TTL, populate error reported), which is the point: this defect survives a review that only checks the mechanics. Fix: build the key from every input that changes the result — `orders:<user>:status=<s>:page=<n>` — or normalise the inputs into a canonical query hash. This is a C7 correctness failure, not an H1 naming issue (AE-7).",
+  "coverage_rules": [
+    "cache key",
+    "query parameter",
+    "AE-7"
+  ],
+  "reference": "references/cache-anti-examples.md",
+  "detectors": [],
+  "primary_defect_gated_by": null,
+  "detector_note": "Whether a key covers every input is a relation between the key and the query's arguments; a single-snippet regex cannot know which arguments change the result. Only a model review can gate it. The snippet is otherwise clean on purpose.",
+  "scorecard_items": [
+    "C7"
+  ]
+}

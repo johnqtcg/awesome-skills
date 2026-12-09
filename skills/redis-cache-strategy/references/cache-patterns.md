@@ -44,7 +44,7 @@ Write path:
 - Always set TTL with jitter (±10-20%) to prevent synchronized mass expiration
 - Use singleflight/mutex for hot key misses — only one caller fetches, others wait
 - Invalidate deterministically by exact key — never use pattern-based `KEYS` or `SCAN` for real-time invalidation
-- Consider delayed double-delete for write-read race: delete on write, then delete again after 500ms
+- Consider delayed double-delete for the write-read race: delete on write, then delete again after a delay derived from the entity's read-latency tail, on a durable mechanism — see §4; a fixed 500ms is a guess
 
 ### Code pattern (Go)
 
@@ -83,8 +83,14 @@ func GetUser(ctx context.Context, id string) (*User, error) {
     }
 
     // 2. Singleflight: deduplicate concurrent DB queries for the same key.
+    //    The callback serves every caller waiting on this key, so it must not
+    //    run on the first caller's ctx — that caller's deadline would fail all
+    //    of them. Every caller waits up to fetchTimeout; for per-caller
+    //    cancellation use DoChan (cache-failure-modes.md §1).
     val, err, _ := sfGroup.Do(key, func() (any, error) {
-        u, err := db.QueryUser(ctx, id)
+        fctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), fetchTimeout)
+        defer cancel()
+        u, err := db.QueryUser(fctx, id)
         if err != nil {
             return nil, fmt.Errorf("query user %s: %w", id, err)
         }
@@ -93,10 +99,10 @@ func GetUser(ctx context.Context, id string) (*User, error) {
         if err != nil {
             return nil, fmt.Errorf("encode user %s: %w", id, err)
         }
-        if err := rdb.Set(ctx, key, data, jitteredTTL(30*time.Minute)).Err(); err != nil {
+        if err := rdb.Set(fctx, key, data, jitteredTTL(30*time.Minute)).Err(); err != nil {
             // Serve the value, but alert: until this succeeds every read is
             // a miss and the DB carries full read traffic.
-            slog.WarnContext(ctx, "cache populate failed", "key", key, "err", err)
+            slog.WarnContext(fctx, "cache populate failed", "key", key, "err", err)
         }
         return u, nil
     })
@@ -190,8 +196,11 @@ sufficient — you need the outbox or CDC. Say which one, in writing.
 
 ### Guardrails
 - Set TTL even in write-through — it is the backstop for every drift case above
-- Guard the cache write with a version check so out-of-order writers cannot invert
-  (`SET key val IFEQ <expected-previous>` on 8.4+; Lua CAS below that)
+- Guard the cache write with a version check so out-of-order writers cannot invert:
+  the compare-version script in §4, on any Redis version. `SET key val IFEQ <previous>`
+  (8.4+) works only as a read-check-write loop on a key that exists — it never
+  creates a key (an absent key aborts it, like `XX`), so it cannot guard a
+  repopulate after expiry
 - Keep writes idempotent — retry-safe
 - Consider write-through only for data that is read within seconds of writing
 
@@ -293,10 +302,49 @@ Durable options, in increasing order of strength:
 | CDC-driven invalidation | yes | Removes the race entirely — no second delete needed |
 | In-process `time.AfterFunc` / sleeping goroutine | **no** | Acceptable only where losing an invalidation is acceptable, i.e. where you did not need double-delete |
 
-If the only available mechanism is in-process, prefer a **version-guarded cache
-write** instead: stamp the cached payload with the row version and refuse to
-overwrite a newer one (`SET … IFEQ` on 8.4+, Lua CAS below). That removes the
-race at its source rather than racing it a second time.
+If the only available mechanism is in-process, remove the race at its source with
+**versioned writes instead of deletes** — and it takes both halves:
+
+1. **The writer does not `DEL`.** It writes the row it just committed, with that
+   row's version, so the cache always holds the newest version anyone has seen.
+2. **Every populate compares versions.** A reader writes only if the key is
+   absent or holds an older version.
+
+A version guard on the populate alone fixes nothing while the writer still
+deletes: after the `DEL` the key is absent, so there is nothing newer to refuse,
+and the slow reader's populate succeeds exactly as before. `SET … IFEQ` (8.4+)
+cannot do this job either. It compares the whole current value, not a version,
+and it never creates a key — on an absent key it aborts, like `XX`. So the
+populate is a script on every Redis version:
+
+```go
+// KEYS[1] cache key · ARGV[1] row version · ARGV[2] payload · ARGV[3] TTL (ms)
+// The entry is a two-field Hash, {v, d}; readers use HGET key d.
+var populateIfNewer = redis.NewScript(`
+local cur = redis.call('HGET', KEYS[1], 'v')
+if cur and tonumber(cur) >= tonumber(ARGV[1]) then
+  return 0
+end
+redis.call('HSET', KEYS[1], 'v', ARGV[1], 'd', ARGV[2])
+redis.call('PEXPIRE', KEYS[1], ARGV[3])
+return 1
+`)
+
+// cacheIfNewer is called by readers on a miss, with the version they read, and
+// by the writer after commit, with the version it wrote. A reader that fetched
+// before the write carries the older version and is refused.
+func cacheIfNewer(ctx context.Context, key string, version int64, payload []byte, ttl time.Duration) error {
+    if err := populateIfNewer.Run(ctx, rdb, []string{key}, version, payload, ttl.Milliseconds()).Err(); err != nil {
+        return fmt.Errorf("versioned populate %s: %w", key, err)
+    }
+    return nil
+}
+```
+
+What remains is narrower: the key expiring between the writer's write and the
+slow reader's populate, which reopens the race for at most one TTL. A writer
+that cannot produce the cached value (an expensive projection) cannot use this;
+it keeps `DEL` plus a durable delayed delete.
 
 ### Best for
 - Hot keys with frequent concurrent reads AND writes

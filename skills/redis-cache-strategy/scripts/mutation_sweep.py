@@ -46,8 +46,8 @@ MUTATIONS: list[tuple[str, str, str, str, str, tuple[str, ...]]] = [
      "    replica := crc32.ChecksumIEEE([]byte(logical)) % shardCount",
      "lint", ("RC001",)),
     ("M02", "references/cache-failure-modes.md",
-     "    c, err := ristretto.NewCache(&ristretto.Config{",
-     "    c := ristretto.NewCache(&ristretto.Config{",
+     "    c, err := ristretto.NewCache(&ristretto.Config[string, []byte]{",
+     "    c := ristretto.NewCache(&ristretto.Config[string, []byte]{",
      "go", ()),
     ("M03", "references/cache-patterns.md",
      "    case errors.Is(err, redis.Nil):",
@@ -68,8 +68,8 @@ MUTATIONS: list[tuple[str, str, str, str, str, tuple[str, ...]]] = [
      "    span := int64(base.Seconds() * 0.2)",
      "lint", ("RC005",)),
     ("M07", "references/cache-failure-modes.md",
-     "        if b, ok := v.([]byte); ok {\n            return b, nil\n        }",
-     "        return v.([]byte), nil",
+     "        b, ok := res.Val.([]byte)\n        if !ok {\n            return nil, fmt.Errorf(\"singleflight returned %T, want []byte\", res.Val)\n        }\n        return b, nil",
+     "        return res.Val.([]byte), nil",
      "lint", ("RC002",)),
     ("M08", "SKILL.md",
      "   - **TTL**: per-field expiry needs `HEXPIRE`, which is **Redis 7.4+**.",
@@ -170,6 +170,58 @@ MUTATIONS: list[tuple[str, str, str, str, str, tuple[str, ...]]] = [
      '*authoritative* mechanism must be active: TTL expiry, explicit invalidation on\nwrite, or a durable event stream (CDC / transactional outbox). "Write both and\nhope" is not one.',
      'mechanism must be active: TTL expiry, explicit invalidation on\nwrite, or event-driven (CDC, or keyspace `OVERWRITTEN` on 8.2+). "Write both and\nhope" is not one.',
      "lint", ("RC018",)),
+    # --- the 2026-12-09 review ---
+    # The shape every singleflight example shipped in: the shared fetch on the
+    # first caller's ctx. Measured: 19 of 19 followers failed with the leader's
+    # deadline.
+    ("M27", "references/cache-failure-modes.md",
+     "        data, err := db.Fetch(fctx, key)",
+     "        data, err := db.Fetch(ctx, key)",
+     "lint", ("RC019",)),
+    # AE-7 (a key missing a query input -- wrong data) graded as a naming nit
+    # again, on the fixture and on the SKILL.md index row.
+    ("M28", "scripts/tests/golden/018_query_param_missing_from_key.json",
+     '"scorecard_items": [\n    "C7"\n  ]',
+     '"scorecard_items": [\n    "H1"\n  ]',
+     "pytest", ()),
+    ("M29", "SKILL.md",
+     "| One key serves several different queries — wrong data | C7 |",
+     "| One key serves several different queries — wrong data | H1 |",
+     "pytest", ()),
+    # IFEQ offered as the guard for a race in which the key is absent.
+    ("M30", "references/cache-patterns.md",
+     "- Guard the cache write with a version check so out-of-order writers cannot invert:\n"
+     "  the compare-version script in §4, on any Redis version. `SET key val IFEQ <previous>`\n"
+     "  (8.4+) works only as a read-check-write loop on a key that exists — it never\n"
+     "  creates a key (an absent key aborts it, like `XX`), so it cannot guard a\n"
+     "  repopulate after expiry",
+     "- Guard the cache write with a version check so out-of-order writers cannot invert\n"
+     "  (`SET key val IFEQ <expected-previous>` on 8.4+; Lua CAS below that)",
+     "lint", ("RC020",)),
+    ("M31", "references/cache-failure-modes.md",
+     "L1 options: Go `ristretto` (v2) or another bounded in-process cache with\n"
+     "per-entry TTL; Java `Caffeine`.",
+     "L1 options: Go `sync.Map`, `groupcache`, `ristretto`, Java `Caffeine`.",
+     "lint", ("RC021",)),
+    # The item exactly as it shipped. (A first version of this mutation only cut
+    # the explanation; the heading still named the per-read cost, the rule
+    # rightly stayed quiet, and the mutation SURVIVED -- it tested nothing.)
+    ("M32", "references/cache-failure-modes.md",
+     "4. **A generation counter trades N deletes for one more hot key.** Partial\n"
+     "   `DEL` failure leaves live stale replicas with no record of which. Putting a\n"
+     "   generation in the key makes invalidation a single `INCR`, and old replicas\n"
+     "   become unreachable and expire on their own — but every read must first learn\n"
+     "   the current generation. Read from Redis on each request, the generation key\n"
+     "   is one key on one node taking the full read rate: the hot key the fan-out was\n"
+     "   built to escape. Use it only with the generation cached in L1 (TTL *g*, which\n"
+     "   adds *g* to the staleness window), or pushed to readers; otherwise keep the\n"
+     "   N-key deletion and make its partial failure loud (retry, then alert).",
+     "4. **Prefer a generation counter over N-key deletion.** Partial `DEL` failure\n"
+     "   leaves live stale replicas with no record of which. Putting a generation in\n"
+     "   the key makes invalidation a single `INCR`; old replicas become unreachable\n"
+     "   and expire on their own.",
+     "lint", ("RC022",)),
+
     # A TOC that points at anchors which no longer exist is worse than no TOC:
     # it sends the reader to a 404 and looks maintained.
     ("M24", "references/distributed-locks.md",
@@ -259,6 +311,14 @@ def main() -> int:
               f"lint rules exercised: {len({r for *_, rs in MUTATIONS for r in rs})}"
               f"/{len(lint_rule_ids())}")
         return 0
+
+    # Without pytest the pytest gate is red for an environment reason, so the
+    # baseline check below would refuse with rc 1 -- a FAIL for a skill that is
+    # fine. Unusable is exit 3, the same contract as every other gate.
+    if importlib.util.find_spec("pytest") is None:
+        print(f"INCOMPLETE: pytest is not importable by {sys.executable}; "
+              "pip install -r requirements.txt")
+        return 3
 
     # Baseline: every gate must be GREEN before a single mutation is applied.
     #

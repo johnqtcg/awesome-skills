@@ -33,11 +33,11 @@ References: `cache-patterns.md` (patterns in depth) ·
 checklist *is* the scope; it is not restated here, because a second copy of a
 list is the defect this skill spent a release removing.
 
-**Out of scope** — delegate to dedicated skills:
+**Out of scope** — say so, and hand off to a dedicated skill when one is installed
+(a Redis operations skill such as `redis-best-practise`; this repository does not ship one):
 
-- Redis cluster topology, persistence (RDB/AOF), replication config → `redis-best-practise`
-- Application code changes → `go-code-reviewer` or language-specific reviewer
-- Security hardening, ACL, TLS → `redis-best-practise`
+- Redis cluster topology, persistence (RDB/AOF), replication config, ACL, TLS
+- Application code changes → `go-code-reviewer` or a language-specific reviewer
 
 ---
 
@@ -62,13 +62,10 @@ The three **blocking** items block because a wrong guess is invisible: a strateg
 built on an assumed consistency requirement reviews clean and surfaces only as an
 incident.
 
-The remaining five are **not** uniformly safe to default — the "If unknown"
-column is the authority. Only read:write ratio and peak QPS degrade to a tuning
-problem when wrong. Version has no default (below). `maxmemory` must be asked:
-`noeviction` on a full instance turns every cache write into an error, which is
-C3's problem. Deployment mode defaults to standalone only while nothing in scope
-is a lock or a multi-key script — under Cluster those need a shared hash slot
-(S7), so a wrong default there is a correctness defect too.
+The other five follow the "If unknown" column; only read:write ratio and peak QPS
+are mere tuning problems when guessed wrong. `maxmemory` must be asked
+(`noeviction` turns writes into errors — C3), version has no default (below), and
+standalone is no longer a safe default once a lock or multi-key script is in scope (S7).
 
 **Version is gated per conclusion, not globally.** A global default (the old
 "assume 6.0") is wrong in both directions — it invents constraints that no longer
@@ -79,7 +76,8 @@ branches, when a conclusion touches: per-field Hash TTL (`HEXPIRE`, 7.4+);
 8.0+); keyspace events `OVERWRITTEN` / `TYPE_CHANGED` (8.2+, best-effort only —
 C2); Lua-free compare-and-set / compare-and-delete (`SET … IFEQ`, `DELEX … IFEQ`,
 8.4+); `HOTKEYS` and `*-lrm` eviction (8.6+); the Hash-vs-String memory trade
-(compact hashes, 8.10+). Matrix and unknown-version procedure:
+(compact hashes, 8.10+); a key exempt from eviction (`BLESS … NO-EVICT`) and
+per-member Set TTL (`SEXPIRE`), 8.12+. Matrix and unknown-version procedure:
 `references/redis-version-matrix.md`.
 
 **STOP** — emit a question list and stop — when **any** of cache role, data
@@ -101,7 +99,7 @@ impact if it is wrong.
 | **design** | User describes what they want to cache | Complete cache strategy proposal |
 | **troubleshoot** | User reports cache-related issues (stale data, stampede, latency) | Root cause + fix plan |
 
-**STOP**: Request is not cache-related (e.g., Redis Streams pipeline, pub/sub messaging). Redirect to `redis-best-practise`.
+**STOP**: Request is not cache-related (e.g., Redis Streams pipeline, pub/sub messaging). Say it is out of scope (§1).
 
 **PROCEED**: Caching intent confirmed.
 
@@ -211,12 +209,13 @@ audit-critical data therefore needs a durable queue with acknowledgement *and* a
 written, accepted RPO. A fire-and-forget goroutine between cache and DB is a
 FAIL, not a WARN: the process dying is not an edge case, it is a deploy.
 
-**C7 — Tenant and principal isolation in the key.** Any key holding data scoped
-to a tenant, user, or permission set must carry that scope *in the key*. A key
-built from the entity ID alone is reachable by every caller that reaches the
-cache path, making the cache an authorization bypass that correct DB-side
-authorization cannot undo. The cached *value* must likewise not carry fields the
-requester is not entitled to see.
+**C7 — The key encodes everything the value depends on.** *Scope:* data scoped
+to a tenant, user, or permission set carries that scope *in the key* — a key
+built from the entity ID alone makes the cache an authorization bypass that
+DB-side checks cannot undo — and the cached *value* carries no field the
+requester may not see. *Inputs:* every parameter that changes the result
+(filter, sort, page, locale, flag) is in the key, or one request's answer is
+served to another (AE-7) — wrong data, not a naming problem.
 
 ### 5.2 Key Design & TTL
 
@@ -231,7 +230,8 @@ randomised once at startup shifts the avalanche instead of spreading it.
 
 **H1 — Key naming follows a namespace convention.** `{service}:{entity}:{id}` or
 `{tenant}:{domain}:{version}:{id}` — deterministic, greppable, collision-free, no
-bare numeric IDs. (Naming *style* is hygiene; the isolation guarantee is C7.)
+bare numeric IDs. (Naming *style* is hygiene; a key that is missing a scope or a
+query input is a C7 correctness failure, not an H1 one.)
 
 **H2 — Key and value size bounded.** Keys < 1KB, values < 10KB as default
 guidance; check with `redis-cli --bigkeys`. Over the bound, pick the structure by
@@ -246,14 +246,16 @@ guidance; check with `redis-cli --bigkeys`. Over the bound, pick the structure b
 `volatile-lru` for mixed TTL/permanent keys, `allkeys-lfu` frequency-based
 (4.0+), `allkeys-lrm`/`volatile-lrm` least-recently-*modified* (8.6+). A full
 instance under `noeviction` turns every cache write into an error — that is C3's
-problem, not a tuning one.
+problem, not a tuning one. Keys that must survive eviction (a fence counter, a
+flag) are blessed with `BLESS SET key NO-EVICT` on 8.12+ — never cache entries.
 
 ### 5.3 Failure Mode Defense
 
 **S2 — Stampede (thundering herd) protection.** A hot key expires and every
 concurrent request queries the DB at once. Defense: singleflight / mutex (one
 caller fetches, the rest wait), stale-while-revalidate, or probabilistic early
-expiration.
+expiration. A singleflight fetch on the first caller's `ctx` fails every waiter
+when that caller's deadline fires — detach it (`cache-failure-modes.md` §1).
 
 **S3 — Penetration protection.** Requests for IDs that do not exist bypass the
 cache and always reach the DB. Defense: cache the null result with a short TTL
@@ -349,7 +351,7 @@ it is not a substitute for reading the pair before writing a finding.
 | AE-4 | `rdb.Keys(ctx, "user:*")` | `KEYS` blocks the server for the whole scan | C2 |
 | AE-5 | `SetNX` with no TTL, bare `Del`, or a discarded `ok` | Lock that deadlocks, releases someone else's, or never acquired | S7 |
 | AE-6 | "user sees old profile" filed as a logic bug | Staleness misdiagnosed, so invalidation is never examined | C2 |
-| AE-7 | Cache key omitting query parameters | One key serves several different queries | H1 |
+| AE-7 | Cache key omitting query parameters | One key serves several different queries — wrong data | C7 |
 | AE-8 | Redis as the only store | No DB backing: a restart is data loss | C1 |
 | AE-9 | Async `Set` then immediate `Get` | Read-after-write race in cache population | C3 |
 | AE-10 | `maxmemory 0` / `noeviction` | Unbounded growth, or every write fails once full | H3 |
@@ -418,14 +420,8 @@ Every cache strategy review MUST produce these sections. Write "N/A — [reason]
 
 **Volume rules**: FAIL findings fully detailed with a fix; WARN up to 10, then overflow to §9.9; PASS summarised. §9.9 records every assumption you used.
 
-**Scorecard summary** (append after §9.9, in the §8 format):
-```
-Critical p/n · Standard p/n · Hygiene p/n
-N/A            <ids + reason>
-NOT SCOREABLE  <ids + missing context>
-Verdict: PASS | FAIL | INCOMPLETE
-Data basis: [full context | degraded | minimal | planning]
-```
+**Scorecard summary**: after §9.9, the §8 block followed by one more line,
+`Data basis: [full context | degraded | minimal | planning]`.
 
 ---
 

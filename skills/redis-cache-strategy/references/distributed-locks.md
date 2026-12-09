@@ -109,9 +109,10 @@ until someone notices. Three ways to handle it, in order of preference:
    sequence, or the row's own version column returned by the guarded `UPDATE`.
    The counter then shares fate with the data it protects, which is the only way
    the two can never disagree.
-2. **Persist and never expire the counter.** No TTL, and a `maxmemory-policy`
-   that cannot evict it (`volatile-*`, with the counter left TTL-less). Accept
-   that failover can still regress it.
+2. **Persist and never expire the counter.** No TTL, and protection from
+   eviction: on 8.12+ `BLESS SET <fenceKey> NO-EVICT`, which holds under any
+   `maxmemory-policy`; below that a `volatile-*` policy with the counter left
+   TTL-less. Accept that failover can still regress it.
 3. **Detect and re-seed.** On a rejected fence, read the resource's
    `last_fence`, `SET` the counter above it, and retry once. Log every re-seed —
    a repeating re-seed means the counter is not durable and you are on option 2
@@ -252,7 +253,7 @@ Mark PASS/WARN/FAIL per item; any FAIL in the Correctness column blocks.
 |---|-------|:----------:|:-----------:|
 | 1 | TTL set on acquisition | required | required |
 | 2 | Token from `crypto/rand`/UUID, unique per acquisition | required | required |
-| 3 | Release via Lua CAS on the token | required | required |
+| 3 | Release is compare-and-delete on the token: Lua CAS, or `DELEX <key> IFEQ <token>` on 8.4+ (§6) | required | required |
 | 4 | TTL ≥ p99 work duration, or renewal implemented | required | required |
 | 5 | Renewal is CAS-on-ownership, not bare `PEXPIRE` | required | required |
 | 6 | Renewal capped by a maximum total hold time | required | required |
@@ -263,7 +264,7 @@ Mark PASS/WARN/FAIL per item; any FAIL in the Correctness column blocks.
 | 11 | Acquisition failure path defined (fail fast / bounded retry / queue) | required | required |
 | 12 | Lock hold time and contention exported as metrics | recommended | required |
 | 13 | On Cluster: every key the lock script touches shares a hash tag (no CROSSSLOT) | required | required |
-| 14 | Fence counter is durable, un-evictable, and re-seeded on rejection — or sourced from the resource | — | **required** |
+| 14 | Fence counter is durable, un-evictable (`BLESS … NO-EVICT` on 8.12+), and re-seeded on rejection — or sourced from the resource | — | **required** |
 
 Item 9 is the one that is almost always missing. A design that issues fence
 numbers but has no resource-side check has not implemented fencing — it has
