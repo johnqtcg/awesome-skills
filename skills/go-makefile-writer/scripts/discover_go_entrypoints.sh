@@ -223,6 +223,187 @@ fi
 confirmed=$(printf '%s\n' "$confirmed" \
   | sed "s|^$topdir/||; s|^$topdir\$|.|" | grep -v '^$' | LC_ALL=C sort -u) || confirmed=""
 
+# SECOND PASS — programs this machine's build configuration cannot see.
+#
+# `go list ./...` answers for the HOST GOOS/GOARCH only. A package whose every
+# file is excluded by a build constraint is omitted, and the command still exits
+# 0. Measured on Go 1.26.1, darwin/arm64: a repo whose only program was
+# `cmd/agent` with `//go:build linux` printed nothing, and this script called it
+# library-only — the "nothing found" vs "could not look" collapse again, one
+# level down. `//go:build amd64` hides a program from an arm64 host the same way.
+#
+# So every directory that DECLARES `package main` in a non-test file but was not
+# confirmed is asked about again under each GOOS/GOARCH the toolchain supports.
+# `-e` stops "build constraints exclude all Go files" from failing the call.
+# CGO_ENABLED=1 asks how the program is built, not how this shell happens to be
+# set: exporting CGO_ENABLED=0 (common in CI) made the host query drop a cgo-only
+# program — "matched no packages", exit 0, library-only (measured, Go 1.26.1).
+# It does not decide the answer today: with cgo off, `go list -e` still names
+# such a package `main` (alongside a "build constraints exclude" error), so a
+# mutant that drops this setting survives the suite. It stays so the answer does
+# not rest on that quirk.
+# The scan walks what the go tool walks — testdata/, vendor/ and `.`/`_` names
+# are skipped — and skips examples/ as the module list does. ~47 platforms at
+# ~10 ms each, and only when such a directory exists.
+TAB=$(printf '\t')
+
+declared_main_dirs() {
+  find . \( -name testdata -o -name vendor -o -name examples -o -name example \
+            -o -name '.?*' -o -name '_*' \) -prune \
+       -o -type f -name '*.go' ! -name '*_test.go' \
+       -exec grep -El '^package[[:space:]]+main([[:space:]]|$)' {} + 2>/dev/null \
+    | while IFS= read -r f; do dirname "$f"; done \
+    | sed 's|^\./||' | LC_ALL=C sort -u
+}
+
+# The module a directory belongs to: the longest module dir that contains it.
+owner_module() {
+  local d="$1" best="" m
+  while IFS= read -r m; do
+    [ -z "$m" ] && continue
+    if [ "$m" = "." ] || [ "$d" = "$m" ] || [ "${d#"$m"/}" != "$d" ]; then
+      [ ${#m} -gt ${#best} ] && best="$m"
+    fi
+  done <<EOF
+${module_dirs:-}
+EOF
+  printf '%s' "$best"
+}
+
+# "/abs/dir<TAB>goos" lines -> "rel/dir<TAB>goos", root as "."
+relativise() {
+  awk -F'\t' -v top="$topdir" '
+    $1 == top { $1 = "." }
+    index($1, top "/") == 1 { $1 = substr($1, length(top) + 2) }
+    { print $1 "\t" $2 }' OFS='\t'
+}
+
+residual=""
+forced_candidates=""   # declared package main, but the cross query itself failed
+host_excluded=""   # "dir<TAB>goos goos ..." for programs confirmed only off-host
+excluded=""        # dirs that declare package main and no platform builds
+if command -v go >/dev/null 2>&1 && [ -n "${module_dirs:-}" ]; then
+  declared=$(declared_main_dirs)
+  if [ -z "$confirmed" ]; then
+    residual="$declared"
+  elif [ -n "$declared" ]; then
+    residual=$(printf '%s\n' "$declared" | grep -vxF -f <(printf '%s\n' "$confirmed")) || residual=""
+  fi
+  # A module the host query could not ask is the glob fallback's job, not ours.
+  if [ -n "$residual" ] && [ -n "$(printf '%s' "$unqueried" | tr -d '[:space:]')" ]; then
+    residual=$(printf '%s\n' "$residual" | while IFS= read -r d; do
+                 [ -z "$d" ] && continue
+                 printf '%s\n' "$unqueried" | grep -qxF "$(owner_module "$d")" || printf '%s\n' "$d"
+               done)
+  fi
+fi
+
+if [ -n "$residual" ]; then
+  host_os=$(go env GOOS 2>/dev/null) || host_os=""
+  host_arch=$(go env GOARCH 2>/dev/null) || host_arch=""
+  pairs=$(go tool dist list 2>/dev/null) || pairs=""
+  [ -z "$pairs" ] && pairs="linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 windows/amd64 windows/arm64 freebsd/amd64"
+  hits=""
+  pair_failed=""
+  owners=$(printf '%s\n' "$residual" | while IFS= read -r d; do
+             [ -n "$d" ] && { owner_module "$d"; echo; }
+           done | LC_ALL=C sort -u)
+  # Read loops fed by here-documents, not pipes: they run in this shell, so
+  # `hits` and `pair_failed` survive them, and a directory name with a space
+  # stays one argument (it reaches `go list` through an array).
+  while IFS= read -r mod; do
+    [ -z "$mod" ] && continue
+    rel_args=()
+    while IFS= read -r d; do
+      [ -z "$d" ] && continue
+      [ "$(owner_module "$d")" = "$mod" ] || continue
+      if [ "$mod" = "." ]; then rel_args+=("./$d")
+      elif [ "$d" = "$mod" ]; then rel_args+=(".")
+      else rel_args+=("./${d#"$mod"/}"); fi
+    done <<EOF
+$residual
+EOF
+    [ ${#rel_args[@]} -eq 0 ] && continue
+    for p in $pairs; do
+      out=$( cd "$mod" 2>/dev/null && GOWORK=off GOOS="${p%/*}" GOARCH="${p#*/}" CGO_ENABLED=1 \
+             go list -e -f '{{if eq .Name "main"}}{{.Dir}}{{end}}' "${rel_args[@]}" 2>/dev/null ) \
+        || { pair_failed="$pair_failed$mod
+"; continue; }
+      [ -n "$out" ] && hits="$hits$(printf '%s\n' "$out" | awk -v pl="$p" 'NF { print $0 "\t" pl }')
+"
+    done
+  done <<EOF
+$owners
+EOF
+  hits=$(printf '%s' "$hits" | grep -v '^$' | relativise)
+  while IFS= read -r d; do
+    [ -z "$d" ] && continue
+    # Name what differs from the host: the GOOS list, or — when the host's own
+    # GOOS builds it — the GOARCH list (`//go:build amd64` on an arm64 Mac).
+    oses=$(printf '%s\n' "$hits" | awk -F'\t' -v d="$d" -v hos="$host_os" '
+             $1 != d { next }
+             { split($2, t, "/"); if (t[1] == hos) arch[t[2]] = 1; else os[t[1]] = 1; same += (t[1] == hos) }
+             END {
+               out = ""
+               if (same) { for (a in arch) out = out " " hos "/" a }
+               else      { for (o in os) out = out " " o }
+               print substr(out, 2)
+             }' | tr ' ' '\n' | LC_ALL=C sort | tr '\n' ' ')
+    oses="${oses% }"
+    # Built for this very GOOS/GOARCH once cgo is on: the environment, not the
+    # platform, hid it.
+    onhost=$(printf '%s\n' "$hits" | awk -F'\t' -v d="$d" -v h="$host_os/$host_arch" \
+               '$1 == d && $2 == h { print "yes"; exit }')
+    if [ -n "$oses" ]; then
+      confirmed="$confirmed
+$d"
+      host_excluded="$host_excluded$d$TAB$oses$TAB${onhost:-no}
+"
+    elif printf '%s\n' "$pair_failed" | grep -qxF "$(owner_module "$d")"; then
+      # The cross query failed, so "no platform builds it" was never established.
+      unqueried="$unqueried$d
+"
+      forced_candidates="$forced_candidates$d
+"
+      query_errors="$query_errors  $d: cross-platform query failed
+"
+    else
+      excluded="$excluded$d
+"
+    fi
+  done <<EOF
+$residual
+EOF
+  confirmed=$(printf '%s\n' "$confirmed" | grep -v '^$' | LC_ALL=C sort -u) || confirmed=""
+fi
+
+# Stable tokens, one line per directory. A program confirmed only for another
+# platform needs that GOOS (and CGO_ENABLED=1 if it imports C) in its build
+# target: a plain `go build` here fails with "build constraints exclude all Go
+# files". A directory no platform builds is reported, not dropped — usually a
+# `//go:build ignore` generator run as `go run file.go`, occasionally a program
+# behind a custom tag that needs `-tags` and the user's say-so.
+if [ -n "$host_excluded$excluded" ]; then
+  host_tuple="$(go env GOOS 2>/dev/null)/$(go env GOARCH 2>/dev/null)"
+fi
+printf '%s' "$host_excluded" | while IFS="$TAB" read -r d oses onhost; do
+  [ -z "$d" ] && continue
+  if [ "$onhost" = "yes" ]; then
+    echo "# host-excluded: $d — builds on this host ($host_tuple) only with CGO_ENABLED=1; this environment has CGO_ENABLED=$(go env CGO_ENABLED 2>/dev/null)" >&2
+  else
+    echo "# host-excluded: $d — builds for: $oses (not for this host, $host_tuple)" >&2
+  fi
+done
+printf '%s' "$excluded" | while IFS= read -r d; do
+  [ -z "$d" ] && continue
+  for f in "$d"/*.go; do
+    case "$f" in *_test.go) continue ;; esac
+    grep -Eq '^package[[:space:]]+main([[:space:]]|$)' "$f" 2>/dev/null || continue
+    c=$(grep -m1 -E '^//(go:build| \+build)' "$f" 2>/dev/null) || c="no build constraint line"
+    echo "# excluded: ${f#./} ($c) — declares package main, but no GOOS/GOARCH builds it as a program" >&2
+  done
+done
+
 candidates=""
 if [ -n "$(printf '%s' "$unqueried" | tr -d '[:space:]')" ]; then
   echo "# note: could not ask the Go toolchain about:" >&2
@@ -236,6 +417,8 @@ if [ -n "$(printf '%s' "$unqueried" | tr -d '[:space:]')" ]; then
 $unqueried
 EOF
               ) || candidates=""
+  candidates=$(printf '%s\n%s\n' "$candidates" "$forced_candidates" | grep -v '^$' \
+                 | LC_ALL=C sort -u) || candidates=""
   # Never downgrade something the toolchain already confirmed.
   if [ -n "$confirmed" ] && [ -n "$candidates" ]; then
     candidates=$(printf '%s\n' "$candidates" | grep -vxF -f <(printf '%s\n' "$confirmed")) || candidates=""
@@ -278,7 +461,11 @@ echo "# discovery: $discovery_method" >&2
 if [ "$discovery_method" = "go-list" ]; then
   if [ -z "$confirmed" ]; then
     echo "# No Go entrypoints (package main) found — this repo has no programs" >&2
-    echo "# (the query was COMPLETE: every module answered. Safe to treat as library-only.)" >&2
+    echo "# (the query was COMPLETE: every module answered, for every GOOS/GOARCH. Safe to treat as library-only.)" >&2
+    if [ -n "$excluded" ]; then
+      echo "# Read the '# excluded:' lines above first: package main files no platform builds" >&2
+      echo "# by default — a //go:build ignore script is not a program; a custom tag needs the user." >&2
+    fi
   fi
 else
   echo "# WARNING: entrypoint discovery is INCOMPLETE — do not conclude 'library-only'." >&2

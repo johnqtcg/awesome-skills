@@ -70,8 +70,13 @@ Covers the 6 SKILL.md sections that previously had no independent contract tests
 auto-approved `make docker-push` (a target this skill generates), `make release`/`deploy`,
 `go mod edit`/`tidy`, `go generate`, `go install`, `go fmt`, `go env -w` and
 `git diff --output=` — all eleven are now in `FORBIDDEN`, and each was checked to be approved
-by the old list. Not claimed: that nothing writes. `go build -o`, `go test -exec` and
-`go list -mod=mod` are flags of approved commands, which no prefix pattern can exclude.
+by the old list. **2026-12-08:** `make build-*`, `go test*` and `go build*` removed too. In
+Refactor mode the Makefile is the user's, and `build-*` is a prefix their own side-effect
+targets share (`build-and-push`, `build-release`); no prefix can exclude `VAR=` overrides or
+`-o`/`-exec`/`-c`. Six rows added to `FORBIDDEN`, each approved by the old list (mutants 15–16
+below restore the grants and go red). Building now prompts. Not claimed: that nothing writes —
+`go list*` still accepts build flags such as `-toolexec`, and `make -qp*` accepts `-f`; both are
+flags of commands the workflow runs, which no prefix pattern can exclude.
 
 | Test | Verifies |
 |------|----------|
@@ -152,11 +157,12 @@ refuted. With the leg, all three copies went red and were fixed.
 | `install-tools` | download fails (curl exit 22); download is empty; installer fetched from a ref other than the binary's version (every copy fetched `HEAD/install.sh` until 2026-12-08 — red on all three, seen 2026-12-08) | installer downloads and runs |
 | `generate-check` | rewritten tracked file; rewritten **untracked** file; further change to an already-dirty file; generator deletes a tracked file; generator itself fails | no-op generator; unrelated pre-existing dirt; unrelated pre-existing **deletion** |
 | `cover-check` | real module at 50%, threshold 90 | same module, threshold 10 |
-| `check-fast` | a failing test **next to a passing package** (so the evidence check cannot mask an ignored exit status); **no test ran at all** (`go test` exits 0); a failing test with **inherited `GOFLAGS`** `-run=^$`, `-skip=.` and `-run=^$ -bench=.` (go prints `ok … [no tests to run]`, and with `-bench` not even that marker — the `ok`-line check shipped until 2026-12-07 passed all three); the failure must sit in the **last 40 lines** of output with 60 passing tests in a later package (what the Stop hook shows the agent); a `go vet` finding **outside `go test`'s built-in vet subset** (copylocks — a printf finding fails `go test` too and would hide a lost `go vet` line); an unformatted file (via the `fmt-check` prerequisite) | formatted, vet-clean module whose test passes |
+| `vet` | a copylocks finding; the same finding with **inherited `GOFLAGS=-json`** — under it `go vet` prints JSON and exits 0, and `make vet`/`ci` passed (measured 2026-12-08; all three copies now pass `-json=false`) | vet-clean tree, with and without `GOFLAGS=-json` |
+| `check-fast` | with **inherited `GOFLAGS=-json`** a failing test must still fail **and a green suite must pass** — every line becomes JSON, so no `--- PASS:` line matched and the gate failed on green (2026-12-08); a failing test **next to a passing package** (so the evidence check cannot mask an ignored exit status); **no test ran at all** (`go test` exits 0); a failing test with **inherited `GOFLAGS`** `-run=^$`, `-skip=.` and `-run=^$ -bench=.` (go prints `ok … [no tests to run]`, and with `-bench` not even that marker — the `ok`-line check shipped until 2026-12-07 passed all three); the failure must sit in the **last 40 lines** of output with 60 passing tests in a later package (what the Stop hook shows the agent); a `go vet` finding **outside `go test`'s built-in vet subset** (copylocks — a printf finding fails `go test` too and would hide a lost `go vet` line); an unformatted file (via the `fmt-check` prerequisite) | formatted, vet-clean module whose test passes |
 | `check-tools`, `lint`, `swagger`, `vuln` | the recipe's **own** first guarded tool absent, the rest present | every guarded tool present |
 | `fuzz` | a crash in the **first** package's target while a later target passes (the loop must not forget it); **no Fuzz target at all** — and the output must say "no Fuzz targets found" (without the check an empty list still fails, but by accident, on `go test ""`); a listing failure in a package **other than** the target's (so the list is not empty and only the status check can catch it) | two clean targets, `FUZZTIME=20x` |
 | `test-api-integration` | every Integration test skipped (`go test` exits 0); `-run Integration` selects nothing; a failing Integration test **next to a passing one** (so only the exit-status check can catch it) | a gate-checking Integration test passes — it fails unless the target set `INTERNAL_API_INTEGRATION=1` itself |
-| any `for x in $(VAR)` loop | first item fails and a later one succeeds; empty list | every item succeeds |
+| any `for x in $(VAR)` loop | first item fails and a later one succeeds; empty list. `tidy-all` is picked up here: its failing module carries an **unresolvable import**, because `go mod tidy` exits 0 on a syntax error (measured) — the fixture's own mutant (mutant 13) proves that file is load-bearing | every item succeeds |
 
 Prerequisites are pulled from the same document, so `cover-check: cover` runs
 against a profile the shipped `cover` target produced rather than a stand-in.
@@ -175,6 +181,7 @@ matches nothing passes silently:
 | `test_single_command_claims_hold` | an exemption that says "single command" while the recipe composes commands |
 | `test_covered_by_claims_resolve_to_a_real_test` | an exemption naming a test class that does not exist, or never mentions the recipe |
 | `test_every_guard_recipe_names_a_tool` | a tool-presence fixture that hides nothing |
+| `RecipesLiveWhereTheyAreRunTests` | a recipe written where the extractor does not look: a make-escaped (`$$`) shell loop in **inline code** (SKILL.md's tidy one-liner was one — it broke the loop and empty-list rules, measured exit 0 on a failing module, and nothing ran it), or a fence holding recipes that is not tagged `make` |
 
 Accounting is **per copy** and each category's claim is itself checked, because
 the previous table asserted in prose that `cover-check` and `check-tools` were
@@ -226,11 +233,12 @@ also requires the "no Fuzz targets found" message).
 | Metric | Count |
 |--------|-------|
 | Total golden fixtures | 16 (12 TP defects + 4 FP) |
-| Contract tests (`test_skill_contract.py`) | 67 |
+| Contract tests (`test_skill_contract.py`) | 69 |
 | Golden-review tests (`test_golden_reviews.py`) | 24 |
-| Executable-asset tests (`test_executable_assets.py`) | 35 |
-| Shipped-recipe contract tests (`test_shipped_recipes.py`) | 68 |
-| **Total** | **194** |
+| Executable-asset tests (`test_executable_assets.py`) | 46 |
+| Shipped-recipe contract tests (`test_shipped_recipes.py`) | 74 |
+| Behaviour-grader self-tests (`test_behaviour_grader.py`) | 8 |
+| **Total** | **221** |
 
 These counts are checked against live discovery by
 `test_skill_contract.py::TestCoverageCountsAreNotStale`, so a stale figure
@@ -255,12 +263,67 @@ absent). Coverage:
   `go mod edit -tool` runs under `go tool`, and `go mod tidy -diff` exits 0 on a tidy module,
   non-zero on a stale `require`, and leaves `go.mod` untouched; a third test fails if SKILL.md
   stops making the claims;
+- **host-only discovery** (`HostOnlyQueryTests`, 2026-12-08). `go list ./...` answers for the
+  host GOOS/GOARCH only and exits 0, so a `//go:build linux` program on a Mac was reported as
+  library-only. Fixtures pick the platform the host is NOT, so the tests bite on Linux CI too: a
+  program for another OS / another arch / hidden by an exported `CGO_ENABLED=0` is a `confirmed`
+  row with a `# host-excluded:` line; an `ignore` generator leaves a library a library and is
+  named in an `# excluded:` line; a custom-tag program is reported, not dropped; the scan skips
+  what the go tool skips; a FAILED cross query (a `go` shim) is exit 4 + `candidate`, never
+  "excluded"; and no cross query runs when nothing is hidden (the shim logs zero calls);
+- **the `-race`/cgo claim** (`RaceCgoClaimTests`): `go list -race` with `CGO_ENABLED=0` refuses
+  for linux and windows (`-race requires cgo`) and succeeds for darwin — re-measured on every
+  host, since `go list` runs cmd/go's check without compiling; SKILL.md must state exactly that;
 - `clean` spares hand-written docs; and `generate-check` (a) ignores unrelated pre-existing
   dirt, (b) **fails** when `make generate` errors (`set -e`), and (c) detects a content change
   to an already-dirty file (status+diff snapshot).
+
+## Behaviour grader (`scripts/eval/grade_makefile.py`)
+
+The suites above prove the **templates** right. They cannot show that a model writes a better
+Makefile with the skill than without it — and the 2026-09-10 real-repo comparison found that 9 of
+10 assertions did not discriminate. The grader measures only behaviour, on three fixture repos it
+writes itself (`service`, `monorepo`, `platform`):
+
+- **control** axes (help runs, `test`/`vet` fail when they should, the program builds) are what
+  both arms should get right; a difference there means the comparison is confounded;
+- **treatment** axes are the [C] rules: `fmt-check` on an unparsable file and next to an invalid
+  `testdata/` fixture, `vet` and `check-fast` under inherited `GOFLAGS=-json`, `check-fast` when
+  no test ran, `test-all`/`lint-all`/`tidy-all` when EITHER module fails (both orders, so a
+  hard-coded module order cannot hide a missing `|| exit 1`), `test-all` with no module at all,
+  and a build target for a program the host cannot build.
+
+Every axis is a positive run that must exit 0 plus negative runs that must not, each on a fresh
+copy. `test_behaviour_grader.py` grades the grader: the skill's own `simple-project.mk` and
+SKILL.md's monorepo block score full marks; 18 one-edit mutants each fail the axis they target,
+**and the half they target** (a kill caused by a Makefile that no longer parses is not
+attributed); the set of axes with no killing mutant is derived and empty; a Makefile whose every
+target succeeds scores zero treatment axes, and one whose every target fails scores zero.
+
+**Not run: the live comparison.** It needs a model writing Makefiles in an authenticated shell
+(nested `claude -p` is sandbox-blocked here). Procedure, per shape, identical for both arms:
+`grade_makefile.py fixture <shape> <dir>`, give the arm the text from `grade_makefile.py prompt
+<shape>` in `<dir>` (skill installed vs. not), then `grade_makefile.py grade <shape> <dir>`.
+Compare treatment passes only when control passes are equal; run several samples per arm.
+
+## Mutation record, 2026-12-08
+
+18 one-edit mutants of this round's fixes, each applied to a copy of the skill with its
+applied-count checked (one initially matched 0 times and was voided, then re-targeted):
+second pass disabled; cross query without `-e`; the on-host cgo message removed; the scan not
+pruning `testdata`; a failed cross query read as "excluded"; `-json=false` dropped from simple's
+`vet`, the guide's `vet` and complex's `check-fast`; `tidy-all` without `|| exit 1` and without its
+guard; the inline loop put back in prose; a recipe fence retagged `makefile`; the tidy fixture's
+unresolvable import removed; the race claim reverted; the `make build-*` and `go test*` grants
+restored; the future import dropped. **17 killed. 1 registered survivor:** dropping
+`CGO_ENABLED=1` from the cross query — with cgo off, `go list -e` still names a cgo-only package
+`main` (measured), so the setting does not decide today's answer; it stays so the answer does
+not rest on that quirk.
 
 ## Known Coverage Gaps
 
 | Area | Gap | Priority |
 |------|-----|----------|
+| Skill effect | The behaviour grader exists and is self-tested, but **no live with/without-skill run has been graded with it** (see Behaviour grader) | High |
+| Golden review fixtures | Still keyword-in-docs only; they show the vocabulary exists, not that a review finds the defect. The behaviour grader is the measurement that can | Medium |
 | Missing `cover` target | No fixture for project without `cover` target | Low |

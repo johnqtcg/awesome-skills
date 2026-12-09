@@ -51,6 +51,10 @@ run the same recipe under different shells.
   `GOFLAGS=-run=^$` inherited, `go test ./...` exits 0 and prints
   `ok  pkg [no tests to run]`; with `-bench` added the marker disappears. Ask for
   a count of `--- PASS:` lines under `-v`, or `go test -json` pass events.
+- **An inherited `GOFLAGS` cannot rewrite a gate's verdict.** Put a vet finding
+  in the tree and run `GOFLAGS=-json make vet`: it must fail. Under `-json`,
+  `go vet` prints the findings as JSON and exits 0, and a `--- PASS:` count sees
+  only JSON lines — pin `-json=false` on both.
 - **A status is captured with `|| status=$$?`, not `; status=$$?`.** Under `-e`
   (make 4.x with `.SHELLFLAGS := -euo pipefail -c`) a failing `out=$$(…)` exits
   the shell before the next statement; the target fails with only
@@ -92,7 +96,8 @@ run the same recipe under different shells.
 - Pure-Go cross-compilation uses `CGO_ENABLED=0` for static binaries; cgo builds keep `CGO_ENABLED=1` with a cross toolchain.
 
 ## 6) Test and Quality Parity
-- `test` target uses `-race` by default (a race-free variant is provided for cgo-off / unsupported platforms).
+- `test` target uses `-race` by default (a race-free variant is provided for cgo-off / unsupported platforms). On Linux and Windows `-race` refuses to run with `CGO_ENABLED=0`; on macOS it does not, so a green race run on a Mac with cgo off says nothing about a Linux job that exports `CGO_ENABLED=0`.
+- A program the reviewer's host cannot build (`//go:build linux` on a Mac) still has its `build-*` target, with `GOOS`/`GOARCH` set — `go list ./...` on that host does not list it, so a discovery step that trusted it would have dropped the target.
 - `lint` target matches team standard.
 - Coverage target behavior is clear (`cover`, optional `cover-check` threshold).
 - `ci` target combines fmt-check + vet + lint + cover-check (+ generate-check with codegen) and mirrors the actual CI pipeline; it does not also list `test` (cover-check already runs the suite) and does not include `vuln` (network).

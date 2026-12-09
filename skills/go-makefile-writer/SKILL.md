@@ -1,7 +1,7 @@
 ---
 name: go-makefile-writer
 description: Canonical skill for Go Makefiles. Create/refactor root Makefiles for Go repositories with standardized build/test/lint/run targets, self-documenting help output, predictable artifacts, and maintainable target naming. Use when asked to write, fix, refactor or review a Makefile in a Go repository.
-allowed-tools: Read, Write, Edit, Grep, Glob, Bash(make help), Bash(make -qp*), Bash(make test), Bash(make fmt-check), Bash(make vet), Bash(make check-fast), Bash(make build-*), Bash(go version*), Bash(go env GO*), Bash(go list*), Bash(go test*), Bash(go build*), Bash(git diff), Bash(git diff -- *), Bash(git status*)
+allowed-tools: Read, Write, Edit, Grep, Glob, Bash(make help), Bash(make -qp*), Bash(make test), Bash(make fmt-check), Bash(make vet), Bash(make check-fast), Bash(go version*), Bash(go env GO*), Bash(go list*), Bash(git diff), Bash(git diff -- *), Bash(git status*)
 ---
 
 # Go Makefile Writer
@@ -46,6 +46,7 @@ Select a mode before starting and state it in the output report.
    - discover entrypoints (`package main`, wherever it lives) by running this skill's discovery script against the target repo: `bash <skill-dir>/scripts/discover_go_entrypoints.sh <project-root>` (the script lives in the skill directory, not in the target repo — pass the repo root as its argument)
    - **read the script's exit status before its output.** `0` means the query was complete and what you got is the whole answer — including an empty answer, which then genuinely means "library, no programs". `4` means the query was incomplete: empty output is *unknown*, not *library*. `2` is a bad root, `3` (with `--modules`) is zero modules. The stderr diagnostic names the toolchain error to fix
    - the script emits 5 tab-separated fields — `kind  name  target_name  dir  confidence`. **`confidence` is not decoration.** `confirmed` means `go list` reported the package's name as `main`, and can become a build target directly. `candidate` means the toolchain could not be asked about that subtree and the row is a filename guess — list those to the user for confirmation instead of generating targets from them, and say in your output that they are unconfirmed
+   - **read its two other stderr tokens.** `go list` answers for this machine's GOOS/GOARCH only, so the script asks again, per platform, about every directory that declares `package main` and was not found. `# host-excluded: <dir> — builds for: linux` is a confirmed program this host cannot build: its `build-*` target must set that `GOOS` (or `GOARCH`), because a plain `go build` here fails with `build constraints exclude all Go files`. `# excluded: <file> (//go:build …)` is a `package main` file that no platform builds by default: under `ignore` it is a `go run` script, not a build target; under any other tag it is a program that needs `-tags`, so ask before generating a target
    - if the script cannot run at all, fall back to `find cmd -name main.go -type f`, but treat every result as a candidate: a file named `main.go` may declare any package, and a program's file may be named anything
    - detect quality tools and conventions (`go test`, `golangci-lint`, `swag`)
    - detect code generation usage (`go generate`, protobuf, wire, mockgen, etc.)
@@ -58,7 +59,7 @@ Select a mode before starting and state it in the output report.
    - core targets: `help`, `fmt`, `tidy`, `test`, `cover`, `vet`, `lint`, `clean`
    - version targets (**programs only**): `version` (print embedded version info)
    - CI target: `ci` (fmt-check + vet + lint + cover-check, plus generate-check when codegen exists). Not `vuln`: govulncheck fetches the vulnerability database, so a local `make ci` would need network — CI runs `make vuln` on push and on a schedule. Do not also list `test`: `cover-check` depends on `cover`, which already runs the full `-race` suite, so `test` there runs every test twice
-   - agent gate target: `check-fast` (fmt-check + vet + `go test -race -count=1 -v` that must print at least one top-level `--- PASS:` line). A coding agent's Stop hook runs it before the agent may declare work done, so it drops lint and coverage for speed but never accepts exit 0 alone as proof that a test ran — nor an `ok` line, which go prints as `ok  pkg [no tests to run]` when an inherited `GOFLAGS=-run=^$` selects nothing (and without even that marker once `-bench` is added). Copy it from the golden templates
+   - agent gate target: `check-fast` (fmt-check + vet + `go test -race -count=1 -v -json=false` that must print at least one top-level `--- PASS:` line). A coding agent's Stop hook runs it before the agent may declare work done, so it drops lint and coverage for speed but never accepts exit 0 alone as proof that a test ran — nor an `ok` line, which go prints as `ok  pkg [no tests to run]` when an inherited `GOFLAGS=-run=^$` selects nothing (and without even that marker once `-bench` is added). Copy it from the golden templates
    - optional targets: `swagger`, `generate`, `install-tools`, `bench`, `vuln`; `test-api-integration` (internal API integration tests — this exact name, shared with api-integration-test and go-ci-workflow; sets the run gate and fails when no Integration test passed); `fuzz` (only when the repo has `Fuzz*` tests — the scheduled lane; fails on an empty target list)
    - build targets (**programs only**): `build-all` plus per-binary targets, with `-ldflags` version injection unless the project already has a version mechanism
    - run targets: per-binary `run-*` targets
@@ -69,7 +70,7 @@ Select a mode before starting and state it in the output report.
 3. **Compose** and write root Makefile:
    - keep targets explicit and predictable
    - use variables (`GO`, `BIN_DIR`, `VERSION`, `COMMIT`, `BUILD_TIME`) for repeated paths and build metadata
-   - inject version info via `-ldflags` in all build targets
+   - inject version info via `-ldflags` in the build targets of a program with no version mechanism of its own — never in a library, never as a second mechanism (see Project shape)
    - include `.PHONY`
    - fail early with clear tool checks for optional dependencies
    - use target templates from [makefile-quality-guide.md](references/makefile-quality-guide.md)
@@ -135,6 +136,12 @@ CI goes green on a broken tree. These are the shapes that leak:
   fi`, which ends on the `fi` and is always true. This is the mirror image of
   the loop rule above: there a real failure was swallowed, here a non-failure
   was manufactured — both come from not knowing what the loop's status is.
+- **[C] An inherited `GOFLAGS` can change what an exit status means.** Under
+  `GOFLAGS=-json` — set by CI jobs that want JSON test reports — `go vet` prints
+  its findings as JSON and **exits 0** (measured on Go 1.26.1); under
+  `-run=^$` `go test` exits 0 having run nothing. Pin the flag a gate depends on
+  (`go vet -json=false`, as the templates do) and, where a pass must prove work
+  happened, read evidence rather than status alone (see `check-fast`).
 - **[C] "Nothing found" and "could not look" are different answers.** A check
   that cannot run has not passed. Give the two outcomes different exit codes
   and let the caller branch on them; collapsing them into "exit 0, no output"
@@ -149,9 +156,10 @@ supply:
 
 | Repo shape | How to tell | What changes |
 |---|---|---|
-| **Library only** (no programs) | `discover_go_entrypoints.sh` **exits 0** having printed nothing. Exit 0 is the part that matters: it means every module answered, so "no programs" is an answer rather than a silence | **No** `build-*`, `run-*`, `version` target, `-ldflags` injection, or `--version` validation — there is no binary to inject into. Keep `fmt`/`tidy`/`test`/`cover`/`lint`/`ci`. Validate with `make test`, not with a binary. |
+| **Library only** (no programs) | `discover_go_entrypoints.sh` **exits 0** having printed nothing. Exit 0 is the part that matters: it means every module answered, for every GOOS/GOARCH, so "no programs" is an answer rather than a silence. Read any `# excluded:` lines first — a `//go:build ignore` generator does not change the shape, a program behind a custom tag does | **No** `build-*`, `run-*`, `version` target, `-ldflags` injection, or `--version` validation — there is no binary to inject into. Keep `fmt`/`tidy`/`test`/`cover`/`lint`/`ci`. Validate with `make test`, not with a binary. |
+| **Platform-specific program** | a row plus `# host-excluded: <dir> — builds for: linux` (a `//go:build linux` daemon seen from a Mac; `amd64`-only code seen from arm64) | Its `build-*` target sets `GOOS`/`GOARCH` explicitly; validate by building it, not by running it on this host. If it also imports `C`, a cross build needs a C toolchain for the target — say so rather than adding `CGO_ENABLED=0`. Do not drop the target because the host cannot run it. |
 | **Program with its own version mechanism** | an existing `version` package, `debug.ReadBuildInfo()`, a generated `version.go`, or a release tool that stamps binaries | Do **not** add a second, competing mechanism. Wire the existing one, or leave version handling alone and say so. `-ldflags -X` is [D], not [C]. |
-| **cgo project** | `import "C"`, `mattn/go-sqlite3`, … | `CGO_ENABLED=1`; drop the static-build and `CGO_ENABLED=0` cross-compile defaults. |
+| **cgo project** | `import "C"`, `mattn/go-sqlite3`, …; or discovery printed `# host-excluded: <dir> — builds on this host … only with CGO_ENABLED=1` (the shell had cgo off, which hid the program from a plain `go list`) | `CGO_ENABLED=1`; drop the static-build and `CGO_ENABLED=0` cross-compile defaults. |
 | **No `--version` flag** | the binary uses a `version` subcommand, or has none | Validate injection however the program actually exposes it. Do not add a flag to someone's CLI to satisfy a Makefile check. |
 | **Different test strategy** | build-tagged integration suites, a test script, `gotestsum`, no `-race` on this platform | Mirror what CI runs. The `ci` target's job is to match the pipeline, not to impose this template's. |
 | **Shape not yet known** | `discover_go_entrypoints.sh` **exits 4** — the toolchain could not be asked about some or all of the tree (bad `GOFLAGS`, unreadable build cache, no `go.mod`, a module that will not load) | **Do not classify.** Empty output here means *unknown*, not *library*: a perfectly ordinary program can produce it. Fix the reported toolchain error and re-run, or tell the user what could not be checked and what you assumed. Guessing "library" here silently drops every `build-*` target the repo should have. |
@@ -175,8 +183,8 @@ rule, that is a defect in the project, and worth saying so.
   LDFLAGS := -s -w -X main.version=$(VERSION) -X main.commit=$(COMMIT) -X main.buildTime=$(BUILD_TIME)
   ```
   `-X` only sets an **existing** package-level string var — `-X main.version` assumes `var version string` in package `main`; discover the real package/name first and use its import path if it lives elsewhere (a wrong path silently no-ops). `-s -w` strips the symbol table and DWARF (release builds only; keep a debug build without it).
-- **[D]** Default the `test` target to `-race` — it catches real data races. But `-race` requires `CGO_ENABLED=1`, a supported OS/arch, and adds ~5–10× memory / 2–20× time. Offer a genuine race-free equivalent, `test-norace` (`go test ./...` — the **full** suite, no race), for cgo-disabled builds and platforms without race support. Do not conflate this with `test-short` (`go test -short ./...`): `-short` skips `testing.Short()`-gated cases, so it runs a *smaller* set — it turns off race only as a side effect and is not a substitute for the full suite.
-- **[D]** `CGO_ENABLED=0` is the default for **pure-Go** static builds and containers. For cgo projects (`import "C"`, `mattn/go-sqlite3`, …) keep `CGO_ENABLED=1` — and note the two collide: a `-race` test target cannot run under `CGO_ENABLED=0`.
+- **[D]** Default the `test` target to `-race` — it catches real data races. It needs a supported OS/arch, adds ~5–10× memory / 2–20× time, and **on Linux and Windows needs cgo**: with `CGO_ENABLED=0` the go command refuses with `go: -race requires cgo`. macOS is the exception — `cmd/go` exempts darwin, so `CGO_ENABLED=0 go test -race` works there (measured on Go 1.26.1 darwin/arm64; the exemption is in `cmd/go/internal/work/init.go` from 1.25.3 through 1.27.4). So a race target that passes on a Mac with cgo off proves nothing about a Linux CI job that sets `CGO_ENABLED=0`. Offer a genuine race-free equivalent, `test-norace` (`go test ./...` — the **full** suite, no race), for cgo-disabled builds and platforms without race support. Do not conflate this with `test-short` (`go test -short ./...`): `-short` skips `testing.Short()`-gated cases, so it runs a *smaller* set — it turns off race only as a side effect and is not a substitute for the full suite.
+- **[D]** `CGO_ENABLED=0` is the default for **pure-Go** static builds and containers. For cgo projects (`import "C"`, `mattn/go-sqlite3`, …) keep `CGO_ENABLED=1`. The two collide on Linux and Windows: a `-race` test target cannot run in a job that exports `CGO_ENABLED=0` for its static builds — scope the variable to the build targets, not the whole job.
 - **[D]** For reproducible release builds add `-trimpath` (strips local paths so the binary is checkout-location-independent) and drive `buildTime` from `SOURCE_DATE_EPOCH`. This raises reproducibility but is not absolute: `git describe --dirty` makes `VERSION` depend on tree state, so only a clean checkout with a fixed toolchain is bit-for-bit reproducible.
 - **[C]** Pin tool versions in `install-tools` — an unpinned tool makes CI non-reproducible and can change verdicts between runs.
 
@@ -209,7 +217,7 @@ When the repo is a Go workspace or multi-module layout (step 1 Inspect), adapt f
 - **Detect via the toolchain, not a bare file search**: prefer `go.work` (`go env GOWORK`); when it exists, the modules are its `use` directives (`go list -m` run inside the workspace). Only fall back to searching for `go.mod` files when there is no `go.work`, and then exclude `vendor/`, `testdata/`, `examples/`, and tool-only modules.
 - **Per-module targets**: generate `test-<module>`, `lint-<module>`, `build-<module>` for each module that has entrypoints
 - **Aggregate targets**: `test-all`, `lint-all`, `build-all` that iterate over the workspace modules
-- **Per-module `go mod tidy`**: `tidy` operates on a single main module — run it inside each module (`for m in $(MODULES); do (cd $$m && go mod tidy); done`), never once at the workspace root
+- **Per-module `go mod tidy`**: `tidy` operates on a single main module — run it inside each module (`tidy-all` below), never once at the workspace root. It is a loop like the others, so it takes the same `|| exit 1` and the same empty-list guard: measured on make 3.81, the guard-less one-liner exited 0 although the first module's tidy failed
 - **Root Makefile pattern**:
 
 ```make
@@ -253,6 +261,13 @@ lint-all: ## Lint all modules
 	@for mod in $(MODULES); do \
 		echo "=== linting $$mod ==="; \
 		(cd $$mod && golangci-lint run) || exit 1; \
+	done
+
+tidy-all: ## Run go mod tidy inside every module
+	@test -n "$(strip $(MODULES))" || { echo "no Go modules found — check the go.work / go.mod layout"; exit 1; }
+	@for mod in $(MODULES); do \
+		echo "=== tidying $$mod ==="; \
+		(cd $$mod && go mod tidy) || exit 1; \
 	done
 ```
 
@@ -304,7 +319,7 @@ When starting any Makefile creation or refactor task:
 → Run this skill's discovery script against the target repo first — `bash <skill-dir>/scripts/discover_go_entrypoints.sh <project-root>` — to locate every `package main` and infer project shape (library-only vs single-binary vs multi-binary). Check the `confidence` column before turning a row into a target. Add `--modules` to list workspace/multi-module directories; it exits 3 rather than printing an empty list, because zero modules means discovery broke, not that there is nothing to build.
 
 When writing or reviewing specific targets (`build`, `test`, `lint`, `run`, `install-tools`), or checking quality rules:
-→ Load `references/makefile-quality-guide.md` for canonical target templates, variable conventions, `.PHONY` rules, self-documenting `help` output, and the 15-item review checklist.
+→ Load `references/makefile-quality-guide.md` for canonical target templates, variable conventions, `.PHONY` rules, self-documenting `help` output, and the anti-patterns list (the review checklist itself is `references/pr-checklist.md`).
 
 When reviewing a PR that touches a Makefile:
 → Load `references/pr-checklist.md` for the fast Makefile-specific PR review checklist (target naming, portability, idempotency, CI compatibility).
@@ -363,4 +378,5 @@ check-fast, version, install-tools, check-tools, clean
 Run `scripts/run_regression.sh` to verify skill integrity:
 - **Contract tests**: structure of SKILL.md, quality guide, golden examples, discovery script
 - **Golden review tests**: all defect/FP fixtures' rules covered in docs
+- **Behaviour grader**: `scripts/eval/grade_makefile.py` scores a Makefile by running it on a broken tree; its self-test proves every axis can fail. Use it to compare runs with and without this skill — not yet done, see COVERAGE.md
 - **Coverage matrix**: see `scripts/tests/COVERAGE.md`

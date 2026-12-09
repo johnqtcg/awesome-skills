@@ -163,8 +163,10 @@ cover-check: cover ## Fail if coverage below threshold
 	if [ -z "$$total" ]; then echo "no total line in coverage.out"; exit 1; fi; \
 	awk -v c="$$total" -v min="$(COVER_MIN)" 'BEGIN { if (c + 0 < min + 0) { printf "coverage %s%% < %s%%\n", c, min; exit 1 } }'
 
+# `-json=false` overrides an inherited GOFLAGS=-json (a CI job that wants JSON
+# test reports): under it `go vet` prints findings as JSON and exits 0.
 vet: ## Run go vet (analyzers beyond the subset `go test` already runs)
-	$(GO) vet ./...
+	$(GO) vet -json=false ./...
 
 lint: ## Run golangci-lint
 	@command -v golangci-lint >/dev/null || \

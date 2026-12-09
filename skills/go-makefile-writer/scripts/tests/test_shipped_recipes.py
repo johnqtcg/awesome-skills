@@ -36,6 +36,8 @@ Every case runs on more than one shell, because the same recipe meets three:
 Requires `make`, `bash` and `git`; `go` for the cases that compile.
 """
 
+from __future__ import annotations
+
 import os
 import pathlib
 import re
@@ -250,6 +252,76 @@ class RecipeExtractionTests(unittest.TestCase):
                     if line.strip():
                         self.assertTrue(line.startswith("\t"),
                                         f"{r.origin}: recipe line not tab-indented: {line!r}")
+
+
+def _fences(text: str) -> list[tuple[str, str]]:
+    """(language, body) for every fenced block, paired line by line.
+
+    A single regex with an optional language misaligns after the first untagged
+    fence and reads prose as code; walking the lines keeps open and close paired.
+    """
+    out, lang, body = [], None, []
+    for line in text.split("\n"):
+        if line.startswith("```"):
+            if lang is None:
+                lang, body = line[3:].strip(), []
+            else:
+                out.append((lang, "\n".join(body)))
+                lang = None
+        elif lang is not None:
+            body.append(line)
+    return out
+
+
+_INLINE_CODE_RE = re.compile(r"`([^`\n]+)`")
+_SHELL_LOOP_RE = re.compile(r"\b(for|while)\b.*\bdo\b.*\bdone\b")
+
+
+class RecipesLiveWhereTheyAreRunTests(unittest.TestCase):
+    """A recipe written anywhere the extractor does not look is never run.
+
+    SKILL.md's monorepo section carried `for m in $(MODULES); do (cd $$m && go
+    mod tidy); done` as inline code in a bullet. It broke two [C] rules — no
+    `|| exit 1`, no empty-list guard — and nothing noticed, because this module
+    extracts ```make fences only. Measured on make 3.81: the first module's tidy
+    failed and the target exited 0. So a make-escaped (`$$`) shell loop may only
+    appear inside a ```make fence, and any fence that holds a recipe must be
+    tagged `make` so the contracts above reach it.
+    """
+
+    DOCS = [s for s in SHIPPED_SOURCES if s.endswith(".md")]
+
+    def test_no_make_escaped_loop_hides_in_inline_code(self):
+        seen = 0
+        for source in self.DOCS:
+            text = (SKILL_DIR / source).read_text()
+            prose = text
+            for _, body in _fences(text):
+                if body:
+                    prose = prose.replace(body, "")
+            for m in _INLINE_CODE_RE.finditer(prose):
+                span = m.group(1)
+                if "$$" not in span:
+                    continue
+                seen += 1
+                with self.subTest(source=source, span=span):
+                    self.assertIsNone(
+                        _SHELL_LOOP_RE.search(span),
+                        f"{source}: a Makefile loop in inline code is never executed by "
+                        f"this suite — put it in a ```make block: `{span}`")
+        self.assertGreater(seen, 0, "no make-escaped inline code found — the scanner matched nothing")
+
+    def test_every_fence_holding_a_recipe_is_tagged_make(self):
+        for source in self.DOCS:
+            for lang, body in _fences((SKILL_DIR / source).read_text()):
+                if lang == "make":
+                    continue
+                with self.subTest(source=source, lang=lang or "(untagged)"):
+                    _, recipes = _split_block(body)
+                    self.assertFalse(
+                        recipes,
+                        f"{source}: a ```{lang} block holds recipes {[n for n, _ in recipes]} "
+                        "that the extractor skips — tag it ```make")
 
 
 class _ContractCase(unittest.TestCase):
@@ -639,6 +711,11 @@ class LoopFailurePropagationTests(_ContractCase):
             (self.proj / mod).mkdir()
             (self.proj / mod / "go.mod").write_text(f"module example.com/{mod}\n\ngo 1.22\n")
             (self.proj / mod / "m.go").write_text(src)
+        # `go mod tidy` does not parse function bodies, so the syntax error above
+        # leaves it at exit 0 (measured, Go 1.26.1). What fails tidy is an import
+        # it cannot resolve — offline, via GOPROXY=off below.
+        (self.proj / "broken-mod" / "dep.go").write_text(
+            'package m\n\nimport "example.com/nosuch/pkg"\n\nvar _ = pkg.X\n')
         # A linter that fails only in the first module, so the loop's own
         # propagation — not a missing binary — decides the outcome.
         bindir = self.proj / "fakebin"
@@ -646,7 +723,7 @@ class LoopFailurePropagationTests(_ContractCase):
         (bindir / "golangci-lint").write_text(
             '#!/bin/sh\ncase "$PWD" in *broken-mod*) echo "lint failure" >&2; exit 1;; esac\nexit 0\n')
         (bindir / "golangci-lint").chmod(0o755)
-        self.env = {"PATH": f"{bindir}:{os.environ.get('PATH', '')}"}
+        self.env = {"PATH": f"{bindir}:{os.environ.get('PATH', '')}", "GOPROXY": "off"}
 
     def test_every_loop_variable_has_a_fixture(self):
         """A new loop over a variable nobody fixtured would otherwise iterate
@@ -713,7 +790,7 @@ class RecipeContractCoverageTests(unittest.TestCase):
     # sequence of single commands, verified structurally below.
     CONTRACTED = {"fmt-check", "install-tools", "generate-check", "cover-check",
                   "check-tools", "lint", "swagger", "test-all", "lint-all", "check-fast",
-                  "vuln", "fuzz", "test-api-integration"}
+                  "vuln", "fuzz", "test-api-integration", "vet"}
 
     # Claimed to be exercised by a class elsewhere in the suite.
     COVERED_BY = {
@@ -725,8 +802,11 @@ class RecipeContractCoverageTests(unittest.TestCase):
 
     # No shell composition on any line, so make propagates each command's status
     # directly and there is no status to swallow. Verified structurally below.
+    # Structure is not the whole story, though: `vet` used to sit here, and a
+    # single command whose OWN exit status an inherited GOFLAGS=-json turns to 0
+    # has nothing to swallow and still passes with findings. It has a contract now.
     SINGLE_COMMAND_OK = {
-        "fmt", "tidy", "test", "test-norace", "test-short", "vet",
+        "fmt", "tidy", "test", "test-norace", "test-short",
         "bench", "generate", "build-consumer-sync", "build-consumer-notify",
         "build-cron-cleanup", "build-migrate", "run-api", "run-consumer-sync",
         "run-consumer-notify", "run-cron-cleanup", "run-migrate",
@@ -847,7 +927,9 @@ class DuplicatedCapabilityTests(unittest.TestCase):
         "install-tools": [("-o", "download to a file rather than piping into sh")],
         "bench": [("-run=", "without it every unit test runs before the benchmarks")],
         "check-fast": [("'^--- PASS: '", "an ok line is printed even when no test ran"),
-                       ("-count=1 -v", "a cached PASS is not a run, and --- PASS lines exist only under -v")],
+                       ("-count=1 -v", "a cached PASS is not a run, and --- PASS lines exist only under -v"),
+                       ("-json=false", "inherited GOFLAGS=-json hides every --- PASS line")],
+        "vet": [("-json=false", "inherited GOFLAGS=-json makes go vet exit 0 with findings")],
         "test-api-integration": [("INTERNAL_API_INTEGRATION=1", "invoking the target is the opt-in"),
                                  ("--- PASS: [^ ]*Integration", "exit 0 when every test skipped is not a pass"),
                                  ("-count=1", "a cached PASS is not an integration run")],
@@ -1039,6 +1121,49 @@ class CoverCheckContractTests(_ContractCase):
 
 
 @unittest.skipUnless(GO, "requires the go toolchain")
+class VetContractTests(_ContractCase):
+    """`vet` is one command, so there is no status for the shell to swallow —
+    which is why it used to be filed as SINGLE_COMMAND_OK. But its OWN status
+    depends on the environment: with GOFLAGS=-json inherited, `go vet` prints the
+    findings as JSON and exits 0 (measured, Go 1.26.1), and `make vet` / `make ci`
+    passed a tree with a vet finding."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        (self.proj / "go.mod").write_text("module fixture\n\ngo 1.22\n")
+        (self.proj / "ok.go").write_text("package fixture\n\nfunc One() int { return 1 }\n")
+
+    def _copies(self) -> list[Recipe]:
+        copies = recipes_named("vet")
+        self.assertGreaterEqual(len(copies), 3, "expected vet in both goldens and the guide")
+        return copies
+
+    def _add_finding(self) -> None:
+        (self.proj / "vet.go").write_text(
+            "package fixture\n\nimport \"sync\"\n\n"
+            "func Hold(mu sync.Mutex) { mu.Lock(); mu.Unlock() }\n")
+
+    def test_clean_tree_passes(self):
+        for r in self._copies():
+            for goflags in ("-mod=mod", "-mod=mod -json"):
+                with self.subTest(origin=r.origin, goflags=goflags):
+                    self.assert_passes(r, "vet", env={"GOFLAGS": goflags}, why="the tree is vet-clean")
+
+    def test_finding_fails(self):
+        self._add_finding()
+        for r in self._copies():
+            with self.subTest(origin=r.origin):
+                self.assert_fails(r, "vet", why="go vet reports a lock passed by value")
+
+    def test_finding_fails_under_inherited_json_goflags(self):
+        self._add_finding()
+        for r in self._copies():
+            with self.subTest(origin=r.origin):
+                self.assert_fails(r, "vet", env={"GOFLAGS": "-mod=mod -json"},
+                                  why="go vet reports a finding; GOFLAGS=-json must not turn that into exit 0")
+
+
+@unittest.skipUnless(GO, "requires the go toolchain")
 class CheckFastContractTests(_ContractCase):
     """`check-fast` is what a coding agent's Stop hook runs before the agent may
     declare work done, so a false PASS here is a false "done".
@@ -1128,6 +1253,21 @@ class CheckFastContractTests(_ContractCase):
                     tail = "\n".join((out.stdout + out.stderr).splitlines()[-40:])
                     self.assertIn("--- FAIL: TestClamp", tail,
                                   f"{r.origin} [{leg}]: the failure is not in the last 40 lines")
+
+    def test_inherited_json_goflags_neither_hide_a_pass_nor_a_failure(self):
+        """Under GOFLAGS=-json every line `go test` prints is a JSON object, so
+        no `--- PASS:` line matches and a GREEN suite failed this gate; `go vet`
+        meanwhile exits 0 with findings. A CI job that wants JSON test reports
+        sets exactly this. Both directions are checked."""
+        env = {"GOFLAGS": "-mod=mod -json"}
+        for r in self._copies():
+            with self.subTest(origin=r.origin, case="green"):
+                self.assert_passes(r, "check-fast", env=env,
+                                   why="the suite is green; GOFLAGS=-json only changes the output format")
+        (self.proj / "clamp.go").write_text(self.SRC.replace("return hi", "return lo"))
+        for r in self._copies():
+            with self.subTest(origin=r.origin, case="red"):
+                self.assert_fails(r, "check-fast", env=env, why="TestClamp fails under GOFLAGS=-json")
 
     def test_vet_finding_fails(self):
         # copylocks, deliberately: `go test` already runs a vet subset (printf

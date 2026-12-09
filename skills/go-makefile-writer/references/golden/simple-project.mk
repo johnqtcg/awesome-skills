@@ -100,8 +100,10 @@ cover-check: cover ## Fail if coverage below threshold
 	if [ -z "$$total" ]; then echo "no total line in coverage.out"; exit 1; fi; \
 	awk -v c="$$total" -v min="$(COVER_MIN)" 'BEGIN { if (c + 0 < min + 0) { printf "coverage %s%% < %s%%\n", c, min; exit 1 } }'
 
+# `-json=false` overrides an inherited GOFLAGS=-json (a CI job that wants JSON
+# test reports): under it `go vet` prints findings as JSON and exits 0.
 vet: ## Run go vet (analyzers beyond the subset `go test` already runs)
-	$(GO) vet ./...
+	$(GO) vet -json=false ./...
 
 lint: ## Run golangci-lint
 	@command -v golangci-lint >/dev/null || \
@@ -130,8 +132,10 @@ ci: fmt-check vet lint cover-check ## Run full CI pipeline locally
 # per-test RUN/PASS lines are filtered from what is shown, so a failure stays in
 # the last lines a Stop hook reports. `grep -c`/`-v`, never `-q`: under pipefail
 # `grep -q` exits at the first match and can SIGPIPE `printf`.
+# `-json=false`: an inherited GOFLAGS=-json wraps every line in JSON, so no
+# `--- PASS:` line would match and a green suite would fail here.
 check-fast: fmt-check vet ## Fast gate for agent Stop hooks: fmt-check, vet, race tests that actually ran
-	@status=0; out=$$($(GO) test -race -count=1 -v ./... 2>&1) || status=$$?; \
+	@status=0; out=$$($(GO) test -race -count=1 -v -json=false ./... 2>&1) || status=$$?; \
 	printf '%s\n' "$$out" | grep -Ev '^(=== (RUN|PAUSE|CONT|NAME) |[[:space:]]*--- (PASS|SKIP): )' || true; \
 	if [ $$status -ne 0 ]; then exit $$status; fi; \
 	passed=$$(printf '%s\n' "$$out" | grep -c '^--- PASS: ' || true); \

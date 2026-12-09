@@ -10,6 +10,8 @@ Requires `make` and `bash` on PATH (both are hard prerequisites of the
 skill's domain, so no skip logic).
 """
 
+from __future__ import annotations
+
 import json
 import os
 import shutil
@@ -576,6 +578,172 @@ class GoToolchainDiscoveryTests(unittest.TestCase):
         self.assertTrue(rows, out.stdout)
         for row in rows:
             self.assertEqual("confirmed", row.get("confidence"), f"{row!r}")
+
+
+@unittest.skipUnless(GO, "requires the go toolchain")
+class HostOnlyQueryTests(unittest.TestCase):
+    """`go list ./...` answers for the HOST GOOS/GOARCH only, and exits 0.
+
+    Measured on Go 1.26.1, darwin/arm64 (2026-12-08): a repo whose only program
+    was `cmd/agent` with `//go:build linux` printed no rows, exit 0, "Safe to
+    treat as library-only" — so a Linux daemon developed on a Mac lost every
+    build target. The fixtures pick the "other" platform relative to whatever
+    host runs the suite, so the same tests bite on Linux CI.
+    """
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.repo = Path(self._tmp.name) / "repo"
+        self.repo.mkdir()
+        self.env = {**os.environ, "GOCACHE": str(Path(self._tmp.name) / ".gocache"),
+                    "GOMODCACHE": str(Path(self._tmp.name) / ".gomodcache"),
+                    "GOFLAGS": "", "GOWORK": "off"}
+        self.env.pop("CGO_ENABLED", None)
+        host = subprocess.run([GO, "env", "GOOS", "GOARCH"], env=self.env,
+                              capture_output=True, text=True, timeout=30).stdout.split()
+        self.host_os, self.host_arch = host
+        (self.repo / "go.mod").write_text("module example.com/svc\n\ngo 1.22\n")
+        (self.repo / "lib.go").write_text("package svc\n\nfunc F() {}\n")
+
+    def _write(self, rel: str, src: str) -> None:
+        path = self.repo / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(src)
+
+    def _run(self, env_extra: dict | None = None) -> subprocess.CompletedProcess:
+        env = {**self.env, **(env_extra or {})}
+        return subprocess.run(["bash", str(DISCOVER)], cwd=self.repo, env=env,
+                              capture_output=True, text=True, timeout=180)
+
+    @staticmethod
+    def _rows(out: subprocess.CompletedProcess) -> dict[str, str]:
+        return {line.split("\t")[3]: line.split("\t")[4]
+                for line in out.stdout.splitlines() if line.count("\t") == 4}
+
+    def test_a_program_built_only_for_another_os_is_found(self):
+        other = "windows" if self.host_os != "windows" else "linux"
+        self._write("cmd/agent/main.go", f"//go:build {other}\n\npackage main\n\nfunc main() {{}}\n")
+        out = self._run()
+        self.assertEqual(0, out.returncode, out.stderr)
+        self.assertEqual("confirmed", self._rows(out).get("cmd/agent"),
+                         f"a {other}-only program was dropped on {self.host_os}: {out.stdout!r}{out.stderr!r}")
+        self.assertRegex(out.stderr, rf"# host-excluded: cmd/agent — builds for: [a-z ]*\b{other}\b")
+        self.assertNotIn("library-only", out.stderr)
+
+    def test_a_program_built_only_for_another_arch_is_found(self):
+        other = "amd64" if self.host_arch != "amd64" else "arm64"
+        self._write("cmd/fast/main.go", f"//go:build {other}\n\npackage main\n\nfunc main() {{}}\n")
+        out = self._run()
+        self.assertEqual(0, out.returncode, out.stderr)
+        self.assertEqual("confirmed", self._rows(out).get("cmd/fast"), out.stderr)
+        self.assertIn(f"# host-excluded: cmd/fast — builds for: {self.host_os}/{other}", out.stderr)
+
+    def test_a_cgo_program_hidden_by_an_exported_cgo_enabled_0_is_found(self):
+        """CI shells often export CGO_ENABLED=0. The host query then drops a
+        program whose only file imports C — "matched no packages", exit 0."""
+        self._write("cmd/hasher/main.go",
+                    'package main\n\n// #include <stdio.h>\nimport "C"\n\nfunc main() {}\n')
+        out = self._run({"CGO_ENABLED": "0"})
+        self.assertEqual(0, out.returncode, out.stderr)
+        self.assertEqual("confirmed", self._rows(out).get("cmd/hasher"), out.stderr)
+        self.assertIn("# host-excluded: cmd/hasher — builds on this host", out.stderr)
+        self.assertIn("only with CGO_ENABLED=1", out.stderr)
+
+    def test_an_ignore_tagged_generator_leaves_a_library_a_library(self):
+        self._write("internal/gen/gen.go", "//go:build ignore\n\npackage main\n\nfunc main() {}\n")
+        out = self._run()
+        self.assertEqual(0, out.returncode, out.stderr)
+        self.assertEqual({}, self._rows(out), out.stdout)
+        self.assertIn("# excluded: internal/gen/gen.go (//go:build ignore)", out.stderr)
+        self.assertIn("library-only", out.stderr)
+
+    def test_a_program_behind_a_custom_tag_is_reported_not_dropped(self):
+        self._write("cmd/e2e/main.go", "//go:build e2e\n\npackage main\n\nfunc main() {}\n")
+        out = self._run()
+        self.assertEqual(0, out.returncode, out.stderr)
+        self.assertIn("# excluded: cmd/e2e/main.go (//go:build e2e)", out.stderr)
+
+    def test_the_scan_walks_only_what_the_go_tool_walks(self):
+        other = "windows" if self.host_os != "windows" else "linux"
+        src = f"//go:build {other}\n\npackage main\n\nfunc main() {{}}\n"
+        for rel in ("testdata/tool/main.go", "vendor/example.com/x/main.go", "_old/main.go",
+                    ".hidden/main.go", "examples/demo/main.go"):
+            self._write(rel, src)
+        out = self._run()
+        self.assertEqual(0, out.returncode, out.stderr)
+        self.assertEqual({}, self._rows(out), out.stdout)
+        self.assertNotIn("host-excluded", out.stderr)
+        self.assertNotIn("# excluded:", out.stderr)
+
+    def _go_shim(self, fail_cross: bool) -> dict:
+        """A `go` on PATH that logs every cross-platform `go list` and can fail it."""
+        bindir = Path(self._tmp.name) / "shim"
+        bindir.mkdir(exist_ok=True)
+        log = Path(self._tmp.name) / "cross.log"
+        (bindir / "go").write_text(
+            "#!/bin/sh\n"
+            f'if [ "$1" = list ] && [ -n "${{GOOS:-}}" ]; then echo "$GOOS/$GOARCH" >> "{log}";'
+            f' {"exit 1;" if fail_cross else ""} fi\n'
+            f'exec "{GO}" "$@"\n')
+        (bindir / "go").chmod(0o755)
+        self.cross_log = log
+        return {"PATH": f"{bindir}:{os.environ.get('PATH', '')}"}
+
+    def test_a_failed_cross_query_is_incomplete_not_excluded(self):
+        """If the second pass could not ask, "no platform builds it" was never
+        established — that is exit 4 and a candidate, not an `excluded` note."""
+        other = "windows" if self.host_os != "windows" else "linux"
+        self._write("cmd/agent/main.go", f"//go:build {other}\n\npackage main\n\nfunc main() {{}}\n")
+        out = self._run(self._go_shim(fail_cross=True))
+        self.assertEqual(4, out.returncode, out.stderr)
+        self.assertEqual("candidate", self._rows(out).get("cmd/agent"), out.stdout + out.stderr)
+        self.assertIn("cross-platform query failed", out.stderr)
+        self.assertNotIn("# excluded:", out.stderr)
+
+    def test_no_cross_query_runs_when_nothing_is_hidden(self):
+        """The second pass costs one `go list` per platform (~47); it must run
+        only for directories the host query missed."""
+        self._write("cmd/api/main.go", "package main\n\nfunc main() {}\n")
+        out = self._run(self._go_shim(fail_cross=False))
+        self.assertEqual(0, out.returncode, out.stderr)
+        self.assertEqual("confirmed", self._rows(out).get("cmd/api"))
+        self.assertFalse(self.cross_log.exists(),
+                         f"cross queries ran for a fully visible repo: {self.cross_log.read_text()!r}"
+                         if self.cross_log.exists() else "")
+
+
+@unittest.skipUnless(GO, "requires the go toolchain")
+class RaceCgoClaimTests(unittest.TestCase):
+    """SKILL.md says `-race` needs cgo on Linux and Windows and not on macOS.
+    `go list -race` runs cmd/go's instrumentation check without compiling, for
+    any GOOS, so the claim is re-measured on every host that runs the suite."""
+
+    def _list_race(self, goos: str, goarch: str) -> subprocess.CompletedProcess:
+        with tempfile.TemporaryDirectory() as d:
+            env = {**os.environ, "GOOS": goos, "GOARCH": goarch, "CGO_ENABLED": "0",
+                   "GOFLAGS": "", "GOWORK": "off", "GOCACHE": str(Path(d) / ".gocache")}
+            return subprocess.run([GO, "list", "-race", "errors"], cwd=d, env=env,
+                                  capture_output=True, text=True, timeout=60)
+
+    def test_linux_and_windows_refuse_race_without_cgo(self):
+        for goos in ("linux", "windows"):
+            with self.subTest(goos=goos):
+                out = self._list_race(goos, "amd64")
+                self.assertNotEqual(0, out.returncode, out.stdout)
+                self.assertIn("-race requires cgo", out.stderr)
+
+    def test_darwin_allows_race_without_cgo(self):
+        out = self._list_race("darwin", "arm64")
+        self.assertEqual(0, out.returncode, out.stderr)
+
+    def test_skill_md_states_what_was_measured(self):
+        text = (SKILL_DIR / "SKILL.md").read_text(encoding="utf-8")
+        self.assertIn("**on Linux and Windows needs cgo**", text)
+        self.assertIn("`go: -race requires cgo`", text)
+        self.assertIn("macOS is the exception", text)
+        # The sentence this replaced, stated for every platform.
+        self.assertNotIn("`-race` requires `CGO_ENABLED=1`", text)
 
 
 

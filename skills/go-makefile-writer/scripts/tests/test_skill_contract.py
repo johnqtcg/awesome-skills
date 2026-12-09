@@ -59,9 +59,11 @@ class TestAllowedTools(unittest.TestCase):
     not. `*` in a pattern matches any characters, separators included."""
 
     # Commands SKILL.md tells the agent to run directly (Inspect and Validate).
+    # `make build-*` is deliberately NOT here: building writes artifacts, it
+    # prompts. See the FORBIDDEN rows it used to approve.
     NEEDED = ('make help', 'make test', 'make -qp', 'make fmt-check', 'make vet',
-              'make check-fast', 'make build-api', 'make build-all',
-              'go env GOWORK', 'go list -m', 'go version', 'go test ./...',
+              'make check-fast',
+              'go env GOWORK', 'go list -m', 'go version',
               'git diff', 'git diff -- Makefile', 'git status --porcelain')
 
     # Must never be auto-approved: chained/wrapped commands riding on an
@@ -86,6 +88,16 @@ class TestAllowedTools(unittest.TestCase):
         'go fmt ./...',
         'go env -w GOFLAGS=-mod=mod',
         'git diff --output=/tmp/owned',
+        # Until 2026-12-08 `make build-*`, `go test*` and `go build*` approved
+        # these. In Refactor mode the Makefile is the user's, and `build-*` is a
+        # prefix their own side-effect targets share; a prefix cannot exclude
+        # `VAR=` overrides or flags such as `-o` and `-exec`.
+        'make build-and-push',
+        'make build-release',
+        'make build-api GOFLAGS=-toolexec=/tmp/x',
+        'go build -o /tmp/owned ./cmd/api',
+        'go test -exec /tmp/x ./...',
+        'go test -c -o /tmp/owned ./internal/x',
     )
 
     @classmethod
@@ -452,7 +464,15 @@ class TestCoverageCountsAreNotStale(unittest.TestCase):
         ("test_golden_reviews.py", "Golden-review tests"),
         ("test_executable_assets.py", "Executable-asset tests"),
         ("test_shipped_recipes.py", "Shipped-recipe contract tests"),
+        ("test_behaviour_grader.py", "Behaviour-grader self-tests"),
     )
+
+    def test_every_test_file_has_a_count_row(self):
+        """A new test file missing from FILES is run but never counted, and its
+        number can then be anything in COVERAGE.md."""
+        here = pathlib.Path(__file__).parent
+        on_disk = {p.name for p in here.glob("test_*.py")}
+        self.assertEqual(on_disk, {name for name, _ in self.FILES})
 
     @classmethod
     def setUpClass(cls):
@@ -612,6 +632,42 @@ class TestToolPinsAgree(unittest.TestCase):
                 self.assertEqual(ours, theirs,
                                  f"{name}: go-makefile-writer pins {sorted(ours)}, "
                                  f"go-ci-workflow pins {sorted(theirs)}")
+
+
+class PythonVersionFloorTests(unittest.TestCase):
+    """The runner calls plain `python3`, and macOS's /usr/bin/python3 is 3.9.6.
+    An `X | None` annotation is evaluated at definition time before 3.10, so a
+    module using one fails to IMPORT there — two of this suite's four files did,
+    and a module that cannot import runs zero tests. `from __future__ import
+    annotations` defers the evaluation and fixes it; this finds the files that
+    need it with the parser, not a regex."""
+
+    def test_pep604_annotations_come_with_the_future_import(self):
+        import ast
+        scripts = pathlib.Path(SKILL_DIR, 'scripts')
+        files = sorted(scripts.rglob('*.py'))
+        self.assertTrue(files, 'no Python files found under scripts/')
+        for path in files:
+            tree = ast.parse(path.read_text(encoding='utf-8'))
+            has_future = any(isinstance(n, ast.ImportFrom) and n.module == '__future__'
+                             and any(a.name == 'annotations' for a in n.names)
+                             for n in tree.body)
+            annotations = []
+            for node in ast.walk(tree):
+                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    annotations.append(node.returns)
+                    args = node.args
+                    for a in args.posonlyargs + args.args + args.kwonlyargs + [args.vararg, args.kwarg]:
+                        if a is not None:
+                            annotations.append(a.annotation)
+                elif isinstance(node, ast.AnnAssign):
+                    annotations.append(node.annotation)
+            uses_union = any(isinstance(sub, ast.BinOp) and isinstance(sub.op, ast.BitOr)
+                             for ann in annotations if ann is not None for sub in ast.walk(ann))
+            with self.subTest(file=str(path.relative_to(scripts))):
+                self.assertFalse(uses_union and not has_future,
+                                 'uses `X | Y` in an annotation without '
+                                 '`from __future__ import annotations` — fails to import on Python 3.9')
 
 
 if __name__ == '__main__':
