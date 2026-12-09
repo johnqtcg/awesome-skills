@@ -18,10 +18,11 @@
 | Size | 1 | SKILL.md ≤ 500 lines |
 | Normative rules | 14 | Skip-vs-Fail cells, `-count=1`, per-mode timeouts/retry caps, Comprehensive threshold, build tag, Go version rows, checklist tier bars + tier sizes, the scorecard's reachability, the gate reference's fail-closed rule |
 | Shipped surface | 5 | code fences balanced (+ a synthetic-input test for the detector), reference pointers resolve, intra-document anchors resolve |
-| Tool permissions | 5 | the documented run recipe is auto-approved, the wrapper exists and runs `go test` on exactly one line (with `-count=1`, status from `PIPESTATUS`), SKILL.md explains the first-token rule, no over-broad pattern, the reference Makefile target is `test-api-integration` and rejects an all-skip run (the retired `integration-test` name must not return) |
+| Tool permissions | 7 | the documented run recipe is auto-approved, the wrapper exists and runs `go test` on exactly one line (with `-count=1`, `-json=false`, status from `PIPESTATUS`), SKILL.md explains the first-token rule, no over-broad pattern, the reference Makefile target is `test-api-integration` (the retired `integration-test` name must not return); the Makefile target and the runner run the **same** leaf-verdict awk program; the wrapper is invoked through `${CLAUDE_SKILL_DIR}` in the allowlist and every doc and exemplar, never by a bare `scripts/` path |
+| Cross-file copies | 3 | doc helpers and the behavioral fixture are token-identical (now including `requireIntegrationEnv` from `internal-api-patterns.md`); every doc call site matches its definition's arity (now including `requireIntegrationEnv` and `isTransient`); every run-env example (env file, inline command, CI job, three command-reference stanzas) sets every variable the baseline's `need …` message lists, plus `TEST_TENANT_ALLOWLIST` |
 | Coverage doc | 2 | declared per-file counts match the loader; no closed gap still listed |
 
-**Logical checks above: ~71. Actual `def test_*` methods: 75.** (The category
+**Logical checks above: ~76. Actual `def test_*` methods: 78.** (The category
 counts are assertions grouped by topic, several of which live inside one test
 method or a loop — they are NOT the runnable test count. This number is no longer
 hand-maintained: `CoverageDocConsistencyTests` loads each module and compares.)
@@ -68,8 +69,10 @@ behavior:
 | `test_bounded_retry_hits_endpoint_three_times` | bounded retry contacts the endpoint exactly 3× (#3) |
 | `test_context_timeout_surfaces_deadline` | `context.DeadlineExceeded` on a slow endpoint (#3) |
 | `test_count1_defeats_test_cache` | a plain re-run prints `(cached)`; `-count=1` forces execution (#1) |
-| `RunnerScriptTests` (8) | **runs `scripts/run_integration.sh` itself** on a real module: gate missing / not `1` / quoted `"1"` / overridden by a later `=0` → exit **3** before `go test` runs; every test skipped → exit **4**; only a non-`Integration` test passed (`-run TestPlainHelper`) → exit **4**; a real `Integration` pass → 0 with no capture file left behind; a failing test → go test's own status, never 0 or 4 |
-| `ReferenceMakefileTargetTests` (3) | runs the `test-api-integration` recipe **as shipped** in `references/advanced-patterns.md`: real pass → 0; all skipped → fails; failing test → fails |
+| `test_env_helper_gives_the_baseline_verdicts` | `requireIntegrationEnv` (the reference patterns' shared gate, formerly called four times and defined nowhere): gate off → skip; tenant missing, prod host under `ENV=dev`, tenant off the allowlist → fail; prod read with override and a valid non-prod config → pass |
+| `RunnerScriptTests` (18) | **runs `scripts/run_integration.sh` itself** on a real module: gate missing / not `1` / quoted `"1"` / overridden by a later `=0` → exit **3** before `go test` runs; every test skipped → exit **4**; **a parent whose subtests all skipped** (Go prints the parent as `--- PASS`) → exit **4**, while one passing subtest → 0; an inherited `GOFLAGS=-json` changes neither verdict; only a non-`Integration` test passed → exit **4**; a real pass → 0 with no capture file left behind; a failing test → go test's own status. The env file may not set `GOFLAGS` (the test first shows `-exec` turning a failing test green under plain `go test`), `GOENV`, `HOME`, `GOCACHEPROG`, `GOAUTH`, `CGO_*`, `CC`, `PKG_CONFIG`, `PATH`, `LD_*`/`DYLD_*`, `GIT_*` → exit **2** before `go test`; **every variable the local `go help environment` documents** is refused (this check found `GCCGOTOOLDIR` outside the shape); project variables such as `GOOGLE_APPLICATION_CREDENTIALS` are not. Extra args outside the allowlist (`-exec`, `-toolexec`, `-overlay`, `-count`, `-json`, `-args`, `-test.*`, `-c`, `-o`, `-p`, `-timeout=0`/`2h`) and a flag in the package slot → exit **2**; allowed ones still run |
+| `ReferenceMakefileTargetTests` (5) | runs the `test-api-integration` recipe **as shipped** in `references/advanced-patterns.md`: real pass → 0; all skipped (including a parent whose subtests all skipped) → fails; one passing subtest → 0; an inherited `GOFLAGS=-json` changes neither verdict; failing test → fails |
+| `TransientClassifierTests` (1) | runs `internal-api-patterns.md`'s `isTransient` **as shipped** on real Go errors, with no socket: an `http.Client.Timeout` and a `net.Dialer` timeout (both satisfy `errors.Is(err, context.DeadlineExceeded)` — asserted as a precondition) are retryable while the caller's budget remains; the caller's own deadline or cancellation is not; 503 is, 404 and a plain error are not. The previous classifier tested `DeadlineExceeded` first and refused every timeout |
 
 The fixture's three safety helpers are kept token-identical to the SKILL.md
 baseline; `test_skill_contract.py::...safety_helpers_logic_identical_doc_vs_fixture`
@@ -81,7 +84,7 @@ Skips (never fails) on environment limits: no `go`, no writable temp dir, or a
 sandbox that denies binding a local socket (the `httptest`-based tests). Drops
 inherited `GOROOT` so a stale one can't poison the build.
 
-**Actual behavioral test methods: 31** (26 run without socket binding; 5 need a
+**Actual behavioral test methods: 45** (40 run without socket binding; 5 need a
 bindable local socket and skip under a sandbox that denies it). The runner and
 Makefile-target classes need `go` plus `bash` / `make` and skip cleanly without them.
 
@@ -89,6 +92,20 @@ Before 2026-12-04 the runner `exec`d `go test` and inherited its exit status, so
 which every test skipped — or `-run` matched nothing — reported success. Its exit codes now
 match `thirdparty-api-integration-test`'s runner (2 usage, 3 gate refused, 4 nothing
 verified). Each new guard was seen failing on a one-edit mutant of the script or reference.
+
+On 2026-12-09 three more holes in the runner were closed, each reproduced first:
+
+- **The env file chose which program ran.** It was parsed, not sourced, but every key was
+  forwarded: `GOFLAGS=-exec=<script>` made a test that calls `t.Fatal` report PASS with exit 0;
+  `GOENV=<file>` and `HOME=<dir>` (which moves the default Go env file) did the same. The
+  sibling runner had fixed `GOFLAGS` with a hand-written list on 2026-09-18; that list misses
+  `GOENV`, `GOCACHEPROG` and `GOAUTH`. Extra arguments were not checked either, and the
+  allowlist auto-approves any arguments.
+- **A parent test reports `--- PASS` when every subtest skips**, so "some PASS line names an
+  Integration test" passed a run that contacted nothing — in the runner and in the Makefile
+  target alike. Both now require a passing leaf, with one shared awk program.
+- **The script was named by a bare `scripts/` path**, which in the target repository is that
+  repository's own directory.
 
 ## Skill-Output Eval (`test_llm_skill_eval.py`)
 
@@ -134,7 +151,7 @@ Two more traps the fixtures encode:
 
 ## Combined Total
 
-**148 runnable test methods** = 75 contract + 31 golden + 31 behavioral + 11 skill-output. A
+**165 runnable test methods** = 78 contract + 31 golden + 45 behavioral + 11 skill-output. A
 call-site arity guard also checks that every doc call of a safety helper matches
 its definition, so a signature change can't leave a stale (non-compiling) example.
 (Counts are `def test_*` methods. An earlier revision's "108"/"81" were wrong —
@@ -152,3 +169,10 @@ actual suite each time it changes.)
    file) not yet covered.
 3. gRPC behavioral coverage: the behavioral fixture is HTTP (`httptest`); gRPC
    gate/retry/timeout behavior is still only asserted as doc text.
+4. The leaf-verdict awk program has only been run under macOS's BSD awk (version 20200816).
+   It avoids the construct awks disagree on (an escaped `/` inside a bracket expression) and
+   uses only POSIX `split`/`sub`/`in`, but gawk and mawk — what Linux CI runners ship — were
+   not available to run it.
+5. The verdict reads `go test -v` text. A test that prints its own line beginning
+   `--- PASS:` can still satisfy it; the check targets accidental all-skip runs, not hostile
+   test code. Parsing `go test -json` events would close this.

@@ -438,10 +438,13 @@ class CrossFileConsistencyGuardTests(unittest.TestCase):
     # not merely that some tokens are present. Compares normalized function bodies.
     def test_safety_helpers_logic_identical_doc_vs_fixture(self):
         _FIXTURE = load_fixture_source()
-        for name in ("isProdTarget", "assertTestTenant", "assertDestructiveSafe"):
-            doc = norm_func(self.skill, name)
+        patterns = read(os.path.join(REFS_DIR, "internal-api-patterns.md"))
+        for name, source in (("isProdTarget", self.skill), ("assertTestTenant", self.skill),
+                             ("assertDestructiveSafe", self.skill),
+                             ("requireIntegrationEnv", patterns)):
+            doc = norm_func(source, name)
             fix = norm_func(_FIXTURE, name)
-            self.assertTrue(doc, f"{name} not found in SKILL.md")
+            self.assertTrue(doc, f"{name} not found in its doc")
             self.assertTrue(fix, f"{name} not found in the behavioral fixture")
             self.assertEqual(
                 doc, fix,
@@ -488,7 +491,8 @@ class CrossFileConsistencyGuardTests(unittest.TestCase):
             read(os.path.join(REFS_DIR, "internal-api-patterns.md")),
             read(os.path.join(REFS_DIR, "checklists.md")),
         ])
-        for name in ("assertDestructiveSafe", "assertTestTenant", "isProdTarget"):
+        for name in ("assertDestructiveSafe", "assertTestTenant", "isProdTarget",
+                     "requireIntegrationEnv", "isTransient"):
             defn, calls = go_call_arities(corpus, name)
             self.assertIsNotNone(defn, f"{name}: no definition found in the doc corpus")
             for c in calls:
@@ -497,6 +501,29 @@ class CrossFileConsistencyGuardTests(unittest.TestCase):
                     f"{name}: a doc call site passes {c} args but the definition takes "
                     f"{defn} — stale signature, would not compile",
                 )
+
+    def test_every_run_env_example_sets_every_variable_the_baseline_requires(self):
+        """A copied run example that omits a variable the baseline refuses to run without fails
+        at once. The CI example once set neither CONFIG_DIR nor TEST_USER_ID, and the command
+        reference omitted both in all three modes. The list comes from the baseline's own
+        `need …` message, plus the mandatory tenant allowlist."""
+        m = re.search(r'config incomplete: need ([A-Z_, ]+)"', self.skill)
+        self.assertIsNotNone(m, "baseline config-check message not found")
+        required = {v.strip() for v in m.group(1).split(",")} | {"TEST_TENANT_ALLOWLIST"}
+        self.assertGreaterEqual(len(required), 6)
+        checked = 0
+        for label, text in (("SKILL.md", self.skill), ("advanced-patterns.md", self.advanced)):
+            for lang, block in re.findall(r"```(bash|yaml)\n(.*?)```", text, re.S):
+                for stanza in block.split("\n\n"):
+                    if "TEST_TENANT_ID" not in stanza:
+                        continue
+                    checked += 1
+                    for var in sorted(required):
+                        with self.subTest(file=label, lang=lang, var=var, at=stanza.strip()[:40]):
+                            self.assertRegex(stanza, rf"\b{var}\s*[=:]",
+                                             f"{label}: a {lang} run example does not set {var}")
+        self.assertGreaterEqual(checked, 6, "expected the env file, the inline command, the CI "
+                                            "job and three command-reference stanzas")
 
 
 # ══════════════════════════════════════════════════════════════════════════════════════
@@ -838,6 +865,8 @@ class ToolPermissionGuardTests(unittest.TestCase):
                       "the wrapper's run line must carry -count=1: without it Go serves a "
                       "cached result and the external service is never contacted")
         self.assertIn("-tags=integration", runs[0])
+        self.assertIn("-json=false", runs[0],
+                      "an inherited GOFLAGS=-json turns every result line into JSON")
         # The run is captured for the all-skip check; its status must come from go test,
         # not from `tee` (a pipeline's $? is its last command's).
         self.assertIn("| tee ", runs[0])
@@ -875,12 +904,48 @@ class ToolPermissionGuardTests(unittest.TestCase):
         for needle, why in (
             ("|| status=$$?", "go test's status must be captured, not lost to the next command"),
             ("exit $$status", "a failing go test must fail the target"),
-            ("--- PASS: [^ ]*Integration", "exit 0 alone is not evidence an Integration test ran"),
             ("-count=1", "a cached result never contacts the service"),
+            ("-json=false", "an inherited GOFLAGS=-json turns every result line into JSON"),
             ("INTERNAL_API_INTEGRATION=1", "invoking the target is the opt-in"),
         ):
             with self.subTest(needle=needle):
                 self.assertIn(needle, block, why)
+
+    def test_makefile_target_and_runner_share_one_leaf_verdict_program(self) -> None:
+        """Both decide "did an Integration test really pass" with the same awk program. They
+        used to grep for any `--- PASS: …Integration` line, which a PARENT test prints when all
+        of its subtests skipped. Two copies of that decision must not drift."""
+        runner = read(os.path.join(SKILL_ROOT, "scripts", "run_integration.sh"))
+        span = runner.split("# leaf-verdict-begin", 1)[1].split("# leaf-verdict-end", 1)[0]
+        r = re.findall(r"awk '(.*?)' \"\$1\"", span)
+        self.assertEqual(1, len(r), "expected one awk program between the leaf-verdict markers")
+        ref = read(os.path.join(SKILL_ROOT, "references", "advanced-patterns.md"))
+        block = re.findall(r"```makefile\n(.*?)```",
+                           ref.split("### Makefile Target", 1)[1].split("\n### ", 1)[0], re.S)[0]
+        m = re.findall(r"awk '(.*?)'\)", block)
+        self.assertEqual(1, len(m), "expected one awk program in the Makefile recipe")
+        self.assertEqual(r[0], m[0].replace("$$", "$"),
+                         "the Makefile target's leaf-verdict program differs from the runner's")
+
+    def test_the_wrapper_is_invoked_through_the_skill_dir(self) -> None:
+        """The wrapper ships with the skill. Run from the target repository — where this skill
+        is used — a bare `scripts/run_integration.sh` names THAT repository's path: missing, or
+        a different program the allowlist would approve without a prompt."""
+        patterns = self.bash_patterns()
+        self.assertIn("bash ${CLAUDE_SKILL_DIR}/scripts/run_integration.sh*", patterns)
+        self.assertFalse([p for p in patterns if p.startswith("bash scripts/")], patterns)
+        eval_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "llm_eval")
+        docs = [SKILL_MD] + [os.path.join(REFS_DIR, f) for f in os.listdir(REFS_DIR)
+                             if f.endswith(".md")] + [
+            os.path.join(d, f) for d, _, fs in os.walk(eval_dir) for f in fs if f.endswith(".md")]
+        bare = [f"{os.path.relpath(path, SKILL_ROOT)}:{n}: {ln.strip()}"
+                for path in docs
+                for n, ln in enumerate(read(path).splitlines(), 1)
+                if re.search(r"(^|[\s`])bash\s+(\./)?scripts/run_integration\.sh", ln)]
+        self.assertEqual([], bare, "bare relative invocations of the wrapper")
+        self.assertTrue([c for c in self.documented_commands()
+                         if c.startswith("bash ${CLAUDE_SKILL_DIR}/scripts/run_integration.sh ")],
+                        "SKILL.md documents no skill-dir invocation of the wrapper")
 
     def test_skill_explains_why_the_inline_form_is_not_auto_approved(self) -> None:
         cmds = md_section(SKILL_TEXT, "Execution Commands")

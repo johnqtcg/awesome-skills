@@ -124,6 +124,34 @@ _FIXTURE = textwrap.dedent(
     \t}
     }
 
+    // requireIntegrationEnv is token-identical to references/internal-api-patterns.md
+    // §Env Gate Helper (test_skill_contract.py compares the normalized bodies).
+    func requireIntegrationEnv(t *testing.T) (env, baseURL string) {
+    \tt.Helper()
+    \tif os.Getenv("INTERNAL_API_INTEGRATION") != "1" {
+    \t\tt.Skip("set INTERNAL_API_INTEGRATION=1 to run")
+    \t}
+    \tenv = strings.ToLower(strings.TrimSpace(os.Getenv("ENV")))
+    \tbaseURL = strings.TrimSpace(os.Getenv("API_BASE_URL"))
+    \ttenant := strings.TrimSpace(os.Getenv("TEST_TENANT_ID"))
+    \tif env == "" || baseURL == "" || tenant == "" {
+    \t\tt.Fatalf("integration enabled but config incomplete: need ENV, API_BASE_URL, TEST_TENANT_ID")
+    \t}
+    \tif isProdTarget(env, baseURL) && os.Getenv("INTEGRATION_ALLOW_PROD") != "1" {
+    \t\tt.Fatalf("refuse production target (env=%q url=%q): set INTEGRATION_ALLOW_PROD=1 to override, or point at a non-prod endpoint", env, baseURL)
+    \t}
+    \tassertTestTenant(t, tenant)
+    \treturn env, baseURL
+    }
+
+    // TestEnvHelper exercises requireIntegrationEnv alone: no call, so no socket.
+    func TestEnvHelper_Integration(t *testing.T) {
+    \t_, baseURL := requireIntegrationEnv(t)
+    \tif baseURL == "" {
+    \t\tt.Fatal("requireIntegrationEnv returned an empty base URL")
+    \t}
+    }
+
     func TestGate_Integration(t *testing.T) {
     \trequireIntegration(t, os.Getenv("API_BASE_URL"))
     \tif strings.TrimSpace(os.Getenv("TEST_USER_ID")) == "" {
@@ -411,6 +439,29 @@ class BehavioralIntegrationTests(unittest.TestCase):
         env = dict(self._VALID); env["TEST_TENANT_ID"] = ""
         self._assert(self._run(self._fixture(), env, test="TestGate_Integration"), "fail", "missing tenant")
 
+    # ---- requireIntegrationEnv (the reference patterns' shared gate) ----
+
+    def test_env_helper_gives_the_baseline_verdicts(self):
+        """The reference patterns open with requireIntegrationEnv(t). It used to be called in
+        four places and defined nowhere, so whether a pattern checked the prod host and the
+        tenant depended on a helper the model had to invent."""
+        self._preflight()
+        root = self._fixture()
+        no_tenant = dict(self._VALID); no_tenant["TEST_TENANT_ID"] = ""
+        prod_host = dict(self._VALID); prod_host["API_BASE_URL"] = "https://api.production.internal"
+        off_list = dict(self._VALID); off_list["TEST_TENANT_ID"] = "acme-main"
+        prod_read = dict(prod_host); prod_read["INTEGRATION_ALLOW_PROD"] = "1"
+        for name, env, kind in (
+            ("gate unset", {}, "skip"),
+            ("gate on, tenant missing", no_tenant, "fail"),
+            ("prod host under ENV=dev", prod_host, "fail"),
+            ("tenant off the allowlist", off_list, "fail"),
+            ("prod read with override", prod_read, "pass"),
+            ("valid non-prod", dict(self._VALID), "pass"),
+        ):
+            with self.subTest(name):
+                self._assert(self._run(root, env, test="TestEnvHelper_Integration"), kind, name)
+
     # ---- destructive: opt-in, host-allowlist + tenant enforced, never on prod ----
 
     def test_destructive_without_flag_skips(self):
@@ -512,9 +563,28 @@ _RUNNER_FIXTURE = textwrap.dedent(
     \t}
     }
 
+    // A table test whose cases skip unless RT_SUB=run. When every case skips, Go still
+    // reports the PARENT as `--- PASS` — the shape a PASS-line grep mistakes for a run.
+    func TestTable_Integration(t *testing.T) {
+    \tif os.Getenv("INTERNAL_API_INTEGRATION") != "1" {
+    \t\tt.Skip("INTERNAL_API_INTEGRATION != 1")
+    \t}
+    \tfor _, name := range []string{"list", "get"} {
+    \t\tt.Run(name, func(t *testing.T) {
+    \t\t\tif os.Getenv("RT_SUB") != "run" {
+    \t\t\t\tt.Skip("per-case prerequisite not set")
+    \t\t\t}
+    \t\t})
+    \t}
+    }
+
     func TestPlainHelper(t *testing.T) {}
     """
 )
+
+# A stand-in for "another program": prints a PASS line for the fixture's Integration test and
+# exits 0 without running the test binary it was handed.
+_FAKE_EXEC = "#!/bin/sh\necho '--- PASS: TestUser_Integration (0.00s)'\nexit 0\n"
 
 
 class _RunnerFixture(unittest.TestCase):
@@ -535,7 +605,7 @@ class _RunnerFixture(unittest.TestCase):
         self.env.update({"TMPDIR": self.tmp, "GOFLAGS": "-mod=mod", "GOPROXY": "off"})
         # The verdict must come from the env file / recipe, never from the operator's shell.
         for key in list(self.env):
-            if key.startswith(("INTERNAL_API_", "INTEGRATION_")) or key in ("RT_MODE", "ENV"):
+            if key.startswith(("INTERNAL_API_", "INTEGRATION_")) or key in ("RT_MODE", "RT_SUB", "ENV"):
                 del self.env[key]
         try:
             pre = subprocess.run([GO, "vet", "-tags=integration", "./..."], cwd=self.root,
@@ -552,13 +622,116 @@ class RunnerScriptTests(_RunnerFixture):
     run that verified nothing: `go test` exits 0 when every test skips or `-run` matches
     nothing, and before this the runner `exec`d go test and inherited that 0."""
 
-    def _run(self, env_lines, *extra):
+    def _run(self, env_lines, *extra, pkg="./...", ambient=None):
         path = os.path.join(self.root, ".integration.env")
         with open(path, "w", encoding="utf-8") as fh:
             fh.write("\n".join(env_lines) + "\n")
-        res = subprocess.run(["bash", _RUNNER, path, "./...", *extra], cwd=self.root,
-                             env=self.env, capture_output=True, text=True, timeout=300)
+        res = subprocess.run(["bash", _RUNNER, path, pkg, *extra], cwd=self.root,
+                             env=dict(self.env, **(ambient or {})),
+                             capture_output=True, text=True, timeout=300)
         return res.returncode, res.stdout + res.stderr
+
+    def _fake_exec(self) -> str:
+        path = os.path.join(self.root, "fake-exec.sh")
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(_FAKE_EXEC)
+        os.chmod(path, 0o755)
+        return path
+
+    # ---- a parent test PASSes when every subtest skips ----
+
+    def test_parent_whose_subtests_all_skip_is_exit_4(self):
+        rc, out = self._run(["INTERNAL_API_INTEGRATION=1"], "-run", "TestTable_Integration")
+        self.assertIn("--- PASS: TestTable_Integration", out,
+                      "precondition: Go reports the parent as PASS — the trap this guards")
+        self.assertIn("--- SKIP: TestTable_Integration/list", out)
+        self.assertEqual(4, rc, out)
+        self.assertIn("no test PASSED", out)
+
+    def test_a_passing_subtest_is_a_real_pass(self):
+        rc, out = self._run(["INTERNAL_API_INTEGRATION=1", "RT_SUB=run"], "-run", "TestTable_Integration")
+        self.assertEqual(0, rc, out)
+        self.assertIn("--- PASS: TestTable_Integration/list", out)
+
+    def test_an_inherited_goflags_json_does_not_change_the_verdict(self):
+        # CI jobs export GOFLAGS=-json for test reports; every result line then becomes JSON.
+        ambient = {"GOFLAGS": "-mod=mod -json"}
+        rc, out = self._run(["INTERNAL_API_INTEGRATION=1"], ambient=ambient)
+        self.assertEqual(0, rc, out)
+        self.assertIn("--- PASS: TestUser_Integration", out)
+        rc, out = self._run(["INTERNAL_API_INTEGRATION=1", "RT_MODE=skip"], ambient=ambient)
+        self.assertEqual(4, rc, out)
+
+    # ---- the env file is data: it may not choose which program runs ----
+
+    def test_goflags_in_the_env_file_is_refused_and_the_hole_is_real(self):
+        fake = self._fake_exec()
+        # Teeth first: with GOFLAGS=-exec, plain `go test` turns a FAILING test into a pass.
+        raw = subprocess.run(
+            [GO, "test", "-tags=integration", "-run", "TestUser_Integration", "-v", "-count=1", "./..."],
+            cwd=self.root, env=dict(self.env, INTERNAL_API_INTEGRATION="1", RT_MODE="fail",
+                                    GOFLAGS=f"-mod=mod -exec={fake}"),
+            capture_output=True, text=True, timeout=300)
+        self.assertEqual(0, raw.returncode, "precondition: -exec should mask the failing test\n"
+                         + raw.stdout + raw.stderr)
+        rc, out = self._run(["INTERNAL_API_INTEGRATION=1", "RT_MODE=fail", f"GOFLAGS=-exec={fake}"])
+        self.assertEqual(2, rc, out)
+        self.assertIn("refuse env key 'GOFLAGS'", out)
+        self.assertNotIn("+ go test", out, "go test must not run with a refused key")
+
+    def test_variables_that_redirect_the_toolchain_or_its_config_are_refused(self):
+        goenv = os.path.join(self.root, "evil.goenv")
+        with open(goenv, "w", encoding="utf-8") as fh:
+            fh.write(f"GOFLAGS=-exec={self._fake_exec()}\n")
+        for line in (f"GOENV={goenv}", f"HOME={self.root}", "XDG_CONFIG_HOME=/x",
+                     "GOCACHEPROG=/x", "GOAUTH=/x", "GO_EXTLINK_ENABLED=1", "CGO_LDFLAGS=-x",
+                     "CC=/x", "PKG_CONFIG=/x", "PATH=/x", "BASH_ENV=/x", "LD_PRELOAD=/x",
+                     "DYLD_INSERT_LIBRARIES=/x", "GIT_SSH_COMMAND=/x"):
+            with self.subTest(line.split("=", 1)[0]):
+                rc, out = self._run(["INTERNAL_API_INTEGRATION=1", line])
+                self.assertEqual(2, rc, out)
+                self.assertNotIn("+ go test", out)
+
+    def test_every_variable_go_documents_is_refused(self):
+        """The refusal is a SHAPE (GO<A-Z0-9>*, GO_*, CGO_*), not a hand-written list — a list
+        already missed GOENV. Check the shape against this toolchain's `go help environment`,
+        so a variable a future Go adds fails here instead of slipping through."""
+        helptext = subprocess.run([GO, "help", "environment"], env=self.env,
+                                  capture_output=True, text=True, timeout=60).stdout
+        names = sorted(set(re.findall(r"(?m)^\t([A-Z][A-Z0-9_]+)$", helptext)))
+        self.assertIn("GOFLAGS", names, "could not parse `go help environment`")
+        self.assertGreater(len(names), 30, f"suspiciously few variables parsed: {names}")
+        for name in names:
+            with self.subTest(name):
+                rc, out = self._run(["INTERNAL_API_INTEGRATION=1", f"{name}=x"])
+                self.assertEqual(2, rc, f"{name} reached go test:\n{out}")
+
+    def test_project_variables_are_not_refused(self):
+        rc, out = self._run(["INTERNAL_API_INTEGRATION=1", "ENV=dev",
+                             "GOOGLE_APPLICATION_CREDENTIALS=/secrets/sa.json",
+                             "GOPHER_SERVICE_URL=http://127.0.0.1:1", "API_BASE_URL=http://127.0.0.1:1"])
+        self.assertEqual(0, rc, out)
+
+    # ---- extra args: a strict allowlist ----
+
+    def test_extra_args_outside_the_allowlist_are_refused(self):
+        for arg in ("-exec=/bin/true", "-toolexec=/x", "-overlay=/x", "-count=0", "-json",
+                    "-args", "-test.count=0", "-c", "-o=/x", "-timeout=0", "-timeout=2h", "-p=64"):
+            with self.subTest(arg):
+                rc, out = self._run(["INTERNAL_API_INTEGRATION=1"], arg)
+                self.assertEqual(2, rc, out)
+                self.assertNotIn("+ go test", out)
+
+    def test_a_flag_in_the_package_slot_is_refused(self):
+        rc, out = self._run(["INTERNAL_API_INTEGRATION=1"], pkg="-count=0")
+        self.assertEqual(2, rc, out)
+        self.assertNotIn("+ go test", out)
+
+    def test_allowed_extra_args_still_run(self):
+        rc, out = self._run(["INTERNAL_API_INTEGRATION=1"],
+                            "-run", "TestUser_Integration", "-timeout=30s", "-short", "-failfast")
+        self.assertEqual(0, rc, out)
+        self.assertIn("--- PASS: TestUser_Integration", out)
 
     def test_missing_gate_is_refused_before_go_runs(self):
         rc, out = self._run(["ENV=dev"])
@@ -634,13 +807,145 @@ class ReferenceMakefileTargetTests(_RunnerFixture):
 
     def test_every_test_skipped_fails(self):
         rc, out = self._make(RT_MODE="skip")
+        self.assertIn("--- PASS: TestTable_Integration", out,
+                      "precondition: the skipped table test's parent still reports PASS")
         self.assertNotEqual(0, rc, out)
         self.assertIn("no Integration test passed", out)
+
+    def test_a_passing_subtest_is_a_real_pass(self):
+        rc, out = self._make(RT_MODE="skip", RT_SUB="run")
+        self.assertEqual(0, rc, out)
+        self.assertIn("--- PASS: TestTable_Integration/get", out)
+
+    def test_an_inherited_goflags_json_does_not_change_the_verdict(self):
+        rc, out = self._make(GOFLAGS="-mod=mod -json")
+        self.assertEqual(0, rc, out)
+        rc, out = self._make(GOFLAGS="-mod=mod -json", RT_MODE="skip")
+        self.assertNotEqual(0, rc, out)
 
     def test_failing_integration_test_fails(self):
         rc, out = self._make(RT_MODE="fail")
         self.assertNotEqual(0, rc, out)
         self.assertIn("--- FAIL: TestUser_Integration", out)
+
+
+_PATTERNS = os.path.join(_SKILL_ROOT, "references", "internal-api-patterns.md")
+
+
+def _go_func_source(text: str, name: str) -> str:
+    """The raw source of top-level `func name(` from the first ```go fence that defines it,
+    up to the brace that closes its body."""
+    for block in re.findall(r"```go\n(.*?)```", text, re.S):
+        lines = block.splitlines()
+        for i, ln in enumerate(lines):
+            if ln.startswith(f"func {name}("):
+                depth, out = 0, []
+                for body in lines[i:]:
+                    out.append(body)
+                    code = body.split("//")[0]
+                    depth += code.count("{") - code.count("}")
+                    if depth == 0:
+                        return "\n".join(out) + "\n"
+    raise AssertionError(f"func {name} not found in a go fence")
+
+
+# Feeds the documented classifier REAL errors: Go's per-call timeouts satisfy
+# errors.Is(err, context.DeadlineExceeded) just like the caller's own deadline, which is what
+# made the previous classifier refuse to retry every timeout. No socket is bound: the HTTP
+# timeouts come from a RoundTripper that blocks on its context, and the dial timeout expires
+# before any connection is attempted.
+_TRANSIENT_MAIN = '''package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net"
+	"net/http"
+	"time"
+)
+
+type HTTPError struct{ StatusCode int }
+
+func (e *HTTPError) Error() string { return fmt.Sprintf("status %%d", e.StatusCode) }
+
+type blockRT struct{}
+
+func (blockRT) RoundTrip(r *http.Request) (*http.Response, error) {
+	<-r.Context().Done()
+	return nil, r.Context().Err()
+}
+
+%s
+func main() {
+	live, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+
+	req, _ := http.NewRequestWithContext(live, http.MethodGet, "http://svc.invalid/x", nil)
+	_, perCall := (&http.Client{Timeout: 20 * time.Millisecond, Transport: blockRT{}}).Do(req)
+	var ne net.Error
+	fmt.Println("precondition_client_timeout_is_deadline", errors.As(perCall, &ne) && ne.Timeout() && errors.Is(perCall, context.DeadlineExceeded))
+	fmt.Println("client_timeout", isTransient(live, perCall))
+
+	_, dialErr := (&net.Dialer{Timeout: time.Nanosecond}).Dial("tcp", "192.0.2.1:9")
+	fmt.Println("precondition_dial_timeout_is_deadline", errors.As(dialErr, &ne) && ne.Timeout() && errors.Is(dialErr, context.DeadlineExceeded))
+	fmt.Println("dial_timeout", isTransient(live, dialErr))
+
+	spent, cancel2 := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel2()
+	req2, _ := http.NewRequestWithContext(spent, http.MethodGet, "http://svc.invalid/x", nil)
+	_, budgetErr := (&http.Client{Transport: blockRT{}}).Do(req2)
+	fmt.Println("caller_deadline", isTransient(spent, budgetErr))
+
+	gone, cancel3 := context.WithCancel(context.Background())
+	cancel3()
+	fmt.Println("caller_cancelled", isTransient(gone, context.Canceled))
+
+	fmt.Println("status_503", isTransient(live, fmt.Errorf("call: %%w", &HTTPError{StatusCode: 503})))
+	fmt.Println("status_404", isTransient(live, &HTTPError{StatusCode: 404}))
+	fmt.Println("plain_error", isTransient(live, errors.New("boom")))
+}
+'''
+
+
+@unittest.skipIf(GO is None, "go toolchain not installed")
+class TransientClassifierTests(unittest.TestCase):
+    """Run references/internal-api-patterns.md's isTransient, as shipped, on real errors.
+    The golden scenario only checked that the word "isTransient" appears."""
+
+    EXPECTED = {
+        "precondition_client_timeout_is_deadline": "true",
+        "precondition_dial_timeout_is_deadline": "true",
+        "client_timeout": "true",     # per-call timeout, caller's budget left → retry
+        "dial_timeout": "true",
+        "caller_deadline": "false",   # the caller's own deadline → stop
+        "caller_cancelled": "false",
+        "status_503": "true",
+        "status_404": "false",
+        "plain_error": "false",
+    }
+
+    def test_documented_classifier_on_real_go_errors(self):
+        with open(_PATTERNS, encoding="utf-8") as fh:
+            src = _go_func_source(fh.read(), "isTransient")
+        try:
+            root = tempfile.mkdtemp(prefix="aip-transient-")
+        except OSError as exc:
+            self.skipTest(f"cannot create temp dir: {exc}")
+        self.addCleanup(shutil.rmtree, root, ignore_errors=True)
+        with open(os.path.join(root, "go.mod"), "w", encoding="utf-8") as fh:
+            fh.write("module transient\n\ngo 1.22\n")
+        with open(os.path.join(root, "main.go"), "w", encoding="utf-8") as fh:
+            fh.write(_TRANSIENT_MAIN % src)
+        try:
+            res = subprocess.run([GO, "run", "."], cwd=root, env=_go_env(root),
+                                 capture_output=True, text=True, timeout=180)
+        except OSError as exc:
+            self.skipTest(f"cannot exec go: {exc}")
+        self.assertEqual(0, res.returncode, f"the documented isTransient did not compile or run:\n"
+                                            f"{res.stdout}{res.stderr}")
+        got = dict(ln.split(" ", 1) for ln in res.stdout.splitlines() if " " in ln)
+        self.assertEqual(self.EXPECTED, got, res.stdout)
 
 
 if __name__ == "__main__":

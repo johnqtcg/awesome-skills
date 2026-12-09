@@ -203,7 +203,7 @@ TEST_TENANT_ID=test-tenant-1
 TEST_TENANT_ALLOWLIST=test-tenant-1
 EOF
 
-bash scripts/run_integration.sh .integration.env ./sut -timeout=120s
+bash ${CLAUDE_SKILL_DIR}/scripts/run_integration.sh .integration.env ./sut -timeout=120s
 ```
 
 The wrapper appends `-count=1`. The equivalent inline form is

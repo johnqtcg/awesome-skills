@@ -1,40 +1,36 @@
 #!/usr/bin/env bash
 # Single-invocation runner for gated internal-API integration tests.
 #
-# WHY THIS EXISTS — two tool-runtime facts, not a style preference:
+# Usage, from the TARGET REPOSITORY ROOT (so a relative package resolves against that repo):
 #
-#   1. A strict `Bash(go test*)` allowlist matches only a command whose FIRST token is
-#      `go test`. The documented form `INTERNAL_API_INTEGRATION=1 ENV=dev … go test …`
-#      starts with a variable assignment, so it does NOT match and needs a prompt.
-#   2. Separate Bash invocations do not carry env vars forward, so "export … then
-#      `go test`" is unreliable: the second call runs with none of the first call's env.
+#   bash ${CLAUDE_SKILL_DIR}/scripts/run_integration.sh <env-file> <package> [extra go test args...]
 #
-# So the env and the run must happen in ONE invocation, behind one allowlist entry:
-#   Bash(bash scripts/run_integration.sh*)
-#
-# Usage:
-#   bash scripts/run_integration.sh <env-file> <package> [extra go test args...]
-#
-#   <env-file>  gitignored file of KEY=VALUE lines.
-#               It is parsed as data and is never `source`d: sourcing would execute
-#               any shell hidden in a file that holds tenant IDs and tokens.
+#   <env-file>  gitignored file of KEY=VALUE lines, parsed as data and never `source`d.
 #   <package>   e.g. ./internal/pkg/client/user
 #
-# `-count=1` is appended unconditionally: Go caches a passing package result keyed on the
-# test binary + consulted env vars + files, none of which include the external service, so
-# a cached run never contacts it. See SKILL.md §Execution Integrity Gate.
+# This script ships with the skill, not with the repository under test. A bare
+# `scripts/run_integration.sh` names the TARGET repository's directory: either missing, or a
+# different program that the tool allowlist would then approve without a prompt.
 #
-# Exit codes (the same scheme as thirdparty-api-integration-test/scripts/run_vendor_integration.sh):
-#   2  usage error, env file missing or malformed
+# WHY A WRAPPER — two tool-runtime facts, not a style preference:
+#
+#   1. A strict `Bash(go test*)` allowlist matches only a command whose FIRST token is
+#      `go test`. The inline form `INTERNAL_API_INTEGRATION=1 ENV=dev … go test …` starts with a
+#      variable assignment, so it does NOT match and needs a prompt.
+#   2. Separate Bash invocations do not carry env vars forward, so "export … then `go test`"
+#      runs the test with none of the exported variables.
+#
+# Exit codes (2/3/4 are the same scheme as thirdparty-api-integration-test's runner):
+#   2  usage error; env file missing or malformed; a refused env key; a disallowed extra arg
 #   3  run gate refused: INTERNAL_API_INTEGRATION missing, or not exactly `1`
-#   4  `go test` exited 0 but no test whose name contains `Integration` PASSED
-#      (every test skipped, the -run pattern matched nothing, or only other tests ran)
+#   4  `go test` exited 0 but no LEAF test under an `…Integration…` test PASSED: every test or
+#      every subtest skipped, the -run pattern matched nothing, or only other tests ran
 #   *  otherwise `go test`'s own exit status
 
 set -euo pipefail
 
 if [[ $# -lt 2 ]]; then
-    echo "usage: bash scripts/run_integration.sh <env-file> <package> [go test args...]" >&2
+    echo "usage: bash \${CLAUDE_SKILL_DIR}/scripts/run_integration.sh <env-file> <package> [go test args...]" >&2
     exit 2
 fi
 
@@ -48,19 +44,97 @@ if [[ ! -f "$ENV_FILE" ]]; then
     exit 2
 fi
 
-# Parse KEY=VALUE as data. No `source`, no command substitution, no globbing.
+# The package must be a package path, never a flag smuggled into the package slot.
+if [[ "$PKG" == -* || ! "$PKG" =~ ^[A-Za-z0-9._/@~-]+(\.\.\.)?$ ]]; then
+    echo "invalid package argument (a package path like ./... or ./internal/x, not a flag): $PKG" >&2
+    exit 2
+fi
+
+# Extra args: a STRICT ALLOWLIST. `go test` accepts flags that change which program runs
+# (-exec, -toolexec), what is built (-overlay, -modfile, -ldflags, -gcflags), or what the run
+# proves (-count, -json, -list, -c, -args, and every `-test.*` binary-flag form). Only
+# run-selection flags and a bounded -timeout pass; everything else is refused.
+timeout_ok() {
+    [[ "$1" =~ ^([0-9]+)(s|m|h)$ ]] || return 1
+    local n="${BASH_REMATCH[1]}" secs
+    case "${BASH_REMATCH[2]}" in
+        s) secs=$n ;;
+        m) secs=$((n * 60)) ;;
+        h) secs=$((n * 3600)) ;;
+    esac
+    [[ $secs -ge 1 && $secs -le 3600 ]]
+}
+i=1
+while [[ $i -le $# ]]; do
+    a="${!i}"
+    case "$a" in
+        -v | -race | -short | -failfast) ;;
+        -run=* | -skip=* | -shuffle=*) ;;
+        -run | -skip | -shuffle)
+            i=$((i + 1))
+            if [[ $i -gt $# || "${!i}" == -* ]]; then
+                echo "flag $a requires a value" >&2
+                exit 2
+            fi
+            ;;
+        -timeout=*)
+            if ! timeout_ok "${a#-timeout=}"; then
+                echo "-timeout must be a whole number of s/m/h between 1s and 1h (0 disables it): $a" >&2
+                exit 2
+            fi
+            ;;
+        *)
+            echo "refuse disallowed go test arg: $a" >&2
+            echo "allowed: -run/-skip/-shuffle <value>, -timeout=<1s..1h>, -v, -race, -short, -failfast" >&2
+            exit 2
+            ;;
+    esac
+    i=$((i + 1))
+done
+
+# Keys the env file may NOT set. Parsing instead of `source`ing stops shell execution inside
+# the file; exporting an arbitrary key walks straight back into it. Measured on Go 1.26.1, each
+# of these made a test that calls t.Fatal report `--- PASS` with exit 0, by running another
+# program in place of the test binary:
+#   GOFLAGS=-exec=<script>                       the flag arrives through the environment
+#   GOENV=<file whose GOFLAGS=-exec=<script>>    the go command's own config file
+#   HOME=<dir>   (macOS; XDG_CONFIG_HOME on Linux) moves the default GOENV file
+# Go's variables are refused by SHAPE, not by a hand-written list: a list missed GOENV, and
+# `go help environment` also documents GOCACHEPROG and GOAUTH, which run commands.
+# The behavioral suite checks this against `go help environment` on the local toolchain — that
+# check is how GCCGOTOOLDIR, the one documented name outside the shape, got onto the list.
+# `ENV` is deliberately allowed: it is this skill's required environment label, and it only
+# matters to an interactive POSIX sh, which nothing here spawns.
+env_key_is_refused() {
+    case "$1" in
+        GO_* | CGO_*) return 0 ;;
+        CC | CXX | AR | FC | GCCGO | GCCGOTOOLDIR | PKG_CONFIG) return 0 ;;
+        PATH | SHELL | BASH_ENV | IFS | HOME | XDG_CONFIG_HOME | LD_* | DYLD_* | GIT_*) return 0 ;;
+    esac
+    [[ "$1" =~ ^GO[A-Z0-9]*$ ]]
+}
+
+# Parse KEY=VALUE as data. No `source`, no command substitution, no globbing. On a bad line
+# report the line NUMBER only — the file may hold a token.
 declare -a ENVS=()
+lineno=0
 while IFS= read -r line || [[ -n "$line" ]]; do
+    lineno=$((lineno + 1))
     line="${line%%$'\r'}"
     [[ -z "${line// }" ]] && continue
     [[ "${line#"${line%%[![:space:]]*}"}" == \#* ]] && continue
     if [[ "$line" != *=* ]]; then
-        echo "malformed line in $ENV_FILE (expected KEY=VALUE): $line" >&2
+        echo "malformed line $lineno in $ENV_FILE (expected KEY=VALUE)" >&2
         exit 2
     fi
     key="${line%%=*}"
     if [[ ! "$key" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]]; then
-        echo "malformed key in $ENV_FILE: $key" >&2
+        echo "malformed key on line $lineno in $ENV_FILE" >&2
+        exit 2
+    fi
+    if env_key_is_refused "$key"; then
+        echo "refuse env key '$key' on line $lineno in $ENV_FILE: it can change which program runs" >&2
+        echo "or how it is built. Set toolchain and build variables in your shell or CI job." >&2
         exit 2
     fi
     ENVS+=("$line")
@@ -93,22 +167,36 @@ fi
 runlog="$(mktemp "${TMPDIR:-/tmp}/run_integration.XXXXXX")"
 trap 'rm -f "$runlog"' EXIT
 
-echo "+ go test -tags=integration $PKG -run Integration -v -count=1 $*"
+# -json=false: an inherited GOFLAGS=-json (CI jobs set it for test reports) turns every result
+# line into JSON, and the verdict below would see no PASS at all.
+echo "+ go test -json=false -tags=integration $PKG -run Integration -v -count=1 $*"
 set +e
-env "${ENVS[@]}" go test -tags=integration "$PKG" -run Integration -v -count=1 "$@" 2>&1 | tee "$runlog"
+env ${ENVS[@]+"${ENVS[@]}"} go test -json=false -tags=integration "$PKG" -run Integration -v -count=1 "$@" 2>&1 | tee "$runlog"
 status=${PIPESTATUS[0]}
 set -e
 
-# One grep per question, each reading the file directly: a `grep | grep -q` pipeline under
-# pipefail can SIGPIPE the first grep and turn a real pass into a refusal.
+# A PARENT test reports `--- PASS` when every one of its subtests SKIPs, so "some PASS line
+# names an Integration test" is not evidence that anything ran. Count LEAF results only: a
+# result whose name is no other result's parent. The Makefile target in
+# references/advanced-patterns.md carries the same program; the contract suite compares them.
+# Prints: ok | other (only non-Integration leaves passed) | none (no leaf passed).
+# leaf-verdict-begin
+leaf_verdict() {
+    awk '/^ *--- (PASS|FAIL|SKIP): / { sub(/^ +/, ""); v[$3] = $2; k = split($3, s, "/"); if (k > 1) { p = s[1]; for (j = 2; j < k; j++) p = p "/" s[j]; c[p] = 1 } } END { r = "none"; for (n in v) if (v[n] == "PASS:" && !(n in c)) { split(n, s, "/"); if (s[1] ~ /Integration/) { r = "ok" } else if (r == "none") { r = "other" } } print r }' "$1"
+}
+# leaf-verdict-end
+
 if [[ $status -eq 0 ]]; then
-    if ! grep -qE '^( {4})*--- PASS: ' "$runlog"; then
-        echo "runner: exit was 0 but no test PASSED (all skipped or none ran) — refusing to report success" >&2
-        exit 4
-    fi
-    if ! grep -qE '^( {4})*--- PASS: [^ ]*Integration' "$runlog"; then
-        echo "runner: a test passed, but none whose name contains 'Integration' — the integration tests did not run (check -run)" >&2
-        exit 4
-    fi
+    case "$(leaf_verdict "$runlog")" in
+        ok) ;;
+        other)
+            echo "runner: a test passed, but none whose name contains 'Integration' — the integration tests did not run (check -run)" >&2
+            exit 4
+            ;;
+        *)
+            echo "runner: exit was 0 but no test PASSED (every test or every subtest skipped, or none ran) — refusing to report success" >&2
+            exit 4
+            ;;
+    esac
 fi
 exit "$status"

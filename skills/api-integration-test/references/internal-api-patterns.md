@@ -2,17 +2,52 @@
 
 ## Table of Contents
 
-1. [HTTP Pattern](#http-pattern)
-2. [gRPC Pattern](#grpc-pattern)
-3. [Expected Failure Path Pattern](#expected-failure-path-pattern)
-4. [Retry/Timeout Policy Pattern](#retrytimeout-policy-pattern)
-5. [Retry — Transient Error Classification](#retry--transient-error-classification)
-6. [Env Parsing Pattern](#env-parsing-pattern)
-7. [Concurrent Request Safety Pattern](#concurrent-request-safety-pattern)
+1. [Env Gate Helper](#env-gate-helper)
+2. [HTTP Pattern](#http-pattern)
+3. [gRPC Pattern](#grpc-pattern)
+4. [Expected Failure Path Pattern](#expected-failure-path-pattern)
+5. [Retry/Timeout Policy Pattern](#retrytimeout-policy-pattern)
+6. [Retry — Transient Error Classification](#retry--transient-error-classification)
+7. [Env Parsing Pattern](#env-parsing-pattern)
+8. [Concurrent Request Safety Pattern](#concurrent-request-safety-pattern)
 
 For httptest adapter tests, test data lifecycle, and CI execution patterns, see `advanced-patterns.md`.
 
 ---
+
+## Env Gate Helper
+
+The patterns below open with `requireIntegrationEnv(t)`. It applies the SKILL.md
+§Go Implementation Baseline gates in one call, in the same order and with the same verdicts —
+gate off → `t.Skip`; gate on with config missing → `t.Fatalf`; a production target without
+`INTEGRATION_ALLOW_PROD=1` → `t.Fatalf`; a tenant not on `TEST_TENANT_ALLOWLIST` → `t.Fatalf`.
+It calls the baseline's `isProdTarget` and `assertTestTenant`; copy those with it. The skill's
+behavioral suite runs this exact body.
+
+```go
+// requireIntegrationEnv applies the run gate, the config check, the production-target check
+// and the test-tenant check, and returns the validated ENV label and base URL.
+func requireIntegrationEnv(t *testing.T) (env, baseURL string) {
+    t.Helper()
+    if os.Getenv("INTERNAL_API_INTEGRATION") != "1" {
+        t.Skip("set INTERNAL_API_INTEGRATION=1 to run")
+    }
+    env = strings.ToLower(strings.TrimSpace(os.Getenv("ENV")))
+    baseURL = strings.TrimSpace(os.Getenv("API_BASE_URL"))
+    tenant := strings.TrimSpace(os.Getenv("TEST_TENANT_ID"))
+    if env == "" || baseURL == "" || tenant == "" {
+        t.Fatalf("integration enabled but config incomplete: need ENV, API_BASE_URL, TEST_TENANT_ID")
+    }
+    if isProdTarget(env, baseURL) && os.Getenv("INTEGRATION_ALLOW_PROD") != "1" {
+        t.Fatalf("refuse production target (env=%q url=%q): set INTEGRATION_ALLOW_PROD=1 to override, or point at a non-prod endpoint", env, baseURL)
+    }
+    assertTestTenant(t, tenant)
+    return env, baseURL
+}
+```
+
+A test that needs more variables (a user ID, a config dir) checks them right after this call,
+with `t.Fatalf` when empty — never `t.Skip` (SKILL.md §Skip vs Fail).
 
 ## HTTP Pattern
 
@@ -63,8 +98,7 @@ Always test at least one expected-failure scenario per endpoint.
 
 ```go
 func TestGetUser_NotFound_Integration(t *testing.T) {
-    env, baseURL := requireIntegrationEnv(t)
-    _ = env
+    _, baseURL := requireIntegrationEnv(t)
 
     client := NewClient(baseURL)
     ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
@@ -76,8 +110,7 @@ func TestGetUser_NotFound_Integration(t *testing.T) {
 }
 
 func TestCreateUser_InvalidPayload_Integration(t *testing.T) {
-    env, baseURL := requireIntegrationEnv(t)
-    _ = env
+    _, baseURL := requireIntegrationEnv(t)
 
     client := NewClient(baseURL)
     ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
@@ -112,7 +145,7 @@ for attempt := 0; attempt <= maxRetries; attempt++ {
         break
     }
 
-    if !isTransient(lastErr) {
+    if !isTransient(ctx, lastErr) {
         break // non-retryable error, stop immediately
     }
 
@@ -135,20 +168,30 @@ require.Equal(t, http.StatusOK, resp.StatusCode)
 
 ## Retry — Transient Error Classification
 
-Only retry errors in the retryable set:
+Only retry errors in the retryable set. The classifier takes the **caller's** `ctx`, because the
+error alone cannot say whose deadline expired: Go's per-call timeouts — `http.Client.Timeout`
+(`Client.Timeout exceeded while awaiting headers`) and a `net.Dialer` timeout (`i/o timeout`) —
+both satisfy `errors.Is(err, context.DeadlineExceeded)`, exactly like the caller's own deadline
+(their `timeoutError` types define `Is` that way in `net` and `net/http`). A classifier that
+tests `DeadlineExceeded` first therefore refuses to retry every timeout, including the per-call
+ones that are the main reason to retry at all. Measured on Go 1.26.1; the skill's behavioral
+suite runs this function against those real errors.
 
 ```go
-func isTransient(err error) bool {
-    if errors.Is(err, context.DeadlineExceeded) {
-        return false // context expired, retrying is pointless
+func isTransient(ctx context.Context, err error) bool {
+    if ctx.Err() != nil {
+        return false // the caller's own budget is spent, or it was cancelled
     }
     if errors.Is(err, context.Canceled) {
-        return false
+        return false // cancelled by something other than the caller: not a transient fault
     }
 
     var netErr net.Error
     if errors.As(err, &netErr) && netErr.Timeout() {
-        return true // individual call timeout, can retry
+        return true // a per-call timeout while the caller's budget remains
+    }
+    if errors.Is(err, context.DeadlineExceeded) {
+        return true // a per-call deadline (e.g. a client-internal WithTimeout), caller still alive
     }
 
     // HTTP 429, 502, 503, 504 are retryable
@@ -209,8 +252,11 @@ For Comprehensive mode — verify the service handles concurrent calls correctly
 
 ```go
 func TestConcurrentGetUser_Integration(t *testing.T) {
-    env, baseURL := requireIntegrationEnv(t)
-    _ = env
+    _, baseURL := requireIntegrationEnv(t)
+    testUserID := strings.TrimSpace(os.Getenv("TEST_USER_ID"))
+    if testUserID == "" {
+        t.Fatalf("integration enabled but TEST_USER_ID is empty")
+    }
 
     client := NewClient(baseURL)
     const concurrency = 10

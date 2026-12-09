@@ -1,7 +1,7 @@
 ---
 name: api-integration-test
 description: "Create, maintain, and run gated Go integration tests for internal APIs and service-to-service clients (HTTP/gRPC). Use for endpoint verification, contract checks with real runtime config, opt-in execution, timeout/retry safety, and integration failure triage in Go services."
-allowed-tools: Read, Write, Grep, Glob, Bash(go test*), Bash(go build*), Bash(make test-api-integration*), Bash(bash scripts/run_integration.sh*)
+allowed-tools: Read, Write, Grep, Glob, Bash(go test*), Bash(go build*), Bash(make test-api-integration*), Bash(bash ${CLAUDE_SKILL_DIR}/scripts/run_integration.sh*)
 ---
 
 # API Integration Test
@@ -408,7 +408,10 @@ For Scaffold mode pattern (tests with `t.Skip` + `// TODO:` markers for missing 
 
 ## Execution Commands
 
-Put the variables in a **gitignored** env file, then run the one-invocation wrapper:
+Put the variables in a **gitignored** env file, then run the one-invocation wrapper from the
+target repository root. The wrapper ships with this skill, not with that repository: invoke it
+through `${CLAUDE_SKILL_DIR}` as written. A bare `scripts/run_integration.sh` names the target
+repository's own directory — missing, or a different program.
 
 ```bash
 cat > .integration.env <<'EOF'
@@ -421,9 +424,9 @@ TEST_TENANT_ID=test-tenant-1
 TEST_TENANT_ALLOWLIST=test-tenant-1
 EOF
 
-bash scripts/run_integration.sh .integration.env ./internal/pkg/client/user -timeout=30s   # Smoke
-bash scripts/run_integration.sh .integration.env ./internal/pkg/client/user -timeout=120s  # Standard
-bash scripts/run_integration.sh .integration.env ./internal/pkg/client/user -timeout=300s  # Comprehensive
+bash ${CLAUDE_SKILL_DIR}/scripts/run_integration.sh .integration.env ./internal/pkg/client/user -timeout=30s   # Smoke
+bash ${CLAUDE_SKILL_DIR}/scripts/run_integration.sh .integration.env ./internal/pkg/client/user -timeout=120s  # Standard
+bash ${CLAUDE_SKILL_DIR}/scripts/run_integration.sh .integration.env ./internal/pkg/client/user -timeout=300s  # Comprehensive
 ```
 
 **Why the wrapper rather than an inline `VAR=1 … go test …`** — two tool-runtime facts:
@@ -436,14 +439,18 @@ bash scripts/run_integration.sh .integration.env ./internal/pkg/client/user -tim
 
 The env and the run therefore have to be one invocation. The wrapper **parses** the env
 file as `KEY=VALUE` data — it never `source`s it, because sourcing executes any shell
-hidden in a file that holds tenant IDs and tokens — and appends `-count=1`. It refuses to
-report success for a run that verified nothing:
+hidden in a file that holds tenant IDs and tokens — and appends `-count=1`. Parsing alone is
+not enough: the file also may not set Go's own variables (`GOFLAGS`, `GOENV`, `GOCACHEPROG`, …),
+`CGO_*`/`CC`, `PATH`, `HOME` or the like, because `GOFLAGS=-exec=<script>` in the file ran that
+script instead of the test binary and a failing test reported PASS. Extra arguments are limited
+to `-run`/`-skip`/`-shuffle`, `-timeout=<1s..1h>`, `-v`, `-race`, `-short`, `-failfast`.
+It refuses to report success for a run that verified nothing:
 
 | Exit | Meaning |
 |---|---|
-| `2` | usage error, env file missing or malformed |
+| `2` | usage error; env file missing or malformed; a refused env key or extra argument |
 | `3` | run gate refused: `INTERNAL_API_INTEGRATION` missing or not exactly `1` (the last assignment wins) |
-| `4` | `go test` exited 0 but no test whose name contains `Integration` passed — every test skipped, `-run` matched nothing, or only other tests ran. Report it as **not run**, never PASS |
+| `4` | `go test` exited 0 but no **leaf** test under an `…Integration…` test passed — every test or every subtest skipped (a parent PASSes when all its subtests skip), `-run` matched nothing, or only other tests ran. Report it as **not run**, never PASS |
 | other | `go test`'s own exit status |
 
 The codes match `thirdparty-api-integration-test`'s runner, so a CI step can treat both alike.
