@@ -237,8 +237,8 @@ also requires the "no Fuzz targets found" message).
 | Golden-review tests (`test_golden_reviews.py`) | 24 |
 | Executable-asset tests (`test_executable_assets.py`) | 46 |
 | Shipped-recipe contract tests (`test_shipped_recipes.py`) | 74 |
-| Behaviour-grader self-tests (`test_behaviour_grader.py`) | 8 |
-| **Total** | **221** |
+| Behaviour-grader self-tests (`test_behaviour_grader.py`) | 9 |
+| **Total** | **222** |
 
 These counts are checked against live discovery by
 `test_skill_contract.py::TestCoverageCountsAreNotStale`, so a stale figure
@@ -299,6 +299,8 @@ SKILL.md's monorepo block score full marks; 18 one-edit mutants each fail the ax
 **and the half they target** (a kill caused by a Makefile that no longer parses is not
 attributed); the set of axes with no killing mutant is derived and empty; a Makefile whose every
 target succeeds scores zero treatment axes, and one whose every target fails scores zero.
+Writing a fixture needs no Go toolchain, because the skills CI runner has none; only grading
+does, and the grading tests skip without it.
 
 **Not run: the live comparison.** It needs a model writing Makefiles in an authenticated shell
 (nested `claude -p` is sandbox-blocked here). Procedure, per shape, identical for both arms:

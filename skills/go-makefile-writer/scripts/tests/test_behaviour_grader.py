@@ -25,6 +25,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 SKILL_DIR = Path(__file__).resolve().parents[2]
 GRADER_PATH = SKILL_DIR / "scripts" / "eval" / "grade_makefile.py"
@@ -245,6 +246,17 @@ class GraderCliTests(unittest.TestCase):
                 with tempfile.TemporaryDirectory() as d:
                     grader.write_fixture(shape, Path(d))
                     self.assertTrue(list(Path(d).rglob("go.mod")), f"{shape} fixture has no module")
+
+    def test_platform_fixture_is_written_without_a_go_toolchain(self):
+        """The skills CI runner has no Go. Writing a fixture is file I/O; only
+        grading needs the toolchain. A test machine WITH Go never reaches the
+        fallback, so this points GO at a binary that does not exist."""
+        with tempfile.TemporaryDirectory() as d, \
+                mock.patch.object(grader, "GO", str(Path(d) / "no-such-go")):
+            grader.write_fixture("platform", Path(d) / "repo")
+            tag = (Path(d) / "repo" / "cmd" / "agent" / "main.go").read_text().splitlines()[0]
+        want = "linux" if sys.platform == "win32" else "windows"
+        self.assertEqual(f"//go:build {want}", tag)
 
     def test_prompts_name_every_target_an_axis_grades(self):
         """Both arms get the same prompt. An axis on a target the prompt never

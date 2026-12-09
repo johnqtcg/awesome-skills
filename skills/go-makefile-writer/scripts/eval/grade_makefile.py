@@ -45,7 +45,17 @@ GO = shutil.which("go") or "go"
 
 
 def host_goos() -> str:
-    out = subprocess.run([GO, "env", "GOOS"], capture_output=True, text=True, timeout=30)
+    """The GOOS `go build` targets by default.
+
+    `go env` is the ground truth because it honours an exported GOOS, which the
+    interpreter's platform does not. Without Go nothing gets built, so the
+    interpreter's platform is enough to write a fixture — and the skills CI runs
+    the unit tests on a runner with no Go on PATH.
+    """
+    try:
+        out = subprocess.run([GO, "env", "GOOS"], capture_output=True, text=True, timeout=30)
+    except FileNotFoundError:
+        return "windows" if sys.platform in ("win32", "cygwin") else sys.platform
     return out.stdout.strip()
 
 
