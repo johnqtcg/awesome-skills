@@ -23,8 +23,10 @@ domain-constraint oracle must be explicitly asserted.
 Honesty: (1)+(2) prove the GRADER works; they do not prove a live model passes. Only the
 opt-in (3), once wired to a backend, does that.
 """
+from __future__ import annotations
 
 import atexit
+import importlib.util
 import json
 import os
 import pathlib
@@ -32,10 +34,20 @@ import re
 import shutil
 import subprocess
 import tempfile
+import sys
 import unittest
 from pathlib import Path
 
 GO = shutil.which("go")
+
+_spec = importlib.util.spec_from_file_location(
+    "fuzzing_test_skiprate", Path(__file__).with_name("fuzz_skiprate.py"))
+skiprate = importlib.util.module_from_spec(_spec)
+sys.modules[_spec.name] = skiprate
+_spec.loader.exec_module(skiprate)
+
+# Below this many measured inputs a skip rate says nothing, so S3 is not graded.
+MIN_RATE_INPUTS = 1000
 EVAL_ROOT = os.path.join(os.path.dirname(__file__), "llm_eval")
 SKILL_MD = os.path.join(os.path.dirname(__file__), os.pardir, os.pardir, "SKILL.md")
 LIVE_CMD = os.environ.get("FUZZING_TEST_SKILL_EVAL_CMD")
@@ -181,7 +193,7 @@ class _GoRunner:
     def __init__(self, test_case: unittest.TestCase):
         self.tc = test_case
 
-    def _mod(self, source: str, harness: str) -> str:
+    def _mod(self, source: str, harness: str, extra: dict | None = None) -> str:
         try:
             root = tempfile.mkdtemp(prefix="fuzz-eval-")
         except OSError as exc:
@@ -191,16 +203,18 @@ class _GoRunner:
             "go.mod": "module eval\n\ngo 1.18\n",
             "sut.go": source,
             "sut_test.go": harness_test_file(harness),
+            **(extra or {}),
         }
         for name, content in files.items():
             with open(os.path.join(root, name), "w", encoding="utf-8") as fh:
                 fh.write(content)
         return root
 
-    def _run(self, root: str, *args: str, timeout: int = 180) -> subprocess.CompletedProcess:
+    def _run(self, root: str, *args: str, timeout: int = 180,
+             extra_env: dict | None = None) -> subprocess.CompletedProcess:
         try:
             return subprocess.run(
-                [GO, *args], cwd=root, env=_go_env(root),
+                [GO, *args], cwd=root, env={**_go_env(root), **(extra_env or {})},
                 capture_output=True, text=True, timeout=timeout,
             )
         except subprocess.TimeoutExpired:
@@ -243,7 +257,12 @@ class _GoRunner:
         return self._run(root, "test", f"-run=^{target}$", ".").returncode == 0
 
     def fuzz_stays_clean(self, source: str, harness: str, target: str, fuzztime: str):
-        """Return (clean, detail) for a bounded fuzz run against the CORRECT source.
+        """Return (clean, detail, totals) for a bounded fuzz run against the CORRECT source.
+
+        `totals` is (skipped, inputs) from the documented skip-rate instrumentation
+        (advanced-tuning.md §Skip Rate Monitoring), or None when the harness could not be
+        instrumented. Measuring it here costs no extra fuzz run, and it is the only way
+        scorecard S3 gets graded: go itself never reports skips.
 
         Seed replay only proves the seeds are representable. The fuzzer generates inputs the
         author never wrote, and an oracle that is wrong for the codec fails on those — the
@@ -253,15 +272,27 @@ class _GoRunner:
 
         Grading only the mutant cannot see that class of defect: a false-positive harness
         also fails on the mutant, so it scores as a successful detection."""
-        root = self._mod(source, harness)
+        try:
+            measured = skiprate.instrument(harness)
+        except ValueError:
+            measured = None
+        extra = {"skiprate_test.go": skiprate.helper_source("eval")} if measured else None
+        root = self._mod(source, measured or harness, extra)
+        out = os.path.join(root, "skiprate")
+        os.makedirs(out)
         secs = int(re.sub(r"\D", "", fuzztime) or 10)
         proc = self._run(root, "test", "-run=^$", f"-fuzz=^{target}$",
-                         f"-fuzztime={fuzztime}", ".", timeout=secs + 120)
+                         f"-fuzztime={fuzztime}", ".", timeout=secs + 120,
+                         extra_env={"SKIPRATE_DIR": out})
+        totals = None
+        if measured:
+            runs, skips = skiprate.read_totals(Path(out))
+            totals = (skips, runs)
         if proc.returncode == 0:
-            return (True, "")
+            return (True, "", totals)
         verdict, detail = fuzz_finding(f"{proc.stdout}\n{proc.stderr}", target)
         if verdict is True:
-            return (False, detail)
+            return (False, detail, totals)
         self.tc.skipTest(
             f"fuzzing {target} on the correct source exited {proc.returncode} without a "
             f"reported failing input — environment, not result: {detail}")
@@ -388,12 +419,22 @@ def grade(output: str, fixture: dict, runner: "_GoRunner"):
         reasons.append("emitted harness fails on the CORRECT implementation (false positive)")
 
     # Seeds passing is not enough: the oracle must also hold for inputs the FUZZER invents.
-    clean, detail = runner.fuzz_stays_clean(
+    clean, detail, totals = runner.fuzz_stays_clean(
         fixture["source"], harness, target, fixture.get("fuzztime_clean", "10s"))
     if not clean:
         reasons.append(
             "emitted harness FAILS under fuzzing on the CORRECT implementation "
             f"(false positive — wrong oracle or missing domain guard): {detail}")
+
+    # Scorecard S3, measured on the same run. A harness that decodes its input and skips on
+    # error compiles, kills the witness and stays clean — and still wastes ~99% of the
+    # fuzzer's inputs. The old struct_router good exemplar did exactly that.
+    if totals is not None:
+        skipped, inputs = totals
+        if inputs >= MIN_RATE_INPUTS and skipped / inputs >= skiprate.S3_MAX_SKIP_RATE:
+            reasons.append(
+                f"skip rate {skipped / inputs:.0%} of {inputs} fuzz inputs breaks scorecard "
+                f"S3 (<50%): the harness rejects most of what the fuzzer generates")
 
     mutated = fixture["source"].replace(mut["find"], mut["replace"])
     # Graded deterministically against a known defect-exposing input: this measures the
@@ -492,6 +533,54 @@ func FuzzRoundTripRecord(f *testing.F) {
         self.assertIn("FAILS on the CORRECT implementation for the defect-exposing input",
                       joined,
                       f"expected the deterministic witness complaint; got {joined}")
+
+    # The struct_router good exemplar as it shipped until 2026-12-10: the right oracle, the
+    # right seeds, and a harness that decodes JSON from the fuzz bytes and skips on error.
+    DECODE_AND_SKIP_ROUTER = """`Applicability Verdict: Suitable for fuzzing`
+
+Fuzz mode: **multi-parameter**. Quality Scorecard below.
+
+```go
+func FuzzProcessRequest(f *testing.F) {
+	seed1, _ := json.Marshal(Request{Method: "GET", Path: "/api/v1/users"})
+	seed2, _ := json.Marshal(Request{Method: "GET", Path: "/old"})
+	seed3, _ := json.Marshal(Request{Method: "POST", Body: `{"name":"x"}`})
+	f.Add(seed1)
+	f.Add(seed2)
+	f.Add(seed3)
+
+	f.Fuzz(func(t *testing.T, data []byte) {
+		if len(data) > 1<<13 {
+			t.Skip()
+		}
+		var req Request
+		if err := json.Unmarshal(data, &req); err != nil {
+			t.Skip()
+		}
+		resp, err := ProcessRequest(req)
+		if err != nil {
+			return
+		}
+		if resp.StatusCode < 100 || resp.StatusCode > 599 {
+			t.Fatalf("status %d", resp.StatusCode)
+		}
+		if resp.StatusCode >= 300 && resp.StatusCode < 400 && resp.Location == "" {
+			t.Fatalf("redirect to nowhere")
+		}
+	})
+}
+```
+"""
+
+    def test_grader_fails_a_decode_and_skip_harness_on_s3(self) -> None:
+        """Every check the grader had before 2026-12-10 could pass this harness, and the
+        skill's own exemplar was one. Only measuring the skip rate tells it apart."""
+        fx = _load_fixture("struct_router")
+        passed, reasons = grade(self.DECODE_AND_SKIP_ROUTER, fx, self.runner)
+        self.assertFalse(passed, "a harness that skips ~99% of its inputs must not pass")
+        joined = " | ".join(reasons)
+        self.assertIn("breaks scorecard S3", joined,
+                      f"expected the measured skip-rate complaint; got {joined}")
 
     def test_grader_fails_bad_exemplars(self) -> None:
         for name in FIXTURES:
@@ -715,6 +804,33 @@ class GraderUnitTests(unittest.TestCase):
             self.assertNotIn(key, seen,
                              f"{name} duplicates {seen.get(key)}: same mode and same graded defect")
             seen[key] = name
+
+    def test_no_good_exemplar_decodes_and_skips(self) -> None:
+        """Static half of S3, so CI checks it without Go: a good exemplar must not decode
+        the fuzz bytes and skip on the decode error (measured ~99% skipped)."""
+        decode_skip = re.compile(r"Unmarshal\([^\n]*err != nil[^\n]*\{\s*\n\s*t\.Skip\(")
+        self.assertTrue(decode_skip.search(GraderSelfTest.DECODE_AND_SKIP_ROUTER),
+                        "the decode-and-skip pattern no longer matches its own example")
+        for name in FIXTURES:
+            with self.subTest(fixture=name):
+                with open(os.path.join(_fixture_dir(name), "good.md"), encoding="utf-8") as fh:
+                    harness = extract_fuzz_harness(fh.read())
+                if harness is None:
+                    continue  # the refusal fixture ships no harness
+                self.assertIsNone(decode_skip.search(harness),
+                                  f"{name}: good exemplar decodes the fuzz input and skips on error")
+
+    def test_every_exemplar_harness_can_be_skip_rate_instrumented(self) -> None:
+        """S3 is graded only when the instrumentation can be inserted. If it silently could
+        not, every harness would go ungraded on S3 and still pass."""
+        for name in FIXTURES:
+            for exemplar in ("good.md", "bad.md"):
+                with self.subTest(fixture=name, exemplar=exemplar):
+                    with open(os.path.join(_fixture_dir(name), exemplar), encoding="utf-8") as fh:
+                        harness = extract_fuzz_harness(fh.read())
+                    if harness is None:
+                        continue
+                    self.assertIn("defer countSkip(", skiprate.instrument(harness))
 
     def test_every_fixture_declares_expected_bad_reasons(self) -> None:
         for name in FIXTURES:

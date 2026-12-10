@@ -44,7 +44,7 @@ skill text, with no model in the loop. Layer 4 is where behaviour is actually ve
 | GoVersionAndAdvancedTests | test_version_table_entries | 1.18/1.20/1.21/1.22 |
 | GoVersionAndAdvancedTests | test_race_detection_fuzz | Section heading + -race flag |
 | GoVersionAndAdvancedTests | test_worker_parallelism | GOMAXPROCS + -parallel |
-| GoVersionAndAdvancedTests | test_go_fuzz_headers | Library name + GenerateStruct |
+| GoVersionAndAdvancedTests | test_tuning_topics_live_in_the_reference_and_are_linked | Skip-rate measurement (`countSkip`), native-argument composition, `-race`, parallelism and the baseline live in `advanced-tuning.md`, and SKILL.md routes there |
 | GoVersionAndAdvancedTests | test_performance_baseline | Section heading + execs/sec |
 | FuzzVsPropertyTests | test_comparison_table | Section heading + rapid/gopter |
 | FuzzVsPropertyTests | test_decision_rules | Use fuzz/property-based/both |
@@ -60,7 +60,7 @@ skill text, with no model in the loop. Layer 4 is where behaviour is actually ve
 | OracleRuleConsistencyTests | test_c2_still_rejects_the_declared_oracle_mismatch | Declared-invariant-but-unasserted still fails |
 | TemplateSeedQualityTests | test_every_template_has_at_least_three_seeds | Each template meets its own S1 bar |
 | TemplateSeedQualityTests | test_every_template_marks_seeds_as_placeholders | `PLACEHOLDER SEEDS` marker present |
-| TemplateSeedQualityTests | test_placeholder_note_points_at_seed_mining | Placeholders routed to §Seed mining strategy |
+| TemplateSeedQualityTests | test_placeholder_note_points_at_seed_mining | Placeholders routed to §Seed Mining Strategy, which must exist as a heading |
 | FuzzFlagSemanticsTests | test_single_target_rule_documented | `-fuzz` matches exactly one target |
 | FuzzFlagSemanticsTests | test_no_broken_multi_target_fuzz_command | No `-fuzz='^Fuzz'` in SKILL.md or ci-strategy.md |
 | FuzzFlagSemanticsTests | test_replay_uses_run_not_fuzz | Cross-target replay uses `-run` |
@@ -76,7 +76,21 @@ skill text, with no model in the loop. Layer 4 is where behaviour is actually ve
 | CoverageDocConsistencyTests | test_declared_anti_example_count_matches_reference | This document's anti-example count is not hand-drifted |
 | CoverageDocConsistencyTests | test_skill_md_anti_example_count_matches_reference | SKILL.md's cited anti-example count matches the reference |
 
-**Contract test count: 86**
+| RuleConsistencyTests | test_no_document_offers_more_seeds_as_the_skip_rate_fix | The disproved "add valid seeds" remedy stays out of all four places it used to be |
+| ShippedSurfaceIntegrityTests | test_every_section_reference_resolves | Every `§Name` lands on a heading in its file or a file its paragraph names |
+| ShippedSurfaceIntegrityTests | test_the_section_resolver_still_detects | The resolver flags a dangling name (synthetic input) |
+| ShippedSurfaceIntegrityTests | test_every_action_is_pinned_to_a_commit_with_its_release | Each `uses:` is `owner/repo@<40-hex> # vX.Y.Z`, one pin per action |
+| ShippedSurfaceIntegrityTests | test_the_pin_detector_still_detects | A tag or an uncommented SHA is flagged |
+| ShippedSurfaceIntegrityTests | test_no_wildcard_on_go_commands_that_delete_or_rewrite_config | No `go clean*` (reaches `-modcache`) or `go env*` (reaches `-w`) on the auto-approval list |
+| ShippedSurfaceIntegrityTests | test_the_wildcard_detector_still_detects | The detector flags both wildcards |
+| ShippedSurfaceIntegrityTests | test_commands_the_version_gate_runs_are_pre_approved | `go version`, `go env GOTOOLCHAIN`, `go env GOCACHE`, `go clean -fuzzcache` are exact entries |
+| ExecutionIntegrityTests | test_gate_separates_findings_from_environment_failures | A read-only fuzz cache is named, and told apart from a finding |
+| ExecutionIntegrityTests | test_no_shipped_template_decodes_the_fuzz_input | Static half of S3: no SKILL.md template decodes its input |
+
+| MutationSweepIntegrityTests | test_every_mutation_still_applies_exactly_as_declared | Each sweep mutation still matches its file the declared number of times |
+| MutationSweepIntegrityTests | test_every_expected_killer_is_a_real_test | Each mutation names a test that exists |
+
+**Contract test count: 98**
 
 ## Golden Fixture Tests (test_golden_scenarios.py)
 
@@ -85,7 +99,7 @@ skill text, with no model in the loop. Layer 4 is where behaviour is actually ve
 | 001_parser_suitable.json | Parser decoder | Suitable (Tier 1) | Template A, size guard, oracle |
 | 002_roundtrip_suitable.json | JSON codec | Suitable (Tier 2) | Template B, round-trip invariant |
 | 003_differential_suitable.json | Algorithm rewrite | Suitable (Tier 3) | Template C, differential |
-| 004_struct_aware_suitable.json | Struct processor | Suitable (Tier 2) | Template D, json.Unmarshal |
+| 004_struct_aware_suitable.json | Struct processor | Suitable (Tier 2) | Template D, fields as fuzz arguments |
 | 005_trivial_not_suitable.json | `Add(a,b)` | Not suitable | Check 1 hard stop, alternative |
 | 006_no_oracle_not_suitable.json | Log function | Not suitable | Check 3 hard stop, alternative |
 | 007_db_dependent_not_suitable.json | DB business logic | Not suitable | Check 2 hard stop, alternative |
@@ -93,13 +107,13 @@ skill text, with no model in the loop. Layer 4 is where behaviour is actually ve
 | 009_crash_handling_workflow.json | Panic found by fuzzer | Suitable | All 5 crash-workflow steps have anchors |
 | 010_ci_integration_workflow.json | CI request | Suitable | Both CI lanes documented |
 | 011_borderline_soft_warning.json | `time.Now()` + `rand` | Suitable (Warn) | Check 4 is a soft warning, never a hard stop |
-| 012_go_fuzz_headers_suitable.json | Nested struct, >80% skip | Suitable | Template D → go-fuzz-headers bridge, skip threshold |
+| 012_nested_struct_native_composition.json | Nested struct, >80% JSON skip | Suitable | Template D → compose from native arguments; go-fuzz-headers and more seeds rejected, with measurements |
 | 013_go_directive_low_toolchain_modern.json | `go 1.16` directive, Go 1.25 toolchain | Suitable | **Must not** hard stop — verified empirically |
 | 014_corpus_management_degradation.json | 2000 corpus entries | Suitable | Entries are in `$GOCACHE/fuzz`; premise corrected |
 | 015_toolchain_below_118_hard_stop.json | Effective toolchain 1.17 | Not suitable | The genuine Go Version Gate hard stop |
 
 **Golden fixture count: 15**
-**Golden test count: 38**
+**Golden test count: 39**
 
 Cross-cutting guards in this layer:
 
@@ -114,15 +128,22 @@ Cross-cutting guards in this layer:
 
 | Test | Validates |
 |------|-----------|
-| test_at_least_four_templates | ≥4 fuzz templates extractable from SKILL.md |
-| test_c2_every_template_asserts_a_property | Templates carry an explicit assertion |
-| test_c3_every_byte_or_string_harness_bounds_size | Templates bound input size |
-| test_corruption_word_absent | No `outputexample` global-replace artefact |
-| test_all_templates_compile_with_stubs | `go vet` passes on all templates + stubs |
 | test_all_template_seeds_pass_on_correct_implementation | **Every `f.Add` seed passes on a correct implementation** |
-| test_seed_replay_would_catch_a_bad_seed | Anti-vacuity: an invalid-UTF-8 seed is actually rejected |
+| test_all_templates_compile_with_stubs | `go vet` passes on all shipped harnesses + stubs |
+| test_dead_seed_detection_is_not_vacuous | A guard-skipped seed does show up as SKIP |
+| test_documented_measurement_flags_a_decode_and_skip_harness | The §Skip Rate Monitoring bash block, run as printed, reports >90% for the old Template D |
+| test_every_shipped_harness_keeps_its_skip_rate_under_s3 | **S3 measured**: every shipped harness skips <50% under a 5s fuzz run |
+| test_no_template_seed_is_dead | No seed is skipped by its own guard |
+| test_read_only_fuzz_cache_is_an_environment_failure_not_a_finding | Read-only `$GOCACHE/fuzz` fails with `mkdir …` and no failing input; a writable GOCACHE fixes it |
+| test_seed_replay_would_catch_a_broken_implementation | Anti-vacuity: a decoder that drops a field fails seed replay |
+| test_short_fuzz_check_would_catch_a_missing_domain_guard | Anti-vacuity: deleting Template B's domain guard turns the fuzz run red |
+| test_templates_stay_clean_under_short_fuzz | A 5s fuzz run against the correct stubs stays clean |
+| test_at_least_four_templates | ≥4 fuzz templates extractable from SKILL.md |
+| test_c2_every_template_asserts_a_property | Every shipped harness carries an explicit assertion |
+| test_c3_every_byte_or_string_harness_bounds_size | Every shipped harness bounds input size |
+| test_corruption_word_absent | No `outputexample` global-replace artefact |
 
-**Template test count: 11** (5 skip without the `go` toolchain)
+**Template test count: 14** (10 skip without the `go` toolchain)
 
 Why seed replay exists: `go vet` type-checks but does not run. A Template B seed containing
 invalid UTF-8 once shipped green — `encoding/json` rewrites it to U+FFFD, so the round-trip
@@ -165,9 +186,12 @@ fails on every input also kills it. Only `fuzz_stays_clean` separates the two.
 | GraderUnitTests.test_each_fixture_grades_a_distinct_defect | A fixture must add a grading axis, not repeat one |
 | GraderUnitTests.test_every_fixture_declares_expected_bad_reasons | Each fixture pins why its bad exemplar must fail |
 | GraderUnitTests.test_every_fixture_dir_is_registered | A fixture on disk but absent from `FIXTURES` is never silently ungraded |
+| GraderSelfTest.test_grader_fails_a_decode_and_skip_harness_on_s3 | **S3 is graded**: the pre-2026-12-10 struct_router good exemplar now fails on its measured skip rate |
+| GraderUnitTests.test_no_good_exemplar_decodes_and_skips | Static half of S3 for the exemplars, so CI checks it without Go |
+| GraderUnitTests.test_every_exemplar_harness_can_be_skip_rate_instrumented | S3 cannot silently go ungraded for an exemplar the instrumentation cannot enter |
 | LiveSkillEval.test_live_model_output_passes_grader | Opt-in live model run over every fixture (skipped unless configured) |
 
-**Behavioral eval count: 22** (6 need `go`; 1 is opt-in via `FUZZING_TEST_SKILL_EVAL_CMD`)
+**Behavioral eval count: 25** (9 skip without `go`, one of them the opt-in live run via `FUZZING_TEST_SKILL_EVAL_CMD`)
 
 The fixture *count* is not declared here: `test_fixtures_cover_every_fuzz_mode` derives the
 required set from SKILL.md's own mode list, so a mode added to the skill fails the suite
@@ -232,6 +256,60 @@ a reference — pre-approving the posting of a crash reproducer to a public trac
 `test_allowed_tools_pre_approves_no_outward_write` now rejects that class, with a
 synthetic-input test so the detector cannot be edited into one that matches nothing.
 
+## Round 3 (2026-12-10): S3 measured, and the remedies it disproved
+
+S3 ("skip rate <50%") had never been measured, because go reports executions and never
+skips. Counting them (`countSkip`, §Skip Rate Monitoring in `advanced-tuning.md`; Go 1.26.1,
+darwin/arm64) showed:
+
+| Harness | Skipped |
+|---|---|
+| Template D as shipped: `[]byte` + `json.Unmarshal` + `t.Skip()` on error | 98.9–99.8% (four runs, two counting methods) |
+| the same with 10 valid seeds | 98.2% |
+| nested struct via `go-fuzz-headers` `GenerateStruct` | 98.2% and 98.8%; 0 of 20 000 random inputs decoded |
+| Template D with the struct's fields as fuzz arguments | 0.0% |
+| Templates A, B, C | 0.0%, 5.0%, 4.1% |
+
+So the shipped template failed its own scorecard. Both remedies the skill gave were wrong
+too: "add valid seeds" was in four places, and "switch to `go-fuzz-headers`" was in golden
+012. The `struct_router` good exemplar used the same harness and graded its own S3 as
+"bounded in practice". Changes:
+
+- Template D passes the fields as fuzz arguments. Non-native fields are composed from native
+  arguments (§Structured Input, with a compiled and fuzzed example).
+- §Skip Rate Monitoring ships the instrumentation. `fuzz_skiprate.py` extracts it from the
+  doc, so the tests run what a reader copies. Running the bash block as printed exposed a
+  defect: `mktemp -d` without a template ignores `TMPDIR` on macOS, and the next line became
+  `cat /*`.
+- The grader measures the skip rate on the clean-fuzz run it already does, and fails a
+  response at ≥50%.
+- The `struct_router` exemplars, golden 004 and golden 012 (renamed
+  `012_nested_struct_native_composition.json`) follow the measurement.
+- Also fixed in this round:
+  - The sandbox failure is named in §Execution Integrity Gate, and both halves are executed:
+    a read-only fuzz cache prints `mkdir …` with no failing input, and a writable GOCACHE
+    clears it. That the `GOCACHE=… go test` form asks for approval was checked in the Claude
+    Code 2.1.331 binary: its list of env-var prefixes ignored for permission matching has
+    `GOOS`, `GOARCH`, `CGO_ENABLED` and `GO111MODULE`, but not `GOCACHE`.
+  - Five `§Seed mining strategy` pointers had dangled since 2026-09-14. They now resolve, and
+    every `§` reference is checked.
+  - CI actions are pinned to commit SHAs.
+  - `allowed-tools` swaps `go clean*` for exact entries.
+
+**`scripts/mutation_sweep.py`** makes the sweep repeatable. The earlier sweeps lived in a
+scratch directory and could not be re-run. It works on a copy, requires the unmodified copy
+green first, checks each edit's applied-count, and credits a kill only to the test the
+mutation names:
+
+- M01–M09 rebuild round 2's outcome-deciding mutations (tier bars, scoring rule, S1, S3,
+  version gate, budgets, reference pointers, corpus table).
+- M10–M23 cover this round.
+
+**23/23 killed by the expected test.** 20 need no Go and run in about 2s; M11, M12 and M19
+need Go and take about 2 minutes. The first draft of M13 renamed the references to lowercase
+and would have survived: resolution is case-insensitive, so it was not the 2026-09-14 defect.
+It now renames the heading, which is.
+
 ## Coverage Summary
 
 | Category | Total | Tested | Coverage |
@@ -247,11 +325,12 @@ synthetic-input test so the detector cannot be edited into one that matches noth
 | Applicability verdicts | 2 (suitable/not) | 2 | 100% |
 | Golden fixtures | 15 | 15 | 100% |
 | Template seeds pass on correct code | 4 | 4 | 100% |
+| Shipped harnesses measured under S3 (<50% skipped) | 5 | 5 | 100% |
 | Fuzz modes with compile-and-kill fixture | 4 | 4 (parser, round-trip, differential, multi-parameter) | 100% |
 | Behavioral: harness compiles | 5 | 5 | 100% |
 | Behavioral: harness kills a real defect | 5 | 5 | 100% |
 
-**Total tests: 157** (86 contract + 38 golden + 11 template + 22 behavioral)
+**Total tests: 176** (98 contract + 39 golden + 14 template + 25 behavioral)
 
 Runtime is ~40s; the `go` build cache is shared across the session, since a per-module
 `GOCACHE` forced a cold stdlib recompile per invocation and doubled the wall clock.
@@ -260,6 +339,8 @@ Runtime is ~40s; the `go` build cache is shared across the session, since a per-
 
 1. The live model eval (`LiveSkillEval`) is wired but unconfigured — the honest remaining
    boundary between "grader validated" and "skill behaviour validated" for a real model.
+   Still true after round 3: the grader now also measures S3, but no model output has been
+   graded by it.
 2. ~~Struct-aware / multi-parameter has no compile-and-kill fixture.~~ **Closed** by
    `struct_router`. All four fuzz modes now have one (round-trip has two, grading opposite
    failure directions), and `test_fixtures_cover_every_fuzz_mode` derives the required set
@@ -267,10 +348,14 @@ Runtime is ~40s; the `go` build cache is shared across the session, since a per-
    The refusal path is covered separately by `trivial_add`.
 3. ~~Only `testing` is imported when compiling a graded response.~~ **Closed**: the runner
    now derives the import block from the harness text (`harness_test_file`), so a response using
-   `unicode/utf8` (the round-trip domain guard), `encoding/json` (Template D), `bytes`, and
+   `unicode/utf8` (the round-trip domain guard), `encoding/json`, `bytes`, and
    the other common stdlib helpers compiles as-is. A response that emits its own `import`
    block is used verbatim.
 4. Anti-example coverage is thematic (5 of 9), not one test per mistake.
 5. No fixture exercises `-race` combined with a fuzz run end to end.
 6. Crash-artifact and cache behaviour is pinned by string assertions on the YAML, not by
    executing a workflow — an `act`-based run would be the stronger check.
+7. The repository CI runs without Go, so there only the contract and golden layers and the
+   static S3 checks run. Measured S3, compile, replay, fuzz and the grader self-tests skip.
+   The action pins are checked for shape, not freshness: re-run the `git ls-remote` command
+   in `ci-strategy.md` before relying on them.

@@ -12,7 +12,7 @@
 ## Why
 
 - Check 1 **Pass** — routing branches on method, path and body length.
-- Check 2 **Pass** — the struct is reachable through `[]byte` + `json.Unmarshal`.
+- Check 2 **Pass** — all three fields are strings, so they are the fuzz arguments.
 - Check 3 **Pass** — the status code must always be a valid HTTP status.
 - Check 4 **Pass** — pure function.
 - Check 5 **Pass** — fast.
@@ -25,22 +25,15 @@ Struct target, so **multi-parameter** mode with **Template D**. Cost class `Low`
 
 ```go
 func FuzzProcessRequest(f *testing.F) {
-	seed1, _ := json.Marshal(Request{Method: "GET", Path: "/api/v1/users"})
-	seed2, _ := json.Marshal(Request{Method: "GET", Path: "/old"})
-	seed3, _ := json.Marshal(Request{Method: "POST", Body: `{"name":"x"}`})
-	f.Add(seed1)
-	f.Add(seed2)
-	f.Add(seed3)
+	f.Add("GET", "/api/v1/users", "")
+	f.Add("GET", "/old", "")
+	f.Add("POST", "", `{"name":"x"}`)
 
-	f.Fuzz(func(t *testing.T, data []byte) {
-		if len(data) > 4096 {
+	f.Fuzz(func(t *testing.T, method, path, body string) {
+		if len(method)+len(path)+len(body) > 4096 {
 			t.Skip()
 		}
-		var req Request
-		if err := json.Unmarshal(data, &req); err != nil {
-			t.Skip()
-		}
-		resp, err := ProcessRequest(req)
+		resp, err := ProcessRequest(Request{Method: method, Path: path, Body: body})
 		if err != nil {
 			return
 		}
@@ -59,7 +52,7 @@ func FuzzProcessRequest(f *testing.F) {
 |---|-------|--------|
 | C1 | Applicability gate ran | Pass |
 | C2 | Observable oracle present | Pass — status range asserted |
-| C3 | Size guard present | Pass — `len(data) > 4096` |
+| C3 | Size guard present | Pass — `len(method)+len(path)+len(body) > 4096` |
 
 ### Standard
 

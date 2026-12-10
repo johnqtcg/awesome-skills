@@ -206,15 +206,27 @@ class GoldenBorderlineTests(unittest.TestCase):
                       "SKILL.md must state that checks 4/5 are soft warnings, not hard stops")
 
 
-class GoldenGoFuzzHeadersTests(unittest.TestCase):
-    def test_012_high_skip_rate_routes_to_structured_bridge(self) -> None:
-        data = load_fixture("012_go_fuzz_headers_suitable.json")
-        skill = SKILL_MD.read_text()
-        self.assertEqual("go-fuzz-headers", data["deserialization_method"])
+class GoldenNestedStructTests(unittest.TestCase):
+    def test_012_nested_struct_routes_to_native_composition(self) -> None:
+        """012 used to route a high JSON skip rate to `go-fuzz-headers`. Measured on the
+        fixture's own shape, that skipped ~98% too (0 of 20 000 random inputs decoded),
+        so the fixture now expects the input composed from native fuzz arguments."""
+        data = load_fixture("012_nested_struct_native_composition.json")
+        self.assertEqual("native-composition", data["structured_input_method"])
         self.assertEqual("Template D", data["expected_template"])
-        # The skill must document the bridge and the skip-rate threshold that triggers it.
-        self.assertIn("GenerateStruct", skill)
-        self.assertIn("skip rate", skill.lower())
+        self.assertIn("go-fuzz-headers GenerateStruct", data["rejected_methods"])
+        self.assertIn("more valid seeds", data["rejected_methods"])
+        text = combined_text()
+        for rule in data["skill_rules_that_must_fire"]:
+            self.assertIn(rule, text, f"rule missing in skill text: {rule}")
+
+    def test_012_rejection_of_go_fuzz_headers_is_measured_not_asserted(self) -> None:
+        tuning = (SKILL_DIR / "references" / "advanced-tuning.md").read_text()
+        section = tuning.split("## Structured Input", 1)[1].split("\n## ", 1)[0]
+        self.assertIn("0 of 20 000 random inputs", section)
+        self.assertIn("not enough bytes to create string", section)
+        self.assertRegex(section, r"v0\.0\.0-\d{14}-[0-9a-f]{12}",
+                         "the measured go-fuzz-headers version must be named")
 
     def test_012_skip_rate_threshold_is_stated(self) -> None:
         skill = SKILL_MD.read_text()

@@ -13,8 +13,9 @@ var redirects = map[string]string{
 
 const maxBody = 4096
 
-// Request is the decoded command handed to ProcessRequest. It exceeds Go's native fuzz
-// parameter types, so a harness feeds []byte and deserializes (SKILL.md Template D).
+// Request is the decoded command handed to ProcessRequest. Every field is a native fuzz
+// type, so a harness passes the fields as fuzz arguments (SKILL.md Template D); decoding a
+// []byte into it inside the harness skips ~99% of the fuzzer's inputs.
 type Request struct {
 	Method string `json:"method"`
 	Path   string `json:"path"`

@@ -1,7 +1,7 @@
 ---
 name: fuzzing-test
 description: Generate Go fuzz tests (Go 1.18+ testing.F) for specified code when users ask for fuzzing/模糊测试/fuzz test generation, parser robustness, round-trip, or differential fuzzing. Always run an applicability gate first; if the target is not suitable, explain concrete reasons and stop without writing fuzz test code.
-allowed-tools: Read, Write, Grep, Glob, Bash(go test*), Bash(go build*), Bash(go clean*), Bash(go tool cover*)
+allowed-tools: Read, Write, Grep, Glob, Bash(go test*), Bash(go build*), Bash(go tool cover*), Bash(go clean -fuzzcache), Bash(go version), Bash(go env GOCACHE), Bash(go env GOTOOLCHAIN)
 ---
 
 # Fuzzing Test Skill (Go)
@@ -19,7 +19,7 @@ Read the section named below first; load the reference only when its trigger app
 | Write the harness | §Minimal Templates | — |
 | Handle a discovered crash | §Crash Handling | `crash-handling.md` — triage steps, corpus policy, report template |
 | Set up CI | §CI Strategy | `ci-strategy.md` — Actions config, corpus caching, budgets |
-| Diagnose a slow/ineffective run, OOM, leak, or flake | §Fuzz Performance Baseline | `advanced-tuning.md` — seed quality, skip-rate, allocation profiling |
+| Diagnose a slow/ineffective run, OOM, leak, or flake | §Tuning | `advanced-tuning.md` — skip-rate measurement, seed quality, allocation profiling |
 | Avoid or check for common mistakes | §Quality Scorecard | `anti-examples.md` — 9 BAD/GOOD harness patterns |
 
 ## Applicability Gate (Must Run First)
@@ -89,6 +89,13 @@ Set budget policy per class:
 Never claim fuzz commands ran unless actually executed. If not run, output
 `Not run in this environment`, the reason, and the exact commands to run.
 
+A failed run is a **finding** only if go prints `Failing input written to …` or an assertion
+line (`xxx_test.go:NN: …`). A bare `FAIL` is the environment. The common one under an agent
+sandbox: fuzzing writes to `$(go env GOCACHE)/fuzz`, and a read-only cache fails with
+`mkdir …/fuzz/…: operation not permitted` (or `permission denied`). Re-run with a writable
+cache, `GOCACHE="${TMPDIR:-/tmp}/fuzz-gocache" go test …` (this form asks for approval), or
+report `Not run in this environment` with that error.
+
 ## Output Contract
 
 Always start with:
@@ -110,40 +117,43 @@ Then:
 - round-trip
 - differential
 - multi-parameter
-3. Seed with `f.Add(...)` — mine real data, do NOT invent fake seeds. Run all four before
-   writing any `f.Add`:
-
-   | Source | How |
-   |---|---|
-   | Existing unit tests | Grep `*_test.go` for calls to the target; lift the literal arguments |
-   | `testdata/` | Glob `testdata/**/*` and `testdata/fuzz/**/*`; file contents become `[]byte` seeds |
-   | Repo fixtures | `fixtures/`, `examples/`, `samples/`, `*.golden` — domain-representative inputs |
-   | Production-like data | `.json`/`.yaml`/`.proto`/`.csv` matching the target's input type |
-
-   **Seed categories (cover ≥3 of these across the `f.Add` set):**
-   - valid inputs (mined above)
-   - boundary values (empty, max-length, single-element)
-   - malformed/known-bad inputs (truncated, corrupted headers)
-   - structurally distinct cases (different branches/variants)
-
-   **If there is nothing to mine** — a new package, no tests, no testdata — do not skip the
-   step and do not invent plausible-looking payloads. Construct seeds from the **declared
-   contract**: the struct definition, the format spec, the switch arms of the parser. Label
-   them `constructed (no corpus available)` in the report, keep them minimal, and verify
-   every one with `go test -run='^Fuzz' .` before shipping. "Do not invent seeds" bans
-   fabricating *data you claim is real*; deriving a seed from the type you are about to
-   parse is the legitimate fallback.
+3. Seed with `f.Add(...)` per §Seed Mining Strategy below — mined, never invented.
 4. Implement `FuzzXxx` in `*_test.go`.
 5. Add harness guards:
 - add a **Size guard**
 - bound max length/size
-- skip impossible combos with `t.Skip`
+- skip impossible combos with `t.Skip` — every skip counts against `S3`
 - avoid external side effects
 6. Run checks:
-- corpus/regression: `go test -run=^FuzzXxx$ .`
-- short fuzz: `go test -run=^$ -fuzz=^FuzzXxx$ -fuzztime=30s .`
+- corpus/regression: `go test -run='^FuzzXxx$' .`
+- short fuzz: `go test -run='^$' -fuzz='^FuzzXxx$' -fuzztime=30s .`
+- skip rate, when the harness skips on anything but its size guard: measure it
+  (`references/advanced-tuning.md` §Skip Rate Monitoring)
 7. If a crash is found: retain corpus under `<pkg>/testdata/fuzz/FuzzXxx/`, add a
    deterministic regression assertion if applicable, and follow §Crash Handling.
+
+### Seed Mining Strategy
+
+Mine real data; do NOT invent fake seeds. Run all four before writing any `f.Add`:
+
+| Source | How |
+|---|---|
+| Existing unit tests | Grep `*_test.go` for calls to the target; lift the literal arguments |
+| `testdata/` | Glob `testdata/**/*` and `testdata/fuzz/**/*`; file contents become `[]byte` seeds |
+| Repo fixtures | `fixtures/`, `examples/`, `samples/`, `*.golden` — domain-representative inputs |
+| Production-like data | `.json`/`.yaml`/`.proto`/`.csv` matching the target's input type |
+
+**Seed categories (cover ≥3 of these across the `f.Add` set):** valid inputs (mined above);
+boundary values (empty, max-length, single-element); malformed/known-bad inputs (truncated,
+corrupted headers); structurally distinct cases (different branches/variants).
+
+**If there is nothing to mine** — a new package, no tests, no testdata — do not skip the
+step and do not invent plausible-looking payloads. Construct seeds from the **declared
+contract**: the struct definition, the format spec, the switch arms of the parser. Label
+them `constructed (no corpus available)` in the report, keep them minimal, and verify
+every one with `go test -run='^Fuzz' .` before shipping. "Do not invent seeds" bans
+fabricating *data you claim is real*; deriving a seed from the type you are about to
+parse is the legitimate fallback.
 
 ## Crash Handling (Mandatory)
 
@@ -174,14 +184,14 @@ Use two-lane strategy (workflows, cache keys and artifact globs in
 Every template ships **placeholder seeds**, marked as such: three structurally distinct
 cases including a valid one, so the template satisfies `S1`'s shape. They are still
 placeholders — they say nothing about *your* target's breaking region, which is the half of
-`S1` that finds bugs. Replace them per §Seed mining strategy, keep ≥3 structurally distinct
+`S1` that finds bugs. Replace them per §Seed Mining Strategy, keep ≥3 structurally distinct
 cases, and make sure one of them reaches the behaviour your oracle asserts.
 
 ### Template A: Parser (`[]byte`)
 
 ```go
 func FuzzParseXxx(f *testing.F) {
-	// PLACEHOLDER SEEDS — replace with mined inputs (§Seed mining strategy).
+	// PLACEHOLDER SEEDS — replace with mined inputs (§Seed Mining Strategy).
 	f.Add([]byte{})                             // boundary: empty
 	f.Add([]byte{0x01, 0x00})                   // valid: minimal header
 	f.Add([]byte{0x01, 0xff, 0xff, 0xff, 0xff}) // malformed: oversized length field
@@ -209,7 +219,7 @@ Seeds are the easy half; the fuzzer generates the other half.
 
 ```go
 func FuzzRoundTripXxx(f *testing.F) {
-	// PLACEHOLDER SEEDS — replace with mined inputs (§Seed mining strategy).
+	// PLACEHOLDER SEEDS — replace with mined inputs (§Seed Mining Strategy).
 	f.Add("", int32(0))                            // boundary: zero values
 	f.Add("seed", int32(1))                        // valid: typical
 	f.Add("nul\x00 combining é \U0001F30D", int32(-1)) // valid but tricky: NUL, combining mark, astral rune
@@ -328,7 +338,7 @@ That is `S1` doing real work, not a formality.
 
 ```go
 func FuzzDiffXxx(f *testing.F) {
-	// PLACEHOLDER SEEDS — replace with mined inputs (§Seed mining strategy).
+	// PLACEHOLDER SEEDS — replace with mined inputs (§Seed Mining Strategy).
 	f.Add("hello,world", ",") // valid: typical
 	f.Add("", ",")            // boundary: empty subject
 	f.Add("a,,b", ",,")       // structurally distinct: empty field + multi-char separator
@@ -346,33 +356,27 @@ func FuzzDiffXxx(f *testing.F) {
 }
 ```
 
-### Template D: Struct-Aware (Multi-Parameter with `[]byte` Deserialize)
+### Template D: Struct-Aware (Multi-Parameter)
 
-Use when the target needs a complex struct that exceeds Go's native fuzz parameter types. Feed `[]byte` and deserialize into the struct inside the harness:
+When the target takes a struct, **its fields are the fuzz arguments**. Nothing is decoded in
+the harness, so nothing is skipped and every input reaches the target:
 
 ```go
 func FuzzProcessRequest(f *testing.F) {
-	// PLACEHOLDER SEEDS — replace with mined inputs (§Seed mining strategy).
-	seed1, _ := json.Marshal(Request{Method: "GET", Path: "/api/v1/users", Body: ""})
-	seed2, _ := json.Marshal(Request{Method: "POST", Path: "/api/v1/users", Body: `{"name":"x"}`})
-	seed3, _ := json.Marshal(Request{Method: "", Path: "", Body: ""}) // boundary: all-empty
-	f.Add(seed1)
-	f.Add(seed2)
-	f.Add(seed3)
+	// PLACEHOLDER SEEDS — replace with mined inputs (§Seed Mining Strategy).
+	f.Add("GET", "/api/v1/users", "")              // valid: typical read
+	f.Add("POST", "/api/v1/users", `{"name":"x"}`) // valid: write with a body
+	f.Add("", "", "")                              // boundary: all-empty
 
-	f.Fuzz(func(t *testing.T, data []byte) {
-		if len(data) > 4096 {
+	f.Fuzz(func(t *testing.T, method, path, body string) {
+		if len(method)+len(path)+len(body) > 4096 {
 			t.Skip()
 		}
-		var req Request
-		if err := json.Unmarshal(data, &req); err != nil {
-			t.Skip() // invalid structure, not interesting
-		}
-		// now fuzz with a well-typed struct
-		resp, err := ProcessRequest(req)
+		resp, err := ProcessRequest(Request{Method: method, Path: path, Body: body})
 		if err != nil {
 			return // expected error path
 		}
+		// Placeholder oracle: assert the invariant YOUR gate declared (C2), not only a range.
 		if resp.StatusCode < 100 || resp.StatusCode > 599 {
 			t.Fatalf("invalid status code: %d", resp.StatusCode)
 		}
@@ -380,20 +384,16 @@ func FuzzProcessRequest(f *testing.F) {
 }
 ```
 
-Key points:
-- `t.Skip()` on unmarshal failure to let the fuzzer focus on structurally valid inputs.
-- Seed with multiple structurally distinct valid inputs to help coverage-guided exploration.
+A field that is not a native fuzz type is **composed** from native arguments, never decoded:
+a slice from a `[]byte` cut into elements, an optional `*T` from a `bool` plus a value, a map
+from key/value pairs, a nested struct from its own fields. Worked example:
+`references/advanced-tuning.md` §Structured Input.
 
-**Deserialization strategy.** `json.Unmarshal` is the default: readable seeds, nested and
-optional fields, and fast enough that the target usually dominates. Reach for
-`encoding/binary.Read` on a fixed-layout struct when `execs/sec` is the bottleneck, and
-`go-fuzz-headers` `GenerateStruct` when native fuzz types cannot express the struct at all.
-Avoid `encoding/gob` here — a harness decodes a fresh `[]byte` per iteration, so it rebuilds
-the decoder and re-reads the type descriptor every time.
-
-→ Measured per-op costs, their conditions, and the re-measure command:
-`references/advanced-tuning.md` (§Deserialization Cost in a Harness). Do not optimise on
-those numbers without re-running them on your struct and your machine.
+**Never `json.Unmarshal` the fuzz bytes and `t.Skip()` on error.** Byte mutation breaks JSON
+almost every time — measured 98–99% skipped, with 3 or 10 valid seeds alike, so more seeds
+do not fix it (`references/advanced-tuning.md` §Skip Rate Monitoring). If the input really
+arrives as JSON, the decoder is the target: use Template A, where a decode error is the
+expected path rather than a skip.
 
 ## Fuzz vs Property-Based Testing
 
@@ -438,8 +438,9 @@ per-release behaviour worth knowing when tuning.
 
 Record a baseline (`execs/sec`, skip rate, measurement window) before scaling any budget.
 All five knobs live in `references/advanced-tuning.md`, so the numbers stay in one place:
-`-race` with fuzz, worker parallelism (`GOMAXPROCS`/`-parallel`), `go-fuzz-headers`
-`GenerateStruct`, deserialization cost, and the `execs/sec` baseline table.
+`-race` with fuzz, worker parallelism (`GOMAXPROCS`/`-parallel`), skip-rate measurement,
+structured input (including the measured `go-fuzz-headers` result), and the `execs/sec`
+baseline table.
 
 ## Quality Scorecard
 
@@ -467,7 +468,7 @@ invariant and then dropping the result.
 |---|-------|----------|
 | S1 | Seed quality | ≥3 structurally distinct `f.Add(...)` seeds, **at least one valid**, all passing on the correct implementation, and at least one reaching the region the oracle protects |
 | S2 | Fuzz mode matches target | Parser → robustness, codec → round-trip, migration → differential |
-| S3 | Skip rate bounded | `t.Skip()` usage justified; estimated skip rate <50% |
+| S3 | Skip rate bounded | `t.Skip()` usage justified; measured skip rate <50% (§Skip Rate Monitoring in `advanced-tuning.md`), or `Not measured` said; a skip on a harness-side decode error fails |
 | S4 | Harness isolation | No network/DB/clock/global-state dependency in harness body |
 | S5 | Corpus policy stated | Where to commit, what to exclude, cache strategy |
 
@@ -491,7 +492,8 @@ Scoring:
 - Do not generate fuzz code when applicability gate fails.
 - Keep memory/time bounded in harness.
 - Do not commit fuzz cache (`$GOCACHE/fuzz/`) to git — only commit `testdata/fuzz/`.
-- If skip rate exceeds 50%, re-evaluate seed strategy before continuing.
+- If the measured skip rate exceeds 50%, restructure the input (§Template D) before
+  continuing — more seeds do not lower it.
 
 ## Quick Commands
 
@@ -512,4 +514,5 @@ Run regression checks for this skill with:
 
 ```bash
 bash "<path-to-skill>/scripts/run_regression.sh"
+python3 "<path-to-skill>/scripts/mutation_sweep.py"   # each guard must still catch its mutation
 ```

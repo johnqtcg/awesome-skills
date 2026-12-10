@@ -7,7 +7,7 @@ Use before writing any fuzz test. Mark each item `Pass` / `Fail`.
 | # | Check | Pass Criteria | Fail Example |
 |---|-------|--------------|--------------|
 | 1 | Meaningful input space | Target behavior varies significantly with input | Config loader that reads one fixed file |
-| 2 | Fuzz-compatible types | Can be driven by `[]byte`, `string`, `int`, `float`, `bool`, or struct-via-`[]byte` deserialize | Requires `chan`, `func`, or live connection as input |
+| 2 | Fuzz-compatible types | Can be driven by `[]byte`, `string`, `int`, `float`, `bool`, or a struct built from those (its fields as fuzz arguments — SKILL.md Template D) | Requires `chan`, `func`, or live connection as input |
 | 3 | Clear oracle/invariant | At least one: no-panic, round-trip, differential, domain constraint | "It should work correctly" with no testable assertion |
 | 4 | Deterministic/local | Same input → same output (or bounded non-determinism) | Result depends on DB state, wall clock, or random seed |
 | 5 | Fast per-call | <1ms per call for high-iteration fuzzing | Each call makes HTTP request or heavy disk I/O |
@@ -118,7 +118,7 @@ func DecodeFrame(data []byte) (*Frame, error) {
 func MarshalEvent(e Event) ([]byte, error)  { ... }
 func UnmarshalEvent(data []byte) (Event, error) { ... }
 // Check 1: ✅ Struct fields + encoding → rich input
-// Check 2: ✅ Use struct-via-[]byte (json.Marshal seeds)
+// Check 2: ✅ Event's fields as fuzz arguments, built into an Event, then encoded (Template B)
 // Check 3: ✅ Oracle: round-trip equality
 // Check 4: ✅ Deterministic
 // Check 5: ✅ Fast

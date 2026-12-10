@@ -59,18 +59,21 @@ f.Fuzz(func(t *testing.T, data []byte) {
 See SKILL.md scorecard `C2` and `applicability-checklist.md` §Oracle Forms — C2 is graded
 against the declared oracle, never by searching for an API token.
 
-### Mistake 3: Skip rate explosion from bad seeds
+### Mistake 3: Skip rate explosion from decoding in the harness
 
 ```go
-// BAD: Skip rate >90%; the harness rarely reaches interesting logic
-f.Add([]byte("}{"))
+// BAD: decode the fuzz bytes, skip on error. Measured 98-99% skipped with 3 or 10 VALID
+// seeds: the mutator edits bytes, and almost every edit breaks the JSON.
 f.Fuzz(func(t *testing.T, data []byte) {
 	var req Request
 	if err := json.Unmarshal(data, &req); err != nil {
 		t.Skip()
 	}
+	_, _ = ProcessRequest(req)
 })
-// GOOD: add multiple valid seeds so the mutator explores useful structure first.
+// GOOD: make the struct's fields the fuzz arguments (SKILL.md Template D), or compose
+// non-native fields from native ones (advanced-tuning.md §Structured Input). Adding valid
+// seeds does not help, and neither does go-fuzz-headers: both measured ≈98-99% skipped.
 ```
 
 ### Mistake 4: Missing size guard causes OOM

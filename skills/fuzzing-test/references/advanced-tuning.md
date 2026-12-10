@@ -45,30 +45,82 @@ Those copies are throwaway analysis inputs — only a crasher belongs in git.
 
 | Symptom | Likely Cause | Action |
 |---------|-------------|--------|
-| Coverage plateaus quickly (<60%) | Harness `t.Skip` rate too high or input guards too restrictive | Relax guards, add more structurally valid seeds |
+| Coverage plateaus quickly (<60%) | Harness `t.Skip` rate too high or input guards too restrictive | Measure the skip rate (below); relax guards; build struct inputs from native arguments (§Structured Input) |
 | Coverage plateaus at high % but no bugs | Target is well-tested already | Increase fuzz budget or accept current coverage |
 | Fuzz runs but only hits error-return paths | All seeds fail early validation | Add valid seed inputs via `f.Add(...)` |
 | Very slow iterations (<100/sec) | Target is expensive per call | Add tighter size bounds, profile the target, consider `High` cost class |
 
 ### Skip Rate Monitoring
 
-If `t.Skip()` fires on >50% of iterations, the fuzzer is wasting effort:
+If `t.Skip()` fires on >50% of iterations, the fuzzer is wasting effort — and go never tells
+you: the fuzz status line counts executions, not skips, and `-v` lists only skipped *seeds*.
+Measure it with a temporary file next to the harness:
 
 ```go
-// anti-pattern: overly broad skip
-f.Fuzz(func(t *testing.T, data []byte) {
-    var req ComplexStruct
-    if err := json.Unmarshal(data, &req); err != nil {
-        t.Skip() // ~95% of random bytes fail unmarshal
-    }
-    // ...
-})
+// skiprate_test.go — temporary instrumentation; delete it after measuring.
+package yourpkg
 
-// better: seed heavily + use smaller input space
-f.Add(validJSON1)
-f.Add(validJSON2)
-f.Add(validJSON3) // many structurally distinct seeds
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"strconv"
+	"sync/atomic"
+	"testing"
+)
+
+var skipRateRuns, skipRateSkips atomic.Int64
+
+// countSkip must be the first statement in the f.Fuzz body: `defer countSkip(t)`.
+// A deferred call still runs after t.Skip, and t.Skipped reports it.
+func countSkip(t *testing.T) {
+	n := skipRateRuns.Add(1)
+	if t.Skipped() {
+		skipRateSkips.Add(1)
+	}
+	dir := os.Getenv("SKIPRATE_DIR")
+	if dir == "" || (n&(n-1) != 0 && n%10000 != 0) {
+		return
+	}
+	// One file per fuzz worker process, overwritten with that worker's running totals.
+	line := fmt.Sprintf("%d %d\n", n, skipRateSkips.Load())
+	_ = os.WriteFile(filepath.Join(dir, strconv.Itoa(os.Getpid())), []byte(line), 0o600)
+}
 ```
+
+Add `defer countSkip(t)` as the **first** statement of the `f.Fuzz` body, then:
+
+```bash
+dir="$(mktemp -d "${TMPDIR:-/tmp}/skiprate.XXXXXX")" &&
+SKIPRATE_DIR="$dir" go test -run='^$' -fuzz='^FuzzXxx$' -fuzztime=20s . &&
+cat "$dir"/* | awk '{n += $1; s += $2} END {if (n) printf "skip rate %.1f%% of %d inputs\n", 100*s/n, n; else print "nothing recorded"}'
+```
+
+Give `mktemp` its template: without one, macOS ignores `TMPDIR` and writes under
+`/var/folders`, which an agent sandbox refuses. The `&&` chain stops at the first failure,
+so a fuzz run that finds a bug prints the bug, not a rate.
+
+Each worker writes its running totals at powers of two and every 10 000 inputs, so the sum
+trails the newest inputs slightly — close enough to compare against 50%.
+
+Measured with exactly this instrumentation — one run each, Go 1.26.1, darwin/arm64 (Apple
+M-series), 10s and default workers unless noted. `test_templates_compile.py` re-measures the
+50% side of the Template D and decode-and-skip rows on every run; the exact percentages are
+this machine's.
+
+| Harness | Skip rate |
+|---|---|
+| Template A (size guard only) | 0.0% |
+| Template B (size guard + UTF-8 domain guard) | 5.0% |
+| Template C (`sep == ""` + size guard) | 4.1% |
+| Template D (fields as fuzz arguments) | 0.0% |
+| `[]byte` + `json.Unmarshal` + `t.Skip()` on error, 3 valid seeds | 98.9% and 99.4% |
+| the same with 10 valid seeds (20s, one worker) | 98.2% |
+| the §Structured Input `Order` via `go-fuzz-headers` `GenerateStruct`, skip on error | 98.2% and 98.8% |
+
+**More valid seeds do not fix a decode-and-skip harness.** The mutator edits bytes, and
+almost every byte edit breaks the JSON whatever the seeds were. Remove the decode step
+instead — §Structured Input below.
 
 ## Troubleshooting
 
@@ -165,15 +217,17 @@ Guidelines:
 
 ## Deserialization Cost in a Harness
 
-Template D feeds `[]byte` and deserializes inside the harness, so the decoder runs on every
-iteration. These are the measured costs of the four options:
+Only relevant when a harness must decode its input. Prefer composing it (§Structured Input):
+a harness that decodes and skips on error loses 98–99% of its inputs (§Skip Rate Monitoring),
+which outweighs any per-op difference below. When decoding is unavoidable, these are the
+measured costs:
 
 | Method | Measured cost | When to use |
 |--------|--------------|-------------|
 | `encoding/binary.Read` | **57 ns/op**, 64 B, 2 allocs | Fixed-layout structs; highest `execs/sec` |
 | `json.Unmarshal` | **441 ns/op**, 232 B, 5 allocs | Readable seeds, nested/optional fields — the default |
 | `encoding/gob` (`NewDecoder` per input) | **5 293 ns/op**, 7 216 B, 163 allocs | Rarely worth it in a harness — see below |
-| `go-fuzz-headers` `GenerateStruct` | not measured here | Complex nested structs; see §Structured Input with `go-fuzz-headers` below |
+| `go-fuzz-headers` `GenerateStruct` | ≈98% of inputs skipped on a nested struct | Not a way to lower the skip rate — see §Structured Input |
 
 Conditions: Go 1.26.1, darwin/arm64 (Apple M4), one 4-field struct (`uint8,int32,uint32,uint16`),
 `-benchmem -count=3`. **These are one machine's numbers — the ordering is the transferable
@@ -187,40 +241,49 @@ Why `gob` loses here: a harness gets a fresh `[]byte` per iteration, so it build
 `gob.Decoder` and re-reads the type descriptor every time — 163 allocations against JSON's 5.
 `gob` is fast on a long-lived stream, which a harness never has.
 
-## Structured Input with `go-fuzz-headers`
+## Structured Input: Compose It From Native Arguments
 
-When `json.Unmarshal`-based struct generation has too high a skip rate, use `go-fuzz-headers` for deterministic structured consumption:
+Go fuzzes `string`, `[]byte`, the integer and float types, `bool`, `rune` and `byte`
+directly, several arguments per target. A struct made of those needs no decoding — its
+fields become the arguments (SKILL.md Template D). Build everything else from them:
 
 ```go
-import fuzz "github.com/AdaLogics/go-fuzz-headers"
+// Order has a slice, a map, an optional pointer and a nested struct.
+func FuzzValidateOrder(f *testing.F) {
+	f.Add("o-1", "red,blue", "sku-1", int64(2), true, int64(5), int64(3))
+	f.Add("", "", "", int64(0), false, int64(0), int64(0))      // boundary: all zero
+	f.Add("o-2", "x", "sku-2", int64(-1), true, int64(1), int64(9)) // burst above max
 
-func FuzzProcessOrder(f *testing.F) {
-	f.Add([]byte{0x01, 0x02, 0x03, 0x04})
-
-	f.Fuzz(func(t *testing.T, data []byte) {
-		if len(data) > 4096 {
+	f.Fuzz(func(t *testing.T, id, tags, sku string, qty int64, hasBurst bool, limit, burst int64) {
+		if len(id)+len(tags)+len(sku) > 4096 {
 			t.Skip()
 		}
-		fc := fuzz.NewConsumer(data)
-		var order Order
-		if err := fc.GenerateStruct(&order); err != nil {
-			t.Skip()
+		o := Order{ID: id, Lines: map[string]int64{sku: qty}, Limit: Limit{Max: limit}}
+		if tags != "" {
+			o.Tags = strings.Split(tags, ",") // slice: cut one argument into elements
 		}
-		result, err := ProcessOrder(order)
-		if err != nil {
-			return
+		if hasBurst {
+			o.Limit.Burst = &burst // optional field: a bool plus a value
 		}
-		if result.Total < 0 {
-			t.Fatalf("negative total: %v", result.Total)
+		err := ValidateOrder(o)
+		if err == nil && o.Limit.Burst != nil && *o.Limit.Burst > o.Limit.Max {
+			t.Fatalf("accepted burst %d above max %d", *o.Limit.Burst, o.Limit.Max)
 		}
 	})
 }
 ```
 
-Advantages over JSON unmarshal:
-- Lower skip rate (bytes consumed deterministically, not parsed as JSON).
-- Coverage-guided mutations directly affect struct fields.
-- Works for structs with non-JSON-friendly fields (func, chan excluded).
+No input is rejected, and each field is mutated on its own, which is what coverage guidance
+needs. One key/value pair covers a map unless the target branches on its size; then add
+pairs. Keep the argument list to what the target actually branches on.
+
+**`go-fuzz-headers` is not the fix.** `GenerateStruct` reads every string and slice as a
+4-byte big-endian length followed by that many bytes (`GetString` in `consumer.go`), so a
+random length almost never fits the data that is left. Measured at
+`v0.0.0-20240806141605-e8a1dd7889d6` on the `Order` above: 0 of 20 000 random inputs
+(0–255 bytes) decoded, every one failing with `not enough bytes to create string`, and two
+10s fuzz runs skipped 98.2% and 98.8%. The first field fails, so the struct stays empty even if the
+harness ignores the error.
 
 ## Fuzz Performance Baseline
 

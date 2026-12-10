@@ -224,6 +224,26 @@ class RuleConsistencyTests(unittest.TestCase):
             self.assertIn("fall back to idempotence", text,
                           f"{name} must state the order of preference, not just the ranking")
 
+    def test_no_document_offers_more_seeds_as_the_skip_rate_fix(self) -> None:
+        """Four places told the reader to cure a high skip rate with more valid seeds:
+        advanced-tuning.md (its Signs table and §Skip Rate Monitoring), anti-examples
+        Mistake 3, and the struct_router good exemplar. Measured: 3 and 10 valid seeds both
+        left a decode-and-skip harness at 98-99%."""
+        wrong = ("add more structurally valid seeds", "add multiple valid seeds",
+                 "seed heavily", "bounded in practice because the")
+        docs = [SKILL_MD, *sorted((SKILL_DIR / "references").glob("*.md")),
+                *sorted((SKILL_DIR / "scripts" / "tests" / "llm_eval").glob("*/good.md"))]
+        self.assertGreaterEqual(len(docs), 12)
+        for path in docs:
+            text = re.sub(r"\s+", " ", path.read_text().lower())
+            for phrase in wrong:
+                with self.subTest(file=path.name, phrase=phrase):
+                    self.assertNotIn(phrase, text)
+        mistake3 = md_section(ANTI_EXAMPLES_REF.read_text(),
+                              "Mistake 3: Skip rate explosion from decoding in the harness")
+        self.assertIn("Template D", mistake3)
+        self.assertIn("does not help", mistake3)
+
     def test_crash_report_template_carries_the_triage_verdict_skill_md_mandates(self) -> None:
         """SKILL.md §Crash Handling requires recording the verdict *and its basis* in the
         crash report, and says a harness fix with no cited contract clause is
@@ -339,8 +359,10 @@ class MeasuredClaimTests(unittest.TestCase):
         self.assertIn("Re-measure", tuning)
         # No measured per-op figure may be restated in SKILL.md — a second copy drifts.
         self.assertNotIn("ns/op", SKILL_MD.read_text())
-        self.assertIn("§Deserialization Cost in a Harness", SKILL_MD.read_text(),
-                      "SKILL.md must still route to the moved table")
+        # The table is framed as secondary: decoding at all is the costly choice.
+        self.assertIn("§Skip Rate Monitoring", tuning)
+        self.assertIn("§Skip Rate Monitoring", SKILL_MD.read_text(),
+                      "SKILL.md must route to the skip-rate measurement")
 
     def test_every_intra_document_anchor_link_resolves(self) -> None:
         """SKILL.md linked to `#go-fuzz-headers-bridge`, an anchor no heading in the file
@@ -420,7 +442,8 @@ class GoVersionAndAdvancedTests(unittest.TestCase):
         for heading, token in (
             ("Race Detection + Fuzz", "-race"),
             ("Fuzz Worker Parallelism", "GOMAXPROCS"),
-            ("Structured Input with `go-fuzz-headers`", "GenerateStruct"),
+            ("Skip Rate Monitoring", "func countSkip"),
+            ("Structured Input: Compose It From Native Arguments", "strings.Split"),
             ("Fuzz Performance Baseline", "execs/sec"),
         ):
             self.assertIn(heading, tuning, f"advanced-tuning.md lost: {heading}")
@@ -537,9 +560,13 @@ class TemplateSeedQualityTests(unittest.TestCase):
                           f"{name}: seeds must be marked as placeholders to replace")
 
     def test_placeholder_note_points_at_seed_mining(self) -> None:
+        """The templates point at §Seed Mining Strategy. From 2026-09-14 to 2026-12-10 no
+        heading had that name, and this test, which asserted only that the phrase occurred,
+        was satisfied by the dangling pointers themselves."""
         content = SKILL_MD.read_text()
         self.assertIn("they are still\nplaceholders", content.lower())
-        self.assertIn("Seed mining strategy", content)
+        self.assertRegex(content, r"(?m)^### Seed Mining Strategy$")
+        self.assertIn("mine real data", md_section(content, "Seed Mining Strategy").lower())
 
     def test_s1_criterion_matches_what_the_templates_ship(self) -> None:
         """S1 used to demand ">=3 structurally distinct VALID inputs" while the templates
@@ -827,7 +854,9 @@ class NormativeThresholdTests(unittest.TestCase):
         self.assertIn("≥3 structurally distinct", rows["S1"],
                       "S1's seed floor decides whether a one-seed harness passes")
         self.assertIn("at least one valid", rows["S1"])
-        self.assertIn("estimated skip rate <50%", rows["S3"])
+        self.assertIn("measured skip rate <50%", rows["S3"])
+        self.assertIn("decode error fails", rows["S3"],
+                      "S3 must reject the decode-and-skip shape that skipped ~99%")
         # The same 50% appears in the Guardrails and in advanced-tuning; they must agree.
         self.assertIn("skip rate exceeds 50%", md_section(self.skill, "Guardrails"))
         self.assertIn(">50% of iterations", TUNING_REF.read_text())
@@ -995,8 +1024,178 @@ class ShippedSurfaceIntegrityTests(unittest.TestCase):
         for bad in ("gh issue create", "git push origin main", "curl -X POST https://x",
                     "aws s3 cp . s3://b"):
             self.assertIsNotNone(self.OUTWARD_WRITE.search(bad), bad)
-        for ok in ("go test*", "go build*", "go clean*", "go tool cover*"):
+        for ok in ("go test*", "go build*", "go clean -fuzzcache", "go tool cover*"):
             self.assertIsNone(self.OUTWARD_WRITE.search(ok), ok)
+
+
+    # --- § references must land on a heading ---
+
+    @staticmethod
+    def _short_titles(text: str) -> set:
+        no_code = re.sub(r"```.*?```", "", text, flags=re.S)  # `# comment` is not a heading
+        titles = set()
+        for h in re.findall(r"(?m)^#{1,6}\s+(.+?)\s*$", no_code):
+            h = h.replace("`", "")
+            titles.add(h)
+            titles.add(re.split(r" — |: | \(", h, maxsplit=1)[0].strip())
+        return titles
+
+    @classmethod
+    def unresolved_section_refs(cls, texts: dict) -> list:
+        """(file, reference) for every `§Name` that matches no heading. A reference may land
+        in its own file or in any file the same paragraph names."""
+        titles = {name: cls._short_titles(text) for name, text in texts.items()}
+        bad = []
+        for name, text in texts.items():
+            for para in re.split(r"\n\s*\n", text):
+                flat = re.sub(r"\s+", " ", para.replace("`", ""))
+                pool = set().union(*(titles[n] for n in texts if n == name or n in flat))
+                for m in re.finditer(r"§\s?([^§]{1,80})", flat):
+                    ref = m.group(1)
+                    if not any(re.match(re.escape(t) + r"(?![A-Za-z0-9])", ref, re.I)
+                               for t in pool if t):
+                        bad.append((name, ref[:50].strip()))
+        return bad
+
+    def test_every_section_reference_resolves(self) -> None:
+        """Five `§Seed mining strategy` pointers dangled for three months: the label they
+        named was deleted and nothing resolved `§` references."""
+        refs = sum(t.count("§") for t in self.texts.values())
+        self.assertGreaterEqual(refs, 20, "almost no § references found — the scan is broken")
+        self.assertEqual([], self.unresolved_section_refs(self.texts))
+
+    def test_the_section_resolver_still_detects(self) -> None:
+        texts = {"SKILL.md": "## Seed Mining Strategy\n\nSee §Seed Mining Strategy below.\n\n"
+                             "Also §Seed mining tactics and §Nowhere.",
+                 "x.md": "## Oracle Forms — What Check 3 Accepts\n"}
+        bad = [r for _, r in self.unresolved_section_refs(texts)]
+        self.assertEqual(["Seed mining tactics and", "Nowhere."], bad)
+        ok = {"SKILL.md": "Read x.md (§Oracle Forms).", "x.md": texts["x.md"]}
+        self.assertEqual([], self.unresolved_section_refs(ok))
+
+    # --- CI snippets pin actions to a commit ---
+
+    USES = re.compile(r"(?m)^\s*(?:-\s*)?uses:\s*(\S+)(.*)$")
+
+    @classmethod
+    def unpinned_actions(cls, text: str) -> list:
+        bad = []
+        for ref, rest in cls.USES.findall(text):
+            if not (re.fullmatch(r"[\w.-]+/[\w.-]+@[0-9a-f]{40}", ref)
+                    and re.match(r"\s+#\s+v\d+\.\d+\.\d+\s*$", rest)):
+                bad.append(ref + rest)
+        return bad
+
+    def test_every_action_is_pinned_to_a_commit_with_its_release(self) -> None:
+        """The CI reference shipped `actions/checkout@v4` and friends: movable tags, two to
+        three majors behind on 2026-12-10."""
+        uses = [u for t in self.texts.values() for u in self.USES.findall(t)]
+        self.assertGreaterEqual(len(uses), 7, "the `uses:` scan found almost nothing")
+        for name, text in self.texts.items():
+            with self.subTest(file=name):
+                self.assertEqual([], self.unpinned_actions(text))
+        shas = {}
+        for ref, rest in uses:
+            action, sha = ref.split("@")
+            shas.setdefault(action, set()).add((sha, rest.strip()))
+        for action, pins in shas.items():
+            self.assertEqual(1, len(pins), f"{action} is pinned two different ways: {pins}")
+
+    def test_the_pin_detector_still_detects(self) -> None:
+        self.assertEqual(2, len(self.unpinned_actions(
+            "      - uses: actions/checkout@v4\n"
+            "        uses: actions/cache@0123456789abcdef0123456789abcdef01234567\n")))
+        self.assertEqual([], self.unpinned_actions(
+            "      - uses: actions/cache@0123456789abcdef0123456789abcdef01234567 # v6.1.0\n"))
+
+    # --- allowed-tools: exact entries where a wildcard would reach a destructive flag ---
+
+    @staticmethod
+    def wildcard_on_risky_go_command(patterns) -> list:
+        """`go clean*` pre-approves `go clean -modcache` (deletes the module cache) and
+        `go env*` pre-approves `go env -w` (rewrites the user's go env). A trailing `*`
+        cannot exclude a flag, so these must be exact."""
+        return [p for p in patterns if re.match(r"go\s+(clean|env)\b", p) and "*" in p]
+
+    def _bash_patterns(self) -> list:
+        fm = frontmatter(SKILL_MD.read_text())
+        line = [ln for ln in fm.splitlines() if ln.startswith("allowed-tools:")][0]
+        return re.findall(r"Bash\(([^)]*)\)", line)
+
+    def test_no_wildcard_on_go_commands_that_delete_or_rewrite_config(self) -> None:
+        self.assertEqual([], self.wildcard_on_risky_go_command(self._bash_patterns()))
+
+    def test_the_wildcard_detector_still_detects(self) -> None:
+        self.assertEqual(["go clean*", "go env*"], self.wildcard_on_risky_go_command(
+            ["go clean*", "go env*", "go clean -fuzzcache", "go env GOCACHE", "go test*"]))
+
+    def test_commands_the_version_gate_runs_are_pre_approved(self) -> None:
+        """§Go Version Gate tells the agent to run `go version` and `go env GOTOOLCHAIN`;
+        neither was on the list, so the first step of every run asked for approval."""
+        patterns = self._bash_patterns()
+        for cmd in ("go version", "go env GOTOOLCHAIN", "go env GOCACHE", "go clean -fuzzcache"):
+            self.assertIn(cmd, patterns)
+        gate = md_section(SKILL_MD.read_text(), "Go Version Gate")
+        self.assertIn("go version", gate)
+        self.assertIn("go env GOTOOLCHAIN", gate)
+
+
+class ExecutionIntegrityTests(unittest.TestCase):
+    def test_gate_separates_findings_from_environment_failures(self) -> None:
+        """Fuzzing writes to `$GOCACHE/fuzz`, which an agent sandbox makes read-only. The
+        run then prints FAIL with no failing input, and nothing in the skill said that is
+        not a finding (test_templates_compile.py executes both halves)."""
+        gate = md_section(SKILL_MD.read_text(), "Execution Integrity Gate")
+        for phrase in ("Failing input written to", "operation not permitted",
+                       "permission denied", "GOCACHE=", "Not run in this environment"):
+            self.assertIn(phrase, gate)
+
+    def test_no_shipped_template_decodes_the_fuzz_input(self) -> None:
+        """Static half of S3, so CI checks it without Go: the old Template D decoded the
+        fuzz bytes as JSON and skipped on error, losing ~99% of its inputs."""
+        blocks = [b for b in re.findall(r"```go\n(.*?)```", SKILL_MD.read_text(), re.S)
+                  if "func Fuzz" in b]
+        self.assertGreaterEqual(len(blocks), 4)
+        for block in blocks:
+            name = re.search(r"func (Fuzz\w+)", block).group(1)
+            with self.subTest(template=name):
+                self.assertNotRegex(block, r"Unmarshal\(", f"{name} decodes in the harness")
+
+
+
+class MutationSweepIntegrityTests(unittest.TestCase):
+    """`scripts/mutation_sweep.py` needs Go for three mutations and is not part of the
+    regression run, so it can rot unnoticed: an edit to a document stops a mutation from
+    applying, or a renamed test leaves a mutation pointing at nothing. Both are checked
+    here, without Go."""
+
+    @classmethod
+    def setUpClass(cls):
+        import importlib.util
+        import sys as _sys
+        path = SKILL_DIR / "scripts" / "mutation_sweep.py"
+        spec = importlib.util.spec_from_file_location("fuzzing_test_mutation_sweep", path)
+        module = importlib.util.module_from_spec(spec)
+        _sys.modules[spec.name] = module  # dataclasses look their module up here
+        spec.loader.exec_module(module)
+        cls.sweep = module
+
+    def test_every_mutation_still_applies_exactly_as_declared(self) -> None:
+        self.assertGreaterEqual(len(self.sweep.MUTATIONS), 20)
+        for m in self.sweep.MUTATIONS:
+            with self.subTest(mutation=m.id):
+                text = (SKILL_DIR / m.file).read_text(encoding="utf-8")
+                self.assertEqual(m.count, text.count(m.old),
+                                 f"{m.id} ({m.why}) no longer applies {m.count}x to {m.file}")
+
+    def test_every_expected_killer_is_a_real_test(self) -> None:
+        here = SKILL_DIR / "scripts" / "tests"
+        source = "\n".join(f.read_text(encoding="utf-8") for f in here.glob("test_*.py"))
+        defined = set(re.findall(r"(?m)^\s+def (test_\w+)\(self", source))
+        for m in self.sweep.MUTATIONS:
+            with self.subTest(mutation=m.id):
+                self.assertTrue(m.expect in defined,
+                                f"{m.id} expects {m.expect}, which no test file defines")
 
 
 if __name__ == "__main__":

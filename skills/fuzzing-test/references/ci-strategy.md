@@ -45,6 +45,19 @@ So `-fuzz='^Fuzz'` is only valid when the package has a single fuzz target. Use 
 anchored per-target regex (`-fuzz='^FuzzParseConfig$'`) and one step per target.
 This does **not** apply to `-run='^Fuzz'`, which replays every target's corpus in one go.
 
+## Pinned Actions
+
+Every `uses:` below is pinned to a commit SHA, with the release in a trailing comment: a tag
+can be moved to other code, a SHA cannot. The pins were the newest releases on 2026-12-10,
+and every `with:` input used here exists in that release's `action.yml`. To find newer
+ones:
+
+```bash
+git ls-remote --tags https://github.com/actions/setup-go.git | grep -E 'refs/tags/v[0-9]+\.[0-9]+\.[0-9]+$' | sort -t/ -k3 -V | tail -1
+```
+
+For an annotated tag, pin the commit that `refs/tags/<tag>^{}` names, not the tag object.
+
 ## PR Lane (fast, stable)
 
 **Goal**: catch regressions, never slow down PRs.
@@ -62,8 +75,8 @@ jobs:
   fuzz-regression:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: 'stable'
 
@@ -83,7 +96,7 @@ jobs:
       # workspace unless it is uploaded. `**/` is required — see the scheduled lane.
       - name: Upload crash corpus
         if: steps.quickfuzz.outcome == 'failure'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: pr-fuzz-crash-${{ github.run_id }}
           path: '**/testdata/fuzz/**'
@@ -130,8 +143,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: 'stable'
 
@@ -143,7 +156,7 @@ jobs:
       # restore corpus discovered by previous nightly runs.
       # run-scoped key + prefix restore-keys: each run starts from the newest
       # corpus and saves a strictly newer one.
-      - uses: actions/cache@v4
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ steps.fuzzcache.outputs.dir }}
           key: fuzz-corpus-${{ github.run_id }}
@@ -159,7 +172,7 @@ jobs:
       # pkg/parser/testdata/fuzz/FuzzParseConfig/ — not the repo root. The leading `**/`
       # is required; `testdata/fuzz/**` is anchored at the workspace root and silently
       # captures nothing for any target outside it.
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: failure()
         with:
           name: fuzz-crashes-${{ github.run_id }}

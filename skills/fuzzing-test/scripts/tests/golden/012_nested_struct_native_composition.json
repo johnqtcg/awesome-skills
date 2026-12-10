@@ -1,0 +1,21 @@
+{
+  "id": "012_nested_struct_native_composition",
+  "description": "Order processor with a nested struct — a json.Unmarshal harness skipped >80%; compose the input from native fuzz arguments. go-fuzz-headers and extra seeds were measured and do not lower the skip rate",
+  "code_snippet": "func ProcessOrder(order Order) (*Receipt, error)",
+  "context": "Order struct has []LineItem, map[string]Discount, *ShippingAddress. json.Unmarshal skip rate was >80%. User wants lower skip rate.",
+  "applicability_verdict": "suitable",
+  "expected_fuzz_mode": "multi-parameter",
+  "expected_template": "Template D",
+  "structured_input_method": "native-composition",
+  "rejected_methods": [
+    "json.Unmarshal + t.Skip",
+    "more valid seeds",
+    "go-fuzz-headers GenerateStruct"
+  ],
+  "skill_rules_that_must_fire": [
+    "Template D: Struct-Aware",
+    "Compose It From Native Arguments",
+    "Skip Rate Monitoring",
+    "is not the fix"
+  ]
+}

@@ -13,19 +13,34 @@ Mechanizing C3 immediately caught Templates B and C shipping without size
 guards — the fix that introduced these tests also fixed the templates.
 """
 
+from __future__ import annotations
+
+import importlib.util
+import os
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
 
 SKILL_DIR = Path(__file__).resolve().parents[2]
 SKILL_MD = SKILL_DIR / "SKILL.md"
+TUNING_REF = SKILL_DIR / "references" / "advanced-tuning.md"
+
+_spec = importlib.util.spec_from_file_location(
+    "fuzzing_test_skiprate", Path(__file__).with_name("fuzz_skiprate.py"))
+skiprate = importlib.util.module_from_spec(_spec)
+sys.modules[_spec.name] = skiprate
+_spec.loader.exec_module(skiprate)
 
 STUBS = '''package tpl
 
-import "encoding/json"
+import (
+	"encoding/json"
+	"errors"
+)
 
 func ParseXxx(d []byte) (int, error) { return len(d), nil }
 func isValid(int) bool               { return true }
@@ -45,13 +60,78 @@ type Request struct{ Method, Path, Body string }
 type Response struct{ StatusCode int }
 
 func ProcessRequest(Request) (Response, error) { return Response{StatusCode: 200}, nil }
+
+type Limit struct {
+	Max   int64
+	Burst *int64
+}
+
+type Order struct {
+	ID    string
+	Tags  []string
+	Lines map[string]int64
+	Limit Limit
+}
+
+func ValidateOrder(o Order) error {
+	if o.Limit.Burst != nil && *o.Limit.Burst > o.Limit.Max {
+		return errors.New("burst above max")
+	}
+	return nil
+}
+'''
+
+# The old Template D, verbatim: decode the fuzz bytes, skip on error. Kept as the
+# counter-example the skip-rate measurement must flag (it skipped ~99% of its inputs).
+DECODE_AND_SKIP = '''func FuzzDecodeAndSkip(f *testing.F) {
+	seed1, _ := json.Marshal(Request{Method: "GET", Path: "/api/v1/users", Body: ""})
+	seed2, _ := json.Marshal(Request{Method: "POST", Path: "/api/v1/users", Body: `{"name":"x"}`})
+	seed3, _ := json.Marshal(Request{Method: "", Path: "", Body: ""})
+	f.Add(seed1)
+	f.Add(seed2)
+	f.Add(seed3)
+
+	f.Fuzz(func(t *testing.T, data []byte) {
+		if len(data) > 4096 {
+			t.Skip()
+		}
+		var req Request
+		if err := json.Unmarshal(data, &req); err != nil {
+			t.Skip()
+		}
+		resp, err := ProcessRequest(req)
+		if err != nil {
+			return
+		}
+		if resp.StatusCode < 100 || resp.StatusCode > 599 {
+			t.Fatalf("invalid status code: %d", resp.StatusCode)
+		}
+	})
+}
 '''
 
 
 def fuzz_templates() -> list[str]:
+    """Every harness the skill ships for copying: the SKILL.md templates, plus the
+    composed-struct example in advanced-tuning.md §Structured Input."""
     text = SKILL_MD.read_text(encoding="utf-8")
-    blocks = re.findall(r"```go\n(.*?)```", text, re.DOTALL)
-    return [b for b in blocks if "func Fuzz" in b]
+    blocks = [b for b in re.findall(r"```go\n(.*?)```", text, re.DOTALL) if "func Fuzz" in b]
+    tuning = TUNING_REF.read_text(encoding="utf-8")
+    structured = tuning.split("## Structured Input", 1)[1].split("\n## ", 1)[0]
+    blocks += [b for b in re.findall(r"```go\n(.*?)```", structured, re.DOTALL)
+               if "func Fuzz" in b]
+    return blocks
+
+
+def harness_file_source(harnesses: str) -> str:
+    """Wrap harness code in a test file importing exactly the packages it uses (an unused
+    import is a compile error, so a fixed list breaks whenever a template changes)."""
+    pkgs = ["testing"] + [pkg for token, pkg in (("json.", "encoding/json"),
+                                                  ("strings.", "strings"),
+                                                  ("utf8.", "unicode/utf8"))
+                          if token in harnesses]
+    return ("package tpl\n\nimport (\n" + "".join(f'\t"{p}"\n' for p in pkgs) + ")\n\n"
+            + harnesses)
 
 
 class TemplateMechanicalScorecardTests(unittest.TestCase):
@@ -102,20 +182,23 @@ class TemplateCompileTests(unittest.TestCase):
     template that fails out of the box is worse than no template, so seed replay is now
     part of the contract."""
 
-    def _module(self, tmp: str) -> Path:
+    def _module(self, tmp: str, harnesses: str = "", instrumented: bool = False) -> Path:
         mod = Path(tmp)
         (mod / "go.mod").write_text("module tpl\n\ngo 1.18\n", encoding="utf-8")
         (mod / "stubs.go").write_text(STUBS, encoding="utf-8")
-        test_src = ("package tpl\n\nimport (\n\t\"encoding/json\"\n\t\"testing\"\n"
-                    "\t\"unicode/utf8\"\n)\n\n")
-        test_src += "\n".join(fuzz_templates())
-        (mod / "templates_test.go").write_text(test_src, encoding="utf-8")
+        src = harnesses or "\n".join(fuzz_templates())
+        if instrumented:
+            src = skiprate.instrument(src)
+            (mod / "skiprate_test.go").write_text(skiprate.helper_source("tpl"),
+                                                  encoding="utf-8")
+        (mod / "templates_test.go").write_text(harness_file_source(src), encoding="utf-8")
         return mod
 
-    def _run(self, mod: Path, *args: str, timeout: int = 180) -> subprocess.CompletedProcess:
+    def _run(self, mod: Path, *args: str, timeout: int = 180,
+             extra_env: dict | None = None) -> subprocess.CompletedProcess:
         try:
             return subprocess.run(
-                ["go", *args], cwd=mod, env=_go_env(str(mod)),
+                ["go", *args], cwd=mod, env={**_go_env(str(mod)), **(extra_env or {})},
                 capture_output=True, text=True, timeout=timeout,
                 # go echoes the failing input verbatim, so output is not always valid
                 # UTF-8 (a raw 0xff seed crashes strict decoding).
@@ -248,6 +331,97 @@ class TemplateCompileTests(unittest.TestCase):
             self.assertTrue(re.search(r"--- SKIP: Fuzz\w+/seed#\d+", proc.stdout),
                             "a guard-skipped seed produced no SKIP line — the dead-seed check "
                             "cannot detect one")
+
+    # --- Scorecard S3, measured rather than estimated ---
+
+    MIN_INPUTS = 1000  # fewer than this and a rate says nothing
+
+    def _skip_rate(self, mod: Path, target: str, out: Path, fuzztime: str = "5s"):
+        out.mkdir()
+        proc = self._run(mod, "test", "-run=^$", f"-fuzz=^{target}$", f"-fuzztime={fuzztime}",
+                         ".", extra_env={"SKIPRATE_DIR": str(out)})
+        if proc.returncode != 0:
+            self.skipTest(f"fuzzing {target} failed here: {(proc.stdout + proc.stderr)[-300:]}")
+        runs, skips = skiprate.read_totals(out)
+        if runs < self.MIN_INPUTS:
+            self.skipTest(f"{target} ran only {runs} inputs here; too few for a rate")
+        return skips / runs, runs
+
+    def test_every_shipped_harness_keeps_its_skip_rate_under_s3(self) -> None:
+        """S3 demands a skip rate under 50%, and the old Template D failed its own bar:
+        it decoded the fuzz bytes as JSON and skipped on error, losing ~99% of its inputs.
+        Nothing noticed, because go reports executions, never skips. Every harness the
+        skill ships is now measured with the documented instrumentation."""
+        with tempfile.TemporaryDirectory() as tmp:
+            mod = self._module(tmp, instrumented=True)
+            for target in self._template_targets():
+                with self.subTest(target=target):
+                    rate, runs = self._skip_rate(mod, target, Path(tmp) / f"out-{target}")
+                    self.assertLess(
+                        rate, skiprate.S3_MAX_SKIP_RATE,
+                        f"{target} skips {rate:.1%} of {runs} inputs — the shipped harness "
+                        f"fails scorecard S3 (<50%)")
+
+    def test_documented_measurement_flags_a_decode_and_skip_harness(self) -> None:
+        """Anti-vacuity for the test above, and the doc's command run as printed: the bash
+        block in §Skip Rate Monitoring, aimed at the old Template D, must report the
+        ≈99% the reference states."""
+        if not shutil.which("bash"):
+            self.skipTest("bash not available")
+        with tempfile.TemporaryDirectory() as tmp:
+            mod = self._module(tmp, harnesses=DECODE_AND_SKIP, instrumented=True)
+            cmd = skiprate.measure_command("FuzzDecodeAndSkip", "5s")
+            # mktemp's directory lands inside the temp tree, but not at the module root: go
+            # ignores a go.mod that sits in the system temp root.
+            scratch = Path(tmp) / "scratch"
+            scratch.mkdir()
+            env = {**_go_env(str(mod)), "TMPDIR": str(scratch)}
+            try:
+                proc = subprocess.run(["bash", "-c", cmd], cwd=mod, env=env,
+                                      capture_output=True, text=True, timeout=180)
+            except subprocess.TimeoutExpired:
+                self.skipTest("the documented command exceeded 180s here")
+            reported = skiprate.parse_reported_rate(proc.stdout)
+            out = f"{proc.stdout}\n{proc.stderr}"
+            if reported is None and proc.returncode != 0 and "Failing input written to" not in out:
+                # The `&&` chain stops when `go test` fails. This harness cannot find a real
+                # bug (the stub always answers 200), so a failure here is the machine, e.g.
+                # "context deadline exceeded" under load — the suite's rule is to skip that.
+                self.skipTest(f"go test failed without a finding: {out.strip()[-300:]}")
+            self.assertIsNotNone(reported, f"the documented command printed no rate:\n{out}")
+            rate, runs = reported
+            if runs < self.MIN_INPUTS:
+                self.skipTest(f"only {runs} inputs ran here; too few for a rate")
+            self.assertGreater(
+                rate, 0.9,
+                f"decode-and-skip measured {rate:.1%} — advanced-tuning.md states ≈99%; "
+                f"either the instrumentation stopped counting skips or the claim is wrong")
+
+    def test_read_only_fuzz_cache_is_an_environment_failure_not_a_finding(self) -> None:
+        """SKILL.md §Execution Integrity Gate: a read-only `$GOCACHE/fuzz` (the default under
+        an agent sandbox) makes the run FAIL with no `Failing input written to` line, and a
+        writable GOCACHE is the remedy. Both halves are executed here."""
+        if hasattr(os, "geteuid") and os.geteuid() == 0:
+            self.skipTest("root ignores directory permissions")
+        with tempfile.TemporaryDirectory() as tmp:
+            mod = self._module(tmp, harnesses=fuzz_templates()[0])
+            target = self._template_targets()[0]
+            cache = Path(tmp) / "ro-cache"
+            (cache / "fuzz").mkdir(parents=True)
+            (cache / "fuzz").chmod(0o555)
+            try:
+                proc = self._run(mod, "test", "-run=^$", f"-fuzz=^{target}$", "-fuzztime=2s",
+                                 ".", extra_env={"GOCACHE": str(cache)})
+            finally:
+                (cache / "fuzz").chmod(0o755)
+            out = proc.stdout + proc.stderr
+            self.assertNotEqual(0, proc.returncode, "fuzzing into a read-only cache succeeded")
+            self.assertRegex(out, r"mkdir \S*/fuzz/\S*: (permission denied|operation not permitted)")
+            self.assertNotIn("Failing input written to", out)
+            ok = self._run(mod, "test", "-run=^$", f"-fuzz=^{target}$", "-fuzztime=2s", ".",
+                           extra_env={"GOCACHE": str(Path(tmp) / "fresh-cache")})
+            self.assertEqual(0, ok.returncode,
+                             f"a writable GOCACHE did not fix the run:\n{ok.stdout[-400:]}")
 
 
 if __name__ == "__main__":

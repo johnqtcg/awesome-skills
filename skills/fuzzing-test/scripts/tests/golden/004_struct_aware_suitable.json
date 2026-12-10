@@ -1,6 +1,6 @@
 {
   "id": "004_struct_aware_suitable",
-  "description": "HTTP request processor taking complex struct — suitable with struct-via-[]byte deserialization",
+  "description": "HTTP request processor taking a struct of string fields — suitable; the fields are the fuzz arguments, nothing is decoded in the harness",
   "code_snippet": "func ProcessRequest(req Request) (*Response, error)",
   "applicability_verdict": "suitable",
   "expected_checks": {
@@ -17,7 +17,7 @@
     "Applicability Gate",
     "Applicability Verdict",
     "Template D: Struct-Aware",
-    "json.Unmarshal",
+    "its fields are the fuzz arguments",
     "f.Add",
     "Size guard",
     "Oracle/invariant"
