@@ -1109,10 +1109,44 @@ class UncoveredRulePinsTests(unittest.TestCase):
         self.assertIn("not supported", p)
         self.assertIn("columnstore tables", p)
 
-    def test_autosplit_threshold_needs_the_tenant_switch(self):
-        for text in (SKILL, ref("partitioning.md")):
-            self.assertIn("auto_split_tablet_size", text)
-            self.assertIn("enable_auto_split", text)
+    def test_autosplit_explicit_size_needs_no_tenant_switch(self):
+        """This test used to assert the opposite -- that every threshold mention also names
+        enable_auto_split as a precondition -- and so pinned a wrong claim in place. The
+        official V4.3.5 enable_auto_split page: "If the auto-partition property is explicitly
+        set for the table, this configuration does not take effect.\""""
+        p = ref("partitioning.md")
+        self.assertIn("this configuration does not take effect", p,
+                      "partitioning.md §3.2 lost the official wording that settles the question")
+        table_row = next((ln for ln in p.splitlines() if ln.startswith("| **Table-level**")), "")
+        self.assertIn("**has no effect**", table_row,
+                      "the table-level row must say the tenant switch has no effect on an explicit clause")
+        self.assertIn("only auto-partitions tables created **without** the clause", SKILL)
+        for name, text in (("SKILL.md", SKILL), ("partitioning.md", p),
+                           ("tablet-capacity.md", ref("tablet-capacity.md"))):
+            for wrong in ("does not by itself enable splitting", "if not enabled, SIZE has no effect",
+                          "does not mean auto-partitioning is actually enabled"):
+                self.assertNotIn(wrong, text, f"{name} restates the refuted claim: {wrong!r}")
+
+    # --- targets newer than the V4.5.0 baseline ---
+    def test_newer_target_is_c1_with_baseline_gap(self):
+        """V4.6.0 and V5.0.1 exist; the tier rule used to cover only target = and < baseline."""
+        c1 = next((ln for ln in SKILL.splitlines() if ln.startswith("| **C1 Confirmed**")), "")
+        self.assertIn("**newer**", c1)
+        self.assertIn("baseline_gap", c1)
+        m = ref("capability-matrix.md")
+        self.assertIn("## 0.1 Targets newer than the baseline", m)
+        self.assertIn("**Syntax in the V4.5.0 BNF is C1.**", m)
+        self.assertIn("never carried over from V4.5.0", m)
+        self.assertIn("**Syntax absent from the V4.5.0 BNF is C3**", m)
+
+    def test_dpp_minimum_version_is_scoped_to_its_line(self):
+        m = ref("capability-matrix.md")
+        row = next((ln for ln in m.splitlines() if ln.startswith("| `DYNAMIC_PARTITION_POLICY` |")), "")
+        self.assertIn("V4.3.5 BP2+ on the V4.3.5 line → C1", row)
+        self.assertIn("the V4.4.x line included", row,
+                      "the V4.3.5-line evidence must not be stretched to V4.4.x, whose docs were not checked")
+        self.assertNotIn("The minimum supported version for `DYNAMIC_PARTITION_POLICY`", m,
+                         "§5 still lists the resolved minimum version as open")
 
     # --- index cost decisions ---
     def test_global_index_is_a_cost_decision_not_a_ban(self):

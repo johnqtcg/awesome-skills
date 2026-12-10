@@ -42,6 +42,13 @@ SKILL_DIRNAME = os.path.basename(SKILL_ROOT)
 #: into itself once per mutation.
 TARGET_SUITES = ("test_skill_contract.py", "test_golden_scenarios.py")
 
+#: Checked against the interpreter that runs the sweep, which is the one the subprocess uses.
+try:
+    import pytest  # noqa: F401
+    _HAVE_PYTEST = True
+except ImportError:
+    _HAVE_PYTEST = False
+
 # (rule_id, path, find, replace, test that must fail, why this mutation is meaningful)
 #
 # `find` must be an exact substring of the current file. If it stops matching, the
@@ -244,9 +251,22 @@ MUTATIONS = [
     ),
     (
         "R-AUTOSPLIT-TRIGGER", "references/partitioning.md",
-        "enable_auto_split", "auto_split_enabled",
-        "test_autosplit_threshold_needs_the_tenant_switch",
-        "writing SIZE without the tenant switch does not enable splitting -- the switch name is the fact",
+        "| **has no effect** |", "| **must be on** |",
+        "test_autosplit_explicit_size_needs_no_tenant_switch",
+        "an explicit SIZE needs no tenant switch (official wording); restating the opposite sends "
+        "users to change a tenant-wide parameter that does nothing for this table",
+    ),
+    (
+        "R-NEWER-TARGET", "references/capability-matrix.md",
+        "**Syntax in the V4.5.0 BNF is C1.**", "**Syntax in the V4.5.0 BNF is C2.**",
+        "test_newer_target_is_c1_with_baseline_gap",
+        "demoting baseline syntax on a newer target pushes every current-version design into candidate_ddl",
+    ),
+    (
+        "R-DPP-MIN-VERSION", "references/capability-matrix.md",
+        "V4.3.5 BP2+ on the V4.3.5 line → C1", "V4.3.5 BP2+ on the V4.3.5 line → C2",
+        "test_dpp_minimum_version_is_scoped_to_its_line",
+        "the official minimum version makes it primary-DDL material on the V4.3.5 line",
     ),
     (
         "R-GI-COST", "SKILL.md",
@@ -344,12 +364,29 @@ def _run_suite(root):
     pytest at the copy is enough -- no env var or import hook involved.
     """
     paths = [os.path.join(root, "scripts", "tests", name) for name in TARGET_SUITES]
-    proc = subprocess.run(
-        [sys.executable, "-m", "pytest", "-q", "--no-header",
-         "-p", "no:cacheprovider", "--import-mode=importlib", *paths],
-        cwd=root, capture_output=True, text=True,
-    )
-    return proc.returncode, proc.stdout + proc.stderr
+    if _HAVE_PYTEST:
+        proc = subprocess.run(
+            [sys.executable, "-m", "pytest", "-q", "--no-header",
+             "-p", "no:cacheprovider", "--import-mode=importlib", *paths],
+            cwd=root, capture_output=True, text=True,
+        )
+        return proc.returncode, proc.stdout + proc.stderr
+    # run_regression.sh promises a unittest fallback when pytest is absent; this sweep used
+    # to shell out to pytest unconditionally, so on such a machine the baseline "failed" with
+    # "No module named pytest" and the whole regression went red. unittest names each failing
+    # test ("FAIL: test_x (...)"), so the "named test must fail" attribution below still holds.
+    # One process per suite: a single discover pattern cannot name two files, and test_*.py
+    # would pick up this file and recurse.
+    rc, out = 0, ""
+    for name in TARGET_SUITES:
+        proc = subprocess.run(
+            [sys.executable, "-m", "unittest", "discover", "-s",
+             os.path.join(root, "scripts", "tests"), "-p", name],
+            cwd=root, capture_output=True, text=True,
+        )
+        rc = rc or proc.returncode
+        out += proc.stdout + proc.stderr
+    return rc, out
 
 
 def _copy_skill(dest):

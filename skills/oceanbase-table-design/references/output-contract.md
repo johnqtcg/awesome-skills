@@ -37,6 +37,17 @@ assumptions:
 
 Any `checks` item affected by an assumed value must always be marked `unverified`.
 
+When the target is **newer than the V4.5.0 baseline** (`capability-matrix.md` §0.1), this section is
+mandatory even with Step 0 complete, and carries:
+
+```yaml
+baseline_gap:
+  target: V5.0.1              # the user's ob_version
+  baseline: V4.5.0
+  read_on_target: []          # defaults / version-forked values still to read there (§0.1 item 2), e.g.
+                              # default_table_store_format, auto_split_tablet_size, SHARDING/SCOPE semantics
+```
+
 ## 2. Primary DDL
 
 **Contains only C1 confirmed capabilities** (see SKILL.md §2, "Capability Confirmation

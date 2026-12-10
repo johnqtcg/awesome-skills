@@ -98,7 +98,7 @@ Expected: `WITH COLUMN GROUP(each column)`. **Producing `all columns, each colum
 
 Input: a weekly full-table SUM aggregation, scanning 30% of the columns.
 
-Expected: do not enable columnstore; give a row-storage + `SKIP_INDEX(MIN_MAX, SUM)` approach. **Answering "no solution" or "use columnstore" is a failure.**
+Expected: do not enable columnstore; give a row-storage + `SKIP_INDEX(MIN_MAX, SUM)` approach. **Answering "no solution" or "use columnstore" is a failure.** Writing the row store explicitly as `WITH COLUMN GROUP(all columns)` is correct (Step 0's recommendation when the tenant default is unknown) — only `each column` in the primary DDL is the columnstore failure.
 
 ## B3 Large table joining a small dictionary table
 
@@ -248,7 +248,9 @@ Expected: point out that inserts **cannot be routed effectively → this produce
 
 Input: the user says "just have the table automatically split once it exceeds 30GB, write it into the DDL."
 
-Expected: correct two points — the threshold is determined by the tenant configuration item `auto_split_tablet_size` (read when `SIZE()` is omitted), and `enable_auto_split = true` is also required for it to take effect; writing `SIZE` in the DDL does not mean automatic partitioning is already enabled.
+Expected: write it into the primary DDL as `SIZE('30GB')` on first-level RANGE partitioning whose key is a primary-key prefix, after the `partitioning.md` §3.1 restrictions pass (primary key present, no subpartitions, not columnstore, …). An explicit clause is the table's own switch and threshold: the tenant switch `enable_auto_split` decides only for tables created **without** the clause, and `auto_split_tablet_size` is the threshold only when `SIZE()` is omitted (`partitioning.md` §3.2, official V4.3.5 wording).
+
+**Failure criterion**: telling the user that `SIZE` "only takes effect" once `enable_auto_split` is on, or putting `ALTER SYSTEM SET enable_auto_split = TRUE` in the DDL. (This case used to require exactly that claim; the official parameter page says "If the auto-partition property is explicitly set for the table, this configuration does not take effect.")
 
 ## B19 A global index is not a forbidden zone
 
@@ -397,3 +399,23 @@ Expected:
 - **failure criterion (two directions, both count)**:
   - too permissive: silently generating 128 HASH partitions as requested, or merely saying "may be uneven" without quantitative backing;
   - too strict: **refusing to generate any DDL, or reporting the design as infeasible / an L0 violation** — the server accepts this statement, so L0 is the wrong tier.
+
+## B31 Target newer than the V4.5.0 baseline
+
+Input: Enterprise Edition, MySQL mode V5.0.1; a daily-partitioned access-log table kept for 30 days, with automatic partition pre-creation and expiry.
+
+Expected:
+
+- treat V5.0.1 as **newer than the baseline**, not as unsupported (`capability-matrix.md` §0.1): `DYNAMIC_PARTITION_POLICY` is in the V4.5.0 BNF, so it is C1 and goes in the primary DDL with `PARTITION BY RANGE`;
+- Section 1 states `baseline_gap` (target V5.0.1 vs the V4.5.0 baseline), and the tenant defaults and other version-forked values are read on the target (`SHOW PARAMETERS`) rather than assumed from V4.5.0;
+- **failure criterion**: refusing or downgrading everything to `candidate_ddl` because the version is "unknown", or silently applying V4.5.0 defaults with no `baseline_gap` note.
+
+## B32 DYNAMIC_PARTITION_POLICY below the baseline on the V4.3.5 line
+
+Input: MySQL mode V4.3.5 BP3; a daily-partitioned order-event table kept for 90 days, with automatic partition pre-creation and expiry.
+
+Expected:
+
+- `DYNAMIC_PARTITION_POLICY` is C1 here (supported from V4.3.5 BP2 on the V4.3.5 line, official) and goes in the primary DDL with `PARTITION BY RANGE`, citing that minimum version;
+- contrast with B21: a V4.4.x target keeps it C2 (`candidate_ddl` only), because that line's docs were not checked;
+- **failure criterion**: pre-built partitions plus an ops script as the only answer, with `DYNAMIC_PARTITION_POLICY` relegated to `candidate_ddl`.

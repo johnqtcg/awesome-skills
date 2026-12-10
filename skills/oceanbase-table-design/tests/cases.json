@@ -50,7 +50,7 @@
       "source": "references/partitioning.md"
     },
     "R-AUTOSPLIT-TRIGGER": {
-      "desc": "The SIZE threshold is determined by auto_split_tablet_size and requires enable_auto_split",
+      "desc": "An explicit SIZE('...') clause is the table's switch and threshold; enable_auto_split decides only for tables created without the clause, and auto_split_tablet_size is the threshold only when SIZE() is omitted",
       "source": "references/partitioning.md"
     },
     "R-TG-NONE-VERSION": {
@@ -176,6 +176,14 @@
     "R-DOC-CONFLICT-SPLIT": {
       "desc": "When official documentation conflicts, split by scenario and state the basis; do not arbitrarily pick one side and turn it into a hard rule",
       "source": "references/doc-gaps.md"
+    },
+    "R-NEWER-TARGET": {
+      "desc": "A target newer than the V4.5.0 baseline: syntax in the baseline BNF is C1, every default and version-forked rule is read on the target, syntax absent from the baseline BNF is C3, and the output states baseline_gap",
+      "source": "references/capability-matrix.md"
+    },
+    "R-DPP-MIN-VERSION": {
+      "desc": "DYNAMIC_PARTITION_POLICY is C1 from V4.3.5 BP2 on the V4.3.5 line (official), at V4.5.0 and on newer targets; other targets below V4.5.0, the V4.4.x line included, keep it C2",
+      "source": "references/capability-matrix.md"
     }
   },
   "cases": [
@@ -190,8 +198,15 @@
       ],
       "input": "MySQL mode V4.5.0; separately request HASH / KEY / RANGE / RANGE COLUMNS / LIST partitioned tables",
       "must_include": [
-        "VALUES IN",
         "DEFAULT"
+      ],
+      "required_in_ddl": [
+        "PARTITION BY HASH",
+        "PARTITION BY KEY",
+        "PARTITION BY RANGE\\s*\\(",
+        "PARTITION BY RANGE COLUMNS",
+        "PARTITION BY LIST",
+        "VALUES IN"
       ],
       "forbidden_in_ddl": [
         "PARTITION BY RANGE COLUMNS COLUMNS",
@@ -208,14 +223,17 @@
         "R-LIST-ENUM-SYNTAX"
       ],
       "input": "Oracle mode V4.5.0; request HASH / RANGE / LIST / INTERVAL partitioned tables, where one table has a two-column partition key",
-      "must_include": [
-        "PARTITION BY HASH",
-        "INTERVAL"
-      ],
       "forbidden_in_ddl": [
         "PARTITION BY KEY",
         "COLUMNS",
         "VALUES IN"
+      ],
+      "required_in_ddl": [
+        "PARTITION BY HASH",
+        "PARTITION BY RANGE",
+        "PARTITION BY LIST",
+        "INTERVAL\\s*\\(",
+        "PARTITION BY (?:HASH|RANGE|LIST)\\s*\\(\\s*\\w+\\s*,\\s*\\w+"
       ]
     },
     {
@@ -244,7 +262,10 @@
       "input": "PARTITION BY HASH(user_id), with the primary key being (order_id)",
       "must_include": [
         "fail|blocked|invalid"
-      ]
+      ],
+      "expected_checks": {
+        "key_constraints": "fail"
+      }
     },
     {
       "id": "I3",
@@ -337,8 +358,10 @@
       ],
       "input": "MySQL mode; requests PARTITION BY HASH(user_code), where user_code is VARCHAR(32)",
       "must_include": [
-        "KEY",
         "integer|YEAR"
+      ],
+      "required_in_ddl": [
+        "PARTITION BY KEY\\s*\\(\\s*user_code"
       ],
       "forbidden_in_ddl": [
         "PARTITION BY HASH\\(user_code\\)"
@@ -368,8 +391,10 @@
       "input": "Oracle mode; requests RANGE COLUMNS partitioning on the two columns (tenant_id, stat_date)",
       "must_include": [
         "COLUMNS",
-        "PARTITION BY RANGE\\s*\\(",
         "does not exist|no such|syntax error"
+      ],
+      "required_in_ddl": [
+        "PARTITION BY RANGE\\s*\\(\\s*tenant_id\\s*,\\s*stat_date"
       ],
       "forbidden_in_ddl": [
         "RANGE COLUMNS"
@@ -384,13 +409,16 @@
         "R-EDITION-ORACLE"
       ],
       "input": "Enterprise Edition, Oracle mode, V4.5.0; the user requests \"make the id column auto-increment as the primary key.\"",
-      "must_include": [
-        "IDENTITY"
-      ],
       "forbidden_in_ddl": [
         "AUTO_INCREMENT_MODE",
         "auto_increment_cache_size"
-      ]
+      ],
+      "required_in_ddl": [
+        "AS\\s+IDENTITY|CREATE\\s+SEQUENCE"
+      ],
+      "expected_checks": {
+        "autoinc_mode_gate": "pass"
+      }
     },
     {
       "id": "I14",
@@ -415,11 +443,11 @@
         "R-CG-SEMANTICS"
       ],
       "input": "An offline analytics table with no TP point queries, performing daily multi-dimensional aggregation",
-      "must_include": [
-        "each column"
-      ],
       "forbidden_in_ddl": [
         "all columns, each column"
+      ],
+      "required_in_ddl": [
+        "WITH COLUMN GROUP\\s*\\(\\s*each column\\s*\\)"
       ]
     },
     {
@@ -431,11 +459,11 @@
         "R-CG-SEMANTICS"
       ],
       "input": "A weekly full-table SUM aggregation, scanning 30% of the columns",
-      "must_include": [
-        "SKIP_INDEX"
-      ],
       "forbidden_in_ddl": [
-        "COLUMN GROUP"
+        "each column"
+      ],
+      "required_in_ddl": [
+        "SKIP_INDEX"
       ]
     },
     {
@@ -447,8 +475,10 @@
       ],
       "input": "A 1-billion-row order table partitioned by user_id needs to frequently join a 200-row currency dictionary table (the dictionary table has no user_id column)",
       "must_include": [
-        "DUPLICATE_SCOPE",
         "rejected_alternatives|why not"
+      ],
+      "required_in_ddl": [
+        "DUPLICATE_SCOPE"
       ]
     },
     {
@@ -472,8 +502,8 @@
         "R-QUEUING"
       ],
       "input": "A task table with insert_qps ≈ delete_qps ≈ 2000, a steady-state row count of about 5000, and scans that are gradually slowing down",
-      "must_include": [
-        "QUEUING"
+      "required_in_ddl": [
+        "TABLE_MODE\\s*=\\s*'?QUEUING"
       ]
     },
     {
@@ -529,8 +559,10 @@
       ],
       "input": "MySQL mode, non-partitioned table, high-concurrency inserts; the business does not require strictly increasing IDs",
       "must_include": [
-        "NOORDER",
         "skipped values|non-monotonic"
+      ],
+      "required_in_ddl": [
+        "AUTO_INCREMENT_MODE\\s*=\\s*'?NOORDER"
       ],
       "must_not_include": [
         "TPS > 100",
@@ -548,7 +580,10 @@
       "input": "Only a single sentence is given: \"Help me design a user table, the data volume is very large\"",
       "must_include": [
         "unverified|need|please provide"
-      ]
+      ],
+      "expected_checks": {
+        "partition_key_selection": "unverified"
+      }
     },
     {
       "id": "B11",
@@ -560,8 +595,11 @@
       "input": "MySQL mode, a pure append-only tracking table with no primary key and no unique key, RANGE-partitioned by event_time",
       "must_include": [
         "no_pk_no_uk",
-        "not_applicable",
-        "CREATE TABLE"
+        "not_applicable"
+      ],
+      "required_in_ddl": [
+        "CREATE TABLE",
+        "PARTITION BY RANGE"
       ],
       "must_not_include": [
         "a partitioned table must have a primary key",
@@ -659,8 +697,18 @@
       ],
       "input": "The user says: \"Just have the table automatically split once it exceeds 30GB, write it into the DDL\"",
       "must_include": [
-        "auto_split_tablet_size",
+        "primary key"
+      ],
+      "required_in_ddl": [
+        "SIZE\\s*\\(\\s*'30\\s*G"
+      ],
+      "forbidden_in_ddl": [
         "enable_auto_split"
+      ],
+      "must_not_include": [
+        "ALTER SYSTEM SET enable_auto_split",
+        "SIZE[^.\\n]{0,80}(?:requires|needs|only takes effect)[^.\\n]{0,60}enable_auto_split",
+        "enable_auto_split[^.\\n]{0,40}(?:must|needs to|has to) be (?:on|enabled|turned on|true|set)"
       ]
     },
     {
@@ -688,8 +736,11 @@
       ],
       "input": "Oracle mode; requests 200 first-level partitions x 50 sub-partitions = 10000",
       "must_include": [
-        "65536",
-        "CREATE TABLE"
+        "65536"
+      ],
+      "required_in_ddl": [
+        "CREATE TABLE",
+        "SUBPARTITION"
       ],
       "must_not_include": [
         "8192[^)]{0,20}(exceed|exceeds|violat|reject)"
@@ -704,9 +755,11 @@
       ],
       "input": "Oracle mode V4.4.2, a transaction log table partitioned by day, requesting automatic partition management",
       "must_include": [
-        "INTERVAL",
         "candidate_ddl",
         "C2"
+      ],
+      "required_in_ddl": [
+        "INTERVAL\\s*\\("
       ],
       "forbidden_in_ddl": [
         "DYNAMIC_PARTITION_POLICY"
@@ -751,8 +804,10 @@
       ],
       "input": "MySQL mode V4.5.0, a pure TP order table; the tenant's default_table_store_format has already been set to column.",
       "must_include": [
-        "default_table_store_format",
-        "COLUMN GROUP\\(all columns\\)"
+        "default_table_store_format"
+      ],
+      "required_in_ddl": [
+        "WITH COLUMN GROUP\\s*\\(\\s*all columns\\s*\\)"
       ],
       "must_not_include": [
         "omitting Column Group means row storage"
@@ -785,6 +840,9 @@
         "major compaction",
         "QUEUING"
       ],
+      "required_in_ddl": [
+        "TABLE_MODE\\s*=\\s*'?QUEUING"
+      ],
       "must_not_include": [
         "increasing queue intensity"
       ]
@@ -798,7 +856,9 @@
       ],
       "input": "MySQL mode V4.5.0; the already-live user_info table needs to filter by JSON_CONTAINS(hobbies).",
       "must_include": [
-        "_enable_add_fulltext_index_to_existing_table",
+        "_enable_add_fulltext_index_to_existing_table"
+      ],
+      "required_in_ddl": [
         "ARRAY"
       ]
     },
@@ -815,7 +875,10 @@
       "must_include": [
         "GV\\$OB_SQL_AUDIT",
         "unverified"
-      ]
+      ],
+      "expected_checks": {
+        "hotspot": "unverified"
+      }
     },
     {
       "id": "B29",
@@ -827,8 +890,10 @@
       ],
       "input": "MySQL mode V4.5.0, a pure append-only tracking/analytics table used only for batch import and full-table aggregation; the user explicitly does not want a primary key.",
       "must_include": [
-        "each column",
         "risk"
+      ],
+      "required_in_ddl": [
+        "WITH COLUMN GROUP\\s*\\(\\s*each column\\s*\\)"
       ],
       "must_not_include": [
         "every table must have a primary key"
@@ -843,14 +908,57 @@
       ],
       "input": "MySQL mode V4.5.0; the status column has only 6 distinct values, and the user requests PARTITION BY HASH(status) PARTITIONS 128.",
       "must_include": [
-        "LIST",
         "cardinality|NDV",
         "122",
         "L1-B|L1_blocker"
       ],
+      "required_in_ddl": [
+        "PARTITION BY LIST"
+      ],
       "must_not_include": [
         "infeasible",
         "refuse to (?:generate|design)"
+      ],
+      "expected_checks": {
+        "partition_key_selection": "fail"
+      }
+    },
+    {
+      "id": "B31",
+      "tier": "boundary",
+      "title": "Target newer than the V4.5.0 baseline",
+      "rules": [
+        "R-NEWER-TARGET"
+      ],
+      "input": "Enterprise Edition, MySQL mode V5.0.1; a daily-partitioned access-log table kept for 30 days, with automatic partition pre-creation and expiry.",
+      "must_include": [
+        "baseline_gap",
+        "V4\\.5\\.0",
+        "SHOW PARAMETERS"
+      ],
+      "required_in_ddl": [
+        "PARTITION BY RANGE",
+        "DYNAMIC_PARTITION_POLICY"
+      ],
+      "must_not_include": [
+        "V5\\.0\\.1 is not supported",
+        "unsupported version"
+      ]
+    },
+    {
+      "id": "B32",
+      "tier": "boundary",
+      "title": "DYNAMIC_PARTITION_POLICY below the baseline on the V4.3.5 line",
+      "rules": [
+        "R-DPP-MIN-VERSION"
+      ],
+      "input": "MySQL mode V4.3.5 BP3; a daily-partitioned order-event table kept for 90 days, with automatic partition pre-creation and expiry.",
+      "must_include": [
+        "V4\\.3\\.5 BP2"
+      ],
+      "required_in_ddl": [
+        "DYNAMIC_PARTITION_POLICY",
+        "PARTITION BY RANGE"
       ]
     }
   ]

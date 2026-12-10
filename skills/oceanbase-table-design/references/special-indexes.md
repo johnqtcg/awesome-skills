@@ -67,8 +67,7 @@ Key points:
 ALTER SYSTEM SET _enable_add_fulltext_index_to_existing_table = true;
 ```
 
-This is one of the rare cases in this Skill where "the DDL is valid but fails because the environment hasn't enabled it" — equivalent to the relationship between `enable_auto_split`
-and `SIZE` (see `partitioning.md` §3.2). Therefore:
+This is one of the rare cases in this Skill where "the DDL is valid but fails because the environment hasn't enabled it". (Automatic splitting is **not** such a case: an explicit `SIZE('...')` clause needs no tenant switch — `partitioning.md` §3.2.) Therefore:
 
 - **At table-creation time**, creating the index together with the table definition → no switch needed.
 - **`CREATE INDEX` on an existing table** → the switch must be listed as a precondition and recorded in warnings and the verification checklist;

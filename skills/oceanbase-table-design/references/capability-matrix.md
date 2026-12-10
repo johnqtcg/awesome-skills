@@ -8,6 +8,7 @@
 **Table of Contents**
 
 - [0. Edition gate (`edition`) — must be checked before compatibility mode](#0-edition-gate-edition--must-be-checked-before-compatibility-mode)
+- [0.1 Targets newer than the baseline](#01-targets-newer-than-the-baseline)
 - [1. Partitioning capabilities](#1-partitioning-capabilities)
   - [1.1 MySQL-mode partition key type allowlist (official partition key rules documentation)](#11-mysql-mode-partition-key-type-allowlist-official-partition-key-rules-documentation)
   - [1.2 Cross-mode partition syntax mapping (check before generating DDL)](#12-cross-mode-partition-syntax-mapping-check-before-generating-ddl)
@@ -42,6 +43,30 @@
 
 Corollary: in a Community Edition environment, every "Oracle-mode only" capability in this file (INTERVAL partitioning, etc.) is unavailable.
 
+## 0.1 Targets newer than the baseline
+
+Releases after V4.5.0 exist: `git ls-remote --tags https://github.com/oceanbase/oceanbase.git` listed
+`v4.6.0_CE`, `v4.6.0_CE_BP1` and `v5.0.1_CE` on 2026-12-10. This skill has **not** reviewed their
+documentation or release notes. "Newer" means the V4.6.0 / V5.x line; a V4.4.x patch released later in
+time is still numerically below V4.5.0 and stays on the "target < baseline" branch (C2 for anything
+whose minimum version is unverified).
+
+For a target newer than V4.5.0:
+
+1. **Syntax in the V4.5.0 BNF is C1.** Being in V4.5.0 already bounds its minimum version at or below the
+   target; the residual risk is removal or changed behaviour, which items 2 and 4 handle.
+2. **Every default and every version-forked rule is read on the target, never carried over from V4.5.0.**
+   In this skill those are: tenant defaults (§2.1, `SHOW PARAMETERS`); `max_partition_num` and the Tablet
+   ceiling parameters (`tablet-capacity.md`); table-group `SHARDING` / `SCOPE` semantics
+   (`tablegroup.md` §2.1); the automatic-split default threshold `auto_split_tablet_size`
+   (`partitioning.md` §3.2); the existing-table index switch (§5 item 8). A `checks` item that depends on
+   one stays `unverified` until it has been read.
+3. **Syntax absent from the V4.5.0 BNF is C3** — `candidate_ddl` only, whatever the target's docs say,
+   until this skill's BNF mirrors are updated.
+4. **Output**: Section 1 carries `baseline_gap: target <version> is newer than the V4.5.0 baseline` plus
+   the item-2 reads still outstanding; Section 7 lists the `tests/integration/` positive scripts run on the
+   target as the confirmation path.
+
 ## 1. Partitioning capabilities
 
 > ⚠ **Oracle mode has no `COLUMNS` keyword.** `COLUMNS` is a MySQL-style construct; Oracle mode's `RANGE` / `LIST` / `HASH` take a column list directly, which already supports multiple columns. Writing `PARTITION BY RANGE COLUMNS(...)` in Oracle mode is a syntax error. See §1.2 for the syntax mapping.
@@ -57,7 +82,7 @@ Corollary: in a Community Edition environment, every "Oracle-mode only" capabili
 | INTERVAL | — | **✗ does not exist** | ✓ `RANGE(column_name) INTERVAL(expr)` | **Single column only** (note: unlike ordinary RANGE); unavailable in Community Edition |
 | Subpartitioning (templated / non-templated) | 4.x | ✓ | ✓ | In Oracle mode, non-templated subpartitions are defined inside each partition item; templated subpartitions use `SUBPARTITION TEMPLATE` |
 | Automatic partition split `SIZE('...')` | ≥ V4.3.5 | ✓ `RANGE [COLUMNS](cols) SIZE(...)` | ✓ `RANGE(cols) SIZE(...)` | **Just a modifier clause on RANGE**; see `partitioning.md` §3 for restrictions |
-| `DYNAMIC_PARTITION_POLICY` | see "Open items" | ✓ | ✓ | Automatic partition pre-creation / expiration management. **Confirmation tier: target = V4.5.0 → C1; target < V4.5.0 → C2, may only enter `candidate_ddl`**. The Oracle-mode C1 alternative is `INTERVAL` |
+| `DYNAMIC_PARTITION_POLICY` | V4.3.5 BP2 on the V4.3.5 line (official, both modes); other lines below V4.5.0 unverified | ✓ | ✓ | Automatic partition pre-creation / expiration management. **Confirmation tier: target = V4.5.0, a newer target (§0.1), or V4.3.5 BP2+ on the V4.3.5 line → C1; any other target below V4.5.0 — the V4.4.x line included, its docs unchecked → C2, may only enter `candidate_ddl`**. Source: the V4.3.5 CREATE TABLE page, "For OceanBase Database V4.3.5, specifying dynamic partition management properties for tables is supported starting from V4.3.5 BP2", and the BP change record "V4.3.5 BP2 (2025-05-15) … New table property `dynamic_partition_policy`". In Oracle mode `INTERVAL` stays the preferred primary approach |
 | Max partitions per table | 4.x | Tenant config item `max_partition_num`: default **8192**, range **[8192, 65536]**, adjustable via `ALTER SYSTEM SET` | **Fixed at 65536**, **does not use** `max_partition_num` | L0: partition count of the primary table × subpartition count ≤ the limit for that mode. The official docs state `max_partition_num` "applies only to MySQL mode" — do not apply it to Oracle mode |
 
 ### 1.1 MySQL-mode partition key type allowlist (official partition key rules documentation)
@@ -84,7 +109,7 @@ Partition expressions may only use functions from the official allowlist (`ABS()
 | **Multi-column** enumerated partitioning | `PARTITION BY LIST COLUMNS(c1, c2)` | `PARTITION BY LIST(c1, c2)` |
 | Single-column integer HASH | `PARTITION BY HASH(id) PARTITIONS n` | `PARTITION BY HASH(id) PARTITIONS n` |
 | **Multi-column / non-integer** HASH-family partitioning | `PARTITION BY KEY(c1, c2) PARTITIONS n` | `PARTITION BY HASH(c1, c2) PARTITIONS n` |
-| Automatic partition expansion (time-based) | Target = V4.5.0: `DYNAMIC_PARTITION_POLICY = (...)` (C1); lower versions: pre-create partitions + ops script, `DYNAMIC_PARTITION_POLICY` downgrades to candidate (C2) | **Primary approach `RANGE(dt) INTERVAL(...)` (C1)**; `DYNAMIC_PARTITION_POLICY` is C2 and may only enter `candidate_ddl` — the two **must not both appear in the primary DDL** |
+| Automatic partition expansion (time-based) | Where `DYNAMIC_PARTITION_POLICY` is C1 (§1 row: V4.5.0, newer, V4.3.5 BP2+): `DYNAMIC_PARTITION_POLICY = (...)`; otherwise pre-create partitions + ops script, `DYNAMIC_PARTITION_POLICY` downgrades to candidate (C2) | **Primary approach `RANGE(dt) INTERVAL(...)` (C1)**; `DYNAMIC_PARTITION_POLICY` takes the tier in the §1 row and stays the secondary option (`candidate_ddl` whenever it is C2) — the two **must not both appear in the primary DDL** |
 | Enumeration fallback partition | `PARTITION p_def VALUES IN (DEFAULT)` | `PARTITION P_DEF VALUES (DEFAULT)` |
 
 **Forbidden combinations**: Oracle mode + `COLUMNS`; Oracle mode + `PARTITION BY KEY`; MySQL mode + `INTERVAL`; MySQL mode + `VALUES (...)` (should be `VALUES IN (...)`); Oracle mode + `VALUES IN (...)`. These are jointly blocked by `scripts/check_consistency.py` and the V1 static check.
@@ -96,7 +121,7 @@ Partition expressions may only use functions from the official allowlist (`ABS()
 | `WITH COLUMN GROUP(each column)` pure columnstore | ≥ V4.3.0 | ✓ | ✓ | Semantics in `storage-format.md` §1; Community Edition also supports the columnstore engine |
 | `WITH COLUMN GROUP(all columns, each column)` row-column redundancy | ≥ V4.3.0 | ✓ | ✓ | **Stores an extra row-storage copy**, roughly 2× the cost |
 | ColumnStore Replica | ≥ **V4.3.3**, OBProxy ≥ **V4.3.2** | ✓ | ✓ | Requires **a separately deployed ODP cluster**; flagged as an experimental feature in the V4.3.3 docs |
-| `SKIP_INDEX(MIN_MAX \| SUM)` | see "Open items" | ✓ | ✓ | Low-cost aggregation/filter acceleration on row-store tables. **Same confirmation tier as above: target = V4.5.0 → C1; lower versions → C2** |
+| `SKIP_INDEX(MIN_MAX \| SUM)` | see "Open items" | ✓ | ✓ | Low-cost aggregation/filter acceleration on row-store tables. **Confirmation tier: target = V4.5.0 or newer (§0.1) → C1; lower versions → C2** (minimum version still open, §5 item 3) |
 | `ORGANIZATION = {INDEX \| HEAP}` heap table | ≥ V4.3.5 BP1 | ✓ | **✗** (not present in the official V4.5.0 Oracle-mode option list — verified against the source) | Defaults to the config item `default_table_organization` |
 | `TABLE_MODE = 'QUEUING'` queuing table | 4.x | ✓ | ✓ | Values `NORMAL/QUEUING/MODERATE/SUPER/EXTREME`; semantic differences in `storage-format.md` §5 |
 | `DUPLICATE_SCOPE = 'cluster'` duplicated table | 4.x | ✓ | ✓ | `CREATE TABLE t(...) DUPLICATE_SCOPE = 'cluster';` |
@@ -191,7 +216,7 @@ the primary key (prone to hotspots); use a composite primary key or a distribute
 
 1. **The type allowlist for Oracle-mode HASH partition keys.** The type matrix in §1.1 comes from the **MySQL-mode** partition key documentation and cannot be applied directly to Oracle mode; Oracle-mode HASH accepts a column list rather than an integer expression, so MySQL's "integer/YEAR only" restriction **definitely does not apply**, but the exact allowlist has not been verified.
 2. **~~The exact interaction between `DROP` / `TRUNCATE PARTITION` and global indexes.~~ RESOLVED against the official Oracle-mode documentation — see `partitioning.md` §4.1 for the full rule.** Summary: the keyword `UPDATE GLOBAL INDEXES` is mandatory, and *even with it* the lazy-maintenance optimisation is skipped in three named cases, the first of which — **a HASH first-level partition** — is decision-determining for composite designs. **Still open within this item**: the tenant hidden config `_ob_enable_truncate_partition_preserve_global_index` is documented only on the MySQL-mode page, and how it composes with the Oracle-mode exclusion list is not stated anywhere; and the target here is V4.5.0 while the sourced pages are V4.4.2 / V4.3.5.
-3. **The minimum supported version for `DYNAMIC_PARTITION_POLICY` and `SKIP_INDEX`.** Both exist in the V4.5.0 BNF for both modes, but the version in which they were introduced has not been verified.
+3. **The minimum supported version for `SKIP_INDEX`.** It exists in the V4.5.0 BNF for both modes, but the version in which it was introduced has not been verified. (`DYNAMIC_PARTITION_POLICY`, formerly in this item, is resolved for the V4.3.5 line — V4.3.5 BP2, see the §1 row; the V4.4.x line remains unchecked.)
 4. **Whether `SEMISTRUCT_PROPERTIES` can appear in the CREATE TABLE option position.** The official parameter documentation has this option (from V4.4.1), but the V4.5.0 BNF's `table_option` lists only the deprecated `SEMISTRUCT_ENCODING_TYPE`.
 5. **The subset rule between the partition key and the primary key/unique key in Oracle mode.** The three-branch rule in `indexes.md` §1 comes from the MySQL-mode documentation.
    **New evidence (still not conclusive)**: the official "Database Development Best Practices," when discussing Oracle → OceanBase migration, states that "for a partitioned table or an Oracle heap table, the primary key need not include the partition key." This runs opposite to the MySQL-mode subset rule and suggests Oracle mode may genuinely be more permissive. However, this sentence comes from a migration-advice paragraph rather than the partition-key rules chapter, and it does not distinguish between "heap table" and "ordinary partitioned table" → **keep as `unverified`**,

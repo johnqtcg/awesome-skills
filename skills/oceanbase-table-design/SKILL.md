@@ -75,7 +75,7 @@ Rule tiers govern "is this a good design"; confirmation tiers govern "is this sy
 
 | Tier | Criterion | Allowed in primary DDL? |
 |---|---|---|
-| **C1 Confirmed** | In the V4.5.0 baseline BNF **and** target = baseline; or the docs state a minimum version the target satisfies | Yes |
+| **C1 Confirmed** | In the V4.5.0 baseline BNF **and** target = baseline; or the docs state a minimum version the target satisfies; or target **newer** than baseline and the syntax is in its BNF -- with a `baseline_gap` note, defaults and version-forked behaviour read on the target (`capability-matrix.md` §0.1) | Yes |
 | **C2 Version to be confirmed** | In the baseline BNF, but its **minimum version is unverified** and target < baseline (`capability-matrix.md` §5) | No -- `candidate_ddl` only |
 | **C3 Documentation gap** | Not in the baseline BNF, mentioned only elsewhere in the official docs (e.g. `AUTO_INCREMENT_MODE`, `doc-gaps.md`) | No -- `candidate_ddl` only |
 
@@ -222,7 +222,7 @@ Quantitative signatures, remedies, design-time avoidance and the `hotspot` contr
 
 ### Step 8: Partition Lifecycle and Automatic Partitioning
 
-Prefer built-in capabilities, but **the primary DDL may only use C1**. `partitioning.md` §4 has the primary/candidate table per target: Oracle uses `INTERVAL` -- **first-level only** (§4.2), so a composite table keyed on something else cannot use it; MySQL at V4.5.0 uses `DYNAMIC_PARTITION_POLICY`, MySQL below that pre-builds RANGE partitions plus an ops script. **Never both in one primary DDL.** Partition granularity must align with the archival cycle. For automatic splitting run `automatic_partition_check` (`partitioning.md` §3.4): the `SIZE` threshold comes from the tenant item `auto_split_tablet_size` and needs `enable_auto_split` on -- **writing `SIZE` in the DDL does not by itself enable splitting.**
+Prefer built-in capabilities, but **the primary DDL may only use C1**. `partitioning.md` §4 has the primary/candidate table per target: Oracle uses `INTERVAL` -- **first-level only** (§4.2), so a composite table keyed on something else cannot use it; MySQL uses `DYNAMIC_PARTITION_POLICY` where `capability-matrix.md` rates it C1, else pre-built RANGE partitions plus an ops script. **Never both in one primary DDL.** Partition granularity must align with the archival cycle. For automatic splitting run `automatic_partition_check` (`partitioning.md` §3.4): an explicit `SIZE('...')` **is** the table's switch and threshold; `enable_auto_split` only auto-partitions tables created **without** the clause, which then take `auto_split_tablet_size`.
 
 ### Step 9: Storage Format (a single decision tree)
 
@@ -370,7 +370,7 @@ Every reference opens with a generated table of contents -- jump to the section 
 
 | File | When to load |
 |---|---|
-| [`capability-matrix.md`](references/capability-matrix.md) | **Step 0, required**: version x edition x mode gate; §2.1 tenant defaults; §4 auto-increment; §5 open items |
+| [`capability-matrix.md`](references/capability-matrix.md) | **Step 0, required**: version x edition x mode gate; §0.1 targets newer than V4.5.0; §2.1 tenant defaults; §4 auto-increment; §5 open items |
 | [`input-collection.md`](references/input-collection.md) | Step 1 + Review: `workload` form, per-field collection SQL |
 | [`doc-gaps.md`](references/doc-gaps.md) | Before DDL: gap corrections (LIST enumeration, `AUTO_INCREMENT_MODE`, §2.3.1 `NOCACHE`) + §5 conflicts. **Overrides the BNF mirror** |
 | [`partitioning.md`](references/partitioning.md) | Step 3 / 8: type selection, §2.1 tiered key criteria, auto-split limits, lifecycle |
@@ -409,6 +409,6 @@ python3 scripts/run_cases.py --grade tests/outputs/   # missing output / zero pa
 scripts/run_integration.sh --dsn '...' --mode mysql --version 4.5.0
 ```
 
-**Scope of what this proves (do not overstate it)**: `run_regression.sh` is V1 static-layer only. `test_mutation_sweep.py` raises the bar from "the rules are present" to "the rules are guarded -- breaking one turns the suite red", but that is still a claim about the **text**. It cannot show the DDL executes or produces the expected plan; that needs `tests/integration/` run on V4.3.5 / V4.4.2 BP1 / V4.5.0, plus the 45 cases graded against real Agent output. Until both exist this is not the final sign-off for production DDL.
+**Scope (do not overstate it)**: `run_regression.sh` is V1 only. The mutation sweep proves the rules are *guarded* -- still a claim about the text. DDL that executes and plans that match need `tests/integration/` on a real instance plus the cases graded against real Agent output; until both exist this is not a production sign-off.
 
 Official sources, plus a record of which official claims are recommendations rather than parser rules: [`references/sources.md`](references/sources.md). The target version's own documentation is always the final authority.

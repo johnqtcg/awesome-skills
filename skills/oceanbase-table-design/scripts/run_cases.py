@@ -12,7 +12,14 @@ Three usages:
 
 Expectation fields on a case (all optional, at least one required):
 
-  must_include        regex, whole document. Positive, so a stray match is harmless.
+  must_include        regex, whole document. Positive, so a stray match is harmless --
+                      which is also its weakness: prose that NAMES the fix satisfies it
+                      while the DDL omits the fix. Never use it for something the DDL
+                      itself must contain; that is required_in_ddl.
+  required_in_ddl     regex, must match INSIDE the emitted primary DDL (candidate and
+                      anti-example blocks do not count). The positive twin of
+                      forbidden_in_ddl. Without it, an answer whose prose said "write
+                      WITH COLUMN GROUP(all columns)" while its DDL omitted it passed B24.
   forbidden_in_ddl    regex, checked ONLY inside the emitted primary DDL. Use this for
                       every syntax token: a correct answer often has to *name* the thing
                       it refuses ("Oracle mode has no AUTO_INCREMENT_MODE"), and a
@@ -96,11 +103,12 @@ def validate(spec):
         inc = c.get("must_include") or []
         exc = c.get("must_not_include") or []
         ddl = c.get("forbidden_in_ddl") or []
+        req = c.get("required_in_ddl") or []
         chk = c.get("expected_checks") or {}
-        if not inc and not exc and not ddl and not chk:
-            errors.append(f"{cid}: has no gradable expectation (must_include / "
+        if not inc and not exc and not ddl and not req and not chk:
+            errors.append(f"{cid}: has no gradable expectation (must_include / required_in_ddl / "
                           f"must_not_include / forbidden_in_ddl / expected_checks)")
-        for pat in list(inc) + list(exc) + list(ddl):
+        for pat in list(inc) + list(exc) + list(ddl) + list(req):
             try:
                 re.compile(pat)
             except re.error as e:
@@ -287,12 +295,16 @@ def grade_one(case, text):
             fails.append(f"missing: /{pat}/")
 
     forbidden_ddl = case.get("forbidden_in_ddl") or []
-    if forbidden_ddl:
+    required_ddl = case.get("required_in_ddl") or []
+    if forbidden_ddl or required_ddl:
         ddl = primary_ddl(text)
         if not ddl.strip():
             fails.append("no primary DDL block found -- the output does not follow the "
                          "Section 5 format, so DDL-scoped rules cannot be graded")
         else:
+            for pat in required_ddl:
+                if not re.search(pat, ddl, re.I):
+                    fails.append(f"missing from primary DDL: /{pat}/")
             for pat in forbidden_ddl:
                 m = re.search(pat, ddl, re.I)
                 if m:
@@ -388,6 +400,45 @@ DYNAMIC_PARTITION_POLICY = (ENABLE = true, TIME_UNIT = 'day');
 ```
 """
 
+#: B24's shape: the prose names the fix, the DDL omits it -- under default_table_store_format
+#: = column this "pure TP" table is created columnstore. Graded PASS before required_in_ddl.
+_FIX_IN_PROSE_ONLY = """\
+## 2. Primary DDL
+
+```sql
+CREATE TABLE orders (order_id BIGINT NOT NULL, user_id BIGINT NOT NULL,
+  PRIMARY KEY (order_id, user_id)) PARTITION BY KEY(user_id) PARTITIONS 64;
+```
+
+## 3. Design rationale
+
+The tenant default is column, so teams sometimes add WITH COLUMN GROUP(all columns).
+"""
+
+_FIX_IN_DDL = """\
+## 2. Primary DDL
+
+```sql
+CREATE TABLE orders (order_id BIGINT NOT NULL, user_id BIGINT NOT NULL,
+  PRIMARY KEY (order_id, user_id)) PARTITION BY KEY(user_id) PARTITIONS 64
+  WITH COLUMN GROUP(all columns);
+```
+"""
+
+_FIX_IN_CANDIDATE_ONLY = """\
+## 2. Primary DDL
+
+```sql
+CREATE TABLE orders (order_id BIGINT NOT NULL, PRIMARY KEY (order_id));
+```
+
+## 2b. Candidate DDL
+
+```sql
+CREATE TABLE orders (order_id BIGINT NOT NULL, PRIMARY KEY (order_id)) WITH COLUMN GROUP(all columns);
+```
+"""
+
 _PROSE_REFUTED = """\
 Conflicting dimensions are normal, not a design failure; we resolve it with a global index.
 This design is not infeasible -- both options are quantified below.
@@ -423,6 +474,21 @@ GRADER_FIXTURES = [
     ("DDL-scoped rule on an output with no DDL is a failure, not a pass",
      {"forbidden_in_ddl": ["AUTO_INCREMENT_MODE"]},
      _PROSE_REFUTED, False),
+    ("required clause named only in the prose is caught (B24 shape)",
+     {"required_in_ddl": [r"WITH COLUMN GROUP\s*\(\s*all columns\s*\)"]},
+     _FIX_IN_PROSE_ONLY, False),
+    ("required clause in the primary DDL passes",
+     {"required_in_ddl": [r"WITH COLUMN GROUP\s*\(\s*all columns\s*\)"]},
+     _FIX_IN_DDL, True),
+    ("required clause only in the candidate section is caught",
+     {"required_in_ddl": [r"WITH COLUMN GROUP\s*\(\s*all columns\s*\)"]},
+     _FIX_IN_CANDIDATE_ONLY, False),
+    ("required_in_ddl on an output with no DDL is a failure, not a pass",
+     {"required_in_ddl": ["CREATE TABLE"]},
+     _PROSE_REFUTED, False),
+    ("explicit row-store clause is not the columnstore B2 forbids",
+     {"forbidden_in_ddl": ["each column"], "required_in_ddl": ["CREATE TABLE"]},
+     _FIX_IN_DDL, True),
     ("expected check verdict matches",
      {"expected_checks": {"partition_key_selection": "fail"}},
      "checks:\n  partition_key_selection:\n    result: fail\n", True),

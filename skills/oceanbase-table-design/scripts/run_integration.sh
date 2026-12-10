@@ -234,6 +234,8 @@ done
   echo "   -> backfill capability-matrix.md section 5-2"
   echo "4. tablet.log           -> whether LIMIT_VALUE matches estimate_tablets.py's per_node_limit"
   echo "5. explain*.log         -> actual partitions hit per statement -> checks.partition_pruning.evidence"
+  echo "6. ddl_positive.log (mysql_v435.sql 18b) -> with enable_auto_split as found, does SHOW CREATE TABLE"
+  echo "   t_autosplit keep the SIZE property? -> backfill partitioning.md section 3.2 (docs-only today)"
   echo
   echo "Note: overall=PASS only means all positives passed, negatives were rejected"
   echo "      case by case as expected, and probes produced output."

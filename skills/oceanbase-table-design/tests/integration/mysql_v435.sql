@@ -14,3 +14,11 @@ CREATE TABLE t_autosplit (
   PRIMARY KEY (id)
 ) PARTITION BY RANGE(id) SIZE('2G');
 
+-- 18b) Observation for partitioning.md §3.2: an explicit SIZE clause needs no tenant switch. The official
+--      enable_auto_split page says the switch "does not take effect" when the clause is written. Record the
+--      switch as found (default false) and the table as created: on an instance where enable_auto_split is
+--      false, SHOW CREATE TABLE must still carry the auto-partition SIZE property. Backfill the result into
+--      partitioning.md §3.2 (it is currently confirmed from the V4.3.5 docs only).
+SHOW PARAMETERS LIKE 'enable_auto_split';
+SHOW CREATE TABLE t_autosplit;
+

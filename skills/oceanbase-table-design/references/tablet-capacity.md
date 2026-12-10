@@ -226,10 +226,11 @@ Get the real topology from `GV$OB_UNITS` (see §7) — don't work from assumptio
   single table's row count exceeds roughly 1 billion rows, or its size reaches
   hundreds of GB; there is **no** hard rule such as "a single partition must be
   < 30GB."
-- The split threshold for auto-partitioning is **a separate matter**, governed by the
-  tenant configuration item `auto_split_tablet_size`, and it only takes effect when the
-  tenant-level switch `enable_auto_split = true` is on — writing `SIZE` in the DDL does
-  not mean auto-partitioning is actually enabled (see `partitioning.md` §3.2).
+- The split threshold for auto-partitioning is **a separate matter**: a table that writes
+  the auto-partition clause takes its `SIZE('...')` value (or the tenant item
+  `auto_split_tablet_size` when `SIZE()` is omitted), and the tenant switch
+  `enable_auto_split` applies only to tables created **without** the clause (see
+  `partitioning.md` §3.2).
 - Consequently, a target size per partition is an **L2 threshold to be verified**: any
   recommended value must be labeled as an empirical value and must call for
   confirmation via tenant specs and benchmarking.

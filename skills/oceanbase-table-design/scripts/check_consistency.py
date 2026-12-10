@@ -330,8 +330,16 @@ def check_guarded_phrases():
 
 # --------------------------------------------------------- C. Paired assertions
 PAIRED = [
-    (r"auto_split_tablet_size", r"enable_auto_split",
-     "mentioning the automatic-partitioning threshold requires also mentioning the tenant switch"),
+    # The switch's scope is the fact (official V4.3.5 enable_auto_split page): it decides only for
+    # tables created WITHOUT the auto-partition clause; an explicit SIZE('...') needs no switch. This
+    # pair used to demand the opposite -- that every threshold mention also name the switch as a
+    # precondition -- and so pinned the wrong claim in place.
+    (r"enable_auto_split", r"without[^\n]{0,40}clause|\bno\b\**\s+auto-partition clause",
+     "mentioning the tenant switch enable_auto_split requires stating its scope: it applies only to "
+     "tables created WITHOUT the auto-partition clause (an explicit SIZE needs no switch)"),
+    (r"auto_split_tablet_size", r"omit|without|not specified|default",
+     "mentioning auto_split_tablet_size requires stating that it is the fallback threshold, used only "
+     "when no SIZE() is written"),
     (r"(?:columnstore replica|columnstore_replica)[^\n]{0,40}(?:routing|read)"
      r"|routing[^\n]{0,40}(?:columnstore replica|columnstore_replica)",
      r"ODP|OBProxy",

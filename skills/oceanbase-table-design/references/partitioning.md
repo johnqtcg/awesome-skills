@@ -10,7 +10,7 @@
 - [2.1 Quantitative criteria for partition key selection (official design criteria, **tiered**)](#21-quantitative-criteria-for-partition-key-selection-official-design-criteria-tiered)
 - [3. Automatic partition split (the `SIZE` clause) — not a standalone partition type](#3-automatic-partition-split-the-size-clause--not-a-standalone-partition-type)
   - [3.1 Official usage restrictions (V4.5.0, verified line by line against the source)](#31-official-usage-restrictions-v450-verified-line-by-line-against-the-source)
-  - [3.2 The trigger threshold is not determined by the DDL](#32-the-trigger-threshold-is-not-determined-by-the-ddl)
+  - [3.2 Table-level vs tenant-level: what turns splitting on, and the threshold](#32-table-level-vs-tenant-level-what-turns-splitting-on-and-the-threshold)
   - [3.3 Restrictions on subsequent DDL](#33-restrictions-on-subsequent-ddl)
   - [3.4 Mutual-exclusion check against other decisions (mandatory)](#34-mutual-exclusion-check-against-other-decisions-mandatory)
 - [4. Partition lifecycle management (archiving / hot-cold)](#4-partition-lifecycle-management-archiving--hot-cold)
@@ -174,12 +174,34 @@ If any of the following applies, automatic partition split is **not supported** 
 - Not supported for **materialized views**
 - Automatic split is not supported for **full-text indexes / spatial indexes / vector indexes**
 
-### 3.2 The trigger threshold is not determined by the DDL
+### 3.2 Table-level vs tenant-level: what turns splitting on, and the threshold
 
-- When `SIZE()` is omitted, the **tenant-level config item** `auto_split_tablet_size` is read.
-- The tenant-level switch `enable_auto_split` (`ALTER SYSTEM SET enable_auto_split = TRUE`) controls whether it is enabled.
+There are two separate mechanisms, and only one of them involves the tenant switch:
+
+| Mechanism | Turned on by | Threshold | `enable_auto_split` |
+|---|---|---|---|
+| **Table-level** | the DDL writes the auto-partition clause, `PARTITION BY RANGE [COLUMNS](cols) [SIZE('size_value')]` | `SIZE('size_value')`; if the clause omits `SIZE()`, the tenant item `auto_split_tablet_size` | **has no effect** |
+| **Tenant-level** | the DDL writes **no** auto-partition clause, and `enable_auto_split = TRUE` (default `false`) | `auto_split_tablet_size` (default 128 MB on V4.3.5) | **is** the switch |
+
+Official wording (V4.3.5 pages; no later page was available to check, so on a newer target §0.1 item 2
+of `capability-matrix.md` applies):
+
+- `enable_auto_split`: "determines whether to create an auto-partitioned table when the table is created
+  without explicitly specifying the auto-partition clause. If the auto-partition property is explicitly set
+  for the table, this configuration does not take effect."
+- `SIZE('size_value')`: "(Optional) The threshold for partition splitting. If the `SIZE()` clause is not
+  specified, the value of the `auto_split_tablet_size` parameter at the tenant level is used as the default
+  value."
+- Changing `auto_split_tablet_size` does not affect auto-partitioned tables that already exist; switching
+  `enable_auto_split` from `false` to `true` affects only tables created afterwards.
+
+So "split once a partition passes 30GB" is `SIZE('30GB')` in the DDL, after the §3.1 restrictions pass —
+no tenant change is needed. Recommending `ALTER SYSTEM SET enable_auto_split = TRUE` for that table is
+wrong twice: it does nothing for a table that writes the clause, and it changes how **every** later table in
+the tenant is created.
+
 - `size_value` can be set to `unlimited`, meaning the threshold is unbounded and split is no longer scheduled.
-- If `SIZE` is omitted and `enable_auto_split = true`, this only takes effect for tables that **meet the restrictions**; a table that does not meet them is created normally as a non-auto-partitioned table (but if the user manually writes automatic-partitioning syntax, it still errors out).
+- With `enable_auto_split = true` and no clause, only tables that **meet the restrictions** become auto-partitioned; a table that does not is created normally as a non-auto-partitioned table (but if the user manually writes automatic-partitioning syntax, it still errors out).
 - Split action: once the threshold is reached, the partition is split in two by a **Range on the primary key or primary key prefix**.
 - If the pre-partition key's `column_name_list` is not filled in, it defaults to the primary key; a multi-column pre-partition key must be written as `RANGE COLUMNS()`.
 - To view a table's automatic-partitioning properties: `information_schema.TABLES`, or the system tenant's `oceanbase.CDB_TABLES`.
@@ -203,8 +225,9 @@ automatic_partition_check:
   columnstore_enabled:           # must be false (including ColumnStore Replica)
   tablegroup_table_count:        # >1 → not supported
   special_index_present:         # full-text/spatial/vector → not supported
-  tenant_enable_auto_split:      # if not enabled, SIZE has no effect
-  tenant_auto_split_tablet_size:
+  ddl_writes_auto_partition_clause: # true → table-level: SIZE is switch + threshold, the tenant switch is irrelevant
+  tenant_enable_auto_split:      # matters only when the clause is NOT written (tenant-level, §3.2)
+  tenant_auto_split_tablet_size: # threshold when the clause omits SIZE(), or for tenant-level tables
   result: supported | unsupported
 ```
 
