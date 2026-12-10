@@ -309,6 +309,30 @@ class TestDefectFixtureContent:
             "a trigger-dependent finding must name the trigger that makes it a FAIL"
         assert "retry" in fix["expected_feedback"].lower()
 
+    def test_api004_is_a_blocking_finding(self):
+        """The review found a T1 double-charge leaving the verdict at PASS via the
+        4-of-5 Standard tolerance. The fixture must say the verdict is FAIL."""
+        fb = BY_ID["API-004"]["expected_feedback"]
+        assert "blocking finding" in fb and "§8.2" in fb
+        assert "verdict is FAIL" in fb
+
+    def test_api023_mass_assignment_is_critical_and_not_an_object_level_miss(self):
+        fix = BY_ID["API-023"]
+        assert fix["scorecard_item"] == "C1" and fix["severity"] == "critical"
+        fb = fix["expected_feedback"]
+        assert "mass assignment" in fb.lower() or "API3:2023" in fb
+        assert "object-level check passed" in fb, \
+            "the point of the fixture: the object check is right and the property check is missing"
+        assert "immutable" in fb
+
+    def test_api024_names_the_three_idempotency_holes(self):
+        fb = BY_ID["API-024"]["expected_feedback"]
+        for probe in ("atomicity", "in-flight", "key composition", "blocking finding"):
+            assert probe in fb, f"API-024 must cover {probe}"
+        assert "T1" in fb
+        assert "'no policy stated' row" in fb and "**not**" in fb, \
+            "a stated-but-unsound policy is a different §8.1 row from silence"
+
     def test_api017_covers_all_three_leak_channels(self):
         fb = BY_ID["API-017"]["expected_feedback"]
         for probe in ("metric", "audit", "T6"):
@@ -361,6 +385,8 @@ class TestNonDefectFixtureContent:
         assert "n/a" in lower and "fail" in lower, \
             "unassessable items are N/A, never FAIL"
         assert "review" in lower, "Gate 1 mode is what licenses the degradation"
+        assert "INCOMPLETE" in fb and "never pass" in lower, \
+            "a Minimal review whose authorization could not be assessed is never a PASS"
 
     def test_api010_workflow(self):
         fb = BY_ID["API-010"]["expected_feedback"].lower()

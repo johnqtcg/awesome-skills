@@ -671,6 +671,194 @@ def ad016_optional_companions_not_mandatory(docs) -> List[Finding]:
     return out
 
 
+def ad019_unknown_trigger_is_not_absent(docs) -> List[Finding]:
+    """An unknown risk trigger is neither absent nor present. Gate 2 once said
+    'assume none' while §2.2 and §5 said N/A, so two readings gave two verdicts —
+    the very thing the nature/severity split exists to remove."""
+    skill = docs["SKILL.md"]
+    out = []
+    for doc in docs.values():
+        scan = _mask(doc.text, _allow_spans(doc.text, "AD019"))
+        for m in re.finditer(r"assume\s+(?:none|no\s+(?:risk\s+)?triggers?)", scan,
+                             re.IGNORECASE):
+            out.append(Finding("AD019", doc.path, line_of(doc.text, m.start()),
+                               f"{m.group(0)!r} treats an unknown trigger as absent; "
+                               "an unknown trigger makes the items that depend on it N/A"))
+    gate2 = find_section(find_section(skill.text, "Mandatory Gates"), "Gate 2", "### ")
+    row = next((l for l in gate2.splitlines() if "Risk triggers present" in l), "")
+    if not row:
+        out.append(Finding("AD019", skill.path, 0,
+                           "Gate 2 has no 'Risk triggers present?' row"))
+    elif "N/A" not in row:
+        out.append(Finding("AD019", skill.path, line_of(skill.text, skill.text.find(row)),
+                           "Gate 2's unknown-trigger cell must say the dependent items "
+                           "are scored N/A, matching §2.2 and §5"))
+    return out
+
+
+def ad020_logging_outside_recovery(docs) -> List[Finding]:
+    """A panic unwinds through an inner Logging middleware before Recovery writes
+    its 500, so the panicking request is never logged (measured on net/http: client
+    sees 500, log gets zero lines). Logging must come first in any ordering chain."""
+    out = []
+    seen_correct = False
+    for doc in docs.values():
+        scan = _mask(doc.text, _allow_spans(doc.text, "AD020")).replace("*", " ")
+        for m in re.finditer(r"^.*→.*$", scan, re.MULTILINE):
+            line = m.group(0)
+            logging_at, recovery_at = line.find("Logging"), line.find("Recovery")
+            if logging_at == -1 or recovery_at == -1:
+                continue
+            if recovery_at < logging_at:
+                out.append(Finding("AD020", doc.path, line_of(doc.text, m.start()),
+                                   "Recovery is ordered outside Logging, so a panicking "
+                                   "request is never logged; put Logging first"))
+            else:
+                seen_correct = True
+    if not seen_correct:
+        out.append(Finding("AD020", "SKILL.md", 0,
+                           "no middleware ordering chain with Logging before Recovery"))
+    return out
+
+
+def ad021_na_scaling_matches_the_ratio(docs) -> List[Finding]:
+    """'N/A leaves the denominator' says nothing about the threshold. Without a
+    scaling table, 'Hygiene >=3/4' is unreachable once two items are N/A, and
+    every reader invents their own rule. The table must equal ceil(assessed * k/n)."""
+    skill = docs["SKILL.md"]
+    scorecard = find_section(skill.text, "Scorecard")
+    verdict = find_section(scorecard, "8.2", "### ")
+    if not verdict:
+        return [Finding("AD021", skill.path, 0, "§8.2 Verdict section is missing")]
+    out = []
+    tiers = _scorecard_tiers(skill.text)
+    thresholds = {m.group(1): (int(m.group(2)), int(m.group(3))) for m in re.finditer(
+        r"^### (Standard|Hygiene) — (\d+) of (\d+) must pass", scorecard, re.MULTILINE)}
+    header = re.search(r"^\|\s*Assessed items in the tier\s*\|(.+)\|\s*$", verdict,
+                       re.MULTILINE)
+    if not header:
+        return [Finding("AD021", skill.path, 0,
+                        "§8.2 has no 'Assessed items in the tier' scaling table")]
+    assessed_counts = [int(x) for x in re.findall(r"\d+", header.group(1))]
+    for tier in ("Standard", "Hygiene"):
+        if tier not in thresholds:
+            out.append(Finding("AD021", skill.path, 0,
+                               f"no '{tier} — k of n must pass' heading to scale from"))
+            continue
+        k, n = thresholds[tier]
+        if n != len(tiers.get(tier, [])):
+            out.append(Finding("AD021", skill.path, 0,
+                               f"{tier} heading says 'of {n}' but the tier lists "
+                               f"{len(tiers.get(tier, []))} items"))
+        row = re.search(rf"^\|\s*{tier} must pass\s*\|(.+)\|\s*$", verdict, re.MULTILINE)
+        if not row:
+            out.append(Finding("AD021", skill.path, 0,
+                               f"scaling table has no '{tier} must pass' row"))
+            continue
+        cells = [c.strip() for c in row.group(1).split("|")]
+        if len(cells) != len(assessed_counts):
+            out.append(Finding("AD021", skill.path, 0,
+                               f"'{tier} must pass' has {len(cells)} cells for "
+                               f"{len(assessed_counts)} columns"))
+            continue
+        for assessed, cell in zip(assessed_counts, cells):
+            expected = "—" if assessed > n else str(-(-assessed * k // n))
+            if cell != expected:
+                out.append(Finding("AD021", skill.path, 0,
+                                   f"{tier} with {assessed} assessed items needs "
+                                   f"{expected} to pass (ratio {k}/{n}, rounded up), "
+                                   f"table says {cell!r}"))
+    for word in ("FAIL", "INCOMPLETE", "PASS", "blocking finding"):
+        if word not in verdict:
+            out.append(Finding("AD021", skill.path, 0,
+                               f"§8.2 does not define {word!r}"))
+    return out
+
+
+def ad022_idempotency_key_is_not_a_bare_concatenation(docs) -> List[Finding]:
+    """('t1','2u') and ('t12','u') concatenate to the same string, so a key built by
+    joining fields with '+' lets two callers share one — the collision the scope
+    exists to prevent. Fields must be encoded as a tuple."""
+    out = []
+    found = set()
+    for doc in docs.values():
+        scan = _mask(doc.code, _allow_spans(doc.text, "AD022"))
+        for m in re.finditer(r"^[ \t]*(scope|storage_key|fingerprint)[ \t]*=[ \t]*(.+)$",
+                             scan, re.MULTILINE):
+            name, rhs = m.group(1), m.group(2)
+            found.add(name)
+            line = line_of(doc.text, m.start())
+            if re.search(r"\s\+\s", rhs):
+                out.append(Finding("AD022", doc.path, line,
+                                   f"{name} joins fields with '+', so field boundaries "
+                                   "blur; encode the fields as a tuple"))
+            if name != "scope" and "canonical_encode" not in rhs:
+                out.append(Finding("AD022", doc.path, line,
+                                   f"{name} must hash a canonical_encode(...) of its "
+                                   "fields, not a raw join"))
+    for needed in ("storage_key", "fingerprint"):
+        if needed not in found:
+            out.append(Finding("AD022", "references/error-model-patterns.md", 0,
+                               f"no '{needed} = ...' pseudocode is documented"))
+    return out
+
+
+def _item_bodies(skill_text: str) -> Dict[int, str]:
+    """§6 items keyed by number; each body runs to the next numbered item."""
+    body = find_section(skill_text, "Design Checklist")
+    starts = [(int(m.group(1)), m.start())
+              for m in re.finditer(r"^(\d+)\.\s+\*\*\[[A-Z]\]", body, re.MULTILINE)]
+    out: Dict[int, str] = {}
+    for i, (num, start) in enumerate(starts):
+        end = starts[i + 1][1] if i + 1 < len(starts) else len(body)
+        out[num] = body[start:end]
+    return out
+
+
+# Topics a full API review must reach. Each was absent from a shipped version of this
+# skill, and absence reads as coverage because nothing fails when a topic is missing.
+# axis -> ((where, regex), ...); `where` is "item:N" (a §6 item) or a doc path. Patterns
+# anchor on the **bold lead** where a title would otherwise satisfy them from the same
+# item, so deleting the actual guidance — not just its heading — is what fires.
+COVERAGE_FLOOR = {
+    "function-level-authz": (("item:6", r"\*\*Function level\*\*"), ("item:6", r"BFLA")),
+    "property-level-authz": (("item:6", r"\*\*Property level\*\*"),
+                             ("item:6", r"mass assignment")),
+    "patch-format": (("item:2", r"RFC 7396"), ("item:2", r"RFC 6902")),
+    "response-caching": (("item:5", r"Cache-Control"),),
+    "opaque-cursor": (("item:11", r"\*\*opaque\*\*"), ("item:11", r"total count")),
+    "idempotency-atomicity": (("item:8", r"same transaction"),
+                              ("references/error-model-patterns.md", r"same transaction")),
+    "idempotency-in-flight": (("item:8", r"in-flight"),
+                              ("references/error-model-patterns.md",
+                               r"idempotency_in_progress")),
+    "interaction-shapes": (
+        ("item:17", r"\bbulk\b"), ("item:17", r"long-running"), ("item:17", r"webhook"),
+        ("references/interaction-shapes.md", r"^## \d+\. Bulk"),
+        ("references/interaction-shapes.md", r"^## \d+\. Long-running"),
+        ("references/interaction-shapes.md", r"^## \d+\. Webhooks")),
+}
+
+
+def ad023_coverage_floor(docs) -> List[Finding]:
+    """Guard the topics a review would otherwise silently skip."""
+    skill = docs["SKILL.md"]
+    items = _item_bodies(skill.text)
+    out = []
+    for axis, checks in COVERAGE_FLOOR.items():
+        for where, pattern in checks:
+            if where.startswith("item:"):
+                text, label = items.get(int(where[5:]), ""), f"§6 item {where[5:]}"
+            else:
+                doc = docs.get(where)
+                text, label = (doc.text if doc else ""), where
+            if not re.search(pattern, text, re.IGNORECASE | re.MULTILINE):
+                out.append(Finding("AD023", skill.path, 0,
+                                   f"coverage floor '{axis}': {label} no longer "
+                                   f"contains /{pattern}/"))
+    return out
+
+
 RULES: Dict[str, Callable] = {
     "AD001": ad001_deprecation_header_syntax,
     "AD002": ad002_delete_200_is_legal,
@@ -689,6 +877,11 @@ RULES: Dict[str, Callable] = {
     "AD016": ad016_optional_companions_not_mandatory,
     "AD017": ad017_triggers_are_declared_per_rule,
     "AD018": ad018_status_pair_mandates,
+    "AD019": ad019_unknown_trigger_is_not_absent,
+    "AD020": ad020_logging_outside_recovery,
+    "AD021": ad021_na_scaling_matches_the_ratio,
+    "AD022": ad022_idempotency_key_is_not_a_bare_concatenation,
+    "AD023": ad023_coverage_floor,
 }
 
 RULE_SUMMARY = {
@@ -709,6 +902,11 @@ RULE_SUMMARY = {
     "AD016": "spec-optional companions (201/202/422/429) are not shown as mandatory",
     "AD017": "triggers are declared per rule, defined in §2.2, and none is orphaned",
     "AD018": "410-vs-404 and 422-vs-400 stay [D] choices, never mandates",
+    "AD019": "an unknown risk trigger makes dependent items N/A; it is not 'assume none'",
+    "AD020": "middleware order puts Logging outside Recovery so panics are logged",
+    "AD021": "the N/A threshold-scaling table equals the 4-of-5 / 3-of-4 ratios",
+    "AD022": "idempotency key and fingerprint encode a tuple, not a bare '+' join",
+    "AD023": "coverage floor: authz levels, PATCH, caching, cursor, atomicity, shapes",
 }
 
 

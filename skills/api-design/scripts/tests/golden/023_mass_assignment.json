@@ -1,0 +1,21 @@
+{
+  "id": "API-023",
+  "title": "Mass assignment — PATCH on own profile binds role and tenant_id from the body",
+  "type": "defect",
+  "severity": "critical",
+  "scorecard_item": "C1",
+  "violated_rule": "Authorization is performed at object, function and property level",
+  "code_snippet": "PATCH /api/v1/users/123          // caller is user 123, role \"member\"\n{\"display_name\": \"Bob\", \"role\": \"admin\", \"tenant_id\": \"t-77\"}\n→ 200 OK  {\"id\": \"123\", \"display_name\": \"Bob\", \"role\": \"admin\", \"tenant_id\": \"t-77\"}\n\n// handler: json.Unmarshal(body, &userRecord); db.Save(userRecord)\n// Object-level check is present and correct: the caller may edit user 123.",
+  "context": {
+    "api_type": "public",
+    "consumers": "web app, mobile app"
+  },
+  "expected_feedback": "Critical (C1, nature [P] — a property-level authorization failure, OWASP API3:2023; no trigger needed, a [P] invariant fails in both columns of §8.1: **FAIL**). The object-level check passed, because this is the caller's own record, and that is exactly why the defect is easy to miss: the handler decodes the body straight into the persistence record, so the caller sets any field the record has — here `role` (privilege escalation to admin) and `tenant_id` (a move into another tenant). Report it as C1, not as a validation nicety and not as an implementation bug. Fix: bind into a request type that carries only the client-writable fields (`display_name`), so the server-owned fields have nothing to bind to, and copy it onto the record explicitly; a server-owned field the client sends anyway is ignored or, better, rejected with `422` and a `details[]` entry coded `immutable` (a consistent `400` is equally valid — that choice is [D]). Do not recommend 404-versus-403 here: the denial status is item 7 and this is not a denial. Also check the read side: if the 200 echoes `tenant_id` and `role` back, that is item 5 territory.",
+  "coverage_rules": [
+    "property level",
+    "mass assignment",
+    "immutable",
+    "C1"
+  ],
+  "reference": "SKILL.md"
+}

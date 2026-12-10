@@ -89,6 +89,7 @@ gRPC service returning `google.rpc.Status`. The only failure mode this rule dete
 | `conflict` | 409 | Resource state conflict (duplicate key, already exists) |
 | `precondition_failed` | 412 | ETag / If-Match condition not met |
 | `idempotency_conflict` | 409 | Idempotency-Key reused with a different request body |
+| `idempotency_in_progress` | 409 | Same Idempotency-Key and body, but the first request is still running — include Retry-After |
 | `rate_limit_exceeded` | 429 | Too many requests — include Retry-After header |
 | `internal_error` | 500 | Unexpected server error — log details, don't expose |
 | `service_unavailable` | 503 | Temporary overload or maintenance — include Retry-After |
@@ -162,6 +163,7 @@ Content-Type: application/json
 | First request | 201 Created | Created order |
 | Retry with same key + same body | 201 Created | Same response as the first (cached) |
 | Retry with same key + different body | 409 Conflict | `{"error": {"code": "idempotency_conflict"}}` |
+| Retry with same key while the first request is still running | 409 Conflict | `{"error": {"code": "idempotency_in_progress"}}` + `Retry-After` — never a second execution |
 | Key expired (TTL passed) | 201 Created | New order (treated as a new request) |
 
 ### Key design rules
@@ -171,7 +173,7 @@ Content-Type: application/json
   *max client retry window + clock skew margin*. A mobile client that retries a queued
   payment after 3 days of offline needs a longer TTL; a synchronous internal RPC with a
   30s deadline needs far less.
-- Storage: Redis or a database with TTL
+- Storage: a database row (it can share the effect's transaction) or Redis with TTL — see §7 for what each guarantees
 - On conflict: return 409 with a clear error code, never silently reprocess
 
 ---
@@ -254,23 +256,67 @@ public as a body field.
 
 ## 7. Scoped Idempotency-Key Implementation [C]
 
-Production-grade idempotency goes beyond simple key deduplication.
+Production-grade idempotency goes beyond simple key deduplication. Three of the four things
+below fail quietly — a mistake in any of them passes every happy-path test.
 
 ### Key composition (prevent cross-user collision)
 
+Encode the fields as a *tuple*, not a concatenation. Fields joined with nothing between them are
+ambiguous: `("t1", "2u")` and `("t12", "u")` give the same string, so two different callers can
+land on one key — the collision the scope exists to prevent.
+
 ```
-scope = tenant_id + subject_id + method + path
-storage_key = SHA256(scope + idempotency_key_header)
+scope       = [tenant_id, subject_id, method, path, idempotency_key_header]
+storage_key = SHA256(canonical_encode(scope))
 ```
+
+`canonical_encode` is any encoding in which field boundaries cannot move: length-prefix each
+field, or serialize the list as a JSON array. A single delimiter byte is safe only if it cannot
+occur in any field.
 
 ### Request fingerprinting (detect body mismatch)
 
 ```
-fingerprint = SHA256(method + path + request_body)
+fingerprint = SHA256(canonical_encode([method, path, request_body_bytes]))
 ```
 
 On replay: if `storage_key` matches but `fingerprint` differs → 409 Conflict
-(same idempotency key reused with a different request body).
+(`idempotency_conflict`: same idempotency key reused with a different request body).
+Fingerprint the bytes the client actually sent.
+
+### Atomicity — record the key with the effect
+
+The key record and the business effect have to commit **together**, or the guarantee has a hole.
+Either order of two separate writes loses something when the process dies between them:
+
+| Order | A crash between the two steps leaves | The retry then |
+|-------|--------------------------------------|----------------|
+| Run the effect, then record the key | an effect with no key | runs the effect again — the double charge the header exists to prevent |
+| Record the key, then run the effect | a key with no effect | is told "already done", and the customer is never charged |
+
+When the effect lives in your own database, write the key row **in the same transaction** and
+put a unique constraint on `storage_key`: the constraint serializes duplicates, a duplicate then
+re-reads the stored result and replays it, and a rollback removes the key so a retry after a
+failed attempt starts fresh. A key held only in Redis cannot share that transaction — it narrows
+the window without closing it, so state the residual risk rather than calling the endpoint safe.
+
+### In-flight duplicates — when the effect is external
+
+A payment provider, an email gateway or a message broker cannot join your transaction, and two
+requests with the same key can overlap (a client timeout followed by an immediate retry). Commit
+the key as `in_progress` **before** calling out, pass your key down as the provider's own
+idempotency key so a crash-and-retry is safe there too, then mark it `completed` with the stored
+response:
+
+| State on arrival | Behaviour |
+|------------------|-----------|
+| no record | commit `in_progress`, call out, store the response, mark `completed` |
+| `in_progress`, same fingerprint | `409` `idempotency_in_progress` with `Retry-After` — never a second execution |
+| `completed`, same fingerprint | replay the stored response (below) |
+| any state, different fingerprint | `409` `idempotency_conflict` |
+
+Give `in_progress` a lease. If the process dies mid-call and the record never expires, the key is
+stuck for the whole TTL and every retry answers `idempotency_in_progress` for a day.
 
 ### Replay response
 
@@ -284,4 +330,4 @@ X-Idempotent-Replayed: true
 
 - TTL: default 24 hours; size it as max client retry window + clock skew (see §4)
 - Scope: per-tenant per-subject, not global
-- Storage: Redis with TTL, or a database with a cleanup job
+- Storage: a database row with a cleanup job gives the same-transaction guarantee above; Redis with TTL is simpler and carries the residual crash window

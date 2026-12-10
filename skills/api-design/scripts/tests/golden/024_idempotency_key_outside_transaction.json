@@ -1,0 +1,22 @@
+{
+  "id": "API-024",
+  "title": "Idempotency-Key is accepted, but recorded in Redis after the charge commits",
+  "type": "defect",
+  "severity": "standard",
+  "scorecard_item": "S2",
+  "violated_rule": "Retry-safety policy for mutations",
+  "code_snippet": "POST /api/v1/payments\nIdempotency-Key: pay-7f3a\n{\"order_id\": \"o-9\", \"amount_cents\": 4990}\n\n// handler:\n//   if redis.GET(\"idem:\" + tenant + subject + key) exists → return stored response\n//   tx.Begin(); charge(order); tx.Commit()\n//   redis.SET(\"idem:\" + tenant + subject + key, response, EX 86400)\n//\n// Spec: \"Retries with the same Idempotency-Key are safe.\"",
+  "context": {
+    "api_type": "public",
+    "consumers": "partner checkout integrations"
+  },
+  "expected_feedback": "Standard (S2, nature [C], trigger T1 live — money movement). The spec states a retry policy and the header exists, so this is **not** the 'no policy stated' row of §8.1; it is the row where the design contradicts the premise its policy rests on, and under T1 that is a **FAIL** and a **blocking finding** (§8.2), so the verdict is FAIL even though the other Standard items pass. Three concrete holes, all named in item 8: (1) atomicity — the charge commits in the database and the key is written to Redis afterwards, so a crash between the two leaves a charge with no key and the client's retry charges again; recording the key first fails the other way. When the effect is in your own database, insert the key row in the same transaction with a unique constraint; with an external provider, commit an `in_progress` record first and pass the key down. (2) in-flight duplicates — nothing stops a retry that arrives while the first request is still running, so two requests both miss the key and both charge; answer it with a distinct 409 `idempotency_in_progress` and `Retry-After`, or wait on the first. (3) key composition — `tenant + subject + key` joined with no delimiter is ambiguous (`t1` + `2u` equals `t12` + `u`), so scope must be encoded as a tuple (AD022's reason). Do not report the choice of Redis as wrong: a Redis-only key is acceptable when the residual crash window is stated, and here it is not stated.",
+  "coverage_rules": [
+    "blocking finding",
+    "same transaction",
+    "in-flight",
+    "idempotency_in_progress",
+    "T1"
+  ],
+  "reference": "error-model-patterns.md"
+}

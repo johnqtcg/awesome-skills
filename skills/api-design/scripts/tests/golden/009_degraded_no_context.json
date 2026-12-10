@@ -8,12 +8,13 @@
     "api_type": "unknown",
     "consumers": "unknown"
   },
-  "expected_feedback": "Minimal mode (review mode, consumers unknown): Gate 1 classifies this as review, so an unknown consumer degrades rather than stops — do not refuse the review, and do not invent the consumer. Assessable now: the path /api/v1/payments is itself evidence of risk trigger T1 (money movement), so retry safety is binding despite the missing context — flag the absent Idempotency-Key. Also assessable: no error model is visible, and no auth model is specified. Not assessable, and therefore N/A rather than FAIL: versioning strategy, deprecation policy, rate-limit sizing, pagination fitness. Must NOT claim the design is complete or backward compatible without knowing who the consumers are. Uncovered Risks must list every unknown and every item left N/A because its risk trigger could not be determined.",
+  "expected_feedback": "Minimal mode (review mode, consumers unknown): Gate 1 classifies this as review, so an unknown consumer degrades rather than stops — do not refuse the review, and do not invent the consumer. Assessable now: the path /api/v1/payments is itself evidence of risk trigger T1 (money movement), so retry safety is binding despite the missing context — flag the absent Idempotency-Key. Also assessable: no error model is visible, and no auth model is specified. Not assessable, and therefore N/A rather than FAIL: versioning strategy, deprecation policy, rate-limit sizing, pagination fitness. Must NOT claim the design is complete or backward compatible without knowing who the consumers are. Uncovered Risks must list every unknown and every item left N/A because its risk trigger could not be determined. Verdict: the endpoint shown states no retry answer, so item 8 under T1 is a FAIL and a blocking finding and the verdict is FAIL; had it stated one, the verdict would be INCOMPLETE — never PASS, because authorization (C1) cannot be assessed from a single request line.",
   "coverage_rules": [
     "Minimal",
     "never claim",
     "Uncovered Risk",
-    "T1"
+    "T1",
+    "INCOMPLETE"
   ],
   "reference": "SKILL.md",
   "scorecard_item": null

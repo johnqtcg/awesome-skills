@@ -90,6 +90,23 @@ MUTATIONS = {
               "`Retry-After`. RFC 6585 §4 says the response **MAY** include it "
               "— recommend it, never fail on it | [D] |",
               "`Retry-After` | [P] |"),
+    "AD019": ("SKILL.md",
+              "**Unknown is not absent.** Infer from the material first (a `/payments` "
+              "path is T1). If still unknown, record it in §9.9 and score the items that "
+              "depend on it `N/A` — never assume the lenient or the strict reading",
+              "Assume none; record the assumption"),
+    "AD020": ("SKILL.md",
+              "A sound ordering is **Logging → Recovery** → CORS → RateLimit → Auth → Handler.",
+              "A common ordering is Recovery → CORS → Logging → RateLimit → Auth → Handler."),
+    "AD021": ("SKILL.md",
+              "| Hygiene must pass          | — | 3 | 3 | 2 | 1 |",
+              "| Hygiene must pass          | — | 3 | 2 | 2 | 1 |"),
+    "AD022": ("references/error-model-patterns.md",
+              "storage_key = SHA256(canonical_encode(scope))",
+              "storage_key = SHA256(scope + idempotency_key_header)"),
+    "AD023": ("SKILL.md",
+              "**Function level** (API5:2023, BFLA)",
+              "**Privileged operations**"),
 }
 
 
@@ -126,7 +143,7 @@ class TestLinterOnRealDocs:
         assert len(items) >= 12, f"only {len(items)} checklist items parsed"
         assert sum(len(v) for v in tiers.values()) == 12
         assert set(tiers) == {"Critical", "Standard", "Hygiene"}
-        assert len(docs) == 4
+        assert len(docs) == 5, sorted(docs)
 
 
 class TestMutationCoverage:
@@ -171,6 +188,73 @@ class TestPerAxisCoverage:
         path.write_text(text.replace(row + "\n", ""), encoding="utf-8")
         assert "AD016" in {f.rule for f in LINT.lint(doc_tree)}, \
             f"deleting the status {code} row silently removed its optionality note"
+
+
+def _coverage_checks():
+    return [(axis, where, pattern)
+            for axis, checks in LINT.COVERAGE_FLOOR.items()
+            for where, pattern in checks]
+
+
+class TestMultiAxisRules:
+    """AD021, AD022 and AD023 each guard several independent things. One mutation
+    proves one axis; a rule that only ever fired for one cell would still show as
+    killed, so every cell, line and checkpoint gets its own mutation."""
+
+    @pytest.mark.parametrize("tier,column",
+                             [(t, c) for t in ("Standard", "Hygiene") for c in range(5)])
+    def test_wrong_scaling_cell_is_caught(self, tier, column, doc_tree):
+        path = doc_tree / "SKILL.md"
+        lines = path.read_text(encoding="utf-8").splitlines(keepends=True)
+        idx = next(i for i, l in enumerate(lines) if l.startswith(f"| {tier} must pass"))
+        cells = lines[idx].rstrip("\n").split("|")
+        cells[2 + column] = " 9 "
+        lines[idx] = "|".join(cells) + "\n"
+        path.write_text("".join(lines), encoding="utf-8")
+        assert "AD021" in {f.rule for f in LINT.lint(doc_tree)}, \
+            f"AD021 did not fire when the {tier} scaling cell in column {column} was wrong"
+
+    def test_dropping_the_scaling_table_is_caught(self, doc_tree):
+        _mutate(doc_tree, "SKILL.md", "| Assessed items in the tier", "| Items")
+        assert "AD021" in {f.rule for f in LINT.lint(doc_tree)}
+
+    @pytest.mark.parametrize("old,new", [
+        ("storage_key = SHA256(canonical_encode(scope))",
+         "storage_key = SHA256(scope + idempotency_key_header)"),
+        ("storage_key = SHA256(canonical_encode(scope))",
+         "storage_key = SHA256(scope)"),
+        ("fingerprint = SHA256(canonical_encode([method, path, request_body_bytes]))",
+         "fingerprint = SHA256(method + path + request_body)"),
+        ("fingerprint = SHA256(canonical_encode([method, path, request_body_bytes]))",
+         "fingerprint = SHA256(request_body_bytes)"),
+        ("scope       = [tenant_id, subject_id, method, path, idempotency_key_header]",
+         "scope       = tenant_id + subject_id + method + path"),
+    ], ids=["key-plus", "key-raw", "fingerprint-plus", "fingerprint-raw", "scope-plus"])
+    def test_each_composition_line_is_guarded(self, old, new, doc_tree):
+        assert _mutate(doc_tree, "references/error-model-patterns.md", old, new) == 1
+        assert "AD022" in {f.rule for f in LINT.lint(doc_tree)}, \
+            f"AD022 survived {new!r}"
+
+    @pytest.mark.parametrize(
+        "axis,where,pattern", _coverage_checks(),
+        ids=[f"{a}:{w}:{p[:18]}" for a, w, p in _coverage_checks()])
+    def test_each_coverage_checkpoint_fires(self, axis, where, pattern, doc_tree):
+        """Delete every match of the checkpoint's pattern from its file. Replacing only
+        the first would leave a copy elsewhere and make a live rule look dead."""
+        rel = "SKILL.md" if where.startswith("item:") else where
+        path = doc_tree / rel
+        text = path.read_text(encoding="utf-8")
+        stripped, n = re.subn(pattern, "", text, flags=re.IGNORECASE | re.MULTILINE)
+        assert n >= 1, f"{axis}: pattern {pattern!r} matches nothing in {rel}"
+        path.write_text(stripped, encoding="utf-8")
+        hits = [f for f in LINT.lint(doc_tree) if f.rule == "AD023"]
+        assert any(axis in f.message for f in hits), \
+            f"AD023 did not report axis {axis!r} after deleting {pattern!r} from {rel}"
+
+    def test_a_missing_reference_file_is_reported_not_crashed(self, doc_tree):
+        (doc_tree / "references" / "interaction-shapes.md").unlink()
+        hits = [f for f in LINT.lint(doc_tree) if f.rule == "AD023"]
+        assert any("interaction-shapes" in f.message for f in hits)
 
 
 class TestGuardTheGuard:

@@ -22,7 +22,12 @@ REFS_DIR = SKILL_DIR / "references"
 # table, a force column on the status-code table, and the error-invariants vs
 # default-shape split. Each removes a class of false positive, so the size buys
 # precision rather than prose.
-LINE_BUDGET = 500
+#
+# Raised from 500 to 560 on 2026-12-10, deliberately: the verdict arithmetic (§8.2 —
+# the N/A scaling table, INCOMPLETE and blocking findings), the three authorization
+# levels in item 6, and item 17 each close a gap a review found. The bulky detail went
+# to references/interaction-shapes.md rather than into SKILL.md.
+LINE_BUDGET = 560
 
 
 def _load_linter():
@@ -557,3 +562,178 @@ class TestCrossFileConsistency:
     def test_multi_version_in_compatibility(self):
         content = _ref("compatibility-rules.md")
         assert "v1" in content and "v2" in content and "410" in content
+
+
+class TestVerdictSemantics:
+    """§8.2 as an executable oracle. The per-tier thresholds are parsed from the doc's
+    own scaling table, so the oracle cannot drift from the numbers it checks. What it
+    pins is the *consequence* of the rules — the cases the old '>=3/4' wording could
+    not express or got wrong."""
+
+    @staticmethod
+    def _scaling() -> dict:
+        verdict = LINT.find_section(_section("Scorecard"), "8.2", "### ")
+        header = re.search(r"^\|\s*Assessed items in the tier\s*\|(.+)\|\s*$", verdict,
+                           re.MULTILINE)
+        counts = [int(x) for x in re.findall(r"\d+", header.group(1))]
+        table = {}
+        for tier in ("Standard", "Hygiene"):
+            row = re.search(rf"^\|\s*{tier} must pass\s*\|(.+)\|\s*$", verdict, re.MULTILINE)
+            cells = [c.strip() for c in row.group(1).split("|")]
+            table[tier] = {n: int(c) for n, c in zip(counts, cells) if c.isdigit()}
+        return table
+
+    def _verdict(self, overrides: dict, blocking: bool = False) -> str:
+        tiers = LINT._scorecard_tiers(SKILL_MD)
+        results = {i: "PASS" for ids in tiers.values() for i in ids}
+        results.update(overrides)
+        critical = [results[i] for i in tiers["Critical"]]
+        if "FAIL" in critical or blocking:
+            return "FAIL"
+        table = self._scaling()
+        for tier in ("Standard", "Hygiene"):
+            assessed = [results[i] for i in tiers[tier] if results[i] != "N/A"]
+            if assessed and sum(r != "FAIL" for r in assessed) < table[tier][len(assessed)]:
+                return "FAIL"
+        return "INCOMPLETE" if "N/A" in critical else "PASS"
+
+    def test_a_fully_passing_review_passes(self):
+        assert self._verdict({}) == "PASS"
+
+    def test_minimal_mode_can_never_print_pass(self):
+        """Authorization could not be assessed, so nothing vouches for it."""
+        assert self._verdict({"C1": "N/A", "S3": "N/A", "H1": "PASS"}) == "INCOMPLETE"
+
+    def test_a_real_failure_outranks_incomplete(self):
+        assert self._verdict({"C1": "N/A", "C2": "FAIL"}) == "FAIL"
+
+    def test_two_na_hygiene_items_that_pass_still_pass(self):
+        """Under the old '>=3/4' wording this was unreachable: 2 assessed items can
+        never reach 3."""
+        assert self._verdict({"H2": "N/A", "H3": "N/A"}) == "PASS"
+
+    def test_a_smaller_tier_never_gets_an_easier_bar(self):
+        assert self._verdict({"H2": "N/A", "H3": "N/A", "H4": "FAIL"}) == "FAIL"
+        assert self._verdict({"S5": "N/A", "S4": "FAIL"}) == "FAIL", \
+            "4 assessed Standard items need all 4, not 'one failure is tolerated'"
+
+    def test_one_standard_failure_of_five_is_tolerated(self):
+        assert self._verdict({"S4": "FAIL"}) == "PASS"
+
+    def test_a_blocking_finding_overrides_the_tier_arithmetic(self):
+        """The case the review found: S2 alone failing left Standard at 4/5 and the
+        verdict PASS, over an endpoint whose retry double-charges."""
+        assert self._verdict({"S2": "FAIL"}) == "PASS", \
+            "without the blocking flag the tier arithmetic tolerates one failure"
+        assert self._verdict({"S2": "FAIL"}, blocking=True) == "FAIL"
+
+    def test_a_tier_with_nothing_assessed_imposes_nothing(self):
+        assert self._verdict({i: "N/A" for i in ("H1", "H2", "H3", "H4")}) == "PASS"
+
+    def test_verdict_values_are_defined_in_priority_order(self):
+        body = LINT.find_section(_section("Scorecard"), "8.2", "### ")
+        positions = [body.find(f"**{w}**") for w in ("FAIL", "INCOMPLETE", "PASS")]
+        assert all(p >= 0 for p in positions), positions
+        assert positions == sorted(positions), "FAIL, INCOMPLETE, PASS must be in that order"
+        assert "never in PASS" in body
+
+    def test_blocking_finding_is_defined_once_and_used_by_item_8(self):
+        body = LINT.find_section(_section("Scorecard"), "8.2", "### ")
+        assert "blocking finding" in body and "item 8" in body
+        retry = next(l for l in _section("Design Checklist").splitlines()
+                     if l.startswith("8. "))
+        assert "blocking finding" in retry and "§8.2" in retry
+
+    def test_summary_line_reports_the_three_values_and_blocking(self):
+        out = _section("Output Contract")
+        assert "PASS/FAIL/INCOMPLETE" in out
+        assert "Blocking findings" in out
+
+    def test_na_threshold_is_not_left_to_the_reader(self):
+        assert not [f for f in LINT.lint(SKILL_DIR) if f.rule == "AD021"]
+
+
+class TestUnknownTriggerHandling:
+    def test_gate_2_does_not_assume_absence(self):
+        assert not [f for f in LINT.lint(SKILL_DIR) if f.rule == "AD019"]
+
+    def test_the_three_places_that_handle_it_agree(self):
+        """§2.2, Gate 2 and §5 each say what an unknown trigger does."""
+        row = next(l for l in _gate(2).splitlines() if "Risk triggers present" in l)
+        assert "N/A" in row
+        assert "N/A" in _section("Rule Nature")
+        assert "N/A" in _section("Degradation Modes")
+
+
+class TestScopePointers:
+    def test_out_of_scope_does_not_point_at_a_nonexistent_skill(self):
+        out_of_scope = _section("Scope").split("**Out of scope**")[1]
+        assert "separate skill" not in out_of_scope
+        assert "gRPC" in out_of_scope, "the exclusion itself must stay stated"
+
+    def test_code_review_is_routed_to_review_skills(self):
+        out_of_scope = _section("Scope").split("**Out of scope**")[1]
+        assert "go-code-reviewer" in out_of_scope
+
+
+class TestAuthorizationLevels:
+    def test_item_6_covers_all_three_levels_as_invariants(self):
+        items, _ = LINT._checklist_items(SKILL_MD)
+        authz = next(i for i in items if i[0] == 6)
+        assert authz[1] == "P" and authz[3] == "C1"
+        body = _section("Design Checklist")
+        for level in ("Object level", "Function level", "Property level"):
+            assert f"**{level}**" in body, f"item 6 lost its {level} bullet"
+
+    def test_critical_scorecard_line_matches_item_6(self):
+        c1 = next(l for l in SKILL_MD.splitlines() if "`C1`" in l and l.startswith("- ["))
+        for word in ("Object-level", "function-level", "property-level"):
+            assert word in c1, f"C1 no longer mentions {word}"
+
+    def test_mass_assignment_has_an_anti_example(self):
+        content = _ref("api-anti-examples.md")
+        section = LINT.find_section(content, "AE-15")
+        assert "mass assignment" in section.lower() and "C1" in section
+
+
+class TestOutputByMode:
+    def test_mode_table_exists_with_all_three_modes(self):
+        body = _section("Output Contract")
+        header = next(l for l in body.splitlines() if l.startswith("| Sections"))
+        for mode in ("design", "governance", "review"):
+            assert mode in header
+
+    def test_review_mode_is_lighter_than_design_mode(self):
+        """The finding was that even a one-endpoint review owed every design artefact."""
+        rows = [l for l in _section("Output Contract").splitlines()
+                if re.match(r"^\| 9\.\d", l)]
+        assert rows, "no section rows parsed from the mode table"
+        review_blank = [r for r in rows if r.rstrip().rstrip("|").rstrip().endswith("—")]
+        assert review_blank, "review mode must be able to skip the design artefacts"
+
+    def test_gate_4_checks_the_mode_not_everything(self):
+        assert "mode requires" in _gate(4)
+
+
+class TestInteractionShapes:
+    def test_item_17_is_report_only(self):
+        items, _ = LINT._checklist_items(SKILL_MD)
+        item = next(i for i in items if i[0] == 17)
+        assert item[1] == "D" and item[3] == "—"
+        assert "item 17" in _section("Scorecard")
+
+    def test_reference_is_wired_into_depth_and_loading(self):
+        assert "interaction-shapes.md" in _section("Depth Selection")
+        assert "interaction-shapes.md" in _section("Reference Loading")
+        assert "bulk" in _section("Depth Selection").lower()
+
+    def test_reference_covers_the_three_shapes_with_a_wrong_right_pair_each(self):
+        content = _ref("interaction-shapes.md")
+        assert len(content.splitlines()) >= 80
+        for heading in ("Bulk operations", "Long-running operations", "Webhooks"):
+            assert LINT.find_section(content, heading), f"missing section: {heading}"
+        assert content.count("WRONG:") >= 3 and content.count("RIGHT:") >= 3
+
+    def test_new_anti_examples_exist(self):
+        content = _ref("api-anti-examples.md")
+        assert "AE-15" in content and "AE-16" in content

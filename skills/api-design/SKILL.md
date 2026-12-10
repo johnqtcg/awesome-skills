@@ -5,8 +5,9 @@ description: >
   reviewing existing API contracts, planning API versioning, or standardizing error models.
   Covers resource modeling (URL/naming), HTTP method semantics, status code selection,
   error model consistency, pagination/filtering/sorting, idempotency keys, concurrency
-  control (ETag/If-Match), object-level authorization (IDOR prevention), rate limiting,
-  backward compatibility assessment, and OpenAPI-ready output. Use even for "just add
+  control (ETag/If-Match), authorization at object, function and property level (IDOR,
+  mass assignment), rate limiting, bulk/async/webhook shapes, backward compatibility
+  assessment, and OpenAPI-ready output. Use even for "just add
   an endpoint" — inconsistent APIs compound into integration nightmares that are
   extremely expensive to fix after clients depend on them.
 ---
@@ -28,6 +29,7 @@ description: >
 | Format review output                   | §9 Output Contract                       |
 | Deep-dive error model patterns         | `references/error-model-patterns.md`     |
 | Check compatibility rules              | `references/compatibility-rules.md`      |
+| Design bulk / long-running / webhooks  | `references/interaction-shapes.md`       |
 
 ---
 
@@ -42,16 +44,18 @@ description: >
 - Pagination, filtering, sorting, search patterns
 - Idempotency (Idempotency-Key header, retry safety)
 - Concurrency control (ETag, If-Match, optimistic locking)
-- Auth/AuthZ per endpoint, IDOR prevention
+- Auth/AuthZ per endpoint at object, function and property level (IDOR, BFLA, mass assignment)
 - Rate limiting (per-actor, 429 + Retry-After)
+- Bulk, long-running (async) and webhook interaction shapes
 - Versioning, backward compatibility, deprecation planning
 - OpenAPI/Swagger contract generation
 
 **Out of scope** — delegate to dedicated skills:
 
 - API integration testing → `api-integration-test`
-- gRPC/Protobuf design → separate skill
-- Application code implementation → `go-code-reviewer`
+- gRPC/Protobuf design — not covered. Items 6, 8, 9 and 13 carry over in spirit, but the
+  checklist is written for HTTP (URLs, status codes, headers) and is not a gRPC review
+- Reviewing the Go code that implements an endpoint → `go-code-reviewer` / `go-review-lead`
 
 ---
 
@@ -97,7 +101,7 @@ A trigger does exactly one of two things, and **never lowers an obligation**:
   under risk, they just never shrink.
 
 If you cannot tell whether a trigger applies, record that in §9.9 and score the item `N/A`.
-Do not assume the strict reading.
+Do not assume either reading: an unknown trigger is not an absent one.
 
 ### 2.3 Where severity is decided
 
@@ -131,7 +135,7 @@ Execute gates in order. Each gate has a **STOP** condition.
 | **Who consumes this API?** | Frontend / mobile / partner / service-to-service — drives auth, versioning, error detail | See mode rule below |
 | **Latency / consistency SLA** | Determines sync vs async patterns | Assume sync, best-effort; record in §9.9 |
 | **Public vs internal** | Public APIs need stricter versioning and deprecation windows | See mode rule below |
-| **Risk triggers present?** | Raises the severity of [D]/[C] findings and can add obligations (§2.2) | Assume none; record the assumption |
+| **Risk triggers present?** | Raises the severity of [D]/[C] findings and can add obligations (§2.2) | **Unknown is not absent.** Infer from the material first (a `/payments` path is T1). If still unknown, record it in §9.9 and score the items that depend on it `N/A` — never assume the lenient or the strict reading |
 
 **Mode rule — this is the only correct reading of an unknown consumer:**
 
@@ -156,7 +160,7 @@ Execute gates in order. Each gate has a **STOP** condition.
 
 ### Gate 4: Output Completeness
 
-Before delivering, verify all §9 Output Contract sections are present. §9.9 Uncovered Risks must never be empty.
+Before delivering, verify every §9 Output Contract section the mode requires is present. §9.9 Uncovered Risks must never be empty.
 
 ---
 
@@ -169,7 +173,8 @@ Before delivering, verify all §9 Output Contract sections are present. §9.9 Un
 | **Deep** | Public/partner API, versioning strategy, deprecation, governance | 1–4 | Both reference files |
 
 **Force Standard or higher** when any signal appears:
-pagination/filtering design, idempotency requirement, versioning discussion, breaking change assessment, public API, multi-consumer API, any risk trigger T1–T6.
+pagination/filtering design, idempotency requirement, versioning discussion, breaking change assessment, public API, multi-consumer API, bulk / long-running / webhook endpoints, any risk trigger T1–T6.
+Load `references/interaction-shapes.md` at any depth when item 17 applies.
 
 ---
 
@@ -188,6 +193,7 @@ and never silently upgrade an assumption into a finding.
 **Hard rules**:
 - Never claim an API is "backward compatible" without reviewing the actual existing contract.
 - In Degraded/Minimal mode, list every assumption in §9.9, and mark unassessed scorecard items `N/A` — never `FAIL`.
+- A review whose Critical items cannot all be assessed ends **INCOMPLETE**, never PASS (§8.2). Minimal mode therefore never prints PASS.
 
 ---
 
@@ -225,6 +231,8 @@ Each item shows its nature tag (§2.1) and the scorecard item it feeds (§8), or
 
    Never swap 401 and 403 — the distinction is the whole signal a client needs to decide whether retrying with fresh credentials is worth it. That one **is** [P].
 
+   **PATCH states its format [D].** JSON Merge Patch (RFC 7396, `application/merge-patch+json`): an absent member is left alone and `null` **removes** it, so a field that must be *set* to null cannot be expressed. JSON Patch (RFC 6902, `application/json-patch+json`) is the choice for array edits and test-and-set. "Send the changed fields" with neither named leaves absent-versus-null undefined — a validation gap (item 10). PATCH is neither safe nor idempotent by definition (RFC 5789 §2).
+
 ### 6.2 Safety & Authorization
 
 3. **[P] Error transport integrity** → `C2`. Four properties, and only these four are invariants:
@@ -247,16 +255,21 @@ Each item shows its nature tag (§2.1) and the scorecard item it feeds (§8), or
    *different shape per endpoint*, which is item 3's third invariant, not this rule.
    Load `references/error-model-patterns.md` for the standard code list.
 
-5. **[P] No internal or sensitive data in responses** → `C3` · *Triggers: T6*. Never return stack traces, SQL text, driver messages, internal hostnames, file paths, or credentials. Also keep **server-side observability out of the client contract**: metric names, audit subject/tenant/role, and permission-evaluation traces belong in your logs and audit sink, keyed by `trace_id`. Echoing them back leaks authorization state to the caller and couples the client contract to internal monitoring names. Under **T6** two further requirements bind: return only the regulated fields the caller actually needs (data minimization — a full record because "the client might want it" is a disclosure), and never echo a submitted regulated value back inside `details[]` of a validation error.
+5. **[P] No internal or sensitive data in responses** → `C3` · *Triggers: T6*. Never return stack traces, SQL text, driver messages, internal hostnames, file paths, or credentials. Also keep **server-side observability out of the client contract**: metric names, audit subject/tenant/role, and permission-evaluation traces belong in your logs and audit sink, keyed by `trace_id`. Echoing them back leaks authorization state to the caller and couples the client contract to internal monitoring names. Under **T6** two further requirements bind: return only the regulated fields the caller actually needs (data minimization — a full record because "the client might want it" is a disclosure), and never echo a submitted regulated value back inside `details[]` of a validation error. Also under T6, a response carrying personal data states `Cache-Control: private` (or `no-store`): RFC 9111 §3.5 stops a shared cache reusing a response to a request that carries an `Authorization` header (absent `public`, `s-maxage` or `must-revalidate`), but a cookie-authenticated request gets no such protection.
 
-6. **[P] Object-level authorization is performed** → `C1`. Every endpoint that reaches a resource by ID MUST verify that *this caller* may reach *that specific resource* — ownership, tenant scope, or role. `GET /users/{id}` must not serve another user's record merely because the request is authenticated. This is OWASP API Security #1 (Broken Object Level Authorization). The **check** is the non-negotiable part; the status code returned on denial is item 7.
+6. **[P] Authorization is performed at object, function and property level** → `C1`. Three questions, each a security invariant:
+   - **Object level** (OWASP API1:2023, BOLA) — every endpoint that reaches a resource by ID MUST verify that *this caller* may reach *that specific resource*: ownership, tenant scope, or role. `GET /users/{id}` must not serve another user's record merely because the request is authenticated.
+   - **Function level** (API5:2023, BFLA) — privileged operations (admin routes, `POST /orders/{id}/refund`, role changes) check the caller's role or scope **per operation**. Being allowed to read an order does not allow refunding it.
+   - **Property level** (API3:2023, BOPLA) — a write binds only an allowlist of client-writable fields. Server-owned fields (`role`, `is_admin`, `owner_id`, `tenant_id`, `status`, `price`) are rejected or ignored, never bound from the request body (mass assignment); on reads, return only the fields this caller may see (item 5).
+
+   The **checks** are the non-negotiable part; the status code returned on denial is item 7.
 
 7. **[C] Denial status policy** → `—` (report only). Both 403 and 404 are legitimate; OWASP accepts either, and forbids only 200. Choose by whether the resource's *existence* is confidential:
    - **404** when existence itself is secret — enumerable IDs, cross-tenant resources, per-user objects in a shared ID space.
    - **403** when existence is not secret and a clear denial aids the caller — a teammate lacking a role on a known shared resource, admin tooling, internal APIs.
    - **Consistency is the security property.** Mixing 403 and 404 across one resource class *is* the enumeration oracle you were trying to close. Log both identically server-side.
 
-8. **[C] Retry-safety policy for mutations** → `S2` · *Triggers: T1, T2, T3*. A POST or action endpoint whose replay would double-charge, double-allocate, or re-send needs a stated answer to "what happens on retry". Valid options include an `Idempotency-Key` header, a client-supplied natural key the server dedupes on, an exactly-once consumer, or a documented "replays are harmless here". **Under T1/T2/T3 having no stated answer is a FAIL**; elsewhere it is a WARN, and an append-only endpoint with no external effect is a PASS. If you choose `Idempotency-Key`, production-grade keys need: (a) **scope** — tenant + subject + method + path, so two callers cannot collide; (b) **request fingerprint** — same key with a different body → 409; (c) **TTL** — default 24h, chosen as *max client retry window + clock skew*; (d) **replay indicator** — `X-Idempotent-Replayed: true` on a cache hit.
+8. **[C] Retry-safety policy for mutations** → `S2` · *Triggers: T1, T2, T3*. A POST or action endpoint whose replay would double-charge, double-allocate, or re-send needs a stated answer to "what happens on retry". Valid options include an `Idempotency-Key` header, a client-supplied natural key the server dedupes on, an exactly-once consumer, or a documented "replays are harmless here". **Under T1/T2/T3 having no stated answer is a FAIL, and a *blocking finding* (§8.2)** — a double charge cannot be repaired by fixing the API later; elsewhere it is a WARN, and an append-only endpoint with no external effect is a PASS. If you choose `Idempotency-Key`, production-grade keys need: (a) **scope** — tenant + subject + method + path, encoded so field boundaries cannot blur, so two callers cannot collide; (b) **request fingerprint** — same key with a different body → 409; (c) **TTL** — default 24h, chosen as *max client retry window + clock skew*; (d) **replay indicator** — `X-Idempotent-Replayed: true` on a cache hit; (e) **atomicity** — the key is recorded in the **same transaction** as the effect, or a crash between the two re-opens the double charge; (f) **in-flight duplicates** — a duplicate that arrives while the first request is still running waits for it or gets a distinct 409, never a second execution. Recipe and pitfalls: `references/error-model-patterns.md` §7.
 
 9. **[C] Write-conflict policy** → `S2` · *Triggers: T4*. Concurrent updates resolve either by optimistic locking (`ETag` + `If-Match`, 412 on mismatch) or by last-write-wins. LWW is a legitimate choice, and the reportable failure is an **unstated** policy — never the absence of ETag. Under **T4** apply §8.1 by asking which of three things is true, in this order:
    - **No policy stated** → FAIL. Nobody knows what a concurrent write does.
@@ -269,7 +282,7 @@ Each item shows its nature tag (§2.1) and the scorecard item it feeds (§8), or
 
 ### 6.3 Query & Pagination
 
-11. **[D] Pagination bounded and stable** → `S4` · *Triggers: T5*. Cursor-based for large or high-churn datasets; offset-based for small, searchable, or page-numbered admin UX. Enforce a server-side max `limit`. Always sort on a **stable** key — append a unique tie-breaker (e.g. `id`) so page boundaries are deterministic when the primary sort key has duplicates.
+11. **[D] Pagination bounded and stable** → `S4` · *Triggers: T5*. Cursor-based for large or high-churn datasets; offset-based for small, searchable, or page-numbered admin UX. Enforce a server-side max `limit`. Always sort on a **stable** key — append a unique tie-breaker (e.g. `id`) so page boundaries are deterministic when the primary sort key has duplicates. The cursor is **opaque** — clients never parse or build it — so its encoding can change without a version bump. A cursor endpoint returns no total count (computing it needs the full scan the cursor exists to avoid); the end of the collection is an absent or null `nextCursor`.
 
 12. **[D] Filtering, sorting, and search constrained** → `H3`. Only allowlisted fields may be filtered or sorted; reject unknown fields with 400 + error code. Never interpolate filter values into a query. Keep full-text search on its own `q` parameter or `/search` endpoint rather than overloading filter params.
 
@@ -287,7 +300,9 @@ Each item shows its nature tag (§2.1) and the scorecard item it feeds (§8), or
 
 15. **[C] Rate-limit policy** → `H4` · *Triggers: T5*. Valid options run from a per-actor quota returning 429 (with `Retry-After` recommended — RFC 6585 §4 makes it a MAY, so never fail on its absence) through to an explicit "no limit; capacity bounded by the upstream gateway". **Under T5 no stated policy is a FAIL**; for trusted internal callers it is a WARN. What is reportable is silence — nobody knowing whether a limit exists — never the option chosen.
 
-16. **[C] Operational contract documented** → `—` (report only). If the service exposes health/readiness endpoints or middleware, state the shape: a liveness probe (`GET /healthz` — is the process alive) split from a readiness probe (`GET /readyz` — are dependencies reachable), whether those probes are authenticated (unauthenticated probes are simpler but disclose service state — a threat-model call), and middleware order. A common ordering is Recovery → CORS → Logging → RateLimit → Auth → Handler, because CORS preflight carries no token and rate limiting should absorb credential brute-force before auth. Deviations are fine when argued against those reasons.
+16. **[C] Operational contract documented** → `—` (report only). If the service exposes health/readiness endpoints or middleware, state the shape: a liveness probe (`GET /healthz` — is the process alive) split from a readiness probe (`GET /readyz` — are dependencies reachable), whether those probes are authenticated (unauthenticated probes are simpler but disclose service state — a threat-model call), and middleware order. A sound ordering is **Logging → Recovery** → CORS → RateLimit → Auth → Handler. Logging goes *outside* Recovery: a panic unwinds through an inner Logging middleware before Recovery writes its 500, so that request is never logged — measured on Go `net/http`, the client got a 500 and the log got zero lines, while with Logging outermost the 500 was logged. CORS precedes Auth because a preflight carries no token; rate limiting precedes Auth so credential brute-force is absorbed before it reaches the credential check. Deviations are fine when argued against those reasons.
+
+17. **[D] Non-CRUD interaction shapes declared** → `—` (report only). If the API has bulk endpoints, long-running operations or webhooks, the contract states the shape; details in `references/interaction-shapes.md`. *Bulk*: per-element results, per-element authorization (item 6) and a size cap. *Long-running*: 202 plus a status monitor to poll (RFC 9110 §15.3.3), with defined result and cancel behaviour. *Webhooks*: signed deliveries carrying an event ID the consumer can dedupe on, at-least-once delivery, and a stated retry schedule.
 
 ---
 
@@ -334,7 +349,7 @@ WRONG: "Bug: API returns 500 when email is missing"
 RIGHT: "API design gap: POST /users lacks input validation spec — no defined behavior for missing required fields"
 ```
 
-Extended anti-examples (AE-7 through AE-14) in `references/api-anti-examples.md`.
+Extended anti-examples (AE-7 through AE-16) in `references/api-anti-examples.md`.
 
 ---
 
@@ -379,13 +394,14 @@ slots, and combined with another Standard failure that can produce an overall FA
 is intended: an unanswered concurrency question on a genuinely contended resource is a
 real defect. What cannot happen is an overall FAIL caused by disagreeing with a stated
 policy, and no [C] rule feeds a Critical item, so contextual judgement can never trip the
-any-FAIL tier.
+any-FAIL tier. The one [C] silence that does set the verdict directly — retry safety under
+T1–T3 — does so as a blocking finding (§8.2), never by occupying a Critical slot.
 
 ### Critical — any FAIL means overall FAIL
 
 Security and protocol integrity only. Nothing cosmetic belongs in this tier.
 
-- [ ] `C1` Object-level authorization performed on every resource-by-ID endpoint (item 6)
+- [ ] `C1` Object-level authorization performed on every resource-by-ID endpoint, function-level on privileged operations, property-level on writable fields (item 6)
 - [ ] `C2` Failures carry a non-2xx status and a stable machine-identifiable discriminator, in one shape across the API — any consistent format, RFC 9457 included (item 3)
 - [ ] `C3` No internal implementation detail, authorization state, or sensitive data in responses (item 5)
 
@@ -404,12 +420,38 @@ Security and protocol integrity only. Nothing cosmetic belongs in this tier.
 - [ ] `H3` Filtering, sorting, and search constrained to allowlists (item 12)
 - [ ] `H4` Rate-limit policy stated — including an explicit "none needed" (item 15)
 
-**Verdict**: `X/12`; Critical: `Y/3`; Standard: `Z/5`; Hygiene: `W/4`.
-PASS requires: Critical 3/3 AND Standard ≥4/5 AND Hygiene ≥3/4.
-`N/A` items are excluded from both numerator and denominator; report the reduced denominator explicitly.
+### 8.2 Verdict
+
+**Verdict**: `X/12`; Critical: `Y/3`; Standard: `Z/5`; Hygiene: `W/4`. Count assessed items
+only: `N/A` items leave both numerator and denominator, and the reduced denominators are reported.
+
+The Standard and Hygiene thresholds are written for a fully assessed tier. With `N/A` items
+the **same ratio applies to the assessed items, rounded up**, so a smaller tier never gets an
+easier bar:
+
+| Assessed items in the tier | 5 | 4 | 3 | 2 | 1 |
+|----------------------------|:-:|:-:|:-:|:-:|:-:|
+| Standard must pass         | 4 | 4 | 3 | 2 | 1 |
+| Hygiene must pass          | — | 3 | 3 | 2 | 1 |
+
+A tier with no assessed items is reported as unassessed and imposes nothing. The verdict has
+three values, decided in this order:
+
+1. **FAIL** — an assessed Critical item FAILs; or a **blocking finding** is open; or Standard
+   or Hygiene falls short of the table.
+2. **INCOMPLETE** — no FAIL, but a Critical item is `N/A`. A PASS vouches for authorization,
+   error transport and data leakage; a review that could not look at one of them cannot vouch.
+   A Minimal-mode review ends here or in FAIL, never in PASS.
+3. **PASS** — otherwise.
+
+A **blocking finding** is a FAIL on item 8 under T1–T3: a replayable money, quota or
+irreversible-effect endpoint with no stated retry answer. The tier arithmetic tolerates one
+failed Standard item because most Standard defects can be repaired in the next release; a
+double charge cannot. A blocking finding sets the verdict directly and needs no Critical slot.
 
 **Report-only rules** (never scored, always surfaced in §9.9 when undocumented):
-default error envelope (item 4), denial status policy (item 7), operational contract (item 16).
+default error envelope (item 4), denial status policy (item 7), operational contract (item 16),
+non-CRUD interaction shapes (item 17).
 Item 4 is deliberately unscored: deviating from the house envelope is a [D] matter, and a
 consistent RFC 9457 API must not lose a Critical point for it.
 
@@ -417,7 +459,7 @@ consistent RFC 9457 API must not lose a Critical point for it.
 
 ## §9 Output Contract
 
-Every API design review MUST produce these sections. Write "N/A — [reason]" if inapplicable.
+Every review produces the sections its mode requires (table below). Write "N/A — [reason]" for a required section that does not apply.
 
 ```
 ### 9.1 Context Gate
@@ -447,6 +489,15 @@ Every API design review MUST produce these sections. Write "N/A — [reason]" if
 | Area | Reason | Impact | Follow-up |
 ```
 
+**Required by mode** — a section marked "—" is produced only when asked for or when a finding cites it, so a three-endpoint review is not buried in design artefacts:
+
+| Sections | design | governance | review |
+|----------|:------:|:----------:|:------:|
+| 9.1, 9.2, 9.9, findings, scorecard summary | ✓ | ✓ | ✓ |
+| 9.3 Endpoint table, 9.5 Error model | ✓ | ✓ | — |
+| 9.4 Request/response design, 9.8 OpenAPI elements | ✓ | — | — |
+| 9.6 Pagination/filtering, 9.7 Compatibility (Standard/Deep) | ✓ | ✓ | 9.7 when a change is under review |
+
 **Finding format** — every finding carries its nature tag, the triggers that were live, and the severity §8.1 assigns, so a reader can re-derive the verdict:
 `[P|D|C] <scorecard id or —> <triggers or none> <PASS|WARN|FAIL|N/A> — <evidence>`
 
@@ -458,7 +509,8 @@ Every API design review MUST produce these sections. Write "N/A — [reason]" if
 
 **Scorecard summary** (append after §9.9):
 ```
-Scorecard: X/12 — Critical Y/3, Standard Z/5, Hygiene W/4 — PASS/FAIL
+Scorecard: X/12 — Critical Y/3, Standard Z/5, Hygiene W/4 — PASS/FAIL/INCOMPLETE
+Blocking findings: [none, or item 8 on <endpoint>]
 Risk triggers: [T1..T6 present, or none identified]
 Data basis: [full context | degraded | minimal | planning]
 ```
@@ -472,3 +524,4 @@ Data basis: [full context | degraded | minimal | planning]
 | Standard or Deep depth | `references/error-model-patterns.md` |
 | Deep depth, or breaking change signals | `references/compatibility-rules.md` |
 | Extended anti-example matching | `references/api-anti-examples.md` |
+| Bulk, long-running or webhook endpoints (item 17) | `references/interaction-shapes.md` |

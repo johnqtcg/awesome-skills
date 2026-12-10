@@ -23,16 +23,16 @@ Hand-written totals drift the moment a test is added. These are verified by
 `test_declared_counts_match_reality` in `test_golden_scenarios.py`.
 
 <!-- coverage-counts
-test_doc_lint.py: 15
-test_golden_scenarios.py: 40
-test_skill_contract.py: 90
-linter_rules: 17
-fixtures: 22
+test_doc_lint.py: 20
+test_golden_scenarios.py: 43
+test_skill_contract.py: 116
+linter_rules: 22
+fixtures: 24
 -->
 
-Collected case count is higher than the function count because five test functions
-are parametrized (once per linter rule, twice per spec-optional status code, once
-per fixture, once per defect fixture).
+Collected case count is higher than the function count because several test functions
+are parametrized (once per linter rule, per scaling-table cell, per coverage checkpoint,
+per spec-optional status code, per fixture).
 
 ## 2. Documentation Linter Rules
 
@@ -58,6 +58,11 @@ this skill, or because a structural invariant silently drifted.
 | AD016 | Spec-optional companions are not shown as mandatory: 201/`Location`, 202/status monitor, 422-for-validation, 429/`Retry-After` | RFC 9110 §15.3.2, §15.3.3, §15.5.21; RFC 6585 §4 |
 | AD017 | Every rule declares the triggers it reasons about; each declared trigger is defined in §2.2; no trigger is orphaned | Scoping + reachability |
 | AD018 | 410-vs-404 and 422-vs-400 stay `[D]` choices — no "X (not Y)" or "must return X" | Consistency with the status table |
+| AD019 | An unknown risk trigger makes the dependent items `N/A`; Gate 2 never says "assume none" (it once did, against §2.2 and §5, so two readings gave two verdicts) | Internal consistency |
+| AD020 | Middleware ordering puts Logging outside Recovery, so a panicking request is still logged | Measured on Go `net/http`: Recovery outermost gave the client a 500 and the log zero lines |
+| AD021 | The `N/A` threshold-scaling table in §8.2 equals ceil(assessed × k/n) for the 4-of-5 and 3-of-4 tiers; §8.2 defines FAIL, INCOMPLETE, PASS and the blocking finding | Arithmetic |
+| AD022 | Idempotency scope, key and fingerprint pseudocode encode a tuple, never a bare `+` join (`("t1","2u")` and `("t12","u")` collide) | Key-collision analysis |
+| AD023 | Coverage floor — 8 topic axes, 19 checkpoints, each with its own mutation: function-level and property-level authorization, PATCH format, response caching, opaque cursor, idempotency atomicity, in-flight duplicates, interaction shapes | Structural |
 
 ## 3. Rule Nature and Severity
 
@@ -69,7 +74,7 @@ live risk triggers.
 | Nature | Checklist items | What it means |
 |--------|:---------------:|---------------|
 | `[P]` Invariant | 6 | A spec requires it, or violating it is a security defect |
-| `[D]` Convention | 5 | House default; any consistent, stated alternative is equally correct |
+| `[D]` Convention | 6 | House default; any consistent, stated alternative is equally correct |
 | `[C]` Policy | 5 | A decision the owner must make; the review checks it was made, never which option |
 
 Severity lives in exactly one place — the §8.1 decision table — and is a function of
@@ -103,6 +108,17 @@ on a record a batch job also writes — not a preference. Fixtures API-021 and A
 both sides of that line, both with T4 live.
 
 
+### The verdict (§8.2)
+
+Tier arithmetic used to be one line — "Standard ≥4/5, Hygiene ≥3/4" — and had three holes, each
+now closed and tested:
+
+| Hole | Now | Guard |
+|------|-----|-------|
+| `N/A` left the denominator but not the threshold, so "Hygiene ≥3/4" was unreachable with two `N/A` | The same ratio applies to the assessed items, rounded up, in a table | AD021 binds the table to the headings; `TestVerdictSemantics` runs the edge cases |
+| A Minimal-mode review, with authorization unassessed, could print PASS | A third value, INCOMPLETE, whenever a Critical item is `N/A`; FAIL still outranks it | `test_minimal_mode_can_never_print_pass`, `test_a_real_failure_outranks_incomplete` |
+| One failed Standard item was tolerated, so a replayable money-moving POST (S2 alone) left the verdict at PASS | A **blocking finding** — item 8 failing under T1–T3 — sets the verdict directly, without taking a Critical slot (AD010 still holds) | `test_a_blocking_finding_overrides_the_tier_arithmetic`, fixtures API-004 and API-024 |
+
 ## 4. Golden Fixtures
 
 | ID | Title | Type | Severity | Scorecard item |
@@ -129,6 +145,8 @@ both sides of that line, both with T4 live.
 | API-020 | Unbounded limit and unstable sort | defect | standard | S4 |
 | API-021 | T4 live, stated LWW premise falsified by a 2nd writer | defect | standard | S2 |
 | API-022 | **FP** — T4 live, multi-writer LWW stated honestly | false_positive | none | — |
+| API-023 | Mass assignment — PATCH body binds `role` and `tenant_id` | defect | critical | C1 |
+| API-024 | Idempotency key recorded in Redis after the charge commits | defect | standard | S2 |
 
 Fixture severity is **not** hand-asserted. `test_defect_severity_matches_doc_tier`
 parses SKILL.md §8, resolves the tier of the cited scorecard item, and compares.
@@ -155,11 +173,11 @@ the fixture (AD012 + `test_each_cites_an_existing_license_anchor`).
 
 | Item | Tier | Fixture |
 |------|------|---------|
-| C1 | Critical | API-005 |
+| C1 | Critical | API-005 (object level), API-023 (property level) |
 | C2 | Critical | API-002, API-003; negative case API-016 (RFC 9457 must PASS) |
 | C3 | Critical | API-017 |
 | S1 | Standard | API-018 |
-| S2 | Standard | API-004, API-021; negative cases API-014 and API-022 (documented LWW must PASS, even under T4) |
+| S2 | Standard | API-004, API-021, API-024; negative cases API-014 and API-022 (documented LWW must PASS, even under T4) |
 | S3 | Standard | API-019 |
 | S4 | Standard | API-020 |
 | S5 | Standard | API-006; negative case API-015 (field reorder must PASS) |
@@ -183,6 +201,7 @@ green suite read as full coverage.
 | No false-positive fixture for over-strict URL nesting depth | Medium | The ≤2-level guidance has a documented exception for authorization-boundary paths, which nothing tests |
 | No fixture for a `[D]` deviation that is consistent and stated | Medium | §8.1 says that PASSes; no fixture pins the behaviour, so a regression to "any deviation is a finding" would not be caught |
 | No fixture where a `[D]` rule escalates because its declared trigger is live | Low | Item 11 declares T5 and API-020 exercises it, but nothing tests that an *undeclared* trigger fails to escalate — AD017 covers the doc side only |
-| Long-running operation (202 Accepted) fixture | Low | 202 is covered by AD016 as a table row, but no scenario exercises an async flow end to end |
-| Webhook API design fixture | Low | Mentioned in consumer types, no dedicated fixture |
+| Fixtures for item 17 shapes (bulk, long-running, webhook) | Low | Item 17 is report-only, so no scorecard tier exists for a fixture to derive its severity from; AD023 guards the text instead |
+| No fixture for function-level authorization, or for PATCH absent-versus-null | Medium | Both are guarded only by AD023 presence checks; API-023 exercises the property-level bullet of item 6 |
+| The verdict oracle re-implements §8.2 | Low | `TestVerdictSemantics` binds the scaling table to the doc (AD021) and pins the edge cases, but the FAIL / INCOMPLETE / PASS ordering is checked by position and wording, not by running a reviewer |
 | gRPC/Protobuf, GraphQL | N/A | Explicitly out of scope for a REST skill |

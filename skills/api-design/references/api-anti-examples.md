@@ -197,3 +197,53 @@ single non-conformant consumer into a property of JSON.
 **Right** report: "`UserResp` field order changed. Non-breaking under RFC 8259.
 Verify consumer `legacy-billing-gateway`, which prefix-matches the response
 body, before deploying — that consumer is non-conformant and needs a fix."
+
+---
+
+## AE-15 [P]: Binding the request body onto the stored record (mass assignment)
+
+```
+PATCH /api/v1/users/123        (caller is user 123, role "member")
+{"display_name": "Bob", "role": "admin"}
+→ 200 OK  {"id": "123", "display_name": "Bob", "role": "admin"}
+```
+
+**Problem**: mass assignment — the handler decodes the body straight into the persistence struct,
+so the caller can set any field that struct has: `role`, `owner_id`, `tenant_id`, `status`, `price`. The
+object-level check passed, because this *is* user 123's record; the property-level check was
+never written. This is OWASP API3:2023 (Broken Object Property Level Authorization), and it turns
+"edit my profile" into privilege escalation. It is a **C1** failure under item 6, not a
+validation nicety.
+
+**Right**: bind into a request type that carries only the client-writable fields, and copy it onto
+the record explicitly — the field that must not be set has nothing to bind to:
+
+```
+PatchUserRequest { display_name: optional string }        // no `role` member exists
+```
+
+A server-owned field that the client sends anyway is either ignored or, better, rejected: silence
+hides a client bug and the caller believes the write took effect. The skill's default is `422`
+with a `details[]` entry coded `immutable`; a consistent `400` is equally valid.
+
+---
+
+## AE-16 [C]: Idempotency key recorded outside the effect's transaction
+
+```
+BEGIN; charge(order); COMMIT;
+redis.SET("idem:" + key, response, EX=86400)      // a second step, in a second system
+```
+
+**Problem**: a crash between the two leaves a charge with no key, so the client's retry finds
+nothing and charges again — the double charge the key was meant to prevent. Swapping the order
+fails the other way: a key is recorded and the customer is never charged. A second request that
+arrives while the first is still running is the same hole from a different side.
+
+**Right**: when the effect is in your database, insert the key row in the **same transaction**
+with a unique constraint on the storage key, so a duplicate waits on or fails against the index.
+When the effect is external (a payment provider), commit an `in_progress` record with a lease
+first, pass the key to the provider as its own idempotency key, and answer a duplicate with
+`409` `idempotency_in_progress`. A Redis-only key is acceptable when the residual crash window is
+stated. Binding under T1–T3, where the missing answer is a blocking finding (§8.2 of the
+SKILL.md); the full recipe is in `error-model-patterns.md` §7.
