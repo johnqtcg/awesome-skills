@@ -29,7 +29,9 @@ catch it. An inventory nobody checks is a claim, not a record.
 | `scripts/deep_research_lib/web.py` | public-network-only HTTP(S), DNS/IP pinning, TLS hostname verification, redirect revalidation |
 | `scripts/run_regression.sh` | the regression entry point; fails on a missing dependency or any skip |
 | `scripts/tests/COVERAGE.md` | rule-to-behavior coverage matrix; its counts are derived and asserted |
-| `scripts/tests/claim_support_corpus.json` | adversarial claim-vs-excerpt corpus with recall and false-positive thresholds |
+| `scripts/tests/claim_support_corpus.json` | adversarial claim-vs-excerpt corpus (conflict, supported, lexically-opposed, overstated) with recall and false-positive thresholds |
+| `scripts/tests/captured/ddg_lite_results_2026-12-10.html` | a real DuckDuckGo Lite result page (hidden form values redacted); its protocol-relative result links are what the old decoder dropped |
+| `scripts/tests/captured/ddg_lite_challenge_2026-12-10.html` | a real DuckDuckGo Lite bot-challenge page (hidden form value redacted) |
 | `scripts/tests/golden/behavior_confidence_high.json` | see file header |
 | `scripts/tests/golden/behavior_confidence_medium.json` | see file header |
 | `scripts/tests/golden/behavior_degradation_blocked.json` | see file header |
@@ -54,7 +56,7 @@ catch it. An inventory nobody checks is a claim, not a record.
 | `scripts/tests/test_session_budget.py` | cumulative/multiprocess budget and report-source ceiling tests |
 | `scripts/tests/test_skill_contract.py` | documentation-to-code seam; guards this file and SKILL.md |
 | `scripts/tests/test_subcommand_smoke.py` | offline CLI end-to-end tests |
-| `scripts/tests/test_web_security.py` | local-scheme, private-address, mixed-DNS, redirect, and DNS-pinning negative tests |
+| `scripts/tests/test_web_security.py` | local-scheme, private-address, mixed-DNS, redirect, and DNS-pinning negative tests; no-DNS environments reserve no budget |
 
 ## Session ledger locking
 

@@ -93,6 +93,10 @@ MULTIPLICITY_SIGNALS = (
     "different",
     "various",
     "pros and cons",
+    "claims",
+    "statements",
+    "这些说法",
+    "几个说法",
     "哪些",
     "多种",
     "各种",
@@ -179,6 +183,59 @@ PROVIDER_SIGNALS = (
     "腾讯云",
     "华为云",
 )
+# A single claim to check is the Quick row of SKILL.md's mode table. Measured
+# 2026-12-10: "Is it true that ...", "verify: ..." and "核实一下：..." all routed
+# to Standard on the default branch, so the table and the classifier disagreed.
+VERIFY_SIGNALS = (
+    "is it true",
+    "is it really",
+    "is this true",
+    "fact-check",
+    "fact check",
+    "verify that",
+    "verify whether",
+    "verify if",
+    "verify:",
+    "confirm that",
+    "confirm whether",
+    "核实",
+    "求证",
+    "查证",
+    "是否属实",
+    "是真的吗",
+)
+# A decision someone will be held to, or a production risk: SKILL.md's Deep row.
+DECISION_STAKES_SIGNALS = (
+    "board memo",
+    "board meeting",
+    "for the board",
+    "investment committee",
+    "vendor contract",
+    "董事会",
+    "投资委员会",
+)
+# Asking whether something is safe or reliable in production is a
+# production-impacting decision even without the word "security".
+PRODUCTION_RISK_RE = re.compile(
+    r"\b(?:safe|safely|risky|risk|rely|reliable|okay|ok)\b[^.?!]{0,80}\bproduction\b"
+    r"|\bproduction\b[^.?!]{0,80}\b(?:safe|safely|risky|risk|rely|reliable)\b"
+    r"|生产环境[^。？！]{0,40}(?:安全|可靠|风险|能否|可以)"
+)
+# Three or more named options in one comparison: "Kafka, Pulsar and RabbitMQ",
+# "A vs B vs C", "A、B 和 C".
+OPTION_LIST_RE = re.compile(
+    r"\b[\w.+#-]+(?:,\s*[\w.+#-]+)+,?\s+(?:and|or)\s+[\w.+#-]+"
+    r"|\bvs\.?\s+\S+\s+vs\b"
+    r"|[\w.+#-]+(?:、[\w.+#-]+)+\s*(?:和|与|或)\s*[\w.+#-]+"
+)
+# An outside authority the local code is checked against: that makes the work
+# hybrid. `docs/...` is a repository path, not an outside source.
+EXTERNAL_REFERENCE_RE = re.compile(
+    r"\b(?:docs|documentation|spec|specification|rfc\s?\d+|upstream|"
+    r"recommend(?:s|ed|ation)?|according to)\b(?!/)"
+    r"|官方|文档|推荐|规范"
+)
+
 QUESTION_STARTS = (
     "what ",
     "which ",
@@ -207,7 +264,9 @@ def classify_research_kind(request: str) -> Tuple[str, str]:
         (signal for signal in CODEBASE_SIGNALS if signal in text), ""
     )
     path_match = REPOSITORY_PATH_RE.search(text)
-    has_external = any(signal in text for signal in EXTERNAL_SIGNALS)
+    has_external = any(signal in text for signal in EXTERNAL_SIGNALS) or bool(
+        EXTERNAL_REFERENCE_RE.search(REPOSITORY_PATH_RE.sub(" ", text))
+    )
     if phrase_hit:
         local_basis = f"codebase-phrase:{phrase_hit}"
     elif path_match:
@@ -243,9 +302,15 @@ def select_research_mode(
     provider_count = sum(1 for signal in PROVIDER_SIGNALS if signal in text)
     explicit_deep = any(signal in text for signal in DEEP_SIGNALS)
     explicit_quick = any(signal in text for signal in QUICK_SIGNALS)
+    high_stakes = any(signal in text for signal in DECISION_STAKES_SIGNALS)
+    production_risk = bool(PRODUCTION_RISK_RE.search(text))
+    many_options = has_comparison and bool(OPTION_LIST_RE.search(text))
+    single_claim = any(signal in text for signal in VERIFY_SIGNALS)
 
     if explicit_deep or (has_comparison and provider_count >= 2):
         return "deep", "auto:high-complexity-or-risk"
+    if high_stakes or production_risk or many_options:
+        return "deep", "auto:decision-stakes"
     # An explicit "quick check" outranks the bare security keyword. Matching
     # "security" anywhere sent "quickly confirm what the word security means"
     # to Deep, spending a 50-call budget on a definition.
@@ -255,6 +320,9 @@ def select_research_mode(
         return "deep", "auto:security-decision"
     if has_security:
         return "standard", "auto:security-topic-without-decision"
+    if (single_claim and not has_comparison and not has_multiplicity
+            and not OPTION_LIST_RE.search(text)):
+        return "quick", "auto:single-claim-verification"
     # "What ...?" is only a single fact when it asks for one. A question that
     # enumerates factors or spans several cases is a synthesis task.
     if text.startswith(QUESTION_STARTS) and not has_comparison and not has_multiplicity:

@@ -105,6 +105,18 @@ fresh checks; it is not required for the standard report workflow.
 ## Failure and Degradation
 
 - Unsafe target: reject before budget reservation or connection.
+- Unresolvable host (`WebTargetUnresolvedError`, a subclass of the unsafe-target
+  error so it is refused at the same point): one dead host in a batch costs only
+  its own entry, recorded with its error and no budget. When **no** host
+  resolves, the process has no DNS — the usual state under an agent sandbox,
+  measured 2026-12-10 in Claude Code — and `retrieve`, `fetch-content`,
+  `quick-check` and `--live-web` stop with `no Web host resolves from this
+  process`, reserving nothing.
+- Content that is not HTML or text (PDF, archives, images, any declared binary
+  type; the leading bytes are checked before the header, so a mislabelled PDF
+  is caught): `unsupported content type`, empty content, the evidence is
+  unusable. Measured 2026-12-10, a PDF used to pass as a 1,940-word, live-verified
+  extraction of raw `%PDF-` bytes.
 - Fetch/extraction failure: preserve the error; the evidence is unusable.
 - Serialized excerpt match without live capture: usable at most Medium.
 - Live capture whose final URL is not T1: usable at most Medium for a narrow

@@ -20,6 +20,17 @@ class UnsafeWebTargetError(ValueError):
     """Raised before any request can reach a non-public target."""
 
 
+class WebTargetUnresolvedError(UnsafeWebTargetError):
+    """The hostname did not resolve, so nothing was sent anywhere.
+
+    A subclass, so every caller that refuses unsafe targets before reserving
+    budget still refuses this one. It is a separate type because the cause is
+    usually the environment, not the target: an agent sandbox that routes the
+    network through a proxy gives this process no DNS at all, and reporting
+    that as "unsafe Web target" sent readers looking for an SSRF problem.
+    """
+
+
 @dataclass(frozen=True)
 class ResolvedWebTarget:
     url: str
@@ -84,7 +95,7 @@ def _resolve_addresses(hostname: str, port: int) -> Tuple[str, ...]:
             proto=socket.IPPROTO_TCP,
         )
     except socket.gaierror as exc:
-        raise UnsafeWebTargetError(
+        raise WebTargetUnresolvedError(
             f"unable to resolve Web target {hostname}: {exc}"
         ) from exc
     addresses = tuple(

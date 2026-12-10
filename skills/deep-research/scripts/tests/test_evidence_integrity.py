@@ -225,6 +225,39 @@ class TestExecutableModeStateMachine(unittest.TestCase):
         self.assertEqual("codebase", plan["research_kind"])
         self.assertFalse(plan["requires_web_content"])
 
+    # Each row cites the line of SKILL.md's mode table it checks. Measured
+    # 2026-12-10, before the verification, decision-stakes and external-reference
+    # signals existed: rows marked * routed against the table (6 of the 12 probes
+    # this set started from).
+    ROUTING_TABLE = (
+        # (request, kind, mode, table row)
+        ("Is it true that Go 1.22 changed loop variable scoping?", "web", "quick", "single factual question *"),
+        ("核实一下：Redis 7.4 是否支持 hash field 级别的过期时间？", "web", "quick", "single factual question *"),
+        ("verify: does curl -f return exit code 22 on HTTP 404?", "web", "quick", "single factual question *"),
+        ("Quick check: what is the default value of GOMAXPROCS in Go 1.25?", "web", "quick", "quick check"),
+        ("Compare Kafka, Pulsar and RabbitMQ for our payment event pipeline, with sources, for a board memo.",
+         "web", "deep", "multi-vendor decision *"),
+        ("Is it safe to rely on Postgres advisory locks for leader election in production?",
+         "web", "deep", "production-impacting decision *"),
+        ("Does our use of database/sql SetMaxIdleConns in repo/db.go match the Go docs' recommendation?",
+         "hybrid", "standard", "hybrid: external evidence is part of the question *"),
+        ("How does our retry logic in internal/client/retry.go work? Cite files and lines.",
+         "codebase", "standard", "default research task"),
+        ("Update docs/README.md to explain how this repo's retry logic works",
+         "codebase", "standard", "a docs/ path is not an outside source"),
+        ("Compare Redis and Memcached for session caching", "web", "standard", "two options: default"),
+        ("Is it true that these three vendor claims about latency hold up: A, B and C?",
+         "web", "standard", "several claims are not a single fact"),
+        ("The MySQL 8.0 manual and the 5.7 manual disagree about the default of innodb_autoinc_lock_mode; which is right?",
+         "web", "standard", "default research task"),
+    )
+
+    def test_routing_follows_the_skill_md_mode_table(self) -> None:
+        for request, kind, mode, row in self.ROUTING_TABLE:
+            with self.subTest(row=row, request=request[:50]):
+                plan = deep_research.plan_research(request)
+                self.assertEqual((kind, mode), (plan["research_kind"], plan["mode"]))
+
     def test_parser_rejects_global_51_query_overflow(self) -> None:
         parser = deep_research.build_parser()
         argv = [
@@ -259,6 +292,15 @@ class TestExecutableModeStateMachine(unittest.TestCase):
 
 
 class TestWebEvidenceClosure(unittest.TestCase):
+    def setUp(self) -> None:
+        # These tests replace the network with `fetch_contents_parallel` mocks.
+        # Live verification now also checks that some cited host resolves
+        # before spending budget; that check is network too, and is tested on
+        # its own in test_web_security.TestNetworkAvailability.
+        patcher = patch.object(deep_research, "assert_network_reachable", lambda urls: None)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
     def test_caller_authored_t1_cannot_be_high(self) -> None:
         summary = deep_research.validate_research_bundle(
             research_kind="web",

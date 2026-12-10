@@ -264,7 +264,7 @@ live execution proof or use it to produce High.
 |----------|----------|---------|
 | `""` | Exact phrase match | `"concurrent map writes"` |
 | `site:` | Restrict to domain | `site:go.dev context.WithCancel` |
-| `filetype:` | Specific file type | `filetype:pdf "system design"` |
+| `filetype:` | Specific file type — but `fetch-content` reads HTML and text only and reports a PDF as `unsupported content type`, so a PDF hit can locate a document, never support a finding: cite its HTML rendering (`rfc-editor.org/rfc/rfc9110.html`, not `.pdf`) | `filetype:html "system design"` |
 | `intitle:` | Word must be in title | `intitle:benchmark Go HTTP` |
 | `-keyword` | Exclude results | `Go context -tutorial -beginner` |
 | `OR` | Either term matches | `gRPC OR "connect-go"` |

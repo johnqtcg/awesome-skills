@@ -139,9 +139,9 @@ executed end to end.
 
 | Metric | Count |
 |---|---:|
-| Total tests | 415 |
+| Total tests | 439 |
 | Golden fixtures | 16 |
-| Claim-support corpus cases | 30 |
+| Claim-support corpus cases | 44 |
 | Behavioral fixtures executed through code | 8 |
 | Keyword fixtures | 8 |
 | Canonical top-level report sections | 9 |
@@ -164,6 +164,9 @@ the excerpt exists on the page.
 | A faithful, attested claim reaches High | Same validator, assert Full and High |
 | Correct findings are not flagged | Screen every `supported` corpus case; the allowed false-conflict count is 0 |
 | Real contradictions are flagged | Screen every `conflict` corpus case against a recall floor stored in the corpus |
+| Overstated claims are flagged | Every `overstated` case must trip each class its `expect` lists (universal, causal, comparative, qualifier-dropped); recall floor and the zero false-overstatement ceiling on `supported` live in the corpus |
+| Each overstatement class is load-bearing | Empty each class in turn; at least one overstated case must go unflagged |
+| An attested overstatement cannot reach High | The real `review_claim_support` returns `qualified`, publishable, not High-eligible, with the reason; a faithful claim on the same excerpt stays `attested` |
 | The method's boundary stays visible | `lexically-opposed` cases must keep tripping the screen; if one stops, reclassify it deliberately |
 | Each screen mechanism is load-bearing | Remove negators, clause scoping, hyphen joining, and multi-length anchor search in turn and assert each removal regresses |
 | The report never lets one verdict imply the other | Assert the rendered report names citation integrity and claim support separately |
@@ -231,6 +234,29 @@ listing-budget effect are indistinguishable.
 budget and 16/29 (55%, 5/10) with the budget raised; 0/30 false triggers. The budget explains
 little of the gap, and at ~30 runs per cell (±18 points) the gain is directional. Audit and
 vendor-claim queries stay at 0/3: recall is still far below 90%.
+
+## Guards Added After the 2026-12-10 Review
+
+Each defect below was reproduced before it was fixed. Each guard was then
+mutation-checked: the fix reverted, or the check disabled, on a temp copy, with
+the edit applied exactly once. 16 of 16 were killed by the test named here, and
+the unmodified copy (163 tests) was green first.
+
+| Guard | Defect it pins |
+|---|---|
+| `TestCapturedDuckDuckGoPages` (4) | `decode_duck_link` returned DDG Lite's protocol-relative wrapper `//duckduckgo.com/l/?uddg=…` as a DuckDuckGo link, so every real result was filtered as page chrome. `retrieve` printed `retrieved=0`, exit 0, no error, on a page holding ten results. The hand-written fixtures used only `/l/?uddg=` and `https://duckduckgo.com/l/?uddg=`. The new fixtures are pages captured from lite.duckduckgo.com (hidden form values redacted), and a test shows the old decoder finds nothing in them |
+| `TestNetworkAvailability` (8) | Under Claude Code's sandbox, scripts get no DNS. `retrieve` spent a retrieval call per query on "unable to resolve", `fetch-content` reported it as "unsafe Web target", and `--live-web` would spend `live_verifications` on failures. `WebTargetUnresolvedError` now names the cause. When no host resolves, nothing is reserved. One dead host in a batch costs only its own entry. An unsafe target still refuses the whole batch, and a cited private URL is still judged per URL. Every query parsing to zero results is now an error |
+| `TestFetchPageContent` content-type cases (4) | `rfc9110.pdf` passed as a 1,940-word, live-verified extraction of raw `%PDF-` bytes. Leading bytes are checked before the header, so a PDF labelled `text/html` is still refused. Text, XHTML and unlabelled bodies are still read |
+| `OverstatementScreenCorpus` (6) + 14 corpus cases | With `stance: supports`, 5 of 7 distortions were `attested` and High-eligible: widened scope, dropped hedge, causal leap, default stated as fixed, invented comparison. Tuning record: the first word-list, sentence-level draft flagged 34 of 106 claim sentences from the 2026-09-08 A/B answers, mostly false (`all` as a config value, "rather than", RFC 9110's `likely` on 202). The shipped form flags 7: five causal explanations the authors added, and two quotations the measuring harness split. |
+| `TestExecutableModeStateMachine.test_routing_follows_the_skill_md_mode_table` (12 rows) | 6 of 12 probes routed against SKILL.md's own mode table: single claims ("Is it true…", "核实", "verify:") went to Standard, a board-memo three-vendor choice and a production-safety question to Standard, and a repo-vs-docs question to codebase |
+| `test_common_vendor_doc_hosts_are_registered` | 9 of 28 common documentation hosts read T4. Seven were added after checking ownership on their live pages; `github.com`, `gist.github.com` and `stackoverflow.com` stay unlisted |
+
+**Measured end to end on 2026-12-10, outside the sandbox:**
+- `retrieve` returned 16 results for two queries, where it had returned 0.
+- `fetch-content` refused `rfc9110.pdf` as `unsupported content type application/pdf` and read `rfc9110.html` at 2,203 words.
+- DDG Lite still sometimes serves a bot challenge (it did for `quick-check` in the same run), and it is reported as such.
+
+**Inside the sandbox:** both commands exit 2 with the no-DNS explanation, and every budget line stays at 0.
 
 ## Adding Coverage
 

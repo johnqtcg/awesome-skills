@@ -11,9 +11,10 @@ This module supplies the second verdict. It is deliberately split in two:
    is not decidable here, so the author declares it and the declaration is
    recorded, required for High, and auditable. A missing declaration is
    `unreviewed`, never an implicit pass.
-2. Two mechanical screens that can only *remove* support, never grant it:
-   polarity divergence and numeric drift. They are high-precision screens, not
-   proofs; a screen that cannot decide returns "no signal" rather than a guess.
+2. Three mechanical screens that can only *remove* support, never grant it:
+   polarity divergence, numeric drift, and overstatement (the claim is stronger
+   than any cited excerpt). They are high-precision screens, not proofs; a
+   screen that cannot decide returns "no signal" rather than a guess.
 """
 
 from __future__ import annotations
@@ -77,6 +78,57 @@ _CLAUSE_RE = re.compile(
     r"|\b(?:and|but|so|while|whereas|although|though|because)\b"
 )
 _NUMBER_RE = re.compile(r"(?<![\w.])(\d+(?:\.\d+)?)")
+
+# --- Overstatement -----------------------------------------------------------
+# Polarity and numbers were the only screens, so with an author attestation a
+# claim could widen its excerpt's scope, drop its hedge, add a cause or invent a
+# comparison and still be High: measured 2026-12-10, 5 of 7 such distortions
+# came out `attested`. Each class below fires when the claim's own words use a
+# member and no cited excerpt backs it. Tuned on three sets: the corpus
+# `supported` class (0 of 18 flagged), its `overstated` class (all flagged),
+# and 106 claim sentences from the 2026-09-08 live A/B answers, where the
+# sentence-level, word-list first draft flagged 34 and this form flags 7 (five
+# are causal explanations the authors added; two are quotations the harness
+# split mid-sentence).
+#
+# A claim term in the universal class needs an excerpt with any backing term:
+# "all requests" backs "every request".
+UNIVERSAL_TERMS = (
+    frozenset({"always", "never", "every", "everywhere", "entirely", "completely"}),
+    ("总是", "始终", "永远", "一律", "从不", "所有"),
+)
+UNIVERSAL_BACKING = (
+    UNIVERSAL_TERMS[0] | {"all", "any", "each", "none", "no"},
+    UNIVERSAL_TERMS[1] + ("全部", "任何", "均", "都"),
+)
+# Phrases, not words: "result" and "due" are nouns as often as connectives.
+CAUSAL_RE = re.compile(
+    r"\b(?:because|caused|causes|causing|due to|leads? to|led to|results? in|"
+    r"resulted in|as a result|therefore|consequently)\b"
+)
+CAUSAL_ZH = ("导致", "因为", "由于", "造成", "引起")
+# "rather than" and "other than" are not comparisons.
+COMPARATIVE_RE = re.compile(
+    r"\b(?!rather\b|other\b|under\b|over\b|whether\b|either\b|neither\b)\w+er than\b"
+    r"|\b(?:more|less|fewer)\b(?:\s+\w+){0,3}?\s+than\b"
+    r"|\boutperform\w*|\bsuperior to\b|\binferior to\b"
+)
+COMPARATIVE_ZH = ("优于", "劣于", "快于", "慢于", "更快", "更慢", "更好", "不如")
+# A hedge or scope limit in the excerpt clause the claim rests on, absent from
+# the claim. "default" counts on the claim side only: a claim that says
+# "default" already says the value can change, but a page that discusses a
+# default is not hedging every sentence near it.
+QUALIFIER_TERMS = (
+    frozenset({"may", "might", "could", "sometimes", "occasionally", "often",
+               "usually", "typically", "generally", "likely", "possibly",
+               "potentially", "unless", "except", "only"}),
+    ("可能", "除非", "仅", "只有", "通常", "一般", "部分", "某些"),
+)
+CLAIM_QUALIFIERS = (QUALIFIER_TERMS[0] | {"default"}, QUALIFIER_TERMS[1] + ("默认",))
+# Clause, not sentence: RFC 9110 puts "likely" on 202 in the same sentence as
+# the 200 case a claim is about, and the sentence-level draft read it as dropped.
+MIN_QUALIFIER_CLAUSE_STEMS = 2
+_QUOTED_RE = re.compile(r"`[^`]*`|\"[^\"]*\"|“[^”]*”|「[^」]*」")
 
 
 def _tokens(text: str) -> List[str]:
@@ -252,6 +304,64 @@ def numeric_drift(claim: str, excerpts: Sequence[str]) -> List[str]:
     return [n for n in dict.fromkeys(numbers_in(claim)) if n not in quoted]
 
 
+def _assertion(text: str) -> str:
+    """The author's own words: quoted and code spans belong to someone else.
+
+    `acks` defaults to `all` uses "all" as a value, not a quantifier.
+    """
+    return _QUOTED_RE.sub(" ", str(text or ""))
+
+
+def _word_terms(text: str, terms: Tuple[Any, Tuple[str, ...]]) -> set:
+    words, phrases = terms
+    tokens = set(_tokens(text))
+    return {w for w in words if w in tokens} | {p for p in phrases if p in str(text)}
+
+
+def _pattern_terms(text: str, regex: "re.Pattern[str]", phrases: Tuple[str, ...]) -> set:
+    low = str(text or "").lower()
+    return {m.group(0) for m in regex.finditer(low)} | {p for p in phrases if p in str(text)}
+
+
+def overstatement(claim: str, excerpts: Sequence[str]) -> List[str]:
+    """Return `class:term` for each way the claim says more than its excerpts.
+
+    Like the numeric screen, this only removes support. There is no override:
+    a claim that needs the strength must quote the sentence that carries it.
+    """
+    excerpts = [str(e) for e in excerpts if str(e).strip()]
+    own = _assertion(claim)
+    if not own.strip() or not excerpts:
+        return []
+    joined = " \n".join(excerpts)
+    found: List[str] = []
+    hits = _word_terms(own, UNIVERSAL_TERMS)
+    if hits and not _word_terms(joined, UNIVERSAL_BACKING):
+        found.append(f"universal:{sorted(hits)[0]}")
+    for name, regex, zh in (
+        ("causal", CAUSAL_RE, CAUSAL_ZH),
+        ("comparative", COMPARATIVE_RE, COMPARATIVE_ZH),
+    ):
+        hits = _pattern_terms(own, regex, zh)
+        if hits and not _pattern_terms(joined, regex, zh):
+            found.append(f"{name}:{sorted(hits)[0]}")
+    claim_stems = _content_stems(own)
+    relevant = [
+        clause
+        for excerpt in excerpts
+        for clause in _CLAUSE_RE.split(_truncate_for_screen(excerpt))
+        if clause
+        and len(_content_stems(clause) & claim_stems) >= MIN_QUALIFIER_CLAUSE_STEMS
+    ]
+    if relevant and not _word_terms(own, CLAIM_QUALIFIERS):
+        dropped: set = set()
+        for clause in relevant:
+            dropped |= _word_terms(clause, QUALIFIER_TERMS)
+        if dropped:
+            found.append(f"qualifier-dropped:{sorted(dropped)[0]}")
+    return found
+
+
 def claim_text(finding: Dict[str, Any]) -> str:
     """Return the claim sentence a finding asserts, across its schema variants."""
     parts = [
@@ -327,6 +437,9 @@ def review_claim_support(
         if anchor:
             conflicts.append(anchor)
     drift = numeric_drift(claim, excerpts) if excerpts and not attestation["derived_numbers"] else []
+    # Prose only: a claim built on code is corroborated structurally, and a code
+    # excerpt shares no hedges or connectives with the sentence about it.
+    overstated = overstatement(claim, web_excerpts)
 
     # A Web excerpt only counts toward support when it is substantive *and*
     # lexically about the claim. Without this, containment alone carried the
@@ -361,6 +474,7 @@ def review_claim_support(
     screens = {
         "polarity_conflicts": list(dict.fromkeys(conflicts)),
         "unquoted_numbers": drift,
+        "overstatement": overstated,
         "excerpts_reviewed": len(excerpts),
         "web_excerpts_reviewed": len(web_excerpts),
         "thin_web_excerpts": len(web_excerpts) - len(substantive),
@@ -384,6 +498,8 @@ def review_claim_support(
     elif attestation["stance"] in {"partial", "context-only"}:
         state = "qualified"
     elif drift:
+        state = "qualified"
+    elif overstated:
         state = "qualified"
     elif web_excerpts and not anchored:
         # Every cited Web excerpt is either too thin to support anything or
@@ -412,6 +528,7 @@ def support_reasons(review: Dict[str, Any]) -> List[str]:
     screens = review.get("screens", {})
     conflicts = screens.get("polarity_conflicts", [])
     drift = screens.get("unquoted_numbers", [])
+    overstated = screens.get("overstatement", [])
     reasons: List[str] = []
     if state == "contradicted":
         if review.get("stance") == "contradicts":
@@ -437,6 +554,13 @@ def support_reasons(review: Dict[str, Any]) -> List[str]:
         if drift:
             reasons.append(
                 "claim asserts numbers no cited excerpt contains: " + ", ".join(drift)
+            )
+        elif overstated:
+            reasons.append(
+                "claim says more than any cited excerpt ("
+                + ", ".join(overstated)
+                + "); quote the sentence that carries that strength, or weaken "
+                "the claim to what the excerpt says"
             )
         elif review.get("stance") in {"partial", "context-only"}:
             reasons.append(

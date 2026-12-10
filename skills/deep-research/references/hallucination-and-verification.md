@@ -111,11 +111,11 @@ Each finding, analysis section, consensus row and debate row carries:
 |---|---|---|
 | `attested` | `stance: supports`, no screen objection | High-eligible |
 | `unreviewed` | No `support_review` block, or a malformed one | Usable, capped below High |
-| `qualified` | `stance: partial` / `context-only`, or the claim asserts a number no excerpt contains | Usable, capped below High |
+| `qualified` | `stance: partial` / `context-only`, the claim asserts a number no excerpt contains, or it says more than every excerpt (overstatement) | Usable, capped below High |
 | `disputed` | A screen flagged a polarity conflict and the author overrode it with a rationale of at least 20 characters | Usable, capped below High |
 | `contradicted` | `stance: contradicts`, or a screened conflict with no reasoned override | Unusable; omit from substantive sections and name in Gaps |
 
-Two mechanical screens run alongside the attestation. Both can only *remove*
+Three mechanical screens run alongside the attestation. All can only *remove*
 support, never grant it:
 
 - **Polarity** — when the claim and an excerpt share an anchor phrase but
@@ -123,6 +123,16 @@ support, never grant it:
 - **Unquoted numbers** — when the claim asserts a figure no cited excerpt
   contains. Set `derived_numbers: true` when the figure is computed from
   quoted values, and say so in the rationale.
+- **Overstatement** — when the claim, outside its quoted and code spans, is
+  stronger than every cited excerpt: a universal (`every`, `always`, `never`)
+  no excerpt backs, a causal link (`because`, `caused`, `leads to`) or a
+  comparison (`faster than`, `outperforms`) no excerpt makes, or a hedge or
+  scope limit (`may`, `only`, `unless`, `typically`) dropped from the excerpt
+  clause the claim rests on. There is no override: quote the sentence that
+  carries the strength, or weaken the claim to what the source says. Measured
+  2026-12-10, before this screen an attested claim could widen scope, drop a
+  hedge, add a cause or invent a comparison and still reach High; the corpus
+  now holds those cases under `overstated`.
 
 Entailment is not decidable here. The screens are high-precision filters
 measured against `scripts/tests/claim_support_corpus.json`, which also records

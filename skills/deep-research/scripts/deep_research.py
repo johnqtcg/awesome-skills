@@ -64,6 +64,7 @@ from deep_research_lib.session import (  # noqa: E402
 from deep_research_lib.web import (  # noqa: E402
     PublicWebResponse,
     UnsafeWebTargetError,
+    WebTargetUnresolvedError,
     fetch_public_url,
     resolve_public_target,
 )
@@ -449,6 +450,71 @@ def _fetch_with_retry(
 
 
 # ---------------------------------------------------------------------------
+# Network availability
+# ---------------------------------------------------------------------------
+
+DDG_LITE_ENDPOINT = "https://lite.duckduckgo.com/lite/"
+
+# Measured 2026-12-10 in Claude Code's sandbox: the host's WebSearch/WebFetch
+# work through its proxy, but this process gets no DNS, so every bundled
+# network command failed with "unable to resolve" — and `retrieve` still spent
+# a retrieval call per query on it.
+NO_DNS_HINT = (
+    "no Web host resolves from this process. An agent sandbox commonly gives "
+    "scripts no DNS while the host's own WebSearch/WebFetch still work through "
+    "its proxy. Either run the bundled network commands outside the sandbox, or "
+    "use the host tools, record them with reserve-budget, and save their pages "
+    "as content records; Web findings then cannot reach High (SKILL.md, "
+    "Network Access). Nothing was reserved from the budget."
+)
+
+
+class NetworkUnavailableError(ValueError):
+    """No target resolved at all: the environment, not the targets, is at fault."""
+
+
+def split_resolvable(urls: Sequence[str]) -> Tuple[List[str], List[Tuple[str, str]]]:
+    """Separate URLs whose host resolves from those whose host does not.
+
+    An unsafe target still raises `UnsafeWebTargetError` and aborts the caller:
+    that is a security refusal. An unresolvable host is not — a dead domain in a
+    result list should cost that one entry, not the whole batch — unless every
+    host fails, which means this process has no DNS.
+    """
+    ok: List[str] = []
+    unresolved: List[Tuple[str, str]] = []
+    for url in urls:
+        try:
+            resolve_public_target(url)
+        except WebTargetUnresolvedError as exc:
+            unresolved.append((url, str(exc)))
+            continue
+        ok.append(url)
+    if urls and not ok:
+        raise NetworkUnavailableError(f"{unresolved[0][1]}; {NO_DNS_HINT}")
+    return ok, unresolved
+
+
+def assert_network_reachable(urls: Sequence[str]) -> None:
+    """Raise NetworkUnavailableError when not one host resolves.
+
+    Checks the environment only. A refused target is a per-URL verdict that the
+    caller still makes later, so it counts as "the network answered".
+    """
+    first = ""
+    for url in urls:
+        try:
+            resolve_public_target(url)
+            return
+        except WebTargetUnresolvedError as exc:
+            first = first or str(exc)
+        except UnsafeWebTargetError:
+            return
+    if urls:
+        raise NetworkUnavailableError(f"{first}; {NO_DNS_HINT}")
+
+
+# ---------------------------------------------------------------------------
 # DuckDuckGo parsing
 # ---------------------------------------------------------------------------
 
@@ -457,10 +523,14 @@ def decode_duck_link(href: str) -> str:
     if not raw:
         return ""
 
+    # DDG Lite writes every result as a protocol-relative wrapper,
+    # `//duckduckgo.com/l/?uddg=<target>`. Returning it here as-is made every
+    # real result look like DuckDuckGo chrome, so `retrieve` printed
+    # `retrieved=0`, exit 0, no error, on a page that held results (measured
+    # 2026-12-10). Give it a scheme and let the wrapper branch below decode it.
     if raw.startswith("//"):
-        return "https:" + raw
-
-    if raw.startswith("/"):
+        raw = "https:" + raw
+    elif raw.startswith("/"):
         parsed = urllib.parse.urlparse("https://duckduckgo.com" + raw)
         uddg = urllib.parse.parse_qs(parsed.query).get("uddg", [""])[0]
         return urllib.parse.unquote(uddg) if uddg else ""
@@ -580,7 +650,7 @@ def parse_duckduckgo_lite(html_text: str, query: str, limit: int) -> List[Search
 
 def fetch_duckduckgo_lite(query: str, limit: int, timeout: float) -> List[SearchResult]:
     encoded = urllib.parse.urlencode({"q": query})
-    url = f"https://lite.duckduckgo.com/lite/?{encoded}"
+    url = f"{DDG_LITE_ENDPOINT}?{encoded}"
     headers = _browser_headers(referer="https://lite.duckduckgo.com/")
     body = _fetch_with_retry(url, headers=headers, timeout=timeout)
     html_text = body.decode("utf-8", errors="ignore")
@@ -630,6 +700,43 @@ def extract_text_from_html(raw_html: str, max_chars: int = CONTENT_MAX_CHARS) ->
     return text
 
 
+# Measured 2026-12-10: https://www.rfc-editor.org/rfc/rfc9110.pdf came back as
+# raw `%PDF-1.5 ... obj stream` bytes reported as fetched=1, errors=0, 1940
+# "words", live_verified=True, and it spent an extraction. The extractor reads
+# markup and text; anything else must fail loudly instead of passing as content.
+BINARY_SIGNATURES = (
+    (b"%PDF-", "application/pdf"),
+    (b"PK\x03\x04", "application/zip"),
+    (b"\x89PNG", "image/png"),
+    (b"\xff\xd8\xff", "image/jpeg"),
+    (b"GIF8", "image/gif"),
+    (b"\x1f\x8b", "application/gzip"),
+)
+TEXT_MEDIA_TYPES = frozenset({"application/xhtml+xml", "application/xml", "application/json"})
+
+
+def unextractable_media_type(headers: Dict[str, str], body: bytes) -> str:
+    """Return the media type when the body is not text this extractor can read.
+
+    The leading bytes are checked before the header, because a server that
+    labels a PDF `text/html` still sends a PDF. A missing header is not
+    evidence of binary content.
+    """
+    head = body.lstrip()[:8]
+    for signature, media in BINARY_SIGNATURES:
+        if head.startswith(signature):
+            return media
+    declared = str(headers.get("content-type", "")).split(";", 1)[0].strip().lower()
+    if (
+        not declared
+        or declared.startswith("text/")
+        or declared in TEXT_MEDIA_TYPES
+        or declared.endswith(("+xml", "+json"))
+    ):
+        return ""
+    return declared
+
+
 def fetch_page_content(
     url: str,
     timeout: float = 15.0,
@@ -647,6 +754,25 @@ def fetch_page_content(
         raw = raw_bytes.decode("utf-8", errors="ignore")
     except Exception as exc:
         return ContentResult(url=url, title="", content="", word_count=0, error=str(exc))
+
+    media = unextractable_media_type(response.headers, raw_bytes)
+    if media:
+        return ContentResult(
+            url=url,
+            title="",
+            content="",
+            word_count=0,
+            error=(
+                f"unsupported content type {media}: the extractor reads HTML and "
+                "text only; cite an HTML rendering of the same document"
+            ),
+            final_url=response.final_url,
+            http_status=response.status,
+            fetched_at=utc_now_iso(),
+            raw_sha256=hashlib.sha256(raw_bytes).hexdigest(),
+            resolved_ips=response.resolved_ips,
+            capture_method=capture_method,
+        )
 
     title = ""
     title_match = re.search(r"<title[^>]*>(.*?)</title>", raw, re.IGNORECASE | re.DOTALL)
@@ -2424,6 +2550,7 @@ def cmd_reserve_budget(args: argparse.Namespace) -> int:
 def cmd_retrieve(args: argparse.Namespace) -> int:
     try:
         session = _load_budget_session(args)
+        assert_network_reachable([DDG_LITE_ENDPOINT])
         reservation = reserve_session_budget(
             Path(args.session),
             "retrieval_calls",
@@ -2444,6 +2571,14 @@ def cmd_retrieve(args: argparse.Namespace) -> int:
             all_results.extend(batch)
         except Exception as exc:  # pragma: no cover - runtime/network dependent
             retrieval_errors.append(f"{query}: {exc}")
+    if not all_results and not retrieval_errors:
+        # Every query came back with zero parsed results and no error. Real
+        # queries almost never do that; a parser that stopped recognising the
+        # result page always does. Silent zero hid exactly that for months.
+        retrieval_errors.append(
+            "every query parsed to zero results: the result page format may have "
+            "changed; use the host search tool and record it with reserve-budget"
+        )
 
     deduped = dedupe_results(all_results)
     payload = {
@@ -2518,6 +2653,9 @@ def _live_verify_web_contents(
     }
     if not cited_urls:
         return list(loaded_contents), reservation
+    # Raises NetworkUnavailableError when no cited host resolves, so a sandbox
+    # without DNS stops here instead of spending live_verifications on failures.
+    assert_network_reachable(cited_urls)
     reservation = reserve_session_budget(
         session_path,
         "live_verifications",
@@ -2782,6 +2920,7 @@ def cmd_quick_check(args: argparse.Namespace) -> int:
             )
     else:
         try:
+            assert_network_reachable([DDG_LITE_ENDPOINT])
             reservation = reserve_session_budget(
                 session_path, "retrieval_calls", 1, allow_partial=False
             )
@@ -2814,8 +2953,10 @@ def cmd_quick_check(args: argparse.Namespace) -> int:
     )
 
     try:
-        for url in urls:
-            resolve_public_target(url)
+        urls, _unresolved = split_resolvable(urls)
+    except NetworkUnavailableError as exc:
+        print(f"cannot fetch: {exc}", file=sys.stderr)
+        return 2
     except UnsafeWebTargetError as exc:
         print(f"unsafe Web target: {exc}", file=sys.stderr)
         return 2
@@ -2915,14 +3056,16 @@ def cmd_fetch_content(args: argparse.Namespace) -> int:
         print("provide --results or --url", file=sys.stderr)
         return 2
 
+    input_count = len(urls)
     try:
-        for url in urls:
-            resolve_public_target(url)
+        urls, unresolved = split_resolvable(urls)
+    except NetworkUnavailableError as exc:
+        print(f"cannot fetch: {exc}", file=sys.stderr)
+        return 2
     except UnsafeWebTargetError as exc:
         print(f"unsafe Web target: {exc}", file=sys.stderr)
         return 2
 
-    input_count = len(urls)
     mode_limit = MODE_BUDGETS[args.mode]["content_max"]
     if args.limit > mode_limit:
         print(
@@ -2930,7 +3073,7 @@ def cmd_fetch_content(args: argparse.Namespace) -> int:
             file=sys.stderr,
         )
         return 2
-    requested = min(input_count, args.limit or mode_limit)
+    requested = min(len(urls), args.limit or mode_limit)
     try:
         reservation = reserve_session_budget(
             Path(args.session),
@@ -2941,13 +3084,19 @@ def cmd_fetch_content(args: argparse.Namespace) -> int:
     except (ValueError, OSError, json.JSONDecodeError) as exc:
         print(str(exc), file=sys.stderr)
         return 2
+    budget_exhausted = len(urls) > reservation["reserved"]
     urls = urls[:reservation["reserved"]]
-    budget_exhausted = input_count > reservation["reserved"]
 
     contents = fetch_contents_parallel(
         urls,
         timeout=args.timeout,
         max_workers=args.workers,
+    )
+    # Unresolvable hosts cost no budget and are recorded rather than dropped,
+    # so the report can say which sources could not be read.
+    contents.extend(
+        ContentResult(url=url, title="", content="", word_count=0, error=why)
+        for url, why in unresolved
     )
 
     payload = {

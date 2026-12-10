@@ -96,8 +96,10 @@ sentence built on it. These are two verdicts and the report prints both.
 
 `stance` is one of `supports | partial | context-only | contradicts`. A missing
 block is `unreviewed`, never an implicit pass, and caps the finding below High.
-A polarity or unquoted-number screen can only remove support, never grant it;
-a screened conflict without an attestation makes the finding unusable.
+Polarity, unquoted-number and overstatement screens (a claim wider, surer or more
+causal than every cited excerpt: `every`, `always`, a cause, a comparison, a dropped
+`may`/`only`/`unless`) can only remove support, never grant it; a screened conflict
+without an attestation makes the finding unusable.
 
 Use typed evidence:
 
@@ -209,11 +211,9 @@ Each web evidence object must identify an exact excerpt found in a successfully 
 already validated IP while preserving hostname verification, and revalidates
 before every redirect hop. See `references/web-evidence-and-egress.md`.
 
-Live verification reads the whole page: it lifts both the authoring download cap
-(512 KB) and the extraction cap (15,000 characters), because a correct excerpt
-from the tail of a long reference page could otherwise never match. Excerpt
-matching also folds typographic variants — curly quotes, dashes, non-breaking
-spaces, backticks — so a page's rendering cannot reject a quote that is right.
+Live verification reads the whole page — no 512 KB download or 15,000-character
+extraction cap — and folds typographic variants (curly quotes, dashes, non-breaking
+spaces, backticks), so neither a long page nor its rendering can reject a right quote.
 
 Treat a saved `content.json` as an untrusted authoring artifact. Loading it
 always clears `live_verified`, so it may support Medium after excerpt matching
@@ -473,6 +473,7 @@ GOOD: Finding (Medium): X was faster in this benchmark, with method limits. evid
 | Quantitative, high-stakes, disputed, sponsored, or model-generated claims | `references/hallucination-and-verification.md` — verification, confidence, claim support, T1–T5, degradation |
 | Debugging, APIs, code search, comparisons, benchmarks, standards, security | `references/research-patterns.md` — topic-specific query and evidence patterns |
 | Any runtime-behavior finding backed by a test | `references/test-receipt-schema.md` — execute through the host once, then import and statically validate |
+| Auditing what ships | `references/bundled-assets.md` — the file inventory, checked against the directory in both directions |
 
 ## Subcommands Reference
 
@@ -489,11 +490,7 @@ GOOD: Finding (Medium): X was faster in this benchmark, with method limits. evid
 | `validate` | Re-read typed evidence and optionally live-verify cited Web pages | `--research-kind`, `--results`, `--content`, `--code-evidence`, `--findings`, `--session`, `--live-web`, `--timeout`, `--output` |
 | `report` | Auto-validate, optionally live-verify Web evidence, enforce source ceiling, and render nine sections | `--question`, `--research-kind`, `--session`, evidence flags, `--live-web`, `--timeout`, `--validation-output`, `--output` |
 
-## Search and Extraction Fallbacks
+## Network Access
 
-If DDG Lite fails, use an available search tool with the same query plan and preserve its result metadata. On 2026-09-24 DDG Lite answered every query from this machine with a bot challenge; `retrieve` now reports that as an error and exits 2 instead of returning the challenge page as a result. The host `WebSearch` tool is not Google: measured 2026-09-24, it ignores `before:`/`after:`, and `site:stackoverflow.com` silently returns other hosts — Stack Overflow is unreachable (403 to `fetch-content`, refused by `WebSearch` and `WebFetch`), so check result hosts against every filter. If static extraction fails, use a browser-capable fetcher and save equivalent content records. Imported records stay untrusted and cannot produce Web High; the bundled validator must still make its own safe live capture. Report the actual method used.
-
-## Bundled Assets
-
-The shipped file inventory lives in `references/bundled-assets.md`, checked
-against the directory in both directions by a regression test.
+- `retrieve`, `fetch-content` and `--live-web` resolve DNS themselves, because that is how they pin a validated IP. Under an agent sandbox that gives scripts no DNS (measured 2026-12-10 in Claude Code, whose own `WebSearch`/`WebFetch` still work) they stop with `no Web host resolves from this process` and reserve nothing. Run them outside the sandbox, or search and fetch with the host tools, record each call with `reserve-budget`, and save the pages as content records: those stay untrusted, so Web findings then cap below High. Report the method actually used.
+- DDG Lite sometimes answers with a bot challenge; `retrieve` exits 2 saying so, and also when every query parses to zero results, which is what a changed result page looks like. `WebSearch` is not Google: measured 2026-09-24 it ignores `before:`/`after:`, and `site:stackoverflow.com` silently returns other hosts — Stack Overflow is unreachable (403 to `fetch-content`, refused by `WebSearch` and `WebFetch`), so check result hosts against every filter. `fetch-content` reads HTML and text only: a PDF fails as `unsupported content type`, so cite the HTML rendering.

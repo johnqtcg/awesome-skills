@@ -1,9 +1,11 @@
+import html
 import io
 import json
 import shutil
 import tempfile
 import unittest
 import urllib.error
+import urllib.parse
 from pathlib import Path
 from unittest.mock import patch
 import importlib.util
@@ -22,12 +24,13 @@ def public_response(
     *,
     status: int = 200,
     url: str = "https://example.com/",
+    headers=None,
 ):
     return deep_research.PublicWebResponse(
         requested_url=url,
         final_url=url,
         status=status,
-        headers={},
+        headers=dict(headers or {}),
         body=body,
         resolved_ips=("93.184.216.34",),
     )
@@ -128,6 +131,59 @@ class TestRegistrableDomain(unittest.TestCase):
 # decode_duck_link
 # ---------------------------------------------------------------------------
 
+CAPTURED = Path(__file__).resolve().parent / "captured"
+
+
+class TestCapturedDuckDuckGoPages(unittest.TestCase):
+    """Pages captured from lite.duckduckgo.com on 2026-12-10, not written by hand.
+
+    Every hand-written fixture above used `/l/?uddg=` or
+    `https://duckduckgo.com/l/?uddg=`. The live page uses the protocol-relative
+    `//duckduckgo.com/l/?uddg=`, which the decoder returned as a DuckDuckGo
+    link, so the parser dropped every real result: `retrieve` printed
+    `retrieved=0` and exited 0 on a page holding ten results. Hidden form
+    values in the captures are replaced with REDACTED.
+    """
+
+    RESULTS = CAPTURED / "ddg_lite_results_2026-12-10.html"
+    CHALLENGE = CAPTURED / "ddg_lite_challenge_2026-12-10.html"
+
+    def test_protocol_relative_wrapper_decodes_to_its_target(self):
+        self.assertEqual(
+            "https://go.dev/blog/loopvar-preview",
+            deep_research.decode_duck_link(
+                "//duckduckgo.com/l/?uddg=https%3A%2F%2Fgo.dev%2Fblog%2Floopvar-preview&rut=x"
+            ),
+        )
+
+    def test_captured_results_page_yields_its_results(self):
+        page = self.RESULTS.read_text(encoding="utf-8")
+        self.assertGreaterEqual(page.count("//duckduckgo.com/l/?uddg="), 5,
+                                "the capture no longer holds wrapper links")
+        results = deep_research.parse_duckduckgo_lite(page, "kafka producer acks default", 10)
+        self.assertGreaterEqual(len(results), 5)
+        self.assertEqual([], [r.url for r in results if "duckduckgo.com" in r.url])
+        hosts = {urllib.parse.urlparse(r.url).hostname for r in results}
+        self.assertIn("kafka.apache.org", hosts)
+
+    def test_the_capture_catches_the_old_decoder(self):
+        """Anti-vacuity: the decoder as it shipped before 2026-12-10 finds nothing here."""
+        def old_decoder(href):
+            raw = html.unescape(href or "").strip()
+            if raw.startswith("//"):
+                return "https:" + raw
+            return deep_research.decode_duck_link(raw)
+
+        page = self.RESULTS.read_text(encoding="utf-8")
+        with patch.object(deep_research, "decode_duck_link", old_decoder):
+            self.assertEqual([], deep_research.parse_duckduckgo_lite(page, "q", 10))
+
+    def test_captured_challenge_page_is_reported_as_blocked(self):
+        page = self.CHALLENGE.read_text(encoding="utf-8")
+        with self.assertRaises(deep_research.SearchBlockedError):
+            deep_research.parse_duckduckgo_lite(page, "q", 10)
+
+
 class TestDecodeDuckLink(unittest.TestCase):
     def test_uddg_redirect(self):
         self.assertEqual(
@@ -217,6 +273,22 @@ class TestInferSourceType(unittest.TestCase):
         self.assertEqual("official", source_type)
         self.assertEqual("T1", tier)
         self.assertIn("registry:project-owned", basis)
+
+    def test_common_vendor_doc_hosts_are_registered(self):
+        """Measured 2026-12-10: 9 of 28 common documentation hosts read T4, so a
+        narrow fact from Oracle's, GitHub's or Confluent's own docs could never
+        reach High. Ownership of each was checked on its live pages that day.
+        Open-publishing hosts must stay unlisted: anyone can write there."""
+        for host in ("docs.github.com", "docs.oracle.com", "debezium.io",
+                     "docs.confluent.io", "spring.io", "docs.spring.io", "docs.rs"):
+            with self.subTest(host=host):
+                _, tier, basis = deep_research.infer_source_quality(host)
+                self.assertEqual("T1", tier)
+                self.assertIn("registry:project-owned", basis)
+        for host in ("github.com", "gist.github.com", "stackoverflow.com",
+                     "docs.github.com.example"):
+            with self.subTest(host=host):
+                self.assertNotEqual("T1", deep_research.infer_source_quality(host)[1])
 
     def test_registry_does_not_leak_to_the_parent_domain(self):
         """docs.aws.amazon.com is listed; amazon.com must not inherit it."""
@@ -698,6 +770,36 @@ class TestFetchPageContent(unittest.TestCase):
 
         self.assertEqual("", result.content)
         self.assertIn("network down", result.error)
+
+    # rfc9110.pdf came back as raw `%PDF-1.5 ... obj stream` reported as a
+    # successful, live-verified extraction (measured 2026-12-10).
+    PDF_BODY = b"%PDF-1.5\r%\xe2\xe3\xcf\xd3\r\n8345 0 obj\n<< >>\nendobj\nstream\nRoy T. Fielding"
+
+    def _fetch(self, body, headers):
+        with patch.object(deep_research, "fetch_public_url",
+                          return_value=public_response(body, headers=headers)):
+            return deep_research.fetch_page_content("https://example.com/doc")
+
+    def test_a_pdf_is_refused_not_extracted(self):
+        result = self._fetch(self.PDF_BODY, {"content-type": "application/pdf"})
+        self.assertEqual("", result.content)
+        self.assertIn("unsupported content type application/pdf", result.error)
+        self.assertFalse(result.live_verified)
+
+    def test_a_pdf_labelled_html_is_still_refused(self):
+        result = self._fetch(self.PDF_BODY, {"content-type": "text/html; charset=utf-8"})
+        self.assertIn("application/pdf", result.error)
+
+    def test_a_declared_binary_type_is_refused(self):
+        result = self._fetch(b"\x00\x01\x02 not text", {"content-type": "application/octet-stream"})
+        self.assertIn("application/octet-stream", result.error)
+
+    def test_text_and_unlabelled_bodies_are_still_read(self):
+        for headers in ({"content-type": "text/plain"}, {}, {"content-type": "application/xhtml+xml"}):
+            with self.subTest(headers=headers):
+                result = self._fetch(b"<p>The DELETE method requests removal of the target.</p>", headers)
+                self.assertEqual("", result.error)
+                self.assertIn("DELETE method", result.content)
 
 
 # ---------------------------------------------------------------------------

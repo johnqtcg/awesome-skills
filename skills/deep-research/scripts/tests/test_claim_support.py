@@ -10,6 +10,7 @@ still claims coverage.
 """
 
 import importlib.util
+import re
 import json
 import sys
 import unittest
@@ -37,10 +38,10 @@ def cases_labelled(label: str) -> list:
 
 
 class PolarityScreenCorpus(unittest.TestCase):
-    def test_corpus_covers_all_three_classes(self) -> None:
+    def test_corpus_covers_all_four_classes(self) -> None:
         """A corpus missing a class would let that obligation go unmeasured."""
         labels = {c["label"] for c in CASES}
-        self.assertEqual({"conflict", "supported", "lexically-opposed"}, labels)
+        self.assertEqual({"conflict", "supported", "lexically-opposed", "overstated"}, labels)
         for label in labels:
             self.assertGreaterEqual(len(cases_labelled(label)), 3, label)
 
@@ -96,6 +97,91 @@ class PolarityScreenCorpus(unittest.TestCase):
                 claim_support.numeric_drift(case["claim"], case["excerpts"]),
                 case["id"],
             )
+
+
+class OverstatementScreenCorpus(unittest.TestCase):
+    """A claim can be stronger than its excerpt without contradicting it.
+
+    Measured 2026-12-10: with `stance: supports`, a widened scope, a dropped
+    hedge, an added cause, an invented comparison and a default stated as a
+    fixed value were all `attested` and High-eligible, because the only
+    screens were polarity and numbers.
+    """
+
+    CLASSES = ("universal", "causal", "comparative", "qualifier-dropped")
+
+    def _flagged_classes(self, case) -> set:
+        return {hit.split(":", 1)[0]
+                for hit in claim_support.overstatement(case["claim"], [case["excerpt"]])}
+
+    def test_every_overstated_case_names_its_classes(self) -> None:
+        for case in cases_labelled("overstated"):
+            with self.subTest(case=case["id"]):
+                self.assertTrue(set(case["expect"]) <= set(self.CLASSES), case["expect"])
+
+    def test_overstated_claims_are_flagged(self) -> None:
+        cases = cases_labelled("overstated")
+        missed = [(c["id"], sorted(set(c["expect"]) - self._flagged_classes(c)))
+                  for c in cases if not set(c["expect"]) <= self._flagged_classes(c)]
+        recall = (len(cases) - len(missed)) / len(cases)
+        self.assertGreaterEqual(recall, THRESHOLDS["min_overstatement_recall"],
+                                f"recall {recall:.2f}; missed {missed}")
+
+    def test_correct_findings_are_not_flagged_as_overstated(self) -> None:
+        flagged = [(c["id"], claim_support.overstatement(c["claim"], [c["excerpt"]]))
+                   for c in cases_labelled("supported")]
+        flagged = [f for f in flagged if f[1]]
+        self.assertLessEqual(len(flagged), THRESHOLDS["max_false_overstatements"],
+                             f"false overstatements on correct findings: {flagged}")
+
+    def test_each_class_is_load_bearing(self) -> None:
+        """Every class is the only detector for at least one corpus case, so a
+        class emptied out turns the recall test red."""
+        never = re.compile(r"(?!x)x")
+        patches = {
+            "universal": {"UNIVERSAL_TERMS": (frozenset(), ())},
+            "causal": {"CAUSAL_RE": never, "CAUSAL_ZH": ()},
+            "comparative": {"COMPARATIVE_RE": never, "COMPARATIVE_ZH": ()},
+            "qualifier-dropped": {"QUALIFIER_TERMS": (frozenset(), ())},
+        }
+        for name, attrs in patches.items():
+            with self.subTest(cls=name):
+                saved = {k: getattr(claim_support, k) for k in attrs}
+                try:
+                    for k, v in attrs.items():
+                        setattr(claim_support, k, v)
+                    lost = [c["id"] for c in cases_labelled("overstated")
+                            if not claim_support.overstatement(c["claim"], [c["excerpt"]])]
+                finally:
+                    for k, v in saved.items():
+                        setattr(claim_support, k, v)
+                self.assertTrue(lost, f"emptying {name} unflags no case: it is not load-bearing")
+
+    def test_quoted_and_code_spans_are_not_the_authors_words(self) -> None:
+        excerpt = "The cache is enabled by default for read requests."
+        self.assertTrue(claim_support.overstatement(
+            "The cache is always enabled for read requests.", [excerpt]))
+        self.assertEqual([], claim_support.overstatement(
+            'The cache is documented as "always enabled" for read requests.', [excerpt]))
+        self.assertEqual([], claim_support.overstatement(
+            "The cache mode is `always` for read requests.", [excerpt]))
+
+    def test_review_caps_an_attested_overstatement_below_high(self) -> None:
+        case = next(c for c in cases_labelled("overstated") if c["id"] == "overstated-causal-leap")
+        evidence = {"kind": "web", "url": "https://example.org/p", "excerpt": case["excerpt"]}
+        finding = {"title": case["claim"], "evidence": [evidence],
+                   "support_review": {"stance": "supports", "rationale": "states it",
+                                      "reviewed_by": "author"}}
+        review = claim_support.review_claim_support(finding, [evidence])
+        self.assertEqual("qualified", review["state"])
+        self.assertFalse(review["high_eligible"])
+        self.assertTrue(review["publishable"])
+        self.assertIn("claim says more than any cited excerpt",
+                      " ".join(claim_support.support_reasons(review)))
+        faithful = dict(finding, title="The configuration change to the load balancer "
+                                       "was deployed at 10:02.")
+        self.assertEqual("attested",
+                         claim_support.review_claim_support(faithful, [evidence])["state"])
 
 
 class ScreenMutations(unittest.TestCase):

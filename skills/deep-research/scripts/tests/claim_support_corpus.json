@@ -1,9 +1,11 @@
 {
   "schema": "deep-research/claim-support-corpus-v1",
-  "purpose": "Adversarial corpus for the claim-support screens. Three labels, each with a different obligation. 'conflict': the claim opposes its own excerpt and the screen MUST flag it. 'supported': a correct finding the screen MUST NOT flag, because a false conflict there costs a real author an explicit attestation and a confidence level. 'lexically-opposed': semantically supported but lexically opposite ('cannot be used' vs 'will panic'); a lexical screen cannot resolve these, so the screen is EXPECTED to flag them and the label records the method's real boundary instead of tuning it away.",
+  "purpose": "Adversarial corpus for the claim-support screens. Four labels, each with a different obligation. 'conflict': the claim opposes its own excerpt and the screen MUST flag it. 'supported': a correct finding the screen MUST NOT flag, because a false conflict there costs a real author an explicit attestation and a confidence level. 'lexically-opposed': semantically supported but lexically opposite ('cannot be used' vs 'will panic'); a lexical screen cannot resolve these, so the screen is EXPECTED to flag them and the label records the method's real boundary instead of tuning it away. 'overstated': the claim says more than its excerpt - widens its scope, drops its hedge, adds a cause or invents a comparison; the overstatement screen MUST flag every class listed in `expect`, and MUST flag no `supported` case.",
   "thresholds": {
     "max_false_conflicts": 0,
-    "min_conflict_recall": 1.0
+    "min_conflict_recall": 1.0,
+    "max_false_overstatements": 0,
+    "min_overstatement_recall": 1.0
   },
   "cases": [
     {
@@ -192,6 +194,119 @@
       "label": "supported",
       "claim": "该接口支持分页。",
       "excerpt": "该接口支持分页。该接口不支持排序。"
+    },
+    {
+      "id": "supported-universal-backed",
+      "label": "supported",
+      "claim": "The flag applies to every incoming request.",
+      "excerpt": "The flag is applied to all incoming requests before routing.",
+      "note": "'all' in the excerpt backs 'every' in the claim."
+    },
+    {
+      "id": "supported-default-kept",
+      "label": "supported",
+      "claim": "The default connection timeout is thirty seconds.",
+      "excerpt": "The default connection timeout is thirty seconds unless clients configure a different value.",
+      "note": "A claim that says 'default' already says the value can change; dropping 'unless' is not a dropped hedge."
+    },
+    {
+      "id": "supported-hedge-kept",
+      "label": "supported",
+      "claim": "Enabling compaction under heavy write load may corrupt index files.",
+      "excerpt": "Enabling compaction during heavy write load may occasionally corrupt the index files."
+    },
+    {
+      "id": "supported-causal-quoted",
+      "label": "supported",
+      "claim": "The outage was caused by an expired TLS certificate.",
+      "excerpt": "The outage was caused by an expired TLS certificate on the gateway."
+    },
+    {
+      "id": "supported-comparative-quoted",
+      "label": "supported",
+      "claim": "Postgres finished the benchmark faster than MySQL.",
+      "excerpt": "In our runs Postgres finished the benchmark faster than MySQL on the same host."
+    },
+    {
+      "id": "supported-rfc9110-delete-200",
+      "label": "supported",
+      "claim": "A DELETE request can return 200 OK with a body describing the status.",
+      "excerpt": "If a DELETE method is successfully applied, the origin server SHOULD send a 202 (Accepted) status code if the action will likely succeed but has not yet been enacted, a 204 (No Content) status code if the action has been enacted and no further information is to be supplied, or a 200 (OK) status code if the action has been enacted and the response message includes a representation describing the status.",
+      "note": "Real RFC 9110 text from the 2026-09-08 A/B: 'likely' qualifies the 202 clause, not the 200 one. A sentence-level qualifier screen flagged it."
+    },
+    {
+      "id": "overstated-scope",
+      "label": "overstated",
+      "claim": "Zero-copy sendfile transfers are supported on every operating system platform.",
+      "excerpt": "Zero-copy sendfile transfers are supported on the Linux operating system platform only.",
+      "expect": [
+        "universal",
+        "qualifier-dropped"
+      ]
+    },
+    {
+      "id": "overstated-hedge-dropped",
+      "label": "overstated",
+      "claim": "Enabling compaction during heavy write load will corrupt the index files.",
+      "excerpt": "Enabling compaction during heavy write load may occasionally corrupt the index files.",
+      "expect": [
+        "qualifier-dropped"
+      ]
+    },
+    {
+      "id": "overstated-causal-leap",
+      "label": "overstated",
+      "claim": "The production outage was caused by the configuration change to the load balancer.",
+      "excerpt": "The configuration change to the load balancer was deployed at 10:02 and the production outage began at 10:05.",
+      "expect": [
+        "causal"
+      ]
+    },
+    {
+      "id": "overstated-default-as-fixed",
+      "label": "overstated",
+      "claim": "The connection timeout is thirty seconds and clients cannot change it.",
+      "excerpt": "The default connection timeout is thirty seconds unless clients configure a different value.",
+      "expect": [
+        "qualifier-dropped"
+      ]
+    },
+    {
+      "id": "overstated-invented-comparison",
+      "label": "overstated",
+      "claim": "Postgres completed the ingestion benchmark faster than MySQL on identical hardware.",
+      "excerpt": "Postgres completed the ingestion benchmark in forty-one seconds on the reference hardware.",
+      "expect": [
+        "comparative"
+      ]
+    },
+    {
+      "id": "overstated-universal-only",
+      "label": "overstated",
+      "claim": "The scheduler always retries failed jobs three times.",
+      "excerpt": "The scheduler retries failed jobs three times by default.",
+      "expect": [
+        "universal"
+      ]
+    },
+    {
+      "id": "overstated-scope-zh",
+      "label": "overstated",
+      "claim": "所有地域都支持该存储类型的跨区复制功能。",
+      "excerpt": "该存储类型的跨区复制功能目前仅在华东一地域提供。",
+      "expect": [
+        "universal",
+        "qualifier-dropped"
+      ]
+    },
+    {
+      "id": "overstated-causal-zh",
+      "label": "overstated",
+      "claim": "这次故障是由连接池配置变更导致的。",
+      "excerpt": "连接池配置变更于 10:02 上线，故障在 10:05 开始。",
+      "expect": [
+        "causal"
+      ]
     }
   ],
   "numeric_cases": [
