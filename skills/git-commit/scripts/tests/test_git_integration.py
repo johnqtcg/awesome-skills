@@ -32,7 +32,7 @@ FAKE_KEY = "sk-proj-abcdEFGH1234ijklMNOP5678qrstUVWX"
 
 
 def _awk_supports_intervals() -> bool:
-    """Twelve credential patterns are length-anchored ({16}, {20,}). An awk
+    """Most credential patterns are length-anchored ({16}, {20,}). An awk
     without interval support matches none of them, so secret-scan.sh refuses to
     run at all — correctly. Tests that need a SUCCESSFUL scan cannot apply there
     and must skip with a reason, or a user on such a host sees a wall of red and
@@ -1026,7 +1026,7 @@ class RealGitleaksContractTests(_RepoTestCase):
 
 @unittest.skipUnless(GIT, "git not installed")
 class AwkCapabilityTests(_RepoTestCase):
-    """Twelve credential patterns are length-anchored by regex intervals. An awk
+    """Most credential patterns are length-anchored by regex intervals. An awk
     without interval support treats `{16}` as literal braces, so AKIA…, ghp_…
     and the 20+ blob rule all match nothing and the scan prints a clean result.
     Silent, and invisible in the output — so it must fail closed."""
@@ -1274,6 +1274,57 @@ class SecretScanKeyedSecretTests(_RepoTestCase):
         got = self._scan("doc.md", "配置说明\n数据库口令 password = hunter2\n结束\n")
         self.assertNotIn("hunter2", got)
         self.assertIn("数据库口令", got, "the readable prefix must survive intact")
+
+
+@unittest.skipUnless(GIT, "git not installed")
+@needs_intervals
+class SecretScanUrlCredentialTests(_RepoTestCase):
+    """Until 2026-12-10 only mongodb/postgres/mysql URLs counted as a credential
+    shape: a password in redis://, amqp://, sqlserver:// or https://user:pw@, and a
+    GitLab token in a clone URL, were not reported when gitleaks was absent."""
+
+    PW = "S3cr3tPassw0rd"
+
+    def _scan(self, body):
+        (self.repo / "settings.py").write_text(body)
+        self.git("add", "settings.py")
+        out = self.script("secret-scan.sh")
+        self.assertEqual(0, out.returncode, out.stdout)
+        return out.stdout
+
+    def test_password_in_any_scheme_url_is_reported_and_redacted(self):
+        urls = [f"redis://:{self.PW}@cache.internal:6379/0",
+                f"amqp://app:{self.PW}@mq.internal:5672/",
+                f"sqlserver://sa:{self.PW}@db.internal:1433",
+                f"https://deploy:{self.PW}@git.internal.example/repo.git"]
+        got = self._scan("".join(f'U{i} = "{u}"\n' for i, u in enumerate(urls)))
+        self.assertEqual(len(urls), got.count("SECRET_CANDIDATE: settings.py"), got)
+        self.assertNotIn(self.PW, got)
+
+    def test_gitlab_token_is_reported(self):
+        # Assembled at run time so no token-shaped literal is committed (push protection).
+        token = "glpat" + "-" + "Ab3dEf6hIj9kLm2nOp5q"
+        got = self._scan(f'REMOTE = "https://gitlab.example/g/r.git"\nT = "{token}"\n')
+        self.assertIn("SECRET_CANDIDATE: settings.py:2", got)
+        self.assertNotIn(token, got)
+
+    def test_neighbouring_password_url_is_not_printed_as_context(self):
+        # The measured leak: the sqlserver line printed verbatim as CONTEXT of the
+        # postgres hit beside it.
+        got = self._scan(f'A = "sqlserver://sa:{self.PW}@db:1433"\n'
+                         f'B = "postgres://app:{self.PW}@db/app"\n')
+        self.assertNotIn(self.PW, got)
+
+    def test_url_lookalikes_without_a_password_are_not_reported(self):
+        got = self._scan(
+            'REPO = "https://github.com/org/repo.git"\n'
+            'SSH = "git@github.com:org/repo.git"\n'
+            'USER_ONLY = "https://alice@host.example/path"\n'
+            'V6 = "http://[::1]:8080/health"\n'
+            'PORT_PATH = "https://host.example:8443/pkg@v1.2.3"\n'
+            'IMAGE = "docker://ghcr.io/org/app:1.0@sha256:0123abcd"\n'
+            'MODULE = "golang.org/x/tools@v0.30.0"\n')
+        self.assertNotIn("SECRET_CANDIDATE", got)
 
 
 @unittest.skipUnless(GIT, "git not installed")

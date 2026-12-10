@@ -7,7 +7,7 @@
 # WHY THIS EXISTS. The suite proves behaviour against whichever `awk` happens to
 # be first on PATH. That is ONE ROW of a matrix, and the dependencies are not
 # interchangeable in practice:
-#   * regex intervals ({16}, {20,}) — twelve credential patterns rely on them,
+#   * regex intervals ({16}, {20,}) — most credential patterns rely on them,
 #     and an awk without support matches NOTHING while printing a clean result.
 #     secret-scan.sh probes for this and refuses, but the probe deserves to be
 #     exercised against a real such awk, not only against a shim.

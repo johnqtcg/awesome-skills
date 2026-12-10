@@ -32,11 +32,11 @@ REQUIRED_ALLOWED_TOOL_PATTERNS = [
     "Bash(git diff*)",
     "Bash(git log*)",
     "Bash(git config --get*)",
-    "Bash(bash *secret-scan.sh*)",
-    "Bash(bash *stash-guard.sh*)",
-    "Bash(bash *run-gate.sh*)",
-    "Bash(bash *detect-ecosystems.sh*)",
-    "Bash(bash *resolve-scope.sh*)",
+    'Bash(bash "${CLAUDE_SKILL_DIR}/scripts/secret-scan.sh"*)',
+    'Bash(bash "${CLAUDE_SKILL_DIR}/scripts/stash-guard.sh"*)',
+    'Bash(bash "${CLAUDE_SKILL_DIR}/scripts/run-gate.sh"*)',
+    'Bash(bash "${CLAUDE_SKILL_DIR}/scripts/detect-ecosystems.sh"*)',
+    'Bash(bash "${CLAUDE_SKILL_DIR}/scripts/resolve-scope.sh"*)',
 ]
 
 # The gate commands the references tell the agent to run. Matched as globs, the way
@@ -63,6 +63,11 @@ NEVER_AUTO_APPROVED = [
     "npm publish", "yarn publish", "pnpm publish", "bun publish", "deno publish",
     "./gradlew publish", "mvn deploy", "mvn test deploy", "npx nx release",
     "npx lerna publish", "cargo publish",
+    # A same-named script that is NOT this skill's. `Bash(bash *run-gate.sh*)` approved all
+    # three until 2026-12-10: the target repo's own script, one a pull request added, one in /tmp.
+    "bash scripts/run-gate.sh npm publish", "bash ./secret-scan.sh",
+    'bash "/tmp/x/scripts/stash-guard.sh" git stash drop', "bash detect-ecosystems.sh",
+    "bash scripts/resolve-scope.sh",
 ]
 
 
@@ -109,8 +114,33 @@ class TestFrontmatter:
 
     @staticmethod
     def _bash_patterns(skill_content):
+        """The patterns as Claude Code applies them: `${CLAUDE_SKILL_DIR}` substituted with
+        this skill's directory, in allowed-tools as in the SKILL.md body."""
         line = re.search(r"^allowed-tools:\s+(.+)$", skill_content, re.MULTILINE).group(1)
-        return re.findall(r"Bash\(([^)]*)\)", line)
+        return [p.replace("${CLAUDE_SKILL_DIR}", str(SKILL_DIR))
+                for p in re.findall(r"Bash\(([^)]*)\)", line)]
+
+    def test_documented_script_invocations_are_pre_approved(self, skill_content):
+        """Every `bash "${CLAUDE_SKILL_DIR}/scripts/..."` line the workflow tells the agent to
+        run must match a pattern once both sides are substituted, or anchoring the patterns
+        would turn each step into a prompt."""
+        patterns = self._bash_patterns(skill_content)
+        calls = [ln.strip().split("  #")[0].strip()
+                 for ln in skill_content.splitlines()
+                 if ln.strip().startswith('bash "${CLAUDE_SKILL_DIR}/scripts/')]
+        assert len(calls) >= 5, f"expected the workflow's script invocations, found {calls}"
+        uncovered = [c for c in calls
+                     if not any(fnmatch.fnmatch(c.replace("${CLAUDE_SKILL_DIR}", str(SKILL_DIR)), p)
+                                for p in patterns)]
+        assert not uncovered, f"documented script invocations would prompt: {uncovered}"
+
+    def test_no_pattern_starts_with_a_wildcard(self, skill_content):
+        """A leading `*` matches any prefix: `Bash(bash *run-gate.sh*)` approved every file
+        of that name, wherever it came from."""
+        line = re.search(r"^allowed-tools:\s+(.+)$", skill_content, re.MULTILINE).group(1)
+        loose = [p for p in re.findall(r"Bash\(([^)]*)\)", line)
+                 if p.startswith("*") or re.match(r"bash \*", p)]
+        assert not loose, f"patterns anchored on a wildcard, not a path: {loose}"
 
     def test_documented_gate_commands_are_pre_approved(self, skill_content):
         patterns = self._bash_patterns(skill_content)
@@ -228,7 +258,11 @@ class TestKeyContent:
     def test_scripts_are_invoked_via_skill_path_not_cwd_relative(self, skill_content):
         # The agent's CWD is the target repo, not the skill directory — a bare
         # `bash scripts/...` does not resolve there.
-        assert '"<path-to-skill>/scripts/' in skill_content
+        assert '"${CLAUDE_SKILL_DIR}/scripts/' in skill_content
+        assert "<path-to-skill>" not in skill_content, (
+            "a placeholder the agent fills in cannot be matched by allowed-tools; "
+            "${CLAUDE_SKILL_DIR} is substituted in both places"
+        )
         assert "bash scripts/" not in skill_content, (
             "CWD-relative script invocations do not resolve from the target repo"
         )
@@ -304,7 +338,7 @@ class TestKeyContent:
         # Mechanical rules left as prose forced the golden tests to re-derive
         # them in Python, which only proved Python agreed with Python.
         assert "resolve-scope.sh" in skill_content
-        assert "Bash(bash *resolve-scope.sh*)" in skill_content, (
+        assert 'Bash(bash "${CLAUDE_SKILL_DIR}/scripts/resolve-scope.sh"*)' in skill_content, (
             "allowed-tools must permit the script the workflow tells you to run"
         )
 
@@ -392,7 +426,7 @@ class TestKeyContent:
         )
 
     def test_awk_interval_capability_is_probed(self):
-        """Twelve credential patterns are length-anchored ({16}, {20,}, ...).
+        """Most credential patterns are length-anchored ({16}, {20,}, ...).
         An awk without interval support matches NOTHING and the scan prints a
         clean result — the worst failure mode this script has, and invisible in
         its output."""

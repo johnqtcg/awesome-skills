@@ -61,12 +61,12 @@ sensitive key is not maskable by shape and will print.
 
 ## The awk interval probe
 
-Twelve credential patterns are length-anchored — `AKIA[0-9A-Z]{16}`,
+Most credential patterns are length-anchored — `AKIA[0-9A-Z]{16}`,
 `ghp_…{36}`, `github_pat_…{82}`, the `{20,}` blob rule. An awk without regex
 interval support treats `{16}` as literal braces, matches **nothing**, and the
 scan prints a confident clean result. This is not hypothetical: **Debian 12's
 default `mawk 1.3.4 20200120` is such an awk** (Ubuntu 24.04's `mawk 1.3.4
-20240123` is not — same nominal version, different snapshot). Rewriting twelve
+20240123` is not — same nominal version, different snapshot). Rewriting those
 patterns without intervals is not viable, so the script probes the capability —
 both the literal and the runtime-compiled form it uses — and refuses to run.
 
@@ -152,6 +152,15 @@ tool is narrowed to the forms the references use (`npm run lint`, `deno task tes
 argument. `git commit*` still approves `--amend`/`--no-verify`, and the `run-gate.sh` /
 `stash-guard.sh` approvals cover whatever command they wrap — SKILL.md says so; enforcing it
 would mean an allowlist inside the wrappers themselves.
+
+The script approvals used to start with a wildcard (`Bash(bash *run-gate.sh*)`), because
+the docs named the skill directory with a `<path-to-skill>` placeholder. Matched the same
+way, that pattern approved ANY file of that name — the target repository's own
+`bash scripts/run-gate.sh npm publish`, a `./secret-scan.sh` a pull request added, a
+`stash-guard.sh` under `/tmp`. Since 2026-12-10 the docs and the patterns both use
+`${CLAUDE_SKILL_DIR}`, which Claude Code substitutes in SKILL.md and in `allowed-tools`
+alike, so only the bundled files match; `NEVER_AUTO_APPROVED` carries those three
+commands. The wrapped-command limit above is unchanged.
 
 ## Verified environments
 

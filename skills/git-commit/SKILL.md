@@ -2,7 +2,7 @@
 name: git-commit
 description: Safely create a git commit by validating repository state, staging intended changes, scanning for secrets/conflicts, generating a Conventional Commits message (repository convention first, else an English Angular default) from the staged diff, and committing without amend.
 disable-model-invocation: true
-allowed-tools: Read, Grep, Bash(git add*), Bash(git commit*), Bash(git status*), Bash(git diff*), Bash(git log*), Bash(git stash list*), Bash(git stash show*), Bash(git rev-parse*), Bash(git show*), Bash(go list*), Bash(go build*), Bash(go vet*), Bash(go test*), Bash(golangci-lint*), Bash(pytest*), Bash(ruff check*), Bash(flake8*), Bash(mypy*), Bash(pyright*), Bash(cargo check*), Bash(cargo clippy*), Bash(cargo test*), Bash(mvn test -q), Bash(mvn test -pl *), Bash(./gradlew test*), Bash(./gradlew *:test*), Bash(npm test*), Bash(npm run lint*), Bash(npm run typecheck*), Bash(npm exec tsc*), Bash(npm exec vitest*), Bash(yarn test*), Bash(yarn run lint*), Bash(yarn run typecheck*), Bash(yarn exec tsc*), Bash(yarn exec vitest*), Bash(pnpm test*), Bash(pnpm run lint*), Bash(pnpm run typecheck*), Bash(pnpm exec tsc*), Bash(pnpm exec vitest*), Bash(bun test*), Bash(bun run lint*), Bash(bun run typecheck*), Bash(bun exec tsc*), Bash(bun exec vitest*), Bash(bunx tsc*), Bash(bunx vitest*), Bash(deno lint*), Bash(deno check*), Bash(deno test*), Bash(deno task test*), Bash(npx nx affected*), Bash(npx turbo run test*), Bash(npx lerna run test*), Bash(make test), Bash(make check), Bash(git config --get*), Bash(gitleaks*), Bash(bash *secret-scan.sh*), Bash(bash *stash-guard.sh*), Bash(bash *run-gate.sh*), Bash(bash *detect-ecosystems.sh*), Bash(bash *resolve-scope.sh*)
+allowed-tools: Read, Grep, Bash(git add*), Bash(git commit*), Bash(git status*), Bash(git diff*), Bash(git log*), Bash(git stash list*), Bash(git stash show*), Bash(git rev-parse*), Bash(git show*), Bash(go list*), Bash(go build*), Bash(go vet*), Bash(go test*), Bash(golangci-lint*), Bash(pytest*), Bash(ruff check*), Bash(flake8*), Bash(mypy*), Bash(pyright*), Bash(cargo check*), Bash(cargo clippy*), Bash(cargo test*), Bash(mvn test -q), Bash(mvn test -pl *), Bash(./gradlew test*), Bash(./gradlew *:test*), Bash(npm test*), Bash(npm run lint*), Bash(npm run typecheck*), Bash(npm exec tsc*), Bash(npm exec vitest*), Bash(yarn test*), Bash(yarn run lint*), Bash(yarn run typecheck*), Bash(yarn exec tsc*), Bash(yarn exec vitest*), Bash(pnpm test*), Bash(pnpm run lint*), Bash(pnpm run typecheck*), Bash(pnpm exec tsc*), Bash(pnpm exec vitest*), Bash(bun test*), Bash(bun run lint*), Bash(bun run typecheck*), Bash(bun exec tsc*), Bash(bun exec vitest*), Bash(bunx tsc*), Bash(bunx vitest*), Bash(deno lint*), Bash(deno check*), Bash(deno test*), Bash(deno task test*), Bash(npx nx affected*), Bash(npx turbo run test*), Bash(npx lerna run test*), Bash(make test), Bash(make check), Bash(git config --get*), Bash(gitleaks*), Bash(bash "${CLAUDE_SKILL_DIR}/scripts/secret-scan.sh"*), Bash(bash "${CLAUDE_SKILL_DIR}/scripts/stash-guard.sh"*), Bash(bash "${CLAUDE_SKILL_DIR}/scripts/run-gate.sh"*), Bash(bash "${CLAUDE_SKILL_DIR}/scripts/detect-ecosystems.sh"*), Bash(bash "${CLAUDE_SKILL_DIR}/scripts/resolve-scope.sh"*)
 metadata:
   short-description: Safely commit staged changes with an Angular-style message
 ---
@@ -11,7 +11,7 @@ metadata:
 
 Create a commit from the current working tree with safety gates first, then generate a concise Angular-style message in English.
 
-Maintaining this skill (not needed to run it): `references/design-evidence.md` records the measured evidence behind every contract below and the verified environment matrix; `scripts/run_cross_env_probe.sh`, `scripts/run_portability_matrix.sh` and `scripts/eval/` re-derive it.
+Maintainers only: the measured evidence behind each contract below, and how to re-derive it, is in `references/design-evidence.md`.
 
 ## Hard Rules
 
@@ -24,7 +24,7 @@ Maintaining this skill (not needed to run it): `references/design-evidence.md` r
 
 ## Workflow
 
-Bundled scripts are always invoked as `bash "<path-to-skill>/scripts/<name>.sh"` — `<path-to-skill>` is the absolute skill directory (where this SKILL.md was loaded from), never a path relative to the repository. Keep the working directory at the **target repo root**; the scripts read the repo through git.
+Invoke bundled scripts exactly as `bash "${CLAUDE_SKILL_DIR}/scripts/<name>.sh"`. Claude Code fills in this skill's absolute directory here and in `allowed-tools`, so only these files are pre-approved — a repository's own `scripts/run-gate.sh` is not. Keep the working directory at the **target repo root**; the scripts read the repo through git.
 
 ### 1. Preflight
 ```bash
@@ -52,7 +52,7 @@ A detached `HEAD` is not a stop condition — proceed and note it in the report.
 - **Snapshot what is already staged first**: `git -c core.quotePath=false diff --cached --name-only`. If files are already staged that the user did not ask to commit, STOP and ask — commit them together, keep them staged for later, or split. Never silently fold pre-staged files into this commit.
 - If the user names exact files, stage those only with `git add -- <paths>` (the `--` keeps a path that starts with `-` from being parsed as an option).
 - If the user says "commit my changes", start from `git -c core.quotePath=false status --short`. **Use `-c core.quotePath=false` on any git command whose paths you show the user or pass back to git**: the default escapes non-ASCII paths to `"\346\272\220…"`, unreadable and not a path `git add --` accepts.
-- Count changed paths. **If > 8 files, list the full file set and confirm before staging** — unless the user already authorized that exact set (named the files, said "commit all of these", or confirmed it earlier in this session). The prompt resolves scope ambiguity; it is not a second ask for a question already answered.
+- Count changed paths. **If > 8 files, list the full file set and confirm before staging** — unless the user already authorized that exact set (named the files, said "commit all of these", or confirmed it earlier in this session).
 - If `<= 8` files, read the diffs and split by logical intent. If one file mixes intents, use `git add -p`.
 - Stage task-related untracked files only when they clearly belong to the same change.
 - If unstaged or untracked changes remain after staging, the quality gate MUST run through the isolation wrapper (§4) so it sees exactly the staged snapshot and your changes are restored on **every** exit path.
@@ -62,7 +62,7 @@ A detached `HEAD` is not a stop condition — proceed and note it in the report.
 ### 3. Secret/sensitive-content gate
 
 ```bash
-bash "<path-to-skill>/scripts/secret-scan.sh"
+bash "${CLAUDE_SKILL_DIR}/scripts/secret-scan.sh"
 ```
 Uses the repo's `gitleaks` when installed, and always runs a built-in regex fallback over **added** staged lines only — removing a secret is never blocked. Exit code: **0 = the scan completed** (clean, or findings printed for triage — "no secret" is never a gate failure); **2 = it could not complete**, and every stage that failed names itself. Treat 2 as a gate failure, never as clean. Output lines:
 
@@ -89,7 +89,7 @@ High-confidence matches are blockers; downgraded matches need a human decision (
 
 Detect ecosystems — extensions **and** dependency-manifest markers, so staging only `go.mod` or `package.json` still selects the right gate:
 ```bash
-bash "<path-to-skill>/scripts/detect-ecosystems.sh"   # one per line, most staged files first
+bash "${CLAUDE_SKILL_DIR}/scripts/detect-ecosystems.sh"   # one per line, most staged files first
 ```
 Deletions count. **Empty output = none; exit 2 = unknown** — never treat exit 2 as "nothing to gate".
 
@@ -100,11 +100,11 @@ Deletions count. **Empty output = none; exit 2 = unknown** — never treat exit 
 - If a check fails, stop and report it. The user may explicitly skip; report `quality gate: skipped by user`.
 - **Timeout (enforced, not advisory)**: default **120 seconds** per gate command (each invocation bounds one command). If the repo wrapper or environment sets `COMMIT_TEST_TIMEOUT`, `QUALITY_GATE_TIMEOUT_SECONDS`, or `SKILL_QUALITY_GATE_TIMEOUT_SECONDS`, use it and report the chosen timeout before running long tests. **Exit `124` = timed out** (one code on every host); **exit 2 = the timeout could not be enforced**, so no gate ran. Both block the commit.
   ```bash
-  bash "<path-to-skill>/scripts/run-gate.sh" [-t <repo-wrapper-seconds>] <gate command>
+  bash "${CLAUDE_SKILL_DIR}/scripts/run-gate.sh" [-t <repo-wrapper-seconds>] <gate command>
   ```
 - **Isolation (guaranteed restore)**: when unstaged or untracked changes are present, wrap the enforcer in the stash guard so those changes are stashed and restored exactly once on **every** exit path — gate pass, gate failure, timeout, or interrupt (SIGINT/SIGTERM exit 130/143 after restore, never 0):
   ```bash
-  bash "<path-to-skill>/scripts/stash-guard.sh" bash "<path-to-skill>/scripts/run-gate.sh" make test
+  bash "${CLAUDE_SKILL_DIR}/scripts/stash-guard.sh" bash "${CLAUDE_SKILL_DIR}/scripts/run-gate.sh" make test
   ```
   Its exit code is the gate's. Every non-zero path **preserves the stash** and prints recovery instructions (`git stash apply --index <OID>`) — data is never lost, but a restore conflict can leave a **partial** worktree, so follow the instructions rather than assume a clean tree. It fails closed on both isolation edges: unstashable state (dirty submodule content) → exit 2 **without running the gate**; tracked-file drift while the gate ran → keeps the stash, refuses the reset.
 
@@ -118,7 +118,7 @@ Deletions count. **Empty output = none; exit 2 = unknown** — never treat exit 
 
 Scope discovery — these rules are mechanical, so run them rather than re-deriving them:
 ```bash
-bash "<path-to-skill>/scripts/resolve-scope.sh"   # SCOPE: <name>|(none) + SCOPE_SOURCE:
+bash "${CLAUDE_SKILL_DIR}/scripts/resolve-scope.sh"   # SCOPE: <name>|(none) + SCOPE_SOURCE:
 ```
 - `canonical` — a scope used **>= 3 times in the last 50 commits** that matches a staged path and is **not contradicted by a second canonical scope**. A stage spanning two known scopes is a mixed commit: scope is omitted, never resolved to whichever is more frequent. A staged path matching no canonical scope (`CHANGELOG.md`) does not block.
 - `bootstrap` — **fewer than 10 conventional commits total**, so the convention is not established; the scope comes from the staged directories with generic containers (`src`, `pkg`, `internal`, `services`, `tests`, …) stripped, and only when one stable directory remains.
@@ -156,7 +156,7 @@ SUBJECT=${MSG%%$'\n'*}; SUBJECT_LEN=$(( $(printf '%s' "$SUBJECT" | LC_ALL=C tr -
 case "$SUBJECT" in *.) echo "subject must not end with ."; exit 1 ;; esac
 printf '%s\n' "$MSG" | git commit -F -
 ```
-Prefer `git commit -F -` for any multi-paragraph body. Multiple `-m` flags *do* work — each becomes its own paragraph — but give no control over 72-char wrapping within a paragraph and are quoting-fragile for footers, so `-F -` is the reliable choice.
+Prefer `git commit -F -` for a multi-paragraph body. Multiple `-m` flags work — each becomes its own paragraph — but cannot control wrapping inside one and are quoting-fragile for footers.
 
 Hook awareness:
 
@@ -175,7 +175,6 @@ Report the hash, final subject, changed files summary, and quality gate status.
 ## Message Examples
 
 - `fix(account): guard nil balance map before merge`
-- `refactor(service): simplify aggregation flow`
 - `test: add case for tail-mapping loss`
 
 ```text

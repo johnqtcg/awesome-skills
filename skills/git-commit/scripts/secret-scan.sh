@@ -52,8 +52,9 @@ set -o pipefail
 FAILED=0
 fail() { printf 'SCANNER_ERROR: %s\n' "$1"; FAILED=1; }
 
-# Every credential pattern below is length-anchored by a regex interval —
-# AKIA[0-9A-Z]{16}, ghp_[A-Za-z0-9]{36}, the 20+ blob rule, twelve in total.
+# Most credential patterns below are length-anchored by a regex interval —
+# AKIA[0-9A-Z]{16}, ghp_[A-Za-z0-9]{36}, the 20+ blob rule. (No count here: a
+# "twelve in total" once sat here while the true number was ten.)
 # An awk build without interval support (historical mawk, some busybox builds,
 # gawk before --re-interval became default) treats `{16}` as LITERAL braces, so
 # every one of those patterns matches nothing and the scan prints a confident
@@ -110,7 +111,14 @@ sensitive='(^|/)(\.env(\..*)?|id_rsa|id_ed25519|id_dsa|.*\.pem|.*\.p12|.*\.key|.
 # gh[ousr]_ covers GitHub's OAuth, user-to-server, server-to-server and refresh
 # tokens; until 2026-12-04 only ghp_/gho_ were listed, and a `ghs_` token — the
 # form GitHub Actions' GITHUB_TOKEN takes — passed unreported.
-HIGH_RE='(AKIA[0-9A-Z]{16}|-----BEGIN [A-Z ]*PRIVATE KEY( BLOCK)?-----|ghp_[A-Za-z0-9]{36}|gh[ousr]_[A-Za-z0-9]{36}|github_pat_[A-Za-z0-9_]{82}|xox[baprs]-[A-Za-z0-9-]+|hooks\.slack\.com/services/T[A-Z0-9]+/B[A-Z0-9]+/[A-Za-z0-9]+|AIza[0-9A-Za-z_-]{35}|sk_live_[0-9a-zA-Z]{24,}|rk_live_[0-9a-zA-Z]{24,}|sk-[A-Za-z0-9_-]{20,}|SG\.[A-Za-z0-9_-]{22}\.[A-Za-z0-9_-]{43}|mongodb(\+srv)?://[^[:space:]]+@|postgres(ql)?://[^[:space:]]*:[^[:space:]]*@|mysql://[^[:space:]]*:[^[:space:]]*@)'
+# A password embedded in a URL (`scheme://user:pass@host`) is reported for ANY
+# scheme. Until 2026-12-10 only mongodb/postgres/mysql were listed, so
+# redis://:pw@, amqp://u:pw@, sqlserver://, https://user:pw@ and a GitLab token
+# in a clone URL passed unreported — and a password-bearing line next to a hit
+# printed verbatim as CONTEXT. The user part excludes `/`, `:` and `@`, and the
+# password excludes `/` and `@`, so `https://host:8443/path@v1`, `user@host` and
+# `[::1]:8080` do not match. glpat- is GitLab's personal access token prefix.
+HIGH_RE='(AKIA[0-9A-Z]{16}|-----BEGIN [A-Z ]*PRIVATE KEY( BLOCK)?-----|ghp_[A-Za-z0-9]{36}|gh[ousr]_[A-Za-z0-9]{36}|github_pat_[A-Za-z0-9_]{82}|xox[baprs]-[A-Za-z0-9-]+|hooks\.slack\.com/services/T[A-Z0-9]+/B[A-Z0-9]+/[A-Za-z0-9]+|AIza[0-9A-Za-z_-]{35}|sk_live_[0-9a-zA-Z]{24,}|rk_live_[0-9a-zA-Z]{24,}|sk-[A-Za-z0-9_-]{20,}|SG\.[A-Za-z0-9_-]{22}\.[A-Za-z0-9_-]{43}|mongodb(\+srv)?://[^[:space:]]+@|postgres(ql)?://[^[:space:]]*:[^[:space:]]*@|mysql://[^[:space:]]*:[^[:space:]]*@|glpat-[A-Za-z0-9_-]{20,}|[A-Za-z][A-Za-z0-9+.-]*://[^[:space:]/:@]*:[^[:space:]/@]+@)'
 KEYED_RE='(password|passwd|passphrase|pwd|secret|token|credential|authorization|api[_-]?key|apikey|access[_-]?key|secret[_-]?key|private[_-]?key|client[_-]?secret|auth[_-]?token)("|'"'"')?[[:space:]]*[:=]'
 
 # COMMITTED allowlist only — a staged-but-uncommitted allowlist must not

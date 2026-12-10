@@ -75,7 +75,7 @@ cleanup() { cd /; rm -rf "$WORK"; }
 trap cleanup EXIT INT TERM
 
 # --- 1. the interval guard, on this host's real awk --------------------------
-# The single most important cross-environment check: twelve credential patterns
+# The single most important cross-environment check: most credential patterns
 # are length-anchored, and an awk that treats {16} as literal braces matches
 # NOTHING while printing a clean result. Debian 12's default mawk is such an awk.
 newrepo intervals || { echo "probe: cannot create a repo"; exit 2; }
