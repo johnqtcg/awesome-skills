@@ -8,7 +8,7 @@ the output *is* the right thing.
 Coverage is partial, and the exact subset matters — do not read a clean report as
 "passes the scorecard":
 
-    Implemented   C1 (waitForTimeout, networkidle)
+    Implemented   C1 (fixed sleeps — waitForTimeout, a setTimeout promise — and networkidle)
                   C2 (shared mutable test identity)
                   C3 (hardcoded URL, credential literal)
                   C4 (per-variable env guard)
@@ -20,6 +20,8 @@ Coverage is partial, and the exact subset matters — do not read a clean report
                   item; an additional check this linter performs
                   L1 (test.info() evaluated while the file loads) — not a
                   scorecard item, but CRITICAL: the file runs zero tests
+                  F1 (test.only / describe.only left in) — not a scorecard
+                  item, but CRITICAL: CI passes having run one test
     NOT checked   S2 auth strategy, S4 artifact policy, S6 mock boundaries,
                   H1 reusable fixtures, H3 CI strategy, H4 repeat-run validation
 
@@ -145,6 +147,27 @@ def check_c1(code: str, raw: str) -> list[Finding]:
                 _source_line(raw, line_no),
             )
         )
+    # The rule is "no fixed sleeps", not "no function named waitForTimeout": told to
+    # avoid that one name, a model writes `await new Promise(r => setTimeout(r, 3000))`
+    # or node:timers/promises' `await setTimeout(3000)` — the same flake. A setTimeout
+    # inside a mocked route handler simulates server latency and is not a test sleep.
+    sleep_re = (r"new\s+Promise\s*\(\s*(?:\(\s*\w*\s*\)|\w+)\s*=>\s*\{?\s*setTimeout\s*\("
+                r"|await\s+setTimeout\s*\(")
+    code_lines = code.split("\n")
+    for line_no, hit in _lines_matching(sleep_re, code):
+        nearby = "\n".join(code_lines[max(0, line_no - 4): line_no + 2])
+        if re.search(r"\.route\s*\(|route\.(?:fulfill|continue|fallback|abort)\b", nearby):
+            continue
+        findings.append(
+            Finding(
+                "C1",
+                CRITICAL,
+                line_no,
+                "Fixed sleep via setTimeout — the same defect as waitForTimeout. "
+                "Assert the user-visible state instead; expect() auto-retries.",
+                _source_line(raw, line_no),
+            )
+        )
     # networkidle is the same defect wearing a respectable hat: it is a proxy
     # signal, and Playwright marks it DISCOURAGED.
     for line_no, hit in _lines_matching(r"networkidle", code):
@@ -219,15 +242,20 @@ def check_c3(code: str, raw: str) -> list[Finding]:
                 _source_line(raw, line_no),
             )
         )
-    # Credential-shaped literals passed to a fill/type call.
+    # Credential-shaped literals passed to a fill/type call: the locator form,
+    # `getByLabel('Password').fill('x')`, where the value is the only argument, and the
+    # page form, `page.fill('#password', 'x')`, where it is the second. The second used
+    # to be missed — and it is the BAD line of SKILL.md's own Anti-Example 4.
     cred_re = (
         r"\.(?:fill|type)\s*\(\s*(['\"])"
         r"([^'\"]*(?:password|passwd|secret|token|api[-_]?key)[^'\"]*|"
         r"[A-Za-z0-9!@#$%^&*]{6,})\1\s*\)"
     )
-    for m in re.finditer(cred_re, code, re.IGNORECASE):
-        line_no = code.count("\n", 0, m.start()) + 1
-        literal = m.group(2)
+    two_arg_re = r"\.(?:fill|type)\s*\(\s*(['\"])[^'\"]*\1\s*,\s*(['\"])([^'\"]+)\2\s*[,)]"
+    hits = [(m.start(), m.group(2)) for m in re.finditer(cred_re, code, re.IGNORECASE)]
+    hits += [(m.start(), m.group(3)) for m in re.finditer(two_arg_re, code, re.IGNORECASE)]
+    for start, literal in hits:
+        line_no = code.count("\n", 0, start) + 1
         src = _source_line(raw, line_no)
         if "process.env" in src:
             continue
@@ -908,6 +936,29 @@ def check_h2(code: str, raw: str) -> list[Finding]:
     return findings
 
 
+def check_f1(code: str, raw: str) -> list[Finding]:
+    """A focused test left in: `test.only` / `test.describe.only` / `it.only`.
+
+    Only the focused tests run. Committed, a CI job reports green having run one test
+    instead of the suite — the false-green this skill exists to prevent. Playwright's
+    own guard is `forbidOnly: !!process.env.CI` in the config.
+    """
+    findings = []
+    pattern = r"\b(?:test|it|describe)(?:\.(?:describe|serial|parallel))*\.only\s*\("
+    for line_no, _ in _lines_matching(pattern, code):
+        findings.append(
+            Finding(
+                "F1",
+                CRITICAL,
+                line_no,
+                "Focused test (.only): only this runs, so a CI job passes having run one "
+                "test. Remove it, and set forbidOnly: !!process.env.CI in the config.",
+                _source_line(raw, line_no),
+            )
+        )
+    return findings
+
+
 CHECKS = [
     check_c1,
     check_c2,
@@ -915,6 +966,7 @@ CHECKS = [
     check_c4,
     check_w1,
     check_l1,
+    check_f1,
     check_s1,
     check_s3,
     check_s5,

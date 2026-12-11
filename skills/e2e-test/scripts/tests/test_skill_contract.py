@@ -1,3 +1,4 @@
+import fnmatch
 import math
 import re
 import unittest
@@ -1183,6 +1184,73 @@ test('user sees confirmation after ordering', async ({ page }) => {
 """
         self.assertIn("C1", self.rules(source))
 
+    def test_detects_a_sleep_spelled_with_settimeout(self) -> None:
+        # C1 used to name one function; the same flake written another way passed.
+        for sleep in ("await new Promise((r) => setTimeout(r, 3000));",
+                      "await new Promise(resolve => { setTimeout(resolve, 500); });",
+                      "await setTimeout(3000);"):
+            with self.subTest(sleep=sleep):
+                source = f"""
+test.skip(!process.env.E2E_BASE_URL, 'x');
+test('user sees confirmation after ordering', async ({{ page }}) => {{
+  await page.goto(process.env.E2E_BASE_URL!);
+  {sleep}
+  await expect(page.getByText('Done')).toBeVisible();
+}});
+"""
+                self.assertIn("C1", self.rules(source))
+
+    def test_mocked_latency_in_a_route_handler_is_not_a_sleep(self) -> None:
+        source = """
+test.skip(!process.env.E2E_BASE_URL, 'x');
+test('user sees a spinner while the order is slow', async ({ page }) => {
+  await page.route('**/api/order', async (route) => {
+    await new Promise((r) => setTimeout(r, 2000));
+    await route.fulfill({ status: 200, body: '{}' });
+  });
+  await page.goto(process.env.E2E_BASE_URL!);
+  await expect(page.getByRole('progressbar')).toBeVisible();
+});
+"""
+        self.assertNotIn("C1", self.rules(source))
+
+    def test_detects_a_credential_in_the_two_argument_fill(self) -> None:
+        # SKILL.md Anti-Example 4's own BAD line; only the locator form was caught.
+        source = """
+test.skip(!process.env.E2E_BASE_URL, 'x');
+test('user signs in with an account', async ({ page }) => {
+  await page.goto(process.env.E2E_BASE_URL!);
+  await page.fill('#password', 'password123');
+  await expect(page.getByText('Welcome')).toBeVisible();
+});
+"""
+        self.assertIn("C3", self.rules(source))
+
+    def test_two_argument_fill_with_a_negative_sentinel_or_env_is_clean(self) -> None:
+        source = """
+test.skip(!process.env.E2E_BASE_URL || !process.env.E2E_PASS, 'x');
+test('user with a wrong password sees an error', async ({ page }) => {
+  await page.goto(process.env.E2E_BASE_URL!);
+  await page.fill('#password', 'wrong-password');
+  await page.fill('#password', process.env.E2E_PASS!);
+  await expect(page.getByRole('alert')).toHaveText('Invalid credentials');
+});
+"""
+        self.assertNotIn("C3", self.rules(source))
+
+    def test_detects_a_focused_test(self) -> None:
+        for focus in ("test.only(", "test.describe.only(", "test.describe.serial.only(",
+                      "it.only(", "describe.only("):
+            with self.subTest(focus=focus):
+                source = f"""
+test.skip(!process.env.E2E_BASE_URL, 'x');
+{focus}'user sees the dashboard', async ({{ page }}) => {{
+  await page.goto(process.env.E2E_BASE_URL!);
+  await expect(page.getByRole('heading', {{ name: 'Dashboard' }})).toBeVisible();
+}});
+"""
+                self.assertIn("F1", self.rules(source))
+
     def test_detects_networkidle(self) -> None:
         source = """
 test.skip(!process.env.E2E_BASE_URL, 'x');
@@ -1895,6 +1963,12 @@ class TestLinterScopeIsHonest(unittest.TestCase):
         self.assertIn("CRITICAL", rest[:300])
         self.assertIn("L1", SKILL_MD.read_text(), "SKILL.md must name L1 where it lists the linter's checks")
 
+    def test_f1_marked_as_beyond_the_scorecard_but_blocking(self) -> None:
+        line = next(ln for ln in self.doc.split("\n") if "F1 (" in ln)
+        rest = self.doc[self.doc.index(line):]
+        self.assertIn("CRITICAL", rest[:200])
+        self.assertIn("F1", SKILL_MD.read_text(), "SKILL.md must name F1 where it lists the linter's checks")
+
     def test_skill_md_states_the_same_subset(self) -> None:
         skill = SKILL_MD.read_text()
         self.assertIn("S2, S4, S6, H1, H3, H4", skill)
@@ -1911,6 +1985,12 @@ class TestConfigBaselineDoesNotGuessEnvironment(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
         cls.patterns = (REFS_DIR / "playwright-patterns.md").read_text()
+
+    def test_ci_rejects_a_focused_test(self) -> None:
+        # Without it a stray test.only turns the CI suite into one passing test.
+        block = self.patterns[self.patterns.index("export default defineConfig({"):]
+        block = block[: block.index("\n});")]
+        self.assertIn("forbidOnly: !!process.env.CI", block)
 
     def test_ci_fallback_fails_loudly(self) -> None:
         self.assertIn("refusing to fall back to localhost", self.patterns)
@@ -2298,6 +2378,47 @@ class TestToolSurfaceIsNotOverbroad(unittest.TestCase):
             with self.subTest(pattern=pattern):
                 self.assertNotIn(pattern, self.BANNED,
                                  f"`{pattern}` is pre-approved but {self.BANNED.get(pattern)}")
+
+    # The ban list above compares pattern STRINGS, so it cannot see what a permitted pattern
+    # actually approves: `Bash(npx playwright*)` was not on it and approved
+    # `npx playwright-<any npm package>` — npx downloads and runs that package — and
+    # `npx playwright install --with-deps`, which installs OS packages. These run real
+    # commands through the matcher instead, with ${CLAUDE_SKILL_DIR} substituted the way
+    # Claude Code substitutes it.
+    FORBIDDEN_COMMANDS = [
+        "npx playwright-ct-react build", "npx playwrightx test", "npx playwright@latest test",
+        "npx playwright install", "npx playwright install --with-deps chromium",
+        "playwright install --with-deps", "playwright-cli run x",
+        "curl -X POST https://example.invalid/api", "npm run deploy", "npm ci", "npm install",
+        "agent-browser click @e1", "agent-browser fill @e2 hunter2", "agent-browser open https://x",
+        "bash scripts/discover_e2e_needs.sh", "python3 scripts/lint_e2e_spec.py a.spec.ts",
+    ]
+    DOCUMENTED_COMMANDS = [
+        "npx playwright test", "npx playwright test tests/e2e/checkout.spec.ts --repeat-each=10 --trace on",
+        "npx playwright show-report", "npx playwright show-trace test-results/trace.zip",
+        "npx playwright --version", "playwright test", "npm run test:e2e", "npm run e2e",
+        "agent-browser snapshot -i", "agent-browser screenshot out.png",
+        "bash ${CLAUDE_SKILL_DIR}/scripts/discover_e2e_needs.sh",
+        "python3 ${CLAUDE_SKILL_DIR}/scripts/lint_e2e_spec.py tests/e2e/a.spec.ts",
+    ]
+
+    def _approved_by(self, command: str) -> list:
+        fm = frontmatter(SKILL_MD.read_text())
+        line = [l for l in fm.split("\n") if l.startswith("allowed-tools:")][0]
+        sub = lambda s: s.replace("${CLAUDE_SKILL_DIR}", str(SKILL_DIR))
+        return [p for p in re.findall(r"Bash\(([^)]*)\)", line)
+                if fnmatch.fnmatchcase(sub(command), sub(p))]
+
+    def test_forbidden_commands_are_not_pre_approved(self) -> None:
+        for cmd in self.FORBIDDEN_COMMANDS:
+            with self.subTest(cmd=cmd):
+                self.assertEqual([], self._approved_by(cmd),
+                                 f"`{cmd}` runs without a prompt")
+
+    def test_documented_commands_are_still_pre_approved(self) -> None:
+        for cmd in self.DOCUMENTED_COMMANDS:
+            with self.subTest(cmd=cmd):
+                self.assertTrue(self._approved_by(cmd), f"`{cmd}` would now prompt")
 
     def test_the_skill_own_scripts_are_still_runnable(self) -> None:
         """Anti-vacuity and the usability half: narrowing must not strip the entries the

@@ -40,13 +40,22 @@ HAS_PKG="false"
 # --- 1) Runner detection (Playwright and alternatives) ---
 echo "--- runner ---"
 PW_VERSION="not_installed"
+PW_VERSION_SOURCE="none"
+PW_DECLARED="none"
 PW_CONFIG="none"
 OTHER_RUNNER="none"
 
+# The version that decides which APIs exist is the one that RUNS, not the one the
+# manifest asks for: `"^1.25.0"` with 1.58.2 installed used to be reported as 1.25.0,
+# and the version gate then withheld getByRole from a project that has it. Order:
+# installed package > lockfile > lower bound of the declared range. The source is
+# reported, because a range floor is only "the oldest plausible version".
+first_version() { grep -o '[0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*' | head -1; }
+
 if [ "${HAS_PKG}" = "true" ]; then
-  PW_VERSION=$(grep -o '"@playwright/test"[[:space:]]*:[[:space:]]*"[^"]*"' "${PKG}" 2>/dev/null \
-    | head -1 | grep -o '[0-9][0-9.]*' | head -1)
-  [ -z "${PW_VERSION}" ] && PW_VERSION="not_installed"
+  PW_DECLARED=$(grep -o '"@playwright/test"[[:space:]]*:[[:space:]]*"[^"]*"' "${PKG}" 2>/dev/null \
+    | head -1 | sed -E 's/.*:[[:space:]]*"([^"]*)"$/\1/')
+  [ -z "${PW_DECLARED}" ] && PW_DECLARED="none"
 
   # An existing E2E runner is a routing fact, not a blocker. Adding a second
   # framework alongside one already in use is usually the wrong recommendation.
@@ -66,7 +75,47 @@ for cfg in playwright.config.ts playwright.config.js playwright.config.mjs \
   fi
 done
 
+v=""
+# @playwright/test only: node_modules/playwright alone is the automation LIBRARY (a
+# scraper, a PDF renderer), not a test runner, and must not read as one.
+f="${ROOT}/node_modules/@playwright/test/package.json"
+if [ -f "${f}" ]; then
+  v=$(grep -o '"version"[[:space:]]*:[[:space:]]*"[^"]*"' "${f}" 2>/dev/null | first_version)
+  [ -n "${v}" ] && { PW_VERSION="${v}"; PW_VERSION_SOURCE="installed"; }
+fi
+if [ "${PW_VERSION_SOURCE}" = "none" ] && [ -f "${ROOT}/package-lock.json" ]; then
+  # lockfile v2/v3: "node_modules/@playwright/test": { "version": "1.58.2", ...
+  v=$(awk '/"node_modules\/@playwright\/test"[[:space:]]*:/ { f = 1; next }
+           f && /"version"/ { print; exit }' "${ROOT}/package-lock.json" 2>/dev/null | first_version)
+  [ -n "${v}" ] && { PW_VERSION="${v}"; PW_VERSION_SOURCE="lockfile"; }
+fi
+if [ "${PW_VERSION_SOURCE}" = "none" ] && [ -f "${ROOT}/pnpm-lock.yaml" ]; then
+  # importers: '@playwright/test': { specifier: ^1.x, version: 1.58.2 } (block form)
+  v=$(awk '/^[[:space:]]*["'"'"']?@playwright\/test["'"'"']?:[[:space:]]*$/ { f = 3; next }
+           f > 0 && /^[[:space:]]*version:/ { print; exit } { if (f > 0) f-- }' \
+        "${ROOT}/pnpm-lock.yaml" 2>/dev/null | first_version)
+  [ -n "${v}" ] && { PW_VERSION="${v}"; PW_VERSION_SOURCE="lockfile"; }
+fi
+if [ "${PW_VERSION_SOURCE}" = "none" ] && [ -f "${ROOT}/yarn.lock" ]; then
+  # yarn v1: "@playwright/test@^1.25.0":\n  version "1.58.2"
+  v=$(awk '/^"?@playwright\/test@/ { f = 1; next }
+           f && /^[[:space:]]+version/ { print; exit } /^[^[:space:]]/ { f = 0 }' \
+        "${ROOT}/yarn.lock" 2>/dev/null | first_version)
+  [ -n "${v}" ] && { PW_VERSION="${v}"; PW_VERSION_SOURCE="lockfile"; }
+fi
+if [ "${PW_VERSION_SOURCE}" = "none" ] && [ "${PW_DECLARED}" != "none" ]; then
+  v=$(printf '%s\n' "${PW_DECLARED}" | grep -o '[0-9][0-9.]*' | head -1)
+  if [ -n "${v}" ]; then
+    PW_VERSION="${v}"
+  else
+    PW_VERSION="unknown"        # "latest", "*", a git URL: declared, version not readable
+  fi
+  PW_VERSION_SOURCE="declared_range"
+fi
+
 echo "playwright_version	${PW_VERSION}"
+echo "playwright_version_source	${PW_VERSION_SOURCE}"
+echo "playwright_declared	${PW_DECLARED}"
 echo "playwright_config	${PW_CONFIG}"
 echo "other_e2e_runner	${OTHER_RUNNER}"
 

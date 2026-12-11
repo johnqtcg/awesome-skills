@@ -437,5 +437,56 @@ class TestExistingTestDiscovery(DiscoverScriptTestCase):
         self.assertEqual("true", fields["ci_has_e2e"])
 
 
+class TestPlaywrightVersionIsTheOneThatRuns(DiscoverScriptTestCase):
+    """`"^1.25.0"` with 1.58.2 installed was reported as 1.25.0, and the version gate
+    then withheld getByRole (1.27+) from a project that has it. The installed package
+    wins, then a lockfile, then the declared range's floor — and the source is named."""
+
+    DECLARED = '{"devDependencies": {"@playwright/test": "^1.25.0"}}'
+
+    def version(self) -> tuple:
+        f = self.report()
+        return f["playwright_version"], f["playwright_version_source"], f["playwright_declared"]
+
+    def test_installed_package_beats_the_declared_range(self) -> None:
+        self.write("package.json", self.DECLARED)
+        self.write("node_modules/@playwright/test/package.json",
+                   '{"name": "@playwright/test", "version": "1.58.2"}')
+        self.assertEqual(("1.58.2", "installed", "^1.25.0"), self.version())
+
+    def test_npm_lockfile_is_read(self) -> None:
+        self.write("package.json", self.DECLARED)
+        self.write("package-lock.json", '{\n  "packages": {\n    "node_modules/@playwright/test": {\n'
+                                        '      "version": "1.57.0",\n      "dev": true\n    }\n  }\n}\n')
+        self.assertEqual(("1.57.0", "lockfile", "^1.25.0"), self.version())
+
+    def test_pnpm_lockfile_is_read(self) -> None:
+        self.write("package.json", self.DECLARED)
+        self.write("pnpm-lock.yaml", "lockfileVersion: '9.0'\nimporters:\n  .:\n    devDependencies:\n"
+                                     "      '@playwright/test':\n        specifier: ^1.25.0\n"
+                                     "        version: 1.56.1\n")
+        self.assertEqual(("1.56.1", "lockfile", "^1.25.0"), self.version())
+
+    def test_yarn_lockfile_is_read(self) -> None:
+        self.write("package.json", self.DECLARED)
+        self.write("yarn.lock", '# yarn lockfile v1\n\n"@playwright/test@^1.25.0":\n'
+                                '  version "1.55.0"\n')
+        self.assertEqual(("1.55.0", "lockfile", "^1.25.0"), self.version())
+
+    def test_a_bare_range_is_reported_as_its_floor_and_labelled(self) -> None:
+        self.write("package.json", self.DECLARED)
+        self.assertEqual(("1.25.0", "declared_range", "^1.25.0"), self.version())
+
+    def test_a_non_numeric_range_is_unknown_not_absent(self) -> None:
+        # "latest" used to yield no digits and read as not_installed.
+        self.write("package.json", '{"devDependencies": {"@playwright/test": "latest"}}')
+        self.assertEqual(("unknown", "declared_range", "latest"), self.version())
+
+    def test_the_automation_library_alone_is_not_a_test_runner(self) -> None:
+        self.write("package.json", '{"dependencies": {"playwright": "^1.50.0"}}')
+        self.write("node_modules/playwright/package.json", '{"name": "playwright", "version": "1.58.2"}')
+        self.assertEqual(("not_installed", "none", "none"), self.version())
+
+
 if __name__ == "__main__":
     unittest.main()

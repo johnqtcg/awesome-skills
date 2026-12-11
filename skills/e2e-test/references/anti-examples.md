@@ -28,9 +28,12 @@ adds nothing on those.
 - [Network wait armed after the action that triggers it](#network-wait-armed-after-the-action-that-triggers-it)
 - [Skip guard in an `after` hook](#skip-guard-in-an-after-hook)
 - [`test.describe` body doing async setup](#testdescribe-body-doing-async-setup)
+- [A sleep spelled with `setTimeout`](#a-sleep-spelled-with-settimeout)
+- [A focused test left in (`.only`)](#a-focused-test-left-in-only)
 
 Mechanically checked by this skill's linter, `scripts/lint_e2e_spec.py`: `networkidle`,
-network-wait ordering, and skip-guard-in-an-`after`-hook (via C4). Not checked:
+network-wait ordering, skip-guard-in-an-`after`-hook (via C4), `setTimeout` sleeps
+(C1) and a left-in `.only` (F1). Not checked:
 iframe boundary, retries hiding bugs, unmasked snapshots, visibility branching,
 third-party internals, async describe body — those need your judgement.
 
@@ -245,4 +248,49 @@ test.describe('orders', () => {
   test.beforeAll(async () => { user = await createTestUser(); });
   test('sees orders', async ({ page }) => { /* uses user */ });
 });
+```
+
+## A sleep spelled with `setTimeout`
+
+Told not to use `waitForTimeout`, the same fixed wait comes back in another spelling.
+It is the same flake: too short on a slow CI runner, wasted time everywhere else.
+A `setTimeout` inside a mocked route handler is different — it simulates a slow
+server, and the linter leaves it alone.
+
+BAD:
+```ts
+await page.getByRole('button', { name: 'Pay' }).click();
+await new Promise((r) => setTimeout(r, 3000));   // or node:timers/promises' setTimeout(3000)
+await expect(page.getByText('Order confirmed')).toBeVisible();
+```
+
+GOOD:
+```ts
+await page.getByRole('button', { name: 'Pay' }).click();
+await expect(page.getByText('Order confirmed')).toBeVisible();  // auto-retries
+```
+
+## A focused test left in (`.only`)
+
+`test.only` / `test.describe.only` runs the focused tests and nothing else. Committed,
+a CI job reports green having run one test — no error, no skip count that stands
+out. Two guards, because either can be missing: the linter's F1 before commit, and
+`forbidOnly: !!process.env.CI` in the config (`playwright-patterns.md`), which fails
+the run.
+
+BAD:
+```ts
+test.only('user sees the dashboard', async ({ page }) => {   // left in after debugging
+  await page.goto('/');
+  await expect(page.getByRole('heading', { name: 'Dashboard' })).toBeVisible();
+});
+```
+
+GOOD:
+```ts
+test('user sees the dashboard', async ({ page }) => {
+  await page.goto('/');
+  await expect(page.getByRole('heading', { name: 'Dashboard' })).toBeVisible();
+});
+// Focus locally from the command line instead: npx playwright test -g "dashboard"
 ```

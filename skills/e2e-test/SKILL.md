@@ -1,7 +1,7 @@
 ---
 name: e2e-test
 description: "Design, maintain, and execute reliable end-to-end tests for critical user journeys with Agent Browser as first choice for exploration and Playwright as the preferred code path for suites and CI. Use for E2E strategy, journey coverage, flaky test triage, artifact collection, CI gating, regression prevention, and browser automation tasks."
-allowed-tools: Read, Write, Edit, Grep, Glob, Bash(go test*), Bash(go vet*), Bash(npx playwright*), Bash(playwright*), Bash(npm run test:e2e*), Bash(npm run e2e*), Bash(agent-browser snapshot*), Bash(agent-browser screenshot*), Bash(agent-browser wait*), Bash(bash ${CLAUDE_SKILL_DIR}/scripts/discover_e2e_needs.sh*), Bash(python3 ${CLAUDE_SKILL_DIR}/scripts/lint_e2e_spec.py*)
+allowed-tools: Read, Write, Edit, Grep, Glob, Bash(go test*), Bash(go vet*), Bash(npx playwright test*), Bash(npx playwright show-report*), Bash(npx playwright show-trace*), Bash(npx playwright --version), Bash(playwright test*), Bash(npm run test:e2e*), Bash(npm run e2e*), Bash(agent-browser snapshot*), Bash(agent-browser screenshot*), Bash(agent-browser wait*), Bash(bash ${CLAUDE_SKILL_DIR}/scripts/discover_e2e_needs.sh*), Bash(python3 ${CLAUDE_SKILL_DIR}/scripts/lint_e2e_spec.py*)
 ---
 
 # E2E test
@@ -48,7 +48,7 @@ is conditional; open it when the trigger in the first column actually applies.
 | A mistake not among the seven below | `references/anti-examples.md` | Extended catalog only, no overlap with §Anti-Examples here |
 | Using Agent Browser | `references/agent-browser-workflows.md` | Commands, exploration→code conversion, repro steps, handoff format |
 | Shaping the final report | `references/golden-examples.md` | Full output-contract examples (Playwright + Go). **All figures in it are synthetic** |
-| Grading generated spec code | `python3 ${CLAUDE_SKILL_DIR}/scripts/lint_e2e_spec.py <file>` | Deterministic check of C1–C4 / S1 / S3 / S5 / H2 + W1, L1. Evidence, not a verdict |
+| Grading generated spec code | `python3 ${CLAUDE_SKILL_DIR}/scripts/lint_e2e_spec.py <file>` | Deterministic check of C1–C4 / S1 / S3 / S5 / H2 + W1, L1, F1. Evidence, not a verdict |
 
 ## Runner Strategy
 
@@ -201,8 +201,8 @@ Default to safe behavior for real-world side effects:
 Agent Browser is where these side effects happen. Only its observing commands
 (`snapshot`, `screenshot`, `wait`) are pre-approved; `open`, `click`, `fill`,
 `select` and `evaluate` deliberately prompt, so the user sees each state-changing
-step and its target environment. `npm ci` / `npm install` run the repository's
-lifecycle scripts and also prompt.
+step and its target. `npm ci` / `npm install` (lifecycle scripts) and `npx playwright
+install` (browsers; OS packages with `--with-deps`) prompt too.
 
 ## Version and Platform Gate
 
@@ -457,11 +457,11 @@ Read the required count off this table:
 Report the arithmetic, not only the verdict: `Standard: 3/3 applicable (3 N/A) → PASS`.
 
 For Playwright output, run `python3 ${CLAUDE_SKILL_DIR}/scripts/lint_e2e_spec.py <file>` before
-reporting. It mechanically checks C1, C2, C3, C4, S1, S3, S5, and H2, plus two
+reporting. It mechanically checks C1, C2, C3, C4, S1, S3, S5, and H2, plus three
 extra checks that are not scorecard items: W1 (network wait armed after its
-trigger) and L1 (`test.info()` evaluated while the file loads). An L1 finding is
-CRITICAL and means overall FAIL: that file throws during collection and runs no
-tests at all.
+trigger), L1 (`test.info()` evaluated while the file loads) and F1 (a `.only` left
+in). L1 and F1 are CRITICAL and mean overall FAIL: an L1 file runs no tests, an F1
+file runs only the focused ones, so CI goes green on one test.
 It does **not** check S2, S4, S6, H1, H3, H4 — those need repository and CI
 context it cannot see, so assess them yourself. A clean report is weaker
 evidence than a dirty one: it is a heuristic pass, not a parser, and cannot see
@@ -471,7 +471,7 @@ through helpers or page objects.
 
 | # | Item | PASS rule |
 |---|------|-----------|
-| C1 | No unconditional `waitForTimeout` in assertions | Zero instances outside diagnostic comments |
+| C1 | No fixed sleeps — `waitForTimeout`, a `setTimeout` promise | Zero instances outside diagnostic comments |
 | C2 | Data isolation explicit | Each test owns its data or has deterministic cleanup |
 | C3 | No guessed secrets or URLs | All external values from env/config with skip guard |
 | C4 | All 5 mandatory gates addressed | Configuration, Environment, Execution Integrity, Stability, Side-Effect |

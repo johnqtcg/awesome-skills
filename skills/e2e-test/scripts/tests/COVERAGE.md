@@ -12,12 +12,12 @@ Regenerate with `bash scripts/run_regression.sh`.
 
 | Suite | Tests |
 |-------|------:|
-| `test_skill_contract.py` | 210 |
+| `test_skill_contract.py` | 219 |
 | `test_golden_scenarios.py` | 54 |
-| `test_discover_script.py` | 44 |
+| `test_discover_script.py` | 51 |
 | `test_llm_skill_eval.py` | 17 |
 | `test_verify_examples_load.py` | 21 |
-| **Total** | **346** |
+| **Total** | **362** |
 
 One of the 17 in `test_llm_skill_eval.py` is the live-model evaluation, which skips
 unless `E2E_LLM_EVAL=1`. Plus two **opt-in** verifiers not counted above, both of
@@ -80,7 +80,7 @@ about the skill's *internal consistency*, which no single-file test could catch.
 | TestWaitOrderingDocumented | `await page.waitForResponse(...)` placed *after* its triggering action. This shipped inside the flaky-triage golden example **as the fix** — it hangs whenever the response is fast, so it "passes" only while the race it was meant to remove is still present |
 | TestEnvStateSemantics | `.env.example` reported as `available`. A template proves a variable is expected, not that a value exists; the old behaviour cleared the `no_base_url` blocker and could report an unrunnable project as `ready` |
 | TestLinterScopeIsHonest | the linter docstring claiming C1–C4 / S1–S6 / H1–H4 while implementing 8 of 14 items |
-| TestConfigBaselineDoesNotGuessEnvironment | the config template's silent localhost fallback, which in CI boots a dev server and reports green for an environment nobody meant to test |
+| TestConfigBaselineDoesNotGuessEnvironment | the config template's silent localhost fallback, which in CI boots a dev server and reports green for an environment nobody meant to test; and `forbidOnly: !!process.env.CI` inside the baseline, without which a committed `test.only` makes CI pass on one test |
 
 ### Third review round (also 2026-07-29)
 
@@ -165,7 +165,7 @@ PW_VERSION=1.55.0 bash scripts/verify_hook_semantics.sh
 
 | Class | What it actually checks |
 |-------|------------------------|
-| TestSpecLinter | 30 cases driving `lint_e2e_spec.py` over real spec source — both directions. Detects: waitForTimeout, networkidle, hardcoded URL, credential literal, env guard missing per variable **and per scope**, shared identity, fragile CSS, unjustified serial, vague name, network wait armed after its trigger. Must NOT fire on: localhost URLs, negative-test passwords, teaching comments, CI-flag ternaries, guarded scaffolds, per-test identities, justified serial, guards naming every variable, guards by env name covering an alias, per-test guards in every test, describe-scoped and `beforeEach` guards, aliases declared with a `??` fallback, `await Promise.all([waiter, action])` |
+| TestSpecLinter | Drives `lint_e2e_spec.py` over real spec source in both directions (no case count here — the previous "30" was 12 short of the class by 2026-12-11). Detects: waitForTimeout, a sleep spelled with `setTimeout` (three spellings), networkidle, a credential in the two-argument `page.fill('#password', …)` (SKILL.md Anti-Example 4's own BAD line, missed until 2026-12-11), a left-in `.only` (F1, five spellings), hardcoded URL, credential literal, env guard missing per variable **and per scope**, shared identity, fragile CSS, unjustified serial, vague name, network wait armed after its trigger. Must NOT fire on: localhost URLs, negative-test passwords (one- and two-argument `fill`), mocked latency inside a `page.route` handler, teaching comments, CI-flag ternaries, guarded scaffolds, per-test identities, justified serial, guards naming every variable, guards by env name covering an alias, per-test guards in every test, describe-scoped and `beforeEach` guards, aliases declared with a `??` fallback, `await Promise.all([waiter, action])` |
 | TestSkillOwnExamplesPassTheGrader | Runs the grader over every GOOD example — selected by `verify_examples_load.good_examples()`, the same function the real-Playwright load check uses — and fails on any CRITICAL finding |
 
 `TestSkillOwnExamplesPassTheGrader` found four real defects on its first run:
@@ -203,7 +203,7 @@ chaining) was being read as a ternary.
 | `test_presence_tests_in_a_config_are_not_uses` + 2 anti-vacuity cases | the config-baseline false positive returning; a real use next to a presence test, or `?.trim()`, going unreported |
 | `test_bar_table_equals_ceil_of_ratio`, `test_full_applicability_reproduces_the_original_bars` | a scorecard bar that is not ⌈ratio × applicable⌉, or moving to ratios loosening a fully applicable suite below 4/6 and 3/4 |
 | TestAllowedToolsCoversDocumentedCommands (rewritten) | a documented `${CLAUDE_SKILL_DIR}` invocation that no allowed-tools pattern matches (fnmatch, placeholder substituted on both sides); any cwd-relative `scripts/` path in the body or the frontmatter; an agent-browser pre-approval beyond `snapshot` / `screenshot` / `wait` |
-| TestToolSurfaceIsNotOverbroad (extended) | `agent-browser*`, `npm ci*`, `npm install*` returning to the auto-approval surface |
+| TestToolSurfaceIsNotOverbroad (extended) | `agent-browser*`, `npm ci*`, `npm install*` returning to the auto-approval surface. Since 2026-12-11 also by behaviour: 16 forbidden commands run through the matcher with `${CLAUDE_SKILL_DIR}` substituted (the string ban list never saw that `npx playwright*` approved `npx playwright-<any package>` and `install --with-deps`), and 12 documented commands must stay approved |
 
 ## Golden Scenario Tests (`test_golden_scenarios.py`)
 
@@ -247,6 +247,7 @@ Real integration tests: each builds a throwaway repository and runs
 | TestSecretHandling | report never contains a secret value; `.env.example` yields `declared`, a filled template still only `declared`, empty value in a real `.env` is `declared`, real value is `available`, quoted and `export`-prefixed values parsed, absent variable is `missing`, legend emitted |
 | TestEnvStateDrivesVerdict | `declared`-only → `needs_confirmation` (not `ready`, not `blocked`); no evidence → `blocked`; baseURL from config → verify-target unknown; user without password flagged; fully available → `ready` |
 | TestExistingTestDiscovery | spec counting, Go E2E counting, visual-regression detection, CI lane detection |
+| TestPlaywrightVersionIsTheOneThatRuns | the installed `@playwright/test` beats the declared range (`^1.25.0` with 1.58.2 installed was reported as 1.25.0); npm / pnpm / yarn lockfiles; a bare range reported as its floor with `playwright_version_source=declared_range`; `"latest"` is `unknown`, not `not_installed`; the automation library alone is not a test runner |
 
 `test_makefile_without_e2e_target` is the regression test for the `set -e` abort:
 `grep` exits 1 when no target matches, which under `set -e` killed the script

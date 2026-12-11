@@ -202,6 +202,9 @@ if (process.env.CI && !process.env.E2E_BASE_URL) {
 export default defineConfig({
   testDir: './tests/e2e',
   timeout: 30_000,
+  // A committed test.only makes CI run that one test and report green. This fails the
+  // run instead (`lint_e2e_spec.py` F1 catches it before commit).
+  forbidOnly: !!process.env.CI,
   retries: process.env.CI ? 2 : 0,
   workers: process.env.CI ? 2 : undefined,
   reporter: [
