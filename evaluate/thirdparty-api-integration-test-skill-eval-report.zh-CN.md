@@ -4,6 +4,12 @@
 > 评估日期: 2026-03-11
 > 评估对象: `thirdparty-api-integration-test`
 
+> **评估后说明（2026-12-11）**：下文的 with/without-skill 对照测的是 2026-03-11 时的 skill，
+> 之后的任何版本都没有重新测过。此后 skill 又改了三轮（2026-07-24、2026-09-18、2026-12-11）：
+> 对照中得分的几条规则现在的写法已经不同，第五节的文件大小和 token 成本描述的是 3 月的文件。
+> 请把下面的分数当作那个版本的记录来读。改了什么、现在的测试验证了什么，见第九节
+> “评估后的变更（2026-12-11）”。
+
 ---
 
 `thirdparty-api-integration-test` 是一个为 Go 第三方 API 客户端编写和执行真实集成测试的 skill，适合验证供应商接口契约、排查外部调用故障，以及在真实运行时配置下做有边界的回归检查。它最突出的三个亮点是：先做严格的范围校验，能清楚区分第三方 API、内部 API 和单元测试，避免测试策略错配；对环境变量、运行时配置和生产环境访问有明确安全门禁，默认拒绝高风险执行路径；同时要求 build tag 隔离和结构化输出报告，使这类高成本测试更适合按需运行、结果也更容易沉淀。
@@ -375,3 +381,96 @@ Without-skill 直接生成了高质量的 webapp 测试（25 个测试函数，�
 | Eval 2 without-skill 输出 | `/tmp/tp-integ-eval/eval-2/without_skill/` |
 | Eval 3 with-skill 输出 | `/tmp/tp-integ-eval/eval-3/with_skill/` |
 | Eval 3 without-skill 输出 | `/tmp/tp-integ-eval/eval-3/without_skill/` |
+
+---
+
+## 九、评估后的变更（2026-12-11）
+
+### 9.1 对照测的是什么
+
+第一到第七节的结果来自 2026-03-11 的运行，测的是当时的 skill：80 行的 `SKILL.md` 加 4 个参考文件（见 5.1）。git 里最早的版本（2026-03-13）记录了那个时期的规则：`ENV=prod` 时 `t.Skip`，除非 `INTEGRATION_ALLOW_PROD=1`；缺少环境变量时 skip；没有 host 白名单和账号白名单，没有共用的 Go 辅助函数，也没有运行脚本。4.2 节里 with-skill 的输出（`ENV=prod → t.Skip`）和这些规则一致。
+
+### 9.2 之后每一轮改了什么
+
+**2026-07-24**（commit `6af34cc`，另有 `aa85a45` 修改了测试文件加载同目录 fixture 的方式）：
+
+- Skip vs Fail：run gate 打开后，缺少必需变量或目标是生产环境时用 `t.Fatalf`，不再用 `t.Skip`，因为所有测试都 skip 时 `go test` 的退出码也是 0。
+- 是否为生产环境按 `ENV`、并且按 sandbox host 白名单（`VENDOR_SANDBOX_HOSTS`）和测试账号白名单（`VENDOR_TEST_ACCOUNTS`）判断，不在列表里的一律按生产环境处理。
+- 写操作需要 `INTEGRATION_ALLOW_DESTRUCTIVE=1` 和 idempotency key，并且无论开关怎么设置，对生产环境都会拒绝。
+- 新增调用预算（`VENDOR_MAX_CALLS`）、`Retry-After` 处理（`parseRetryAfter` 截断到 86400s）、ID 打码和 URL 脱敏，以及带 resolver scheme 白名单的 gRPC 门禁。
+- 这些辅助函数移到了 `references/go-baseline.md`，并新增 `scripts/run_vendor_integration.sh`，在一次调用里完成运行。
+- 输出契约增加了降级级别和测试数量。
+- 回归测试达到 93 个（契约测试加行为测试）。
+
+**2026-09-18**（commit `380a72f`）：
+
+- 实测：env 文件里一行 `GOFLAGS=-exec=<script>` 就让那个脚本被执行，而测试套件照样打印 PASS，运行脚本退出码为 0。当时用一个约 30 个 key 的拒绝列表修复。
+- 在 env 文件里设置 `VENDOR_TEST_NAME_MATCH`，可以关掉运行脚本“必须有 `Integration` 测试通过”的检查；现在运行脚本在解析文件之前从外部环境读取它。
+- 文字规则由 `NormativeRuleGuards` 固定下来。
+- 测试质量检查清单分成 Critical / Standard / Hygiene 三层，评分结论成为输出契约第 9 项。
+- 新增评估 skill 产出的评分层（`test_llm_skill_eval.py`）。
+- 测试数量从 93 个增加到 123 个。
+
+**2026-12-11**（写这一节时尚未提交，在 `main` 的工作区里）：
+
+审查通过探测发现：
+
+- 拒绝列表仍然把 `GOCACHEPROG` 和 `GOENV` 传给了 `go`：一个替身 `go` 收到了它们（真正的 `go` 会不会执行它们，依据的是 `go help environment`，没有做过实际运行）；
+- `VENDOR_TEST_ACCOUNTS` 末尾多一个逗号时，`assertTestAccount` 会接受空账号；
+- `getHonoringRateLimit` 在 `Retry-After: 60`、上限 200ms 的情况下，每隔 200ms 发了一次请求，共 3 次；
+- `maskID("acct_1234")` 返回 `ac***34`，而 SKILL.md 写的是 `acct_…34`。
+
+通过阅读发现：
+
+- 调用预算是按每个测试计算的，不是按每次运行；
+- “不向生产环境写数据”依赖每个测试都调用门禁函数；
+- `allowed-tools` 自动批准了 `Bash(go test*)`，这也就批准了 `-exec`；而运行脚本那条规则写的是相对路径，永远匹配不上文档里按绝对路径调用的写法。
+
+修复内容：
+
+- env 文件改为白名单：门禁相关的 key、`ENV`、`CONFIG_DIR`，以及以命令行上 `--env-prefix` 声明的前缀开头的 key；表示工具类变量的前缀会被拒绝；
+- 运行脚本把 env 文件里名字像凭证的值在输出中替换成 `[REDACTED]`，成功的运行里出现过这种值时以退出码 5 结束；
+- `vendorTransport` 取代 `budgetTransport` / `callBudget`，在每个请求、每次重定向上执行 sandbox host 白名单，以及“发往生产环境只允许 `GET` / `HEAD` / `OPTIONS`，并且必须有 `INTEGRATION_ALLOW_PROD=1`”；
+- 预算改为每个测试二进制一个包级计数器，gRPC 和 SDK 调用用 `spendVendorCall` 计入；
+- `Retry-After` 超过函数的上限时按 `rate-limit` 失败；
+- 空账号被拒绝；
+- `maskID` 对 8 个字符及以下的 ID 整个打码；
+- `allowed-tools` 只自动批准 `bash ${CLAUDE_SKILL_DIR}/scripts/run_vendor_integration.sh *`；
+- `go-baseline.md` 带一行版本信息，里面是规范化后辅助函数体的 sha256，由测试检查；
+- 行为测试不再需要本地 socket；以前其中有 6 个在禁止 socket 的沙箱里会被跳过。
+
+### 9.3 现在的测试验证了什么
+
+`skills/thirdparty-api-integration-test/scripts/tests/COVERAGE.md` 逐个说明了各个文件，简要来说：
+
+- `test_skill_contract.py` 检查文档：frontmatter（包括 `allowed-tools` 只批准运行脚本，以及文档里的命令能匹配这条规则）、安全规则、运行命令、门禁文件的一致性、vendor 示例（每个 `&http.Client{…}` 都用 `newVendorTransport`，每个 gRPC 调用前都有 `spendVendorCall(t)`）、`go-baseline.md` 里的辅助函数与 fixture 完全一致且版本行的哈希是最新的、表示每条规则方向的措辞，以及 `COVERAGE.md` 里写的数量。
+- `test_behavioral_integration.py` 编译并运行一个包含同样辅助函数的 Go fixture——门禁矩阵、写操作门禁、transport 检查和重定向、跨测试的预算、`Retry-After`、打码和脱敏、gRPC 门禁、`-count=1`——并在 `PATH` 上放一个替身 `go` 来运行运行脚本：env 文件白名单和参数白名单、实际执行的 `go test` 命令行、全部 skip 和只有非标记测试通过时判为失败、凭证替换和退出码 5。
+- `test_llm_skill_eval.py` 在一组环境设置下运行回答里给出的测试（fixture `vendor_charge_http`），并检查作用域拒绝（fixture `internal_handler_redirect`）。
+
+2026-12-11 修复之后的实测结果：
+
+| 测试集 | 结果 |
+|--------|------|
+| 完整套件（`scripts/run_regression.sh`） | `Ran 145 tests — OK (skipped=1)`；修复前为 `Ran 123 — OK (skipped=7)` |
+| 契约测试 | 62/62 OK（在仓库根目录用 `pytest`、Python 3.9 运行也通过） |
+| Go fixture 上的行为测试 | 46/46 OK，0 个跳过（其中 6 个以前在禁止本地 socket 的环境里会被跳过） |
+| 运行脚本测试 | 26/26 OK，在 macOS `/bin/bash` 3.2 和 bash 5.3 下都通过 |
+| skill 产出评估 | 10/10 OK；接真实模型的那一项在设置 `THIRDPARTY_SKILL_EVAL_CMD` 之前按设计跳过 |
+| 变异测试 | 22 个变异全部被杀死，每个都由针对该守卫编写的测试杀死；未修改的副本先跑通过 |
+
+完整套件里唯一的跳过就是接真实模型的那一项。
+
+`COVERAGE.md` 列出的已知缺口：
+
+- gRPC：没有真实 gRPC 服务端的 fixture 来测运行时细节，也没有按每个 RPC 检查 host 或方法——gRPC 调用不经过 `vendorTransport`，所以 gRPC 写操作只靠测试调用的门禁函数拦截。
+- `allowed-tools` 是否匹配只按文本检查，还没有记录过一次实际的权限确认运行。
+- 凭证替换只按 env 文件里 key 的名字匹配；名字看不出是 secret 的值，或者从外部 shell 导出的 secret，不会被替换。
+- skill 产出的评分器只在手写的好、坏两份示例上验证过；只有设置 `THIRDPARTY_SKILL_EVAL_CMD` 时才会用真实模型运行。
+
+### 9.4 如何看待上面的分数
+
+- with/without-skill 对照没有在之后的任何版本上重新运行。第三节的通过率、第七节的分维度得分和加权总分描述的是 3 月的版本，不是现在的版本。后来的改动会让这三个场景里 with-skill 的结果变好还是变差，要重新运行才知道。
+- 3.2 节的 A3 和 4.2 节把 `ENV=prod → t.Skip` 记为正确行为，这正是那个版本的要求。现在的 skill 要求 gate 打开后用 `t.Fatalf`，并且还按 host 白名单和账号白名单判断生产环境，所以重新运行之前，这条断言需要改写。
+- 4.6 节说 SKILL.md 没有显式的 scope validation gate。现在的 SKILL.md 有一个带硬性停止的 `Scope Validation Gate`；git 里最早的版本（2026-03-13）就已经有了。
+- 2.2 节说 with-skill 运行会读 4 个参考文件；现在有 5 个（新增了 `go-baseline.md`）。
+- 第五节的文件大小和 token 成本，以及 5.3 节与姊妹 skill 的对比，描述的是 3 月的文件。现在的 `SKILL.md` 约 230 行，`go-baseline.md` 约 400 行，`vendor-examples.md` 现在是一个通用的 `<VENDOR>` 模板，而不是 5.4–5.5 节提到的 MCS/USS 模板。

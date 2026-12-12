@@ -2,13 +2,15 @@
 title: thirdparty-api-integration-test skill design rationale
 owner: awesome-skills maintainers
 status: active
-last_updated: 2026-03-27
+last_updated: 2026-12-11
 applicable_versions: current repository version
 ---
 
 # thirdparty-api-integration-test Skill Design Rationale
 
-`thirdparty-api-integration-test` is a safety-oriented execution framework for Go third-party API clients. Its core idea is: **the hard part of third-party API integration testing is keeping tests in the correct scope under real configuration, real vendors, real cost and quota constraints, preserving reproducible evidence, and classifying failures more clearly into configuration, auth, network, timeout, contract, or other actionable causes when something goes wrong.** That is why the skill turns Scope Validation, the Required Pattern, the Configuration Gate, Vendor-Specific Safety Additions, Safety Rules, the shared Output Contract, and selective references into one constrained workflow.
+`thirdparty-api-integration-test` is a safety-oriented execution framework for Go third-party API clients. Its core idea is: **the hard part of third-party API integration testing is keeping tests in the correct scope under real configuration, real vendors, real cost and quota constraints, preserving reproducible evidence, and classifying failures more clearly into configuration, auth, network, timeout, contract, or other actionable causes when something goes wrong.** That is why the skill turns Scope Validation, the Required Pattern, Skip vs Fail, the Configuration Gate, Vendor-Specific Safety Additions, Safety Rules, the Output Contract, and selective references into one constrained workflow.
+
+Since the 2026-07-24 round, the most important of these rules are no longer only instructions to the model. They are also enforced in code the test author does not write: Go safety helpers copied verbatim from `references/go-baseline.md`, an HTTP transport (`vendorTransport`) that checks every request, and a runner script (`scripts/run_vendor_integration.sh`) that decides what `go test` receives. Sections 4.13–4.22 explain those parts.
 
 ## 1. Definition
 
@@ -26,9 +28,13 @@ Its output is not just test code. It also includes:
 - gate variable and required env vars,
 - exact run commands,
 - timeout and retry policy,
-- result summary,
+- degradation level (`Full` / `Scaffold` / `Blocked`),
+- result summary with pass / fail / skip counts,
 - failure classification,
-- missing prerequisites.
+- missing prerequisites,
+- a quality scorecard verdict whenever test code was written or reviewed.
+
+It also ships code that the user's tests run with: the safety helpers in `references/go-baseline.md`, which are copied into the test package, and `scripts/run_vendor_integration.sh`, the only command the skill auto-approves for running tests.
 
 From a design perspective, it is closer to a third-party integration-testing governance framework than to a prompt that merely fills in a few Go integration tests.
 
@@ -54,6 +60,8 @@ Without an explicit process, failures usually cluster into eight categories:
 | Output is unstructured | Teams do not know what command to run, which variables are missing, or what class of failure occurred |
 
 The design logic of `thirdparty-api-integration-test` is to make "is this really a third-party vendor API, are the prerequisites complete, is the current environment allowed, is the test data safe, and how should failures be classified?" explicit before deciding what code to generate.
+
+The review rounds of 2026-07-24, 2026-09-18 and 2026-12-11 found a second group of problems that sit below the test code: how the tests are launched, what the environment passes to `go test`, whether a misconfigured CI job turns green, and whether a safety rule still holds when one test forgets to call the gate helper. Sections 4.13–4.22 cover them.
 
 ## 3. Comparison with Common Alternatives
 
@@ -92,17 +100,18 @@ This matters because "write an API integration test" sounds similar across cases
 
 The evaluation's clearest differentiation appears here: in the internal webapp scenario, with-skill explicitly recognized that the target was not a third-party API and recommended the correct skill, while without-skill still wrote good internal tests but performed no scope analysis.
 
-One nuance matters here: the current `SKILL.md` now presents this as an explicit `Scope Validation Gate`, while the existing evaluation report still uses wording from an earlier snapshot and describes the boundary judgment as inferred from the skill's scope definition. Under either reading, the design value is the same: the point of this layer is not better code generation by itself, but avoiding the wrong testing strategy.
+One nuance matters here: the current `SKILL.md` presents this as an explicit `Scope Validation Gate` with a hard stop — for a non-third-party target it outputs only the scope verdict, the recommended skill and the reason, and no test code — while the 2026-03-11 evaluation report still uses wording from an earlier snapshot and describes the boundary judgment as inferred from the skill's scope definition. Under either reading, the design value is the same: the point of this layer is not better code generation by itself, but avoiding the wrong testing strategy. Since 2026-09-18 the skill-output eval also grades this path: its `internal_handler_redirect` fixture requires a redirect to `$api-integration-test` and no test code (§4.22).
 
 ### 4.2 The Required Pattern Hard-Codes Gates, Build Tags, and Production Protection
 
 The skill's Required Pattern is intentionally rigid:
 
-1. the file must be named `<client>_integration_test.go`,
+1. the file must be named `<client>_integration_test.go`, and each integration test function must carry an `Integration` marker in its name,
 2. the file must include dual build tags,
 3. an independent run gate env var must exist,
-4. runtime env vars must be validated up front,
-5. production must be refused by default.
+4. runtime env vars must be validated up front, and a missing one is a `t.Fatalf` once the gate is on,
+5. production must be refused by `ENV` **and** by the resolved host and account, never by `ENV` alone,
+6. the vendor client's `http.Client` transport must be `newVendorTransport(t, base)`.
 
 These rules look like template mechanics, but they are really the structural skeleton of the skill. The problem they solve is not formatting consistency. They solve:
 
@@ -111,7 +120,9 @@ These rules look like template mechanics, but they are really the structural ske
 - credentials being treated as the only execution gate,
 - production traffic reaching real vendors by mistake.
 
-The evaluation shows that gate-env isolation, Production Safety Gate, and build-tag isolation are the most stable deltas. That means the skill's first-order value comes from controlling execution boundaries, not from assertion details.
+The `Integration` marker exists for the runner: it refuses to report success unless a test whose name carries the marker actually passed, so a passing plain unit test cannot stand in for an integration run (§4.20).
+
+The 2026-03-11 evaluation shows that gate-env isolation, Production Safety Gate, and build-tag isolation are the most stable deltas. That means the skill's first-order value comes from controlling execution boundaries, not from assertion details. Those deltas were measured on the March version of the skill.
 
 ### 4.3 An Explicit Gate Env Var Is One of the Highest-Leverage Design Choices
 
@@ -128,8 +139,9 @@ The GitHub evaluation scenario makes this concrete: with-skill used a two-level 
 
 The skill explicitly requires:
 
-- `ENV=prod` / `production` to default to `t.Skip`,
-- override to be allowed only with `INTEGRATION_ALLOW_PROD=1`.
+- `ENV=prod` / `production`, or a base-URL host that is not on `VENDOR_SANDBOX_HOSTS`, to be treated as production,
+- a production target to fail the test (`t.Fatalf`) once the run gate is on, unless `INTEGRATION_ALLOW_PROD=1` is set — and that override admits read-only calls only,
+- a write to production to be refused under every combination of flags.
 
 This is one of the most safety-critical parts of the design. For third-party APIs, production is not an abstract risk. It means:
 
@@ -138,7 +150,9 @@ This is one of the most safety-critical parts of the design. For third-party API
 - rate-limit policies getting triggered,
 - real tenant or account side effects.
 
-The evaluation also marks this as a skill-only capability: with-skill was `3/3`, without-skill was `0/3`. In other words, production protection in third-party API testing is not an extra refinement. It is the minimum barrier to safe execution.
+The evaluation marks this as a skill-only capability: with-skill was `3/3`, without-skill was `0/3`. In other words, production protection in third-party API testing is not an extra refinement. It is the minimum barrier to safe execution.
+
+The version the evaluation measured said "`ENV=prod` → `t.Skip` unless `INTEGRATION_ALLOW_PROD=1`". Since the 2026-07-24 round it is `t.Fatalf`, for the reason in §4.13, and the decision uses the host and account allowlists in §4.14 rather than `ENV` alone. Since 2026-12-11 the same rule is also enforced per request by `vendorTransport` (§4.16).
 
 ### 4.5 Env Var Parsing and Validation Are So Detailed
 
@@ -147,7 +161,7 @@ The skill does not only require env vars to be read. It requires:
 - `strings.TrimSpace`,
 - `strconv.ParseInt`,
 - per-element validation for comma-separated lists,
-- `t.Logf` for parsed non-sensitive values.
+- `t.Logf` only for non-sensitive parsed values: identifiers are masked with `maskID`, and secrets and tokens are never logged.
 
 This is highly practical because third-party API tests often depend on:
 
@@ -158,6 +172,8 @@ This is highly practical because third-party API tests often depend on:
 - config paths.
 
 If those values are malformed, failures become vague and expensive to debug. By validating them early, the skill turns "the test failed mysteriously at runtime" into "the prerequisites are incomplete or malformed before execution even begins." That is why env-var validation created a measurable quality delta in the evaluation.
+
+Raw account, customer, tenant and target IDs count as sensitive. `maskID` keeps the first two and last two characters only when an ID has 9 or more characters — per the helper's comment, at most 4 of 9 characters show — and replaces anything of 8 characters or fewer with `***`. Before 2026-12-11 the helper fully masked only IDs of 4 characters or fewer, and SKILL.md showed an example (`acct_1234` → `acct_…34`) that the helper did not produce: a probe returned `ac***34`. SKILL.md now shows the helper's real output (`acct_live_12345` → `ac***45`), and a behavioral test pins both cases.
 
 ### 4.6 The Skill Insists on Real Clients and Real Execution Paths
 
@@ -177,6 +193,8 @@ The problem this solves is that many so-called third-party API integration tests
 - do business semantics still hold.
 
 That gives it a clear boundary from ordinary unit tests or fake-based tests.
+
+A real call does not mean an unguarded client. The client is built through the production code path, but its `http.Client` transport is `newVendorTransport` (§4.16). If the vendor client takes an auth `RoundTripper` instead of an `*http.Client`, that `RoundTripper` becomes the `base` of `newVendorTransport`, so the guard sits outermost. The skill also follows the host repository's own assertion library, config loader and test-package convention; what it treats as non-negotiable is the safety gates, not those choices.
 
 ### 4.7 It Requires Both Protocol-Level and Business-Level Assertions
 
@@ -215,7 +233,7 @@ This is important because failure behavior is often part of the third-party API 
 - an auth failure becomes a generic 500,
 - a vendor SDK wraps the error in a different concrete type.
 
-If the test only checks `err != nil`, those important regressions remain hidden. The GitHub 404 scenario in the evaluation is the clearest example: with-skill checked `*statusError` and 404; without-skill could only prove that "some error occurred."
+If the test only checks `err != nil`, those important regressions remain hidden. The GitHub 404 scenario in the evaluation is the clearest example: with-skill checked `*statusError` and 404; without-skill could only prove that "some error occurred." For gRPC vendors the same rule means asserting `status.Code(err)`, not matching on the error string.
 
 ### 4.9 Test Data Lifecycle Must Be Declared Explicitly
 
@@ -233,19 +251,23 @@ This is mature design because third-party API tests are not naturally repeatable
 
 By forcing lifecycle declaration, the skill makes "what data this test uses, whether it can be rerun, and whether cleanup is required" part of the design instead of leaving it buried in implementation details.
 
+The mutation example in `vendor-examples.md` deletes what it created in `t.Cleanup`, so cleanup runs even when a later assertion fails. Its idempotency key is built from the test name and a timestamp: retries inside one run reuse it (no duplicate charge), the next run creates a fresh resource, and it contains no raw account ID because the key travels in a header and in logs. Checklist item H3 checks both points.
+
 ### 4.10 Vendor-Specific Safety Additions Prefer Idempotent Defaults
 
 The skill explicitly prefers:
 
 - idempotent endpoints by default,
-- dedicated test tenant / account plus explicit opt-in gate for mutation endpoints,
+- for mutations: `INTEGRATION_ALLOW_DESTRUCTIVE=1`, a sandbox host, a test account and a non-empty idempotency key, checked by `assertVendorDestructiveSafe` (or `assertVendorGRPCDestructiveSafe` for gRPC); a destructive call against a production target fails even with both `INTEGRATION_ALLOW_PROD=1` and `INTEGRATION_ALLOW_DESTRUCTIVE=1`,
 - rate-limit failures to be classified as rate-limit rather than contract regressions.
 
 This is a focused design choice because one of the biggest differences between third-party APIs and internal APIs is that you cannot fully control side-effect cost. The skill therefore narrows the default execution path to low-risk calls first, and turns higher-risk mutation flows into separately authorized actions.
 
 That is also why it has dedicated rules for paid APIs, rate-limit headers, `Retry-After`, and secret logging. It is not trying to be broad for its own sake. It is trying to be safe by default.
 
-### 4.11 Shared Output Contract
+SKILL.md calls these nine rules "executable": each is concrete enough for a behavioral fixture to exercise. For rate limits, `getHonoringRateLimit` waits as `Retry-After` asks and retries at most `maxRetries` times; the skill calls it with 2, matching the "max 2 retries (3 attempts)" rule, and rate-limit retries count toward that same budget. A persistent `429` fails as `rate-limit` and never skips. A `Retry-After` longer than the helper's cap also fails at once as `rate-limit`: retrying after the cap would send the request before the vendor allows it. Before 2026-12-11 the helper shortened such a wait to the cap and retried; a probe with `Retry-After: 60` and a 200ms cap sent 3 requests 200ms apart. `parseRetryAfter` clamps values above 24 hours because, per its comment, multiplying a huge value by `time.Second` would overflow to a negative wait and an almost immediate retry.
+
+### 4.11 Output Contract
 
 The skill requires every run to report at least:
 
@@ -253,9 +275,11 @@ The skill requires every run to report at least:
 - gate vars,
 - exact commands,
 - timeout / retry policy,
-- result summary,
+- degradation level (`Full` / `Scaffold` / `Blocked`),
+- result summary with `N passed, N failed, N skipped`,
 - failure classification,
-- missing prerequisites.
+- missing prerequisites,
+- the quality scorecard verdict when test code was written or reviewed (§4.22).
 
 This solves a practical team problem: even after receiving the test code, people often still do not know:
 
@@ -266,13 +290,16 @@ This solves a practical team problem: even after receiving the test code, people
 
 Structured output upgrades "a test file" into "a testing deliverable." The evaluation showed this as another skill-only differentiator: with-skill reports directly supported reproduction and triage, while without-skill returned only brief summaries.
 
+The contract also carries CI-integrity rules: never report PASS when tests were skipped, and do not treat a `(cached)` result as evidence of a live vendor call — `go test` prints `ok … (cached)` when it reuses a prior result without running the binary — so every real run uses `-count=1`. `common-output-contract.md` runs parallel to `api-integration-test`'s file for the same purpose, but it is a separate file: edits do not propagate between the two skills.
+
 ### 4.12 References Are Loaded by Task Shape
 
 The references for `thirdparty-api-integration-test` are not meant to be read all at once:
 
 - `common-integration-gate.md` is always required,
 - `common-output-contract.md` is always required,
-- `checklists.md` is loaded for authoring or triage,
+- `go-baseline.md` is always required when writing test code,
+- `checklists.md` is loaded for authoring or triage; after authoring or reviewing test code, the test must be scored against its Test Quality Checklist and the verdict reported,
 - `vendor-examples.md` is loaded when no vendor pattern exists in the repo.
 
 This is sensible because some parts of third-party API testing are shared concerns:
@@ -281,22 +308,155 @@ This is sensible because some parts of third-party API testing are shared concer
 - production safety,
 - output contract.
 
-Other parts are vendor-shaped templates and execution examples. Selective loading keeps the high-frequency shared rules in `SKILL.md`, defers lower-frequency templates, improves instruction density, and keeps token cost under control. The evaluation's token data supports this directly: a very small `SKILL.md` still achieved strong cost-effectiveness.
+Other parts are vendor-shaped templates and execution examples. Selective loading keeps the high-frequency shared rules in `SKILL.md`, defers lower-frequency templates, and improves instruction density.
+
+The token figures in the 2026-03-11 evaluation were measured on an 80-line `SKILL.md` with four references. The current `SKILL.md` is about 230 lines, and `go-baseline.md` (about 400 lines) was added in the 2026-07-24 round, so those figures no longer describe the current files. The helpers live in a separate reference rather than in `SKILL.md` because they are meant to be copied verbatim and compared token for token with the regression fixture, not paraphrased (§4.15).
+
+### 4.13 Skip vs Fail: A Misconfigured Run Must Fail
+
+`go test` exits 0 when every test skips. So a `t.Skip` on a misconfigured run is a false green: a CI job that lost its config — or points at a live vendor — passes silently. The skill therefore splits the cases:
+
+| Situation | Behavior |
+|-----------|----------|
+| Run gate unset (`THIRDPARTY_INTEGRATION != 1`) | `t.Skip` (not requested) |
+| Gate set, a required var missing or empty | `t.Fatalf` |
+| Gate set, target is production by `ENV` or host, without `INTEGRATION_ALLOW_PROD=1` | `t.Fatalf` |
+| Gate set, account not on `VENDOR_TEST_ACCOUNTS` (no flag lifts this) | `t.Fatalf` |
+| Gate set, destructive call without `INTEGRATION_ALLOW_DESTRUCTIVE=1` | `t.Skip` (opt-in tier, kept in a separate CI job) |
+
+Once the gate is set, the only acceptable `t.Skip` is a destructive or scaffold opt-in tier that the base gate does not depend on. Tests at the `Scaffold` degradation level (a `t.Skip` plus a marker for each missing value) must be kept out of the official CI gate for the same reason.
+
+A single skipped test is fine, but a whole run in which every test skipped verified nothing. The runner treats that run — and a `-run` pattern that matched nothing — as a failure (§4.20).
+
+The version measured on 2026-03-11 said the opposite ("skip test when required env vars are missing instead of failing local pipelines"); the 2026-07-24 round reversed it.
+
+### 4.14 Production Is Decided by Host and Account Allowlists, Failing Closed
+
+SKILL.md requires production to be judged by `ENV` and by the resolved host and account, never by `ENV` alone: `ENV` is an environment label, while the request goes to the host in the base URL. So a target counts as non-production only when its host is listed in `VENDOR_SANDBOX_HOSTS`. A missing list, or a host not on it, means production.
+
+`isProdVendorTarget` requires an absolute `http(s)` URL with a non-empty host, because `url.Parse` accepts a relative reference such as `api.vendor.com` without an error and returns an empty scheme and host. Anything it cannot read as an absolute sandbox URL is treated as production.
+
+`VENDOR_TEST_ACCOUNTS` is required, and the account, project or tenant must be on it. No flag lifts this check: `INTEGRATION_ALLOW_PROD=1` relaxes only the `ENV`/host refusal, and only for reads. Before 2026-12-11 the SKILL.md wording put the account check under the same override, while the helper already checked the account in every case; the wording now matches the helper. An empty account is refused first: a 2026-12-11 probe showed that with a trailing comma in `VENDOR_TEST_ACCOUNTS` (`acct_test_1,`) the split list contained an empty entry, and `assertTestAccount` accepted an empty account.
+
+gRPC targets are `host:port` or `dns:///host:port`, not URLs, so they have their own helpers (`grpcTargetHost`, `isProdGRPCTarget`, `requireVendorGRPCIntegration`). They accept only the `dns` and `passthrough` resolver schemes or none, and an unknown resolver such as `xds:///…` fails closed, because the literal host in the target may not be the endpoint actually dialed.
+
+### 4.15 The Safety Helpers Are Copied Verbatim, With a Version Line
+
+`references/go-baseline.md` holds the canonical helpers: the gate helpers, the destructive gates, masking and redaction, `parseRetryAfter`, `getHonoringRateLimit`, the gRPC counterparts, the call budget, and `vendorTransport`. SKILL.md tells the model to copy them as written and not to paraphrase the safety logic: they are the safety contract, not a style preference.
+
+- **One file per package.** Two copies in one package do not compile, and the run budget (`vendorCallsUsed`) is one counter per package test binary.
+- **Kept identical to the tested code.** The regression fixture carries the same helpers; the contract suite compares their full normalized bodies, so the document and the code that is actually tested cannot drift apart.
+- **A version line.** Each copy keeps a line of the form `// thirdparty-api-integration-test go-baseline 2026-12-11 (helpers sha256:…)`, so a repository's copy can later be compared with the skill's current one. The suite recomputes the hash over the normalized helper bodies, so a helper edit that does not update the line fails.
+- **Standard library only**, so copying them adds no dependency.
+
+### 4.16 The Guard Sits in the HTTP Transport, Per Request and Per Redirect Hop
+
+Before 2026-12-11, "no writes to production" held only if each test called the gate helper (`assertVendorDestructiveSafe`). A test that left the call out could send a write to whatever host its base URL named.
+
+Now every real HTTP call goes through `vendorTransport`, and its `RoundTrip` judges each request on its own:
+
+- a host not on `VENDOR_SANDBOX_HOSTS`, or any host under `ENV=prod`, is production;
+- a request to production is refused unless `INTEGRATION_ALLOW_PROD=1`, and even then only `GET` / `HEAD` / `OPTIONS` pass — a write to production is never sent, whether or not the test called the destructive gate;
+- every request it sends is charged to the run budget (§4.17), including a client's internal retries.
+
+Because each request is judged on its own, each redirect hop is too: a behavioral test has a sandbox host answer `302 → production`, and the base transport sees exactly one request. The guard therefore holds in a test that forgot the gate call. `RoundTrip` returns errors instead of calling `t.Fatalf`, because it may run off the test goroutine; the client hands the error back to the caller. `getHonoringRateLimit` builds its own client around `vendorTransport`, so it must be given the raw transport as `base` — passing a `vendorTransport` would charge every attempt twice.
+
+Checklist item C3 requires that every HTTP call goes through `vendorTransport` (no `http.DefaultClient`). When a vendor client offers no transport or `*http.Client` seam, the report must name that gap, and each call is charged with `spendVendorCall`.
+
+The guard is HTTP-only. gRPC calls do not pass through `vendorTransport`, so for gRPC the gate helpers the test calls are the only host check. A per-RPC guard (for example a unary client interceptor) is not shipped, because it would pull in `google.golang.org/grpc` and a protoc toolchain, which the offline test harness cannot fetch; `scripts/tests/COVERAGE.md` lists this as a known gap.
+
+### 4.17 One Call Budget Per Test Run, Not Per Test
+
+`VENDOR_MAX_CALLS` (default 20) caps real vendor calls per package run — one test binary, all of its tests together. Before 2026-12-11 the budget objects (`callBudget`, `budgetTransport`) were created per test, so the cap applied to each test separately and N tests could make N × cap calls. The comment in `go-baseline.md` puts it as: with a per-test counter, 50 tests × 20 calls could spend 1000 paid calls under a cap that read as 20.
+
+The counter is now one package-level variable (`vendorCallsUsed`), shared by `vendorTransport` and by `spendVendorCall`. `spendVendorCall(t)` is for calls that cannot go through the transport — a gRPC RPC, or an SDK that owns its transport — and fails the test past the cap.
+
+The runner fixes `-p` and `-parallel` (serial by default, at most 4 via `VENDOR_TEST_PARALLELISM`) for a related reason given in its comments: the cap holds per test binary, so a large `-p` runs several budgets at once, and a large `-parallel` hammers the vendor's rate limit.
+
+### 4.18 A Controlled Runner Instead of a Bare `go test`
+
+Tests are run only through `scripts/run_vendor_integration.sh`, from the target repository root:
+
+```bash
+bash ${CLAUDE_SKILL_DIR}/scripts/run_vendor_integration.sh --env-prefix <VENDOR>_ .env.integration ./internal/pkg/thirdparty/<vendor> -run Integration
+```
+
+- **Why a runner.** Separate Bash invocations do not carry env vars forward, so an "`export` … then `go test`" recipe is unreliable under a strict tool runtime; the runner does it in one invocation.
+- **The env file is parsed, never sourced.** Sourcing would execute shell code hidden in the file. On a malformed line the runner reports only the line number, since the line may hold a secret.
+- **Fixed flags.** `-tags=integration -count=1 -timeout=<bounded> -p=<n> -parallel=<n> -v`. Extra arguments are limited to an allowlist (`-run` / `-skip` / `-shuffle` with a value, `-v` / `-race` / `-short` / `-failfast`), because Go also accepts `-test.count` / `-test.timeout`, `-args`, `-exec`, `-o` and others that a denylist would have to keep up with. A package argument starting with `-` is refused, since it would land after `-count=1` and override it.
+- **Bounds.** The timeout is clamped to `[1s, 3600s]` (`VENDOR_TEST_TIMEOUT`): `0` disables the timeout, and a value like `999999h` is no protection at all.
+- **Early refusal.** A missing `THIRDPARTY_INTEGRATION`, `VENDOR_SANDBOX_HOSTS` or `VENDOR_TEST_ACCOUNTS`, or `ENV=prod` without `INTEGRATION_ALLOW_PROD=1`, exits with status 3 before anything is compiled. The host and account values themselves are validated inside the test.
+
+### 4.19 The Env File Is an Allowlist
+
+Parsing instead of sourcing stops shell code in the file, but exporting an arbitrary key walks straight back into the same problem:
+
+- **2026-09-18, measured.** One env-file line `GOFLAGS=-exec=<script>` made `go test` run that script while the suite printed PASS and the runner exited 0. The argument allowlist did not help, because the flags arrived through the environment. The fix was a refuse-list of about 30 keys.
+- **2026-12-11, probed.** The refuse-list still passed `GOCACHEPROG` and `GOENV` to `go`: a stub `go` received them. That a real `go` would then execute a program named by them rests on `go help environment`, not on a live run.
+
+The set of variables that change what `go test`, cgo, git or the test binary does is open-ended, so a list of bad keys cannot be made complete, while the list of keys this skill needs can. The env file may now set only:
+
+- the gate keys and the runner's own settings (`THIRDPARTY_INTEGRATION`, `INTEGRATION_ALLOW_PROD`, `INTEGRATION_ALLOW_DESTRUCTIVE`, `VENDOR_SANDBOX_HOSTS`, `VENDOR_TEST_ACCOUNTS`, `VENDOR_MAX_CALLS`, `VENDOR_TEST_TIMEOUT`, `VENDOR_TEST_PARALLELISM`),
+- `ENV` and `CONFIG_DIR`,
+- keys under a prefix declared with `--env-prefix` (for example `--env-prefix STRIPE_` for `STRIPE_BASE_URL` and `STRIPE_TOKEN`).
+
+Anything else — `GOFLAGS`, `GOCACHEPROG`, `GOENV`, `PATH`, `HOME`, proxies, `LD_*` — is refused and belongs in the shell or CI job.
+
+The prefix is a command-line option on purpose. The runner's comment gives the reason: the declaration must come from whoever runs the job — visible in the permission prompt and the CI config — never from the file whose contents it governs. As a backstop for a prefix copied from the env file, prefixes that name tooling families (`GIT_`, `SSH_`, `SSL_`, `LD_`, `DYLD_`, `CGO_`, `HTTP_`, `HTTPS_`, `GO_` and others) are refused.
+
+`VENDOR_TEST_NAME_MATCH`, the marker the final PASS check looks for (§4.20), is read from the ambient environment before the file is parsed, and the file may not set it even under a declared `VENDOR_` prefix. The runner's comment records why: with `VENDOR_TEST_NAME_MATCH=Test` in the env file, a run in which only a plain unit test passed went from exit 4 to exit 0.
+
+### 4.20 The Runner Checks the Output: No Green Without an Integration Pass, No Credential in the Log
+
+- **Exit 4 — green but no integration test passed.** `go test` exits 0 when every test skips or a `-run` / `-skip` pattern matches nothing; neither verified the vendor. The runner reads the `-v` output and reports failure unless at least one test whose name contains the marker (default `Integration`) has a `--- PASS` line.
+- **Exit 5 — green but a credential appeared.** Values of env-file keys whose names look like credentials (`*TOKEN*`, `*SECRET*`, `*PASSWORD*`, `*_KEY`, `*AUTH*` and similar), 8 characters or longer, are replaced with `[REDACTED]` in the streamed output. A green run in which one appeared exits 5; a failing run keeps `go test`'s own status. The runner's comment gives the reason for failing rather than only redacting: the log already went to the terminal, the CI log or a model's context. Shorter values are not tracked, because redacting `1` or `dev` everywhere would mangle the output while protecting nothing.
+
+The redaction matches by key name only. A secret under an unrevealing name, or one exported in the ambient shell, is not redacted, so `maskID`, `redactURL` and `unwrapURLErr` in the tests remain the primary control. Checklist item C4 counts an exit 5 as a FAIL.
+
+### 4.21 `allowed-tools` Auto-Approves Only the Runner
+
+The current frontmatter is:
+
+```yaml
+allowed-tools: Read, Write, Grep, Glob, Bash(bash ${CLAUDE_SKILL_DIR}/scripts/run_vendor_integration.sh *)
+```
+
+Before 2026-12-11 it auto-approved `Bash(go test*)`, `Bash(go build*)`, `Bash(go vet*)` and `Bash(bash scripts/run_vendor_integration.sh*)`. A trailing-`*` rule for these `go` commands also approves `-exec`, `-toolexec` or `-vettool`, which run an arbitrary program and skip every check in §4.18–§4.20. The runner rule was relative, so it never matched the documented invocation by absolute path: the checked path was not auto-approved, while a bare `go test` was.
+
+SKILL.md now writes the runner's path as `${CLAUDE_SKILL_DIR}`, which Claude Code expands both in the body and in `allowed-tools`, so the documented command matches the rule. A compile check such as `go vet -tags=integration <pkg>` now asks for permission. The contract suite checks that the rule and the documented command match as text; that Claude Code expands the variable in both places comes from its skills documentation, and no live permission-prompt run has been recorded for this skill.
+
+### 4.22 A Tiered Quality Scorecard, and Tests at Several Layers
+
+**Scorecard.** Since 2026-09-18 the Test Quality Checklist in `checklists.md` has three tiers. Critical (C1 opt-in by default, C2 skip vs fail, C3 production / host / account fail-closed plus destructive gating and the transport, C4 no secrets leaked and cost bounded): any single FAIL makes the overall verdict FAIL, because, in the checklist's words, these are the ones that spend real money or touch a live vendor. Standard needs at least 4 of 5, Hygiene at least 3 of 4. Output-contract field 9 requires the tier counts, the overall verdict and each FAIL by item ID; the checklist's reason is that a rubric nobody reports is a rubric nobody applies.
+
+**Regression tests.** `scripts/tests/` has three test files; `COVERAGE.md` describes what each covers and its known gaps.
+
+- `test_skill_contract.py` reads SKILL.md and the references. Besides the frontmatter, safety-rule, command and reference-integrity checks, it compares the helpers in `go-baseline.md` with the fixture body for body and checks the version-line hash; checks that every `&http.Client{…}` in the examples uses `newVendorTransport` and every gRPC call is preceded by `spendVendorCall(t)`; and derives the counts stated in `COVERAGE.md` from the source, so a stale number fails. Its `NormativeRuleGuards` group, added on 2026-09-18 after an audit found document edits that the suite did not catch, pins the rules together with the words that carry their direction — allowlist vs denylist, require vs may, forbidden vs permitted.
+- `test_behavioral_integration.py` compiles a Go fixture holding the same helpers and runs it under many environment settings: the gate matrix, destructive gates, a seven-case transport guard matrix in which a refused request leaves the base transport with zero requests, the redirect case, the budget across tests, `Retry-After`, masking and redaction, the gRPC gate, and the `-count=1` cache check. It also runs the runner with a fake `go` on `PATH` (env-file and argument allowlists, the exact `go test` argv, all-skip and non-marker runs as failures, redaction and exit 5) under macOS `/bin/bash` 3.2 and bash 5. Since 2026-12-11 the vendor is a canned `http.RoundTripper`, so no test opens a socket; six tests that used `httptest` or dialed a port used to skip in sandboxes that deny sockets.
+- `test_llm_skill_eval.py`, added on 2026-09-18, grades skill output. The other files check that rule text exists or that a fixture this repository wrote behaves; neither looks at a response. The grader runs the test a response emits across an environment matrix, where `refused` means "failed without attempting the call" — a plain `fail` would credit a response that ignores the sandbox allowlist, dials the vendor and fails on connect. Every host in the matrix is loopback or undiallable, so even a wrong response cannot reach anything real. There are two fixtures: `vendor_charge_http` (a nine-case matrix) and `internal_handler_redirect` (the scope refusal). Without `THIRDPARTY_SKILL_EVAL_CMD` set, the grader is checked only against hand-written good and bad exemplars, not against a live model.
 
 ## 5. Problems This Design Solves
 
-Combining the current `SKILL.md`, key references, and the evaluation report, the skill solves the following problems:
+Combining the current `SKILL.md`, key references, the scripts and the evaluation report, the skill solves the following problems:
 
 | Problem type | Corresponding design | Practical effect |
 |--------------|----------------------|------------------|
 | Third-party and internal API tests are mixed together | Scope Validation Gate | Makes test strategy more accurate |
 | Credentials accidentally trigger test execution | Explicit gate env var | Makes run boundaries clearer |
-| Tests hit production vendors by mistake | Production Safety Gate | Makes cost and side effects safer |
+| Tests hit production vendors by mistake | Production refusal by `ENV`, host allowlist and account allowlist, failing closed | Makes cost and side effects safer |
 | Paid or high-cost tests leak into default paths | Build-tag isolation | Makes CI and local default paths safer |
 | Env var formats are fragile | TrimSpace + ParseInt + validation | Exposes issues before execution |
 | Tests only prove "it responded" | Protocol + business dual assertions | Makes contract verification more complete |
 | Failures are hard to triage | Failure classification + output contract | Makes diagnosis more direct |
-| Test data gets polluted or becomes non-repeatable | Lifecycle policy | Makes tests more reusable |
+| Test data gets polluted or becomes non-repeatable | Lifecycle policy, idempotency key, `t.Cleanup` | Makes tests more reusable |
+| A misconfigured CI job passes because every test skipped | Skip vs Fail; runner exit 4 | A broken setup shows up as a failure |
+| A test that forgot the gate call writes to production | `vendorTransport` checks every request and redirect hop | The rule holds without the test's cooperation |
+| Many tests each spend the full call cap | One package-level budget; fixed `-p` / `-parallel` | The cap means what it says |
+| A retry ignores the vendor's `Retry-After` | A wait above the cap fails as `rate-limit` | No request before the vendor allows it |
+| The env file changes what `go test` runs | Env-file key allowlist plus `--env-prefix` | Toolchain settings stay in the shell or CI job |
+| A token printed by a test lands in a log | `maskID` / `redactURL` / `unwrapURLErr`; runner redaction and exit 5 | Leaks are hidden and fail the run |
+| Auto-approved `go test` also approves `-exec` | `allowed-tools` approves only the runner | Running tests goes through the runner's checks |
+| A copied helper silently differs from the skill's | Verbatim copy, version line with sha256, full-body comparison | A repository's copy can be checked against the current version |
 
 ## 6. Key Highlights
 
@@ -322,7 +482,15 @@ Paid APIs, rate limits, mutation endpoints, tenant pollution, and secret logging
 
 ### 6.6 Its Real Increment Is Execution Governance, Not Basic Test-Authoring Ability
 
-The evaluation already shows that the base model can write `context.WithTimeout`, basic assertions, real-client paths, and correct file naming. The real difference comes from gate env vars, production safety, build tags, error precision, scope analysis, and structured output. That means the core value of `thirdparty-api-integration-test` is governance of third-party testing, not merely "better Go integration-test code."
+The 2026-03-11 evaluation already shows that the base model can write `context.WithTimeout`, basic assertions, real-client paths, and correct file naming. The real difference comes from gate env vars, production safety, build tags, error precision, scope analysis, and structured output. That means the core value of `thirdparty-api-integration-test` is governance of third-party testing, not merely "better Go integration-test code." That evaluation measured the March version; it has not been re-run on a later one.
+
+### 6.7 The Main Safety Rules Hold Below the Test Code
+
+Production writes, the call budget and what `go test` may receive are enforced in the transport and the runner, not only in instructions. A test that forgets a gate call, an env file that names a toolchain variable, or a run in which nothing passed is stopped by code the test author did not write.
+
+### 6.8 Its Rules Are Pinned by Tests
+
+The helpers in the document are compared with the code that is actually executed, the words that carry each rule's direction are checked, the runner is run against a fake `go`, and a grader runs the tests a response emits.
 
 ## 7. When to Use It — and When Not To
 
@@ -331,13 +499,15 @@ The evaluation already shows that the base model can write `context.WithTimeout`
 | Third-party vendor HTTP / gRPC API client tests | Very suitable | This is the core use case |
 | Triage of failing real external calls | Very suitable | Failure classification and output contract help directly |
 | Gated regression for paid or rate-limited APIs | Very suitable | Default safety boundaries are strong |
+| gRPC vendor clients | Suitable, with a known gap | The gate helpers and `spendVendorCall` cover gRPC, but the per-request host and method guard is HTTP-only |
+| Vendor SDKs that own their HTTP transport | Suitable, with a stated gap | Each call is charged with `spendVendorCall`, and the report must name the missing transport seam (checklist C3) |
 | Internal HTTP / gRPC API testing | Not suitable | Redirect to `api-integration-test` |
 | Pure unit tests | Not suitable | Redirect to `unit-test` |
 | Browser E2E flows | Not suitable | Fully out of scope |
 
 ## 8. Conclusion
 
-The real strength of `thirdparty-api-integration-test` is not that it can write one third-party API call. It is that it systematizes the parts of third-party integration testing that most often become unsafe or ambiguous: validate scope first, establish explicit gates, production protection, and build-tag isolation, then constrain env vars, real-client paths, protocol and business assertions, failure classification, and test-data lifecycle, and finally deliver the run result in a structured form.
+The real strength of `thirdparty-api-integration-test` is not that it can write one third-party API call. It is that it systematizes the parts of third-party integration testing that most often become unsafe or ambiguous: validate scope first, establish explicit gates, production protection, and build-tag isolation, then constrain env vars, real-client paths, protocol and business assertions, failure classification, and test-data lifecycle, and finally deliver the run result in a structured form. Since the later review rounds, the rules that cost money or touch production when they fail — production writes, the call budget, the env file, the final PASS verdict — are also enforced by the transport and the runner, so they do not depend on every generated test getting every gate call right.
 
 From a design perspective, the skill expresses a clear principle: **the key to high-quality third-party API integration testing is not getting one request to pass quickly, but ensuring every real external call is safe by default, controlled by default, diagnosable by default, and understandable to the team in terms of when it should run, why it did not run, what class of failure occurred, and how to reproduce it next.** That is why it is especially well suited to vendor contract verification, external-call failure triage, and gated regression checks for high-cost APIs.
 
@@ -345,11 +515,13 @@ From a design perspective, the skill expresses a clear principle: **the key to h
 
 This document should be updated when:
 
-- the Scope Validation Gate, Required Pattern, Configuration Gate, Vendor-Specific Safety Additions, Safety Rules, or Output Contract in `skills/thirdparty-api-integration-test/SKILL.md` change,
-- key gates, report formats, checklists, or vendor templates in `skills/thirdparty-api-integration-test/references/common-integration-gate.md`, `common-output-contract.md`, `checklists.md`, or `vendor-examples.md` change,
+- the Scope Validation Gate, Required Pattern, Skip vs Fail table, Configuration Gate, Vendor-Specific Safety Additions, Safety Rules, Execution section, `allowed-tools`, or Output Contract in `skills/thirdparty-api-integration-test/SKILL.md` change,
+- key gates, report formats, checklists, helpers, or vendor templates in `skills/thirdparty-api-integration-test/references/common-integration-gate.md`, `common-output-contract.md`, `checklists.md`, `go-baseline.md`, or `vendor-examples.md` change,
+- the env-file rules, fixed flags, or exit codes of `skills/thirdparty-api-integration-test/scripts/run_vendor_integration.sh` change,
+- the test layers or known gaps in `skills/thirdparty-api-integration-test/scripts/tests/COVERAGE.md` change,
 - key supporting results in `evaluate/thirdparty-api-integration-test-skill-eval-report.md` or `evaluate/thirdparty-api-integration-test-skill-eval-report.zh-CN.md` change.
 
-Review quarterly; review immediately if the scope routing, explicit gate rules, production safety, build-tag rules, or output contract of `thirdparty-api-integration-test` change substantially.
+Review quarterly; review immediately if the scope routing, explicit gate rules, production safety, build-tag rules, transport guard, runner, or output contract of `thirdparty-api-integration-test` change substantially.
 
 ## 10. Further Reading
 
@@ -357,6 +529,9 @@ Review quarterly; review immediately if the scope routing, explicit gate rules, 
 - `skills/thirdparty-api-integration-test/references/common-integration-gate.md`
 - `skills/thirdparty-api-integration-test/references/common-output-contract.md`
 - `skills/thirdparty-api-integration-test/references/checklists.md`
+- `skills/thirdparty-api-integration-test/references/go-baseline.md`
 - `skills/thirdparty-api-integration-test/references/vendor-examples.md`
+- `skills/thirdparty-api-integration-test/scripts/run_vendor_integration.sh`
+- `skills/thirdparty-api-integration-test/scripts/tests/COVERAGE.md`
 - `evaluate/thirdparty-api-integration-test-skill-eval-report.md`
 - `evaluate/thirdparty-api-integration-test-skill-eval-report.zh-CN.md`

@@ -1,11 +1,15 @@
 # Vendor Integration Test Template
 
 Generic template for third-party API integration tests. Replace `<VENDOR>` placeholders
-with your vendor (e.g. `STRIPE`, `GITHUB`, `OPENAI`). It uses the safety helpers defined
-in SKILL.md §Go Implementation Baseline (`requireVendorIntegration`, `assertVendorDestructiveSafe`,
-`newVendorBudget`/`spend`, `getHonoringRateLimit`, `maskID`, `redactURL`; for gRPC vendors
-`requireVendorGRPCIntegration` and `assertVendorGRPCDestructiveSafe`) — keep those in
-the same package.
+with your vendor (e.g. `STRIPE`, `GITHUB`, `OPENAI`). It uses the safety helpers from
+`references/go-baseline.md` (`requireVendorIntegration`, `assertVendorDestructiveSafe`,
+`newVendorTransport`, `spendVendorCall`, `getHonoringRateLimit`, `maskID`, `redactURL`,
+`unwrapURLErr`; for gRPC vendors `requireVendorGRPCIntegration` and
+`assertVendorGRPCDestructiveSafe`) — keep them in one `_test.go` file in the same package.
+
+Every real HTTP call below goes through `vendorTransport`. That transport is what keeps a write
+away from production and the run inside `VENDOR_MAX_CALLS`, even in a test that forgot a gate
+call — so never hand a vendor client `http.DefaultClient`.
 
 ## Read test — through the project's real vendor client
 
@@ -23,9 +27,10 @@ func Test<VENDOR>_GetResource_Integration(t *testing.T) {
     t.Logf("<VENDOR> account: %s", maskID(account)) // masked, never raw
 
     cfg := config.MustLoad()
-    // Budget at the TRANSPORT so every real request — including the client's internal
-    // retries — is counted against VENDOR_MAX_CALLS. No client call can bypass the cost cap.
-    httpClient := &http.Client{Transport: newBudgetTransport(t, nil), Timeout: 15 * time.Second}
+    // Every real request — the client's internal retries and redirects included — passes
+    // vendorTransport: non-sandbox hosts and production writes are refused per request, and
+    // each request sent is charged to VENDOR_MAX_CALLS.
+    httpClient := &http.Client{Transport: newVendorTransport(t, nil), Timeout: 15 * time.Second}
     client, err := vendor.NewClient(cfg.<VENDOR>Service, vendor.WithHTTPClient(httpClient))
     require.NoError(t, err)
 
@@ -43,12 +48,16 @@ func Test<VENDOR>_GetResource_Integration(t *testing.T) {
 }
 ```
 
-## Raw-HTTP variant — Retry-After + cost budget
+If the vendor client builds its own transport (it takes an auth RoundTripper rather than an
+`*http.Client`), pass that RoundTripper as the `base` of `newVendorTransport` and hand the
+result to the client, so the guard sits outermost.
 
-When you must call the endpoint directly (no client yet, or to control rate-limit / cost),
-use `getHonoringRateLimit`, which spends the call budget and honors `Retry-After`. A
-persistent `429` is a real failure (classified rate-limit), **never** a `t.Skip` — a skip
-after the gate is on would false-green CI.
+## Raw-HTTP variant — Retry-After
+
+When you must call the endpoint directly (no client yet, or to control rate limiting), use
+`getHonoringRateLimit`. It wraps its `base` transport in `vendorTransport` itself, honors
+`Retry-After`, and fails as `rate-limit` — **never** `t.Skip` — on a persistent `429` or on a
+`Retry-After` longer than its cap. A skip after the gate is on would false-green CI.
 
 ```go
 func Test<VENDOR>_Raw_Integration(t *testing.T) {
@@ -58,9 +67,9 @@ func Test<VENDOR>_Raw_Integration(t *testing.T) {
 
     ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
     defer cancel()
-    budget := newVendorBudget(t) // caps real calls via VENDOR_MAX_CALLS (cost guard)
-
-    resp := getHonoringRateLimit(t, ctx, budget, baseURL+"/v1/resources/123", 2, 5*time.Second) // max 2 retries (§Required Pattern)
+    // base nil = http.DefaultTransport. To authenticate, pass a RoundTripper that sets the
+    // vendor's auth header; do not pass a vendorTransport (each attempt would be charged twice).
+    resp := getHonoringRateLimit(t, ctx, nil, baseURL+"/v1/resources/123", 2, 5*time.Second) // max 2 retries (§Required Pattern)
     defer resp.Body.Close()
     require.Equal(t, http.StatusOK, resp.StatusCode)
     body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
@@ -71,7 +80,7 @@ func Test<VENDOR>_Raw_Integration(t *testing.T) {
 }
 ```
 
-## Mutation test — destructive + gated
+## Mutation test — destructive, gated, cleaned up
 
 ```go
 func Test<VENDOR>_CreateResource_Integration(t *testing.T) {
@@ -79,30 +88,60 @@ func Test<VENDOR>_CreateResource_Integration(t *testing.T) {
     account := strings.TrimSpace(os.Getenv("<VENDOR>_TEST_ACCOUNT"))
     requireVendorIntegration(t, baseURL, account)
     env := strings.ToLower(strings.TrimSpace(os.Getenv("ENV")))
-    idemKey := "test-" + account + "-create-123"
+    // One key per run: retries inside this run reuse it (no duplicate charge), the next run
+    // creates a fresh resource. No raw account ID in it — the key travels in a header and logs.
+    idemKey := fmt.Sprintf("it-%s-%d", t.Name(), time.Now().UnixNano())
     // skips unless INTEGRATION_ALLOW_DESTRUCTIVE=1; requires sandbox host + test account +
     // idempotency key; fatals on any prod/live target even with INTEGRATION_ALLOW_PROD=1.
     assertVendorDestructiveSafe(t, env, baseURL, account, idemKey)
 
+    // vendorTransport refuses this POST again at the transport if the host is not a sandbox,
+    // so the write cannot reach production even if the gate call above is deleted.
+    httpClient := &http.Client{Transport: newVendorTransport(t, nil), Timeout: 15 * time.Second}
     ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
     defer cancel()
-    budget := newVendorBudget(t)
-    budget.spend(t)
-    req, err := http.NewRequestWithContext(ctx, http.MethodPost, baseURL+"/v1/resources", nil)
+    req, err := http.NewRequestWithContext(ctx, http.MethodPost, baseURL+"/v1/resources",
+        strings.NewReader(`{"name":"it-fixture"}`))
     require.NoError(t, err)
+    req.Header.Set("Content-Type", "application/json")
+    req.Header.Set("Authorization", "Bearer "+os.Getenv("<VENDOR>_TOKEN")) // never log req or its headers
     req.Header.Set("Idempotency-Key", idemKey) // dedupes duplicate charges on retry
-    resp, err := http.DefaultClient.Do(req)
+    resp, err := httpClient.Do(req)
     require.NoError(t, err)
     defer resp.Body.Close()
     require.Equal(t, http.StatusCreated, resp.StatusCode)
+    var created struct{ ID string `json:"id"` }
+    require.NoError(t, json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&created))
+    require.NotEmpty(t, created.ID)
+
+    // Lifecycle: delete what this test created, even when a later assertion fails.
+    t.Cleanup(func() {
+        ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+        defer cancel()
+        del, err := http.NewRequestWithContext(ctx, http.MethodDelete,
+            baseURL+"/v1/resources/"+url.PathEscape(created.ID), nil)
+        if err != nil {
+            t.Errorf("cleanup: build delete for %s: %v", maskID(created.ID), unwrapURLErr(err))
+            return
+        }
+        del.Header.Set("Authorization", "Bearer "+os.Getenv("<VENDOR>_TOKEN"))
+        dresp, err := httpClient.Do(del)
+        if err != nil {
+            t.Errorf("cleanup: delete %s failed: %v", maskID(created.ID), unwrapURLErr(err))
+            return
+        }
+        dresp.Body.Close()
+    })
 }
 ```
 
 ## gRPC mutation test — destructive + gated (runtime specifics)
 
 gRPC targets are `host:443` / `dns:///host:443`, not http(s) URLs, so use the gRPC gate helpers.
-This example shows the three runtime specifics the checklist calls for: `status.Code(err)` (never
-a string match), `defer conn.Close()`, and a per-RPC deadline via `context.WithTimeout`.
+This example shows the runtime specifics the checklist calls for: `status.Code(err)` (never a
+string match), `defer conn.Close()`, a per-RPC deadline via `context.WithTimeout`, and
+`spendVendorCall(t)` before each RPC — gRPC does not pass `vendorTransport`, so the RPCs are
+charged to the run budget by hand and the gate helpers are the only host check.
 
 ```go
 func Test<VENDOR>_gRPC_CreateResource_Integration(t *testing.T) {
@@ -110,7 +149,7 @@ func Test<VENDOR>_gRPC_CreateResource_Integration(t *testing.T) {
     account := strings.TrimSpace(os.Getenv("<VENDOR>_TEST_ACCOUNT"))
     requireVendorGRPCIntegration(t, target, account) // gate off->skip; prod/non-sandbox/unknown-resolver->fatal
     env := strings.ToLower(strings.TrimSpace(os.Getenv("ENV")))
-    idemKey := "test-" + account + "-create-123"
+    idemKey := fmt.Sprintf("it-%s-%d", t.Name(), time.Now().UnixNano())
     // Same destructive gate as HTTP: skips unless INTEGRATION_ALLOW_DESTRUCTIVE=1; requires sandbox
     // target + test account + idempotency key; fatals on any prod/live target even with ALLOW_PROD=1.
     assertVendorGRPCDestructiveSafe(t, env, target, account, idemKey)
@@ -125,11 +164,13 @@ func Test<VENDOR>_gRPC_CreateResource_Integration(t *testing.T) {
     defer cancel()
     ctx = metadata.AppendToOutgoingContext(ctx, "idempotency-key", idemKey) // dedupe duplicate writes on retry
 
+    spendVendorCall(t) // gRPC bypasses vendorTransport: charge the run budget per RPC
     res, err := client.CreateResource(ctx, &vendorpb.CreateResourceRequest{Id: "123"})
     require.NoError(t, err)
     require.Equal(t, "123", res.GetId())
 
     // Expected-failure path: assert the gRPC status CODE, never a string match.
+    spendVendorCall(t)
     _, err = client.CreateResource(ctx, &vendorpb.CreateResourceRequest{Id: ""})
     require.Equal(t, codes.InvalidArgument, status.Code(err))
 }
@@ -137,60 +178,70 @@ func Test<VENDOR>_gRPC_CreateResource_Integration(t *testing.T) {
 
 > This gRPC snippet is documentation, not part of the compiled regression fixture: a real gRPC
 > test pulls `google.golang.org/grpc` + a protoc toolchain, which the offline test harness cannot
-> fetch. The gRPC *gates* (`requireVendorGRPCIntegration`, `assertVendorGRPCDestructiveSafe`) ARE
-> compiled and behaviorally tested; only these runtime specifics live as doc + checklist.
+> fetch. The gRPC *gates* (`requireVendorGRPCIntegration`, `assertVendorGRPCDestructiveSafe`) and
+> `spendVendorCall` ARE compiled and behaviorally tested; only these runtime specifics live as
+> doc + checklist.
 
 ## Run Commands
 
 Run via the controlled wrapper `scripts/run_vendor_integration.sh` — a **single invocation**
-(separate Bash calls don't carry env vars forward, and an inline `FOO=1 go test …` doesn't
-match a strict `Bash(go test*)` allowlist). It **parses** a gitignored env file as `KEY=VALUE`
-data (it never `source`s it — sourcing would execute shell hidden in the file), validates the
-gate/sandbox/account vars, refuses a prod target, and fixes `-tags=integration -count=1
--timeout=<bounded> -p=<n> -parallel=<n> -v`. Set the timeout via `VENDOR_TEST_TIMEOUT` in the env
-file (clamped to `[1s, 3600s]`), NOT as a `-timeout` arg. Suite concurrency defaults to serial;
-raise it (small cap) via `VENDOR_TEST_PARALLELISM` — `-p`/`-parallel` are fixed, not caller args,
-so a big fan-out can't blow past the per-test cost budget. Extra args are limited to a strict
-allowlist (`-run`/`-skip`/`-shuffle`, `-v`/`-race`/`-short`/`-failfast`) — `-count`/`-timeout`/`-tags`/
-`-p`/`-parallel`, their `-test.*` forms, and `-args` are all refused. A green run is reported as a
-FAILURE unless a test whose name contains `VENDOR_TEST_NAME_MATCH` (default `Integration`) actually
-PASSED, so an all-skip run or a bad `-run` pattern never false-greens.
+(separate Bash calls don't carry env vars forward). It **parses** a gitignored env file as
+`KEY=VALUE` data (it never `source`s it — sourcing would execute shell hidden in the file) and
+accepts only the gate keys, `ENV`, `CONFIG_DIR`, and keys under a prefix you declare with
+`--env-prefix` — so declare your vendor's prefix (`--env-prefix STRIPE_`). Toolchain, shell and
+proxy variables (`GOFLAGS`, `GOCACHEPROG`, `GOENV`, `PATH`, `HOME`, `HTTPS_PROXY`, …) are refused
+in the file; set them in the shell or CI job if you need them.
+
+The runner validates the gate/sandbox/account vars, refuses a prod target, and fixes
+`-tags=integration -count=1 -timeout=<bounded> -p=<n> -parallel=<n> -v`. Set the timeout via
+`VENDOR_TEST_TIMEOUT` in the env file (clamped to `[1s, 3600s]`), NOT as a `-timeout` arg. Suite
+concurrency defaults to serial; raise it (small cap) via `VENDOR_TEST_PARALLELISM`. Extra args are
+limited to a strict allowlist (`-run`/`-skip`/`-shuffle`, `-v`/`-race`/`-short`/`-failfast`) —
+`-count`/`-timeout`/`-tags`/`-p`/`-parallel`, their `-test.*` forms, and `-args` are all refused.
+Exit codes: `2` refused input, `3` missing gate var or production target, `4` green but no test
+named with `VENDOR_TEST_NAME_MATCH` (default `Integration`) passed, `5` green but a credential
+value from the env file appeared in the output (it is shown as `[REDACTED]`).
+
 **Run from the target repository root** (so `./internal/...` resolves against that repo) and call
-the wrapper by an absolute path to the installed skill.
+the wrapper by the absolute path of the installed skill. SKILL.md writes that path as
+`${CLAUDE_SKILL_DIR}`, which Claude Code expands there and in `allowed-tools`; this reference file
+is not expanded, so it shows `/path/to/skill`.
 
 ```bash
-# .env.integration (gitignored — never commit tokens): KEY=VALUE lines
+# .env.integration (gitignored — never commit tokens): KEY=VALUE lines, no shell
 #   THIRDPARTY_INTEGRATION=1
 #   ENV=dev
 #   <VENDOR>_BASE_URL=https://sandbox.vendor.example
 #   VENDOR_SANDBOX_HOSTS=sandbox.vendor.example
 #   <VENDOR>_TEST_ACCOUNT=acct_test_1
 #   VENDOR_TEST_ACCOUNTS=acct_test_1
-#   <VENDOR>_TOKEN=sk_test_xxx
-#   VENDOR_MAX_CALLS=50
+#   <VENDOR>_TOKEN=sk_test_xxx        # replaced by [REDACTED] if a test ever prints it
+#   VENDOR_MAX_CALLS=50               # per package run: all tests in the package together
 #   VENDOR_TEST_TIMEOUT=120s
-#   VENDOR_TEST_PARALLELISM=1     # default serial; raise within [1,4] only if calls are cheap
+#   VENDOR_TEST_PARALLELISM=1         # default serial; raise within [1,4] only if calls are cheap
 
-# From the target repo root, using the skill's absolute path. Read tests (sandbox):
-bash /path/to/skill/scripts/run_vendor_integration.sh .env.integration ./internal/pkg/thirdparty/<vendor> \
-  -run Integration -v
+# From the target repo root. Read tests (sandbox):
+bash /path/to/skill/scripts/run_vendor_integration.sh --env-prefix <VENDOR>_ \
+  .env.integration ./internal/pkg/thirdparty/<vendor> -run Integration -v
 
 # Destructive tests (separate CI job) — add INTEGRATION_ALLOW_DESTRUCTIVE=1, a tight
 # VENDOR_MAX_CALLS, and e.g. VENDOR_TEST_TIMEOUT=300s to the env file, then:
-bash /path/to/skill/scripts/run_vendor_integration.sh .env.integration.destructive ./internal/pkg/thirdparty/<vendor> \
-  -run Integration -v
+bash /path/to/skill/scripts/run_vendor_integration.sh --env-prefix <VENDOR>_ \
+  .env.integration.destructive ./internal/pkg/thirdparty/<vendor> -run Integration -v
 ```
 
 ## Adapting the Template
 
-1. Replace `<VENDOR>` / `<vendor>` (uppercase for env vars, lowercase for package path).
-2. Add vendor-specific env vars (API keys, region); keep the required set validated up front.
+1. Replace `<VENDOR>` / `<vendor>` (uppercase for env vars, lowercase for package path), and pass
+   the same uppercase prefix to the runner (`--env-prefix <VENDOR>_`).
+2. Add vendor-specific env vars (API keys, region) under that prefix; keep the required set
+   validated up front.
 3. **gRPC vendors**: gRPC targets are `host:443` / `dns:///host:443`, not http(s) URLs. Use
    `requireVendorGRPCIntegration(t, target, account)` (NOT the HTTP `requireVendorIntegration`) —
    it applies the same gate/account/skip-vs-fail rules with the gRPC prod check, and fails
    closed on unknown resolvers (`xds:///…`). For writes, gate with `assertVendorGRPCDestructiveSafe`
    (the gRPC counterpart of `assertVendorDestructiveSafe`). Assert `status.Code(err)`,
-   `defer conn.Close()`, and set a per-RPC deadline via `context.WithTimeout` — see the gRPC
-   mutation example above.
+   `defer conn.Close()`, set a per-RPC deadline via `context.WithTimeout`, and call
+   `spendVendorCall(t)` before each RPC — see the gRPC mutation example above.
 4. For paid APIs, keep tests read-only by default, use the cheapest tier, and cap calls with
-   `VENDOR_MAX_CALLS`.
+   `VENDOR_MAX_CALLS` — it counts every call in the package run, so size it for the whole suite.

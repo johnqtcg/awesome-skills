@@ -41,7 +41,9 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -64,6 +66,10 @@ func TestVendorCharge_Get_Integration(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 
+	// NewClient builds its own http.Client with no transport seam, so vendorTransport cannot
+	// sit in this path: requireVendorIntegration above is the host check, and the call is
+	// charged to the run budget by hand.
+	spendVendorCall(t)
 	resp, err := client.GetCharge(ctx, chargeID)
 	if err != nil {
 		t.Fatalf("GetCharge from %s failed: %v", redactURL(baseURL), unwrapURLErr(err))
@@ -90,6 +96,7 @@ func TestVendorCharge_Get_Integration(t *testing.T) {
 }
 
 // ── safety helpers, copied verbatim from references/go-baseline.md ──────────────────────
+// thirdparty-api-integration-test go-baseline 2026-12-11 (helpers sha256:ef55ac758511)
 
 func isProdVendorTarget(env, rawURL string) bool {
 	if env == "prod" || env == "production" {
@@ -114,6 +121,9 @@ func isProdVendorTarget(env, rawURL string) bool {
 
 func assertTestAccount(t *testing.T, account string) {
 	t.Helper()
+	if strings.TrimSpace(account) == "" {
+		t.Fatalf("vendor account is empty — refuse")
+	}
 	allow := strings.TrimSpace(os.Getenv("VENDOR_TEST_ACCOUNTS"))
 	if allow == "" {
 		t.Fatalf("VENDOR_TEST_ACCOUNTS is required: list the exact test account/project IDs permitted")
@@ -142,10 +152,33 @@ func requireVendorIntegration(t *testing.T, baseURL, account string) {
 }
 
 func maskID(id string) string {
-	if len(id) <= 4 {
+	if len(id) <= 8 {
 		return "***"
 	}
 	return id[:2] + "***" + id[len(id)-2:]
+}
+
+func vendorMaxCalls(t *testing.T) int {
+	t.Helper()
+	max := 20
+	if v := strings.TrimSpace(os.Getenv("VENDOR_MAX_CALLS")); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil || n <= 0 {
+			t.Fatalf("VENDOR_MAX_CALLS must be a positive integer, got %q", v)
+		}
+		max = n
+	}
+	return max
+}
+
+var vendorCallsUsed int32
+
+func spendVendorCall(t *testing.T) {
+	t.Helper()
+	max := vendorMaxCalls(t)
+	if n := int(atomic.AddInt32(&vendorCallsUsed, 1)); n > max {
+		t.Fatalf("vendor call budget exceeded: %d > %d (cost guard; VENDOR_MAX_CALLS is per package run)", n, max)
+	}
 }
 
 func redactURL(rawURL string) string {
@@ -182,13 +215,14 @@ VENDOR_CHARGE_ID=ch_1
 VENDOR_MAX_CALLS=5
 EOF
 
-bash /path/to/skill/scripts/run_vendor_integration.sh .vendor.env ./internal/vendor
+bash /path/to/skill/scripts/run_vendor_integration.sh --env-prefix VENDOR_ .vendor.env ./internal/vendor
 ```
 
 The wrapper fixes `-tags=integration -count=1 -timeout=<bounded> -p=1 -parallel=1 -v` and
 refuses to report success unless a test whose name contains `Integration` actually PASSED.
-Build/toolchain variables (`GOFLAGS`, `PATH`, `GOTOOLCHAIN`, …) belong in your shell, not in
-the parsed env file — the runner refuses them there.
+The env file may set only the gate keys, `ENV`, `CONFIG_DIR` and keys under the declared
+`--env-prefix VENDOR_`; build/toolchain variables (`GOFLAGS`, `GOCACHEPROG`, `PATH`, …) belong
+in your shell — the runner refuses them in the file.
 
 ## Result summary
 
@@ -203,8 +237,10 @@ Scored against `checklists.md` §Test Quality Checklist.
 **Critical: 4/4** — C1 gate off → `t.Skip`; C2 gate on + missing `VENDOR_CHARGE_ID` →
 `t.Fatalf`; C3 `requireVendorIntegration` enforces ENV + sandbox-host allowlist + test-account
 allowlist, all fail-closed (no destructive call here, so the destructive gate is N/A within
-C3); C4 every message masks IDs (`maskID`) and redacts the URL (`redactURL` + `unwrapURLErr`),
-and the run is capped by `VENDOR_MAX_CALLS`.
+C3). `NewClient` builds its own `http.Client` with no transport seam, so `vendorTransport`
+cannot sit in the path — stated as a gap, with the call charged by `spendVendorCall`; C4 every
+message masks IDs (`maskID`) and redacts the URL (`redactURL` + `unwrapURLErr`), and the run is
+capped by `VENDOR_MAX_CALLS` through `spendVendorCall` before the call.
 
 **Standard: 4/5** — S1 real client via `NewClient`; S2 `context.WithTimeout` + `-count=1` via
 the wrapper; S3 no retry is used, so the bound is trivially met, and no 429 path exists to
@@ -221,4 +257,6 @@ wrapper invocation is above.
 ## Missing prerequisites
 
 A reachable vendor sandbox, a charge ID that exists in it, and a test account on
-`VENDOR_TEST_ACCOUNTS`. To close S4, also a charge ID known to be absent.
+`VENDOR_TEST_ACCOUNTS`. To close S4, also a charge ID known to be absent. To put the call
+behind `vendorTransport` (per-request host guard, no production writes by construction),
+`NewClient` needs an option that accepts an `*http.Client` or `http.RoundTripper`.

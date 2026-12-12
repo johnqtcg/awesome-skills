@@ -4,6 +4,13 @@
 > Evaluation date: 2026-03-11
 > Evaluation subject: `thirdparty-api-integration-test`
 
+> **Post-evaluation note (2026-12-11).** The with/without-skill A/B below measured the skill as it
+> was on 2026-03-11 and has not been re-run on any later version. The skill was changed in three
+> later rounds (2026-07-24, 2026-09-18, 2026-12-11): several rules the A/B credited now take a
+> different form, and the §5 file sizes and token costs describe the March files. Read the scores
+> below as a record of that version. What changed, and what the current tests verify, is in
+> §9 "Post-evaluation changes (2026-12-11)".
+
 ---
 
 `thirdparty-api-integration-test` is a skill for writing and running real integration tests for Go third-party API clients. It is suited for verifying vendor interface contracts, troubleshooting external call failures, and performing bounded regression checks under real runtime configuration. Its three standout strengths are: strict scope validation that clearly distinguishes third-party APIs, internal APIs, and unit tests to avoid test strategy mismatch; explicit safety gates for environment variables, runtime configuration, and production access, defaulting to rejecting high-risk execution paths; and build tag isolation plus structured output reports, making these high-cost tests suitable for on-demand runs and easier to capture results.
@@ -375,3 +382,96 @@ Without-skill directly produced high-quality webapp tests (25 test functions cov
 | Eval 2 without-skill output | `/tmp/tp-integ-eval/eval-2/without_skill/` |
 | Eval 3 with-skill output | `/tmp/tp-integ-eval/eval-3/with_skill/` |
 | Eval 3 without-skill output | `/tmp/tp-integ-eval/eval-3/without_skill/` |
+
+---
+
+## 9. Post-evaluation changes (2026-12-11)
+
+### 9.1 What the A/B Measured
+
+Sections 1–7 come from the 2026-03-11 runs, against the skill as it was then: an 80-line `SKILL.md` with four references (§5.1). The earliest version in git (2026-03-13) shows the rules of that period: `ENV=prod` led to `t.Skip` unless `INTEGRATION_ALLOW_PROD=1`, a missing env var led to a skip, and there were no host or account allowlists, no shared Go helpers and no runner script. The with-skill outputs in §4.2 (`ENV=prod → t.Skip`) match those rules.
+
+### 9.2 What Changed in Each Later Round
+
+**2026-07-24** (commit `6af34cc`, plus `aa85a45`, which changed how a test file loads its sibling fixture):
+
+- Skip vs Fail: once the run gate is on, a missing required var or a production target is `t.Fatalf`, not `t.Skip`, because `go test` exits 0 when every test skips.
+- Production is judged by `ENV` and by a sandbox host allowlist (`VENDOR_SANDBOX_HOSTS`) and a test account allowlist (`VENDOR_TEST_ACCOUNTS`), treating anything unlisted as production.
+- Destructive calls need `INTEGRATION_ALLOW_DESTRUCTIVE=1` and an idempotency key, and are refused against production under every flag.
+- A call budget (`VENDOR_MAX_CALLS`), `Retry-After` handling with `parseRetryAfter` clamped to 86400s, ID masking and URL redaction, and gRPC gates with a resolver-scheme allowlist were added.
+- These helpers were moved into `references/go-baseline.md`, and `scripts/run_vendor_integration.sh` was added as a single-invocation runner.
+- The output contract gained the degradation level and test counts.
+- The regression suite reached 93 contract and behavioral tests.
+
+**2026-09-18** (commit `380a72f`):
+
+- Measured: an env-file line `GOFLAGS=-exec=<script>` ran that script while the suite printed PASS and the runner exited 0. It was fixed then with a refuse-list of about 30 keys.
+- `VENDOR_TEST_NAME_MATCH` set in the env file could switch off the runner's check that an `Integration` test passed; the runner now reads it from the ambient environment before parsing the file.
+- Prose rules were pinned by `NormativeRuleGuards`.
+- The test-quality checklist got Critical / Standard / Hygiene tiers, and its verdict became output-contract field 9.
+- A skill-output grader layer (`test_llm_skill_eval.py`) was added.
+- The suite went from 93 to 123 tests.
+
+**2026-12-11** (uncommitted on `main` when this section was written):
+
+A review found, by probe:
+
+- the refuse-list still passed `GOCACHEPROG` and `GOENV` to `go`: a stub `go` received them (that a real `go` would execute them rests on `go help environment`, not on a live run);
+- `assertTestAccount` accepted an empty account when `VENDOR_TEST_ACCOUNTS` had a trailing comma;
+- `getHonoringRateLimit` with `Retry-After: 60` and a 200ms cap sent 3 requests 200ms apart;
+- `maskID("acct_1234")` returned `ac***34`, while SKILL.md documented `acct_…34`.
+
+And by reading:
+
+- the call budget was per test, not per run;
+- "no production writes" depended on each test calling the gate helper;
+- `allowed-tools` auto-approved `Bash(go test*)`, which also approves `-exec`, and its runner rule was relative, so it never matched the documented invocation by absolute path.
+
+The fixes:
+
+- the env file is now an allowlist: the gate keys, `ENV`, `CONFIG_DIR`, and keys under a prefix declared on the command line with `--env-prefix`; prefixes that name tooling families are refused;
+- the runner replaces credential-named env-file values with `[REDACTED]` in its output, and exits 5 when one appeared in a green run;
+- `vendorTransport` replaces `budgetTransport` / `callBudget` and enforces, per request and per redirect hop, the sandbox host allowlist and "only `GET` / `HEAD` / `OPTIONS` to production, and only with `INTEGRATION_ALLOW_PROD=1`";
+- the budget is one package-level counter per test binary, with `spendVendorCall` for gRPC and SDK calls;
+- a `Retry-After` above the helper's cap fails as `rate-limit`;
+- an empty account is refused;
+- `maskID` fully masks IDs of 8 characters or fewer;
+- `allowed-tools` auto-approves only `bash ${CLAUDE_SKILL_DIR}/scripts/run_vendor_integration.sh *`;
+- `go-baseline.md` carries a version line with a sha256 of the normalized helper bodies, checked by the suite;
+- the behavioral tests no longer need local sockets; six of them used to skip in sandboxes that deny sockets.
+
+### 9.3 What the Current Tests Verify
+
+`skills/thirdparty-api-integration-test/scripts/tests/COVERAGE.md` describes each file; in short:
+
+- `test_skill_contract.py` checks the documents: frontmatter (including that `allowed-tools` approves only the runner and that the documented command matches that rule), safety rules, run commands, gate parity, the vendor examples (every `&http.Client{…}` uses `newVendorTransport`, every gRPC call is preceded by `spendVendorCall(t)`), that the helpers in `go-baseline.md` are identical to the fixture's and that the version-line hash is current, the wording that carries each rule's direction, and the counts stated in `COVERAGE.md`.
+- `test_behavioral_integration.py` compiles and runs a Go fixture holding the same helpers — the gate matrix, destructive gates, the transport guard and redirect cases, the budget across tests, `Retry-After`, masking and redaction, the gRPC gate, `-count=1` — and runs the runner with a fake `go` on `PATH`: env-file and argument allowlists, the exact `go test` command line, all-skip and non-marker runs reported as failures, credential redaction and exit 5.
+- `test_llm_skill_eval.py` runs the test a response emits across an environment matrix (fixture `vendor_charge_http`), and checks a scope refusal (fixture `internal_handler_redirect`).
+
+Measured on 2026-12-11 after the fixes:
+
+| Test set | Result |
+|----------|--------|
+| Full suite (`scripts/run_regression.sh`) | `Ran 145 tests — OK (skipped=1)`; before the fixes: `Ran 123 — OK (skipped=7)` |
+| Contract tests | 62/62 OK (also under `pytest` from the repo root, Python 3.9) |
+| Behavioral tests on the Go fixture | 46/46 OK, 0 skipped (6 of them used to skip where local sockets are denied) |
+| Runner tests | 26/26 OK under macOS `/bin/bash` 3.2 and under bash 5.3 |
+| Skill-output eval | 10/10 OK; the live-model arm is skipped by design until `THIRDPARTY_SKILL_EVAL_CMD` is set |
+| Mutation sweep | 22/22 mutants killed, each by the test written for that guard; the unmodified copy ran green first |
+
+The single skip in the full suite is that live-model arm.
+
+Known gaps listed in `COVERAGE.md`:
+
+- gRPC: no live gRPC-server fixture for the runtime specifics, and no per-RPC host or method guard — gRPC calls do not pass through `vendorTransport`, so a gRPC write is stopped only by the gate helpers the test calls.
+- `allowed-tools` matching is checked as text; no live permission-prompt run has been recorded.
+- Credential redaction matches env-file key names only; a secret under an unrevealing name, or one exported in the ambient shell, is not redacted.
+- The skill-output grader has been checked against hand-written good and bad exemplars; the live-model arm runs only when `THIRDPARTY_SKILL_EVAL_CMD` is set.
+
+### 9.4 How to Read the Scores Above
+
+- The with/without-skill A/B has not been re-run on any later version. The pass rates in §3, the dimension scores and the weighted total in §7 describe the March version, not the current one. Whether the later changes raise or lower the with-skill result on these three scenarios is unknown until it is re-run.
+- §3.2 assertion A3 and §4.2 record `ENV=prod → t.Skip` as the correct behavior, which is what that version asked for. The current skill asks for `t.Fatalf` once the gate is on, and also judges production by the host and account allowlists, so that assertion would need rewording before a re-run.
+- §4.6 says SKILL.md has no explicit scope validation gate. The current SKILL.md has a `Scope Validation Gate` with a hard stop; it is already present in the earliest version in git (2026-03-13).
+- §2.2 says with-skill runs read four referenced files; the skill now has five (`go-baseline.md` was added).
+- The file sizes and token costs in §5, and the comparison with sister skills in §5.3, describe the March files. The current `SKILL.md` is about 230 lines, `go-baseline.md` is about 400 lines, and `vendor-examples.md` now holds a generic `<VENDOR>` template rather than the MCS/USS templates §5.4–§5.5 refer to.

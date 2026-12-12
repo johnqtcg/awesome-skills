@@ -2,13 +2,15 @@
 title: thirdparty-api-integration-test skill 设计解析
 owner: awesome-skills maintainers
 status: active
-last_updated: 2026-03-27
+last_updated: 2026-12-11
 applicable_versions: current repository version
 ---
 
 # thirdparty-api-integration-test skill 解析
 
-`thirdparty-api-integration-test` 是一套面向 Go 第三方 API 客户端的安全执行框架。它的核心设计思想是：**第三方 API 集成测试的关键在于怎样在真实配置、真实供应商、真实费用与配额约束下，把测试限定在正确范围、默认保持安全、保留可复现证据，并在失败时把问题更清楚地归类到配置、认证、网络、超时、契约或其他可操作原因上。** 因此它把作用域校验、必需模式、配置门禁、供应商特定安全补充、安全规则、共享输出契约和选择性参考资料串成了一条高约束流程。
+`thirdparty-api-integration-test` 是一套面向 Go 第三方 API 客户端的安全执行框架。它的核心设计思想是：**第三方 API 集成测试的关键在于怎样在真实配置、真实供应商、真实费用与配额约束下，把测试限定在正确范围、默认保持安全、保留可复现证据，并在失败时把问题更清楚地归类到配置、认证、网络、超时、契约或其他可操作原因上。** 因此它把作用域校验、必需模式、Skip vs Fail、配置门禁、供应商特定安全补充、安全规则、输出契约和选择性参考资料串成了一条高约束流程。
+
+从 2026-07-24 那一轮开始，其中最重要的几条规则不再只是写给模型的说明，而是同时由测试作者不用自己写的代码来执行：从 `references/go-baseline.md` 原样复制的 Go 安全辅助函数、对每个请求做检查的 HTTP transport（`vendorTransport`），以及决定 `go test` 能收到什么的运行脚本（`scripts/run_vendor_integration.sh`）。4.13–4.22 节解释这些部分。
 
 ## 1. 定义
 
@@ -26,9 +28,13 @@ applicable_versions: current repository version
 - 门禁变量与必需环境变量
 - exact run commands
 - timeout 与 retry policy
-- result summary
+- 降级级别（`Full` / `Scaffold` / `Blocked`）
+- result summary，含 passed / failed / skipped 数量
 - 失败分类
 - missing prerequisites
+- 写了或审查了测试代码时，质量评分表的结论
+
+它还附带用户测试运行时要用的代码：`references/go-baseline.md` 里的安全辅助函数（复制到测试包里使用），以及 `scripts/run_vendor_integration.sh`——这个 skill 运行测试时唯一自动批准的命令。
 
 从设计上看，它更像一个“第三方 API 测试治理框架”，而不是一个单纯帮你补几段 Go integration test 的提示词。
 
@@ -54,6 +60,8 @@ applicable_versions: current repository version
 | 输出不结构化 | 团队不知道该用什么命令跑、缺什么变量、失败属于哪一类 |
 
 `thirdparty-api-integration-test` 的设计逻辑，就是先把“这是不是第三方 vendor API、运行前提是否齐全、当前环境是否允许、数据生命周期是否安全、失败如何分类”说清楚，再决定生成什么测试代码。
+
+2026-07-24、2026-09-18 和 2026-12-11 这几轮审查又发现了另一类问题，它们不在测试代码本身，而在测试代码之下：测试是怎么启动的、环境把什么传给了 `go test`、配置坏掉的 CI 任务会不会变绿、某个测试忘了调用门禁函数时安全规则还成不成立。4.13–4.22 节讲这些。
 
 ## 3. 与常见替代方案的对比
 
@@ -92,17 +100,18 @@ applicable_versions: current repository version
 
 评估里最突出的差异也正来自这里：with-skill 在内部 webapp 场景里能明确识别“这不是第三方 API”，并推荐正确 skill；without-skill 虽然写出了高质量内部测试，但没有做任何 scope analysis。
 
-需要说明的是，当前 `SKILL.md` 已经把这层写成显式的 `作用域校验门禁`；而现有评估报告仍沿用了更早快照中的表述，把这种边界识别描述为基于 scope 定义推导出来的能力。无论按当前 skill 还是按评估快照理解，这一层的设计价值都一致：它的重点不在生成能力，而在避免测试策略错配。
+需要说明的是，当前 `SKILL.md` 已经把这层写成显式的 `Scope Validation Gate`，并且是硬性停止：目标不是第三方 API 时，只输出作用域结论、推荐的 skill 和理由，不生成测试代码；而 2026-03-11 的评估报告仍沿用了更早快照中的表述，把这种边界识别描述为基于 scope 定义推导出来的能力。无论按当前 skill 还是按评估快照理解，这一层的设计价值都一致：它的重点不在生成能力，而在避免测试策略错配。从 2026-09-18 起，skill 产出评估也覆盖这条路径：它的 `internal_handler_redirect` fixture 要求转到 `$api-integration-test`，并且不输出任何测试代码（见 4.22）。
 
 ### 4.2 必需模式 要把 gate、构建标签 和生产保护写死
 
 这个 skill 的 必需模式 非常刚性，要求：
 
-1. 文件名必须是 `<client>_integration_test.go`
+1. 文件名必须是 `<client>_integration_test.go`，每个集成测试函数名里都要带 `Integration` 标记
 2. 顶部必须带双 构建标签
 3. 必须有独立 run gate env var
-4. 必须先验证运行时 env vars
-5. 默认拒绝 production
+4. 必须先验证运行时 env vars；gate 打开后缺了某个变量就是 `t.Fatalf`
+5. 按 `ENV`、**并且**按解析出的 host 和账号拒绝生产环境，绝不只看 `ENV`
+6. vendor client 的 `http.Client` 的 transport 必须是 `newVendorTransport(t, base)`
 
 这几条看起来像样板代码，但其实是整个 skill 的结构骨架。它解决的问题不是“格式统一”，而是：
 
@@ -111,7 +120,9 @@ applicable_versions: current repository version
 - 避免把 credential var 当成唯一 gate
 - 避免生产环境误打真实供应商
 
-评估里 `Gate env var isolation`、`生产环境安全门禁`、`Build tag isolation` 都是最稳定的差异项，这说明 skill 真正的价值首先来自执行边界控制，而不是断言细节。
+`Integration` 标记是给运行脚本用的：除非至少有一个名字带这个标记的测试真正通过，否则运行脚本不报告成功。这样一个通过了的普通单元测试，就不能冒充一次集成测试运行（见 4.20）。
+
+2026-03-11 的评估里 `Gate env var isolation`、`生产环境安全门禁`、`Build tag isolation` 都是最稳定的差异项，这说明 skill 真正的价值首先来自执行边界控制，而不是断言细节。这些差异是在 3 月版本的 skill 上测出来的。
 
 ### 4.3 显式 gate env var 是最高杠杆设计之一
 
@@ -128,8 +139,9 @@ applicable_versions: current repository version
 
 skill 明确规定：
 
-- `ENV=prod` / `production` 时默认 `t.Skip`
-- 只有 `INTEGRATION_ALLOW_PROD=1` 才允许 override
+- `ENV=prod` / `production`，或者 base URL 的 host 不在 `VENDOR_SANDBOX_HOSTS` 里，都按生产环境处理
+- gate 打开后，目标是生产环境时测试直接失败（`t.Fatalf`），除非设置了 `INTEGRATION_ALLOW_PROD=1`，而这个开关只放行只读调用
+- 无论开关怎么组合，写操作都不能发到生产环境
 
 这层设计是整个 skill 最有安全价值的部分之一。对第三方 API 而言，生产环境不是抽象风险，而是非常具体的成本和影响：
 
@@ -140,6 +152,8 @@ skill 明确规定：
 
 评估也把这层列为 skill-only 能力：with-skill `3/3`，without-skill `0/3`。这说明在第三方 API 场景里，生产保护不是“锦上添花”，而是最基础的执行门槛。
 
+评估所测的那个版本写的是“`ENV=prod` 时 `t.Skip`，除非 `INTEGRATION_ALLOW_PROD=1`”。从 2026-07-24 那一轮起改成了 `t.Fatalf`，原因见 4.13；判断依据也不再只是 `ENV`，而是 4.14 讲的 host 白名单和账号白名单。从 2026-12-11 起，同一条规则还由 `vendorTransport` 在每个请求上执行（见 4.16）。
+
 ### 4.5 把 env var 解析与校验写得这么细
 
 `thirdparty-api-integration-test` 不只要求读取 env var，还要求：
@@ -147,7 +161,7 @@ skill 明确规定：
 - `strings.TrimSpace`
 - `strconv.ParseInt`
 - 逗号分隔列表逐项校验
-- `t.Logf` 输出解析后的非敏感值
+- `t.Logf` 只输出解析后的非敏感值：标识符用 `maskID` 打码，secret 和 token 一律不输出
 
 这层设计很务实，因为第三方 API 测试常常依赖：
 
@@ -158,6 +172,8 @@ skill 明确规定：
 - config path
 
 这些值一旦格式不规范，测试就会以非常模糊的方式失败。skill 通过前置校验，把“运行时莫名其妙失败”变成“启动前就知道缺什么或格式不对”。这也是评估里 `Env var validation` 能形成明确差异的原因。
+
+原始的 account、customer、tenant、target ID 都算敏感信息。`maskID` 只在 ID 有 9 个或更多字符时保留前 2 个和后 2 个字符——按函数注释的说法，9 个字符里最多露出 4 个——8 个字符及以下的 ID 整个替换成 `***`。2026-12-11 之前，这个函数只对 4 个字符及以下的 ID 整个打码；而且 SKILL.md 里给的例子（`acct_1234` → `acct_…34`）并不是这个函数的实际输出：探测时它返回的是 `ac***34`。现在 SKILL.md 用的是函数的真实输出（`acct_live_12345` → `ac***45`），两种情况都有行为测试固定下来。
 
 ### 4.6 强调真实 client 与真实运行路径
 
@@ -177,6 +193,8 @@ skill 明确规定：
 - 业务语义是否仍然成立
 
 这让它和普通 unit-test 或 fake-based test 的边界非常清楚。
+
+真实调用不等于不加防护的 client。client 仍然按 production code path 构建，但它的 `http.Client` 的 transport 是 `newVendorTransport`（见 4.16）。如果 vendor client 接收的是一个做认证的 `RoundTripper` 而不是 `*http.Client`，就把这个 `RoundTripper` 作为 `newVendorTransport` 的 `base`，让检查处在最外层。skill 还要求沿用宿主仓库自己的断言库、配置加载方式和测试包约定；它认定不可商量的是安全门禁，而不是这些选择。
 
 ### 4.7 要求协议级与业务级双重断言
 
@@ -215,7 +233,7 @@ skill 明确要求：对于预期失败路径，不能只写 `require.Error`，�
 - auth failure 变成 generic 500
 - vendor SDK 包装 error type 变化
 
-如果测试只写 `err != nil`，这些真正重要的回归很可能被掩盖。评估里的 GitHub 404 场景就是这个问题的标准例子：with-skill 能检查 `*statusError` 与 404，without-skill 则只能证明“有错”。
+如果测试只写 `err != nil`，这些真正重要的回归很可能被掩盖。评估里的 GitHub 404 场景就是这个问题的标准例子：with-skill 能检查 `*statusError` 与 404，without-skill 则只能证明“有错”。对 gRPC vendor，这条规则的意思是断言 `status.Code(err)`，而不是匹配错误字符串。
 
 ### 4.9 test data lifecycle 必须显式声明
 
@@ -233,29 +251,35 @@ skill 明确要求：对于预期失败路径，不能只写 `require.Error`，�
 
 skill 通过 lifecycle 声明，把“这个测试用什么数据、是否可重跑、是否需要清理”纳入设计，而不是让这些信息散落在实现细节里。
 
+`vendor-examples.md` 里的写操作示例在 `t.Cleanup` 中删除自己创建的资源，所以后面的断言失败时清理也会执行。它的 idempotency key 由测试名和时间戳组成：同一次运行里的重试复用这个 key（不会重复扣费），下一次运行会创建新的资源；key 里不放原始账号 ID，因为 key 会出现在请求头和日志里。检查清单的 H3 项检查这两点。
+
 ### 4.10 供应商特定安全补充 要强调 idempotent 默认路径
 
 这个 skill 明确偏好：
 
 - 默认使用 idempotent endpoint
-- 对 mutation endpoint 额外要求 dedicated test tenant / account 与显式 opt-in gate
+- 写操作要求 `INTEGRATION_ALLOW_DESTRUCTIVE=1`、sandbox host、测试账号和非空的 idempotency key，由 `assertVendorDestructiveSafe`（gRPC 用 `assertVendorGRPCDestructiveSafe`）检查；即使同时设置了 `INTEGRATION_ALLOW_PROD=1` 和 `INTEGRATION_ALLOW_DESTRUCTIVE=1`，对生产目标的写操作也会失败
 - 对 rate-limit 行为进行分类而不是误判成 contract failure
 
 这层设计很有针对性，因为第三方 API 与内部 API 最大的不同之一，就是你无法完全控制其副作用成本。skill 因此优先把默认执行路径收敛到低风险调用，再把高风险 mutation 调用变成额外授权动作。
 
 这也是为什么它对 paid API、rate-limit header、`Retry-After`、secret logging 都有单独补充规则。它不是在追求“更全面”，而是在追求“默认更安全”。
 
-### 4.11 共享输出契约
+SKILL.md 把这 9 条规则称为 “executable”：每一条都具体到可以由行为测试的 fixture 来执行。限流方面，`getHonoringRateLimit` 按 `Retry-After` 的要求等待，最多重试 `maxRetries` 次；skill 调用它时传 2，与“最多重试 2 次（共 3 次尝试）”这条规则一致，限流引起的重试也算在这个次数里。持续返回 `429` 时按 `rate-limit` 失败，绝不 skip。`Retry-After` 比函数的上限还长时，也立即按 `rate-limit` 失败：按上限等待后重试，等于在 vendor 允许之前就再发请求。2026-12-11 之前，这个函数会把这种等待缩短到上限然后重试；用 `Retry-After: 60` 和 200ms 上限探测时，它每隔 200ms 发了一次请求，共 3 次。`parseRetryAfter` 会把超过 24 小时的值截断，按它的注释，非常大的值乘以 `time.Second` 会溢出成负数，导致几乎立即重试。
 
-这个 skill 要求每次执行都输出共享报告，至少包括：
+### 4.11 输出契约
+
+这个 skill 要求每次执行都输出报告，至少包括：
 
 - integration target
 - gate vars
 - exact commands
 - timeout / retry
-- result summary
+- 降级级别（`Full` / `Scaffold` / `Blocked`）
+- result summary，含 `N passed, N failed, N skipped`
 - 失败分类
 - missing prerequisites
+- 写了或审查了测试代码时，质量评分表的结论（见 4.22）
 
 这层设计解决的是一个现实问题：团队往往拿到测试代码后，依然不知道：
 
@@ -266,13 +290,16 @@ skill 通过 lifecycle 声明，把“这个测试用什么数据、是否可重
 
 结构化输出把“测试文件”升级成“测试交付物”。评估里这也是 skill-only 差异之一：with-skill 的报告可以直接支持复现与 triage，without-skill 只有简短摘要。
 
+输出契约里还有几条 CI 完整性规则：测试实际被 skip 时绝不报告 PASS；`(cached)` 结果不能当作真实调用过 vendor 的证据——`go test` 复用之前的结果、没有运行测试二进制时会打印 `ok … (cached)`——所以每次真实运行都要带 `-count=1`。`common-output-contract.md` 和 `api-integration-test` 里同用途的文件是平行的两份，但它是单独的文件：改动不会在两个 skill 之间同步。
+
 ### 4.12 references 要按任务形态加载
 
 `thirdparty-api-integration-test` 的 references 不是一次全读，而是分层使用：
 
 - `common-integration-gate.md` 总是要读
 - `common-output-contract.md` 总是要读
-- `checklists.md` 在 authoring / triage 时读
+- 写测试代码时总是要读 `go-baseline.md`
+- `checklists.md` 在 authoring / triage 时读；写完或审查完测试代码后，必须按其中的 Test Quality Checklist 打分并报告结论
 - `vendor-examples.md` 在仓库内没有现成 vendor 模式时读
 
 这种设计很合理，因为第三方 API 测试有一部分是共性问题：
@@ -281,22 +308,155 @@ skill 通过 lifecycle 声明，把“这个测试用什么数据、是否可重
 - prod safety
 - 输出契约
 
-另一部分则是 vendor-specific 模板与运行命令。通过 selective loading，skill 把高频共性规则固定住，把低频模板延后加载，既提高了规则密度，也控制了 token 成本。评估里的 token 数据也支持这一点：它用很小的 `SKILL.md` 就获得了非常高的效费比。
+另一部分则是 vendor-specific 模板与运行命令。通过 selective loading，skill 把高频共性规则固定住，把低频模板延后加载，提高了规则密度。
+
+2026-03-11 评估里的 token 数据是在 80 行的 `SKILL.md` 加 4 个参考文件上测的。现在的 `SKILL.md` 约 230 行，2026-07-24 那一轮又新增了 `go-baseline.md`（约 400 行），所以那些数据已经不能描述现在的文件。这些辅助函数单独放在一个参考文件里、而不写进 `SKILL.md`，是因为它们要原样复制，并且要和回归测试的 fixture 逐个 token 比对，不能被改写（见 4.15）。
+
+### 4.13 Skip vs Fail：配置错误的运行必须失败
+
+所有测试都 skip 时，`go test` 的退出码是 0。所以在配置错误的运行里调用 `t.Skip` 会造成假绿：一个丢了配置、或者指向真实 vendor 的 CI 任务会悄悄通过。skill 因此把情况分开：
+
+| 情况 | 行为 |
+|------|------|
+| 没有打开 run gate（`THIRDPARTY_INTEGRATION != 1`） | `t.Skip`（没有要求运行） |
+| gate 已打开，某个必需变量缺失或为空 | `t.Fatalf` |
+| gate 已打开，按 `ENV` 或 host 判断目标是生产环境，且没有 `INTEGRATION_ALLOW_PROD=1` | `t.Fatalf` |
+| gate 已打开，账号不在 `VENDOR_TEST_ACCOUNTS` 里（任何开关都不能放行） | `t.Fatalf` |
+| gate 已打开，写操作没有 `INTEGRATION_ALLOW_DESTRUCTIVE=1` | `t.Skip`（按需开启的一层，放在单独的 CI 任务里） |
+
+gate 打开之后，唯一可以接受的 `t.Skip` 是写操作层或脚手架层这种按需开启、且基础 gate 不依赖它的测试。处于 `Scaffold` 降级级别的测试（一个 `t.Skip`，加上每个缺失值的待补标记）也因为同样的原因，必须排除在正式的 CI 门禁之外。
+
+单个测试 skip 没有问题，但一次运行里所有测试都 skip，就什么都没有验证。运行脚本把这种运行、以及 `-run` 模式一个测试都没匹配到的运行，都当作失败（见 4.20）。
+
+2026-03-11 测的那个版本写的恰好相反（“缺少必需变量时 skip，而不是让本地流水线失败”）；2026-07-24 那一轮把它反过来了。
+
+### 4.14 生产环境由 host 白名单和账号白名单判断，判断不了就按生产处理
+
+SKILL.md 要求按 `ENV`、并且按解析出的 host 和账号判断是否为生产环境，绝不只看 `ENV`：`ENV` 只是一个环境标签，请求实际发往的是 base URL 里的 host。所以只有 host 列在 `VENDOR_SANDBOX_HOSTS` 里时，目标才算非生产环境。没有这个列表，或者 host 不在列表里，都按生产环境处理。
+
+`isProdVendorTarget` 要求一个带非空 host 的绝对 `http(s)` URL，因为 `url.Parse` 遇到 `api.vendor.com` 这样的相对引用不会报错，而是返回空的 scheme 和 host。凡是不能读成绝对 sandbox URL 的，一律按生产环境处理。
+
+`VENDOR_TEST_ACCOUNTS` 是必需的，account、project 或 tenant 必须在这个列表里。任何开关都不能跳过这项检查：`INTEGRATION_ALLOW_PROD=1` 只放宽按 `ENV`/host 的拒绝，而且只对读操作生效。2026-12-11 之前，SKILL.md 的措辞把账号检查也放在同一个开关之下，而辅助函数其实在任何情况下都检查账号；现在措辞和函数一致了。空账号会先被拒绝：2026-12-11 的一次探测发现，`VENDOR_TEST_ACCOUNTS` 末尾多一个逗号（`acct_test_1,`）时，拆分后的列表里有一个空条目，`assertTestAccount` 就接受了空账号。
+
+gRPC 目标是 `host:port` 或 `dns:///host:port`，不是 URL，所以有单独的辅助函数（`grpcTargetHost`、`isProdGRPCTarget`、`requireVendorGRPCIntegration`）。它们只接受 `dns`、`passthrough` 两种 resolver scheme 或不带 scheme；遇到 `xds:///…` 这类未知 resolver 直接按生产环境处理，因为目标里写的 host 不一定是实际连接的地址。
+
+### 4.15 安全辅助函数原样复制，并带一行版本信息
+
+`references/go-baseline.md` 里放着标准的辅助函数：门禁函数、写操作门禁、打码和脱敏、`parseRetryAfter`、`getHonoringRateLimit`、对应的 gRPC 版本、调用预算，以及 `vendorTransport`。SKILL.md 要求模型原样复制，不要改写其中的安全逻辑：它们是安全约定，不是风格偏好。
+
+- **每个包一个文件。** 同一个包里放两份无法编译，而且运行预算（`vendorCallsUsed`）是每个包的测试二进制一个计数器。
+- **与被测代码保持一致。** 回归测试的 fixture 里有同样的函数；契约测试比较它们规范化后的完整函数体，所以文档和实际被测试的代码不会出现差异。
+- **一行版本信息。** 每份复制都保留形如 `// thirdparty-api-integration-test go-baseline 2026-12-11 (helpers sha256:…)` 的一行，以后可以拿仓库里的这份和 skill 当前的版本比较。测试会对规范化后的函数体重新计算哈希，所以改了函数却没更新这一行，测试就会失败。
+- **只用标准库**，复制过去不会增加依赖。
+
+### 4.16 检查放在 HTTP transport 里，每个请求、每次重定向都检查
+
+2026-12-11 之前，“不向生产环境写数据”只有在每个测试都调用了门禁函数（`assertVendorDestructiveSafe`）时才成立。一个漏掉这次调用的测试，可以把写请求发到它的 base URL 指向的任何 host。
+
+现在每个真实的 HTTP 调用都经过 `vendorTransport`，它的 `RoundTrip` 对每个请求单独判断：
+
+- host 不在 `VENDOR_SANDBOX_HOSTS` 里，或者 `ENV=prod` 时的任何 host，都算生产环境
+- 发往生产环境的请求会被拒绝，除非设置了 `INTEGRATION_ALLOW_PROD=1`；即使设置了，也只放行 `GET` / `HEAD` / `OPTIONS`——不管测试有没有调用写操作门禁，写请求都不会发到生产环境
+- 它发出的每个请求都计入运行预算（见 4.17），包括 client 内部的重试
+
+因为每个请求单独判断，每次重定向也会被判断：有一个行为测试让 sandbox host 返回 `302 → 生产环境`，底层 transport 只收到了 1 个请求。所以即使测试忘了调用门禁函数，这项检查依然成立。`RoundTrip` 返回 error 而不是调用 `t.Fatalf`，因为它可能不在测试 goroutine 上运行；client 会把 error 交回调用方。`getHonoringRateLimit` 会自己用 `vendorTransport` 包一个 client，所以传给它的 `base` 必须是原始 transport——如果传进去的已经是 `vendorTransport`，每次尝试都会被计两次。
+
+检查清单 C3 项要求每个 HTTP 调用都经过 `vendorTransport`（不能用 `http.DefaultClient`）。如果 vendor client 没有可以替换 transport 或 `*http.Client` 的地方，报告里必须写明这一点，并且每次调用都用 `spendVendorCall` 计入预算。
+
+这项检查只对 HTTP 有效。gRPC 调用不经过 `vendorTransport`，所以对 gRPC 来说，测试调用的门禁函数是唯一的 host 检查。按每个 RPC 做检查的办法（比如 unary client interceptor）没有提供，因为它要引入 `google.golang.org/grpc` 和 protoc 工具链，而离线的测试环境拿不到；`scripts/tests/COVERAGE.md` 把这一点列为已知缺口。
+
+### 4.17 调用预算按每次运行计算，不按每个测试计算
+
+`VENDOR_MAX_CALLS`（默认 20）限制每个包一次运行——也就是一个测试二进制里的全部测试加起来——的真实 vendor 调用次数。2026-12-11 之前，预算对象（`callBudget`、`budgetTransport`）是每个测试各建一个，上限对每个测试分别生效，N 个测试最多可以发出 N × 上限 次调用。`go-baseline.md` 的注释是这样说的：按测试计数时，50 个测试 × 20 次调用，可能在一个看上去是 20 的上限下花掉 1000 次付费调用。
+
+现在计数器是一个包级变量（`vendorCallsUsed`），由 `vendorTransport` 和 `spendVendorCall` 共用。`spendVendorCall(t)` 用于不能经过 transport 的调用——gRPC RPC，或者自己管理 transport 的 SDK——超过上限时让测试失败。
+
+运行脚本固定 `-p` 和 `-parallel`（默认串行，通过 `VENDOR_TEST_PARALLELISM` 最多调到 4），原因写在它的注释里，与此相关：上限是按测试二进制算的，`-p` 太大会同时跑好几份预算，`-parallel` 太大会冲击 vendor 的限流。
+
+### 4.18 用受控的运行脚本，而不是直接 `go test`
+
+测试只能通过 `scripts/run_vendor_integration.sh` 运行，并且要在目标仓库的根目录下运行：
+
+```bash
+bash ${CLAUDE_SKILL_DIR}/scripts/run_vendor_integration.sh --env-prefix <VENDOR>_ .env.integration ./internal/pkg/thirdparty/<vendor> -run Integration
+```
+
+- **为什么要运行脚本。** 不同的 Bash 调用之间不会传递环境变量，所以“先 `export` 再 `go test`”在严格的工具运行环境下不可靠；运行脚本在一次调用里完成这些事。
+- **env 文件只解析，不 `source`。** `source` 会执行藏在文件里的 shell 代码。遇到格式不对的行时只报告行号，因为那一行可能含有 secret。
+- **固定的参数。** `-tags=integration -count=1 -timeout=<有上限> -p=<n> -parallel=<n> -v`。额外参数只允许白名单里的几个（带值的 `-run` / `-skip` / `-shuffle`，以及 `-v` / `-race` / `-short` / `-failfast`），因为 Go 还接受 `-test.count` / `-test.timeout`、`-args`、`-exec`、`-o` 等参数，黑名单很难跟得上。以 `-` 开头的包参数会被拒绝，因为它会排在 `-count=1` 后面并覆盖它。
+- **上下限。** 超时限制在 `[1s, 3600s]`（`VENDOR_TEST_TIMEOUT`）：`0` 等于关掉超时，`999999h` 这样的值等于没有保护。
+- **提前拒绝。** 缺少 `THIRDPARTY_INTEGRATION`、`VENDOR_SANDBOX_HOSTS` 或 `VENDOR_TEST_ACCOUNTS`，或者 `ENV=prod` 却没有 `INTEGRATION_ALLOW_PROD=1`，都会在编译之前以状态码 3 退出。host 和账号的具体值在测试内部校验。
+
+### 4.19 env 文件采用白名单
+
+只解析不 `source`，能挡住文件里的 shell 代码；但如果任意 key 都导出到环境里，又会回到同一个问题：
+
+- **2026-09-18，实测。** env 文件里一行 `GOFLAGS=-exec=<script>` 就让 `go test` 运行了那个脚本，而测试套件照样打印 PASS，运行脚本退出码为 0。参数白名单没起作用，因为这些参数是通过环境变量传进来的。当时的修复是一个约 30 个 key 的拒绝列表。
+- **2026-12-11，探测。** 拒绝列表仍然把 `GOCACHEPROG` 和 `GOENV` 传给了 `go`：一个替身 `go` 收到了它们。至于真正的 `go` 会不会因此执行它们指定的程序，依据的是 `go help environment`，没有做过实际运行。
+
+能改变 `go test`、cgo、git 或测试二进制行为的环境变量没有一个确定的范围，所以“禁止哪些 key”的列表做不完整，而“这个 skill 需要哪些 key”的列表可以列全。现在 env 文件只能设置：
+
+- 门禁相关的 key 和运行脚本自己的设置（`THIRDPARTY_INTEGRATION`、`INTEGRATION_ALLOW_PROD`、`INTEGRATION_ALLOW_DESTRUCTIVE`、`VENDOR_SANDBOX_HOSTS`、`VENDOR_TEST_ACCOUNTS`、`VENDOR_MAX_CALLS`、`VENDOR_TEST_TIMEOUT`、`VENDOR_TEST_PARALLELISM`）
+- `ENV` 和 `CONFIG_DIR`
+- 以 `--env-prefix` 声明的前缀开头的 key（例如用 `--env-prefix STRIPE_` 放行 `STRIPE_BASE_URL` 和 `STRIPE_TOKEN`）
+
+其他的——`GOFLAGS`、`GOCACHEPROG`、`GOENV`、`PATH`、`HOME`、代理变量、`LD_*`——都会被拒绝，应该放在 shell 或 CI 任务里设置。
+
+前缀特意做成命令行参数。运行脚本的注释给出了原因：这个声明必须来自运行任务的人——在权限确认提示和 CI 配置里都看得到——而不能来自它所约束的那个文件。为了防止有人把 env 文件里的前缀照抄过来，表示工具类变量的前缀（`GIT_`、`SSH_`、`SSL_`、`LD_`、`DYLD_`、`CGO_`、`HTTP_`、`HTTPS_`、`GO_` 等）也会被拒绝。
+
+`VENDOR_TEST_NAME_MATCH` 是最后那道 PASS 检查要找的标记（见 4.20），它在解析文件之前从外部环境读取，文件里不能设置它，即使声明了 `VENDOR_` 前缀也不行。运行脚本的注释记录了原因：env 文件里写上 `VENDOR_TEST_NAME_MATCH=Test` 后，一次只有普通单元测试通过的运行，退出码从 4 变成了 0。
+
+### 4.20 运行脚本检查输出：没有集成测试通过就不算成功，日志里不能出现凭证
+
+- **退出码 4：go test 成功，但没有集成测试通过。** 所有测试都 skip，或者 `-run` / `-skip` 模式什么都没匹配到时，`go test` 的退出码也是 0，但这两种情况都没有验证 vendor。运行脚本读取 `-v` 输出，只有至少一个名字带标记（默认 `Integration`）的测试出现 `--- PASS` 行时才报告成功。
+- **退出码 5：go test 成功，但输出里出现了凭证。** env 文件中名字像凭证的 key（`*TOKEN*`、`*SECRET*`、`*PASSWORD*`、`*_KEY`、`*AUTH*` 等），其长度不少于 8 个字符的值，会在实时输出中被替换成 `[REDACTED]`。成功的运行里出现过这种值时退出码为 5；失败的运行保留 `go test` 自己的退出码。运行脚本的注释说明了为什么不只是替换、还要判失败：日志已经进了终端、CI 日志或模型的上下文。更短的值不跟踪，因为到处替换 `1` 或 `dev` 只会把输出弄乱，起不到保护作用。
+
+替换只按 key 的名字匹配。名字看不出是 secret 的值，或者从外部 shell 导出的 secret，不会被替换，所以测试里的 `maskID`、`redactURL` 和 `unwrapURLErr` 仍然是主要的防护手段。检查清单 C4 项把退出码 5 算作 FAIL。
+
+### 4.21 `allowed-tools` 只自动批准运行脚本
+
+现在的 frontmatter 是：
+
+```yaml
+allowed-tools: Read, Write, Grep, Glob, Bash(bash ${CLAUDE_SKILL_DIR}/scripts/run_vendor_integration.sh *)
+```
+
+2026-12-11 之前，它自动批准的是 `Bash(go test*)`、`Bash(go build*)`、`Bash(go vet*)` 和 `Bash(bash scripts/run_vendor_integration.sh*)`。对这几个 `go` 命令用末尾 `*` 的规则，也会一并批准 `-exec`、`-toolexec` 或 `-vettool`，它们会运行任意程序，跳过 4.18–4.20 里的所有检查。运行脚本那条规则写的是相对路径，所以永远匹配不上文档里按绝对路径调用的写法：做了检查的那条路径没有被自动批准，而直接 `go test` 却被批准了。
+
+现在 SKILL.md 用 `${CLAUDE_SKILL_DIR}` 写运行脚本的路径，Claude Code 在正文和 `allowed-tools` 里都会展开它，所以文档里的命令和规则是匹配的。像 `go vet -tags=integration <pkg>` 这样的编译检查现在会请求权限。契约测试按文本检查规则和文档命令是否匹配；Claude Code 在两处都展开这个变量，依据的是它的 skills 文档，这个 skill 还没有记录过一次实际的权限确认运行。
+
+### 4.22 分层的质量评分表，以及几层测试
+
+**评分表。** 从 2026-09-18 起，`checklists.md` 里的 Test Quality Checklist 分为三层。Critical（C1 默认按需运行，C2 skip 还是 fail，C3 生产 / host / 账号判断不了就拒绝、写操作门禁和 transport，C4 不泄露 secret、成本有上限）：任何一项 FAIL，总结论就是 FAIL，因为按清单的说法，这几项会花真钱或碰到真实 vendor。Standard 至少 5 项中 4 项通过，Hygiene 至少 4 项中 3 项通过。输出契约第 9 项要求报告各层的计数、总结论，以及按编号列出每个 FAIL；清单给出的理由是：没人报告的评分表，就是没人用的评分表。
+
+**回归测试。** `scripts/tests/` 下有三个测试文件；`COVERAGE.md` 说明每个文件覆盖什么，以及已知缺口。
+
+- `test_skill_contract.py` 读取 SKILL.md 和参考文件。除了 frontmatter、安全规则、命令和引用完整性检查之外，它还逐个函数比较 `go-baseline.md` 和 fixture 里的辅助函数，并检查版本行的哈希；检查示例里每个 `&http.Client{…}` 都用了 `newVendorTransport`、每个 gRPC 调用前都有 `spendVendorCall(t)`；并从源码推出 `COVERAGE.md` 里写的数量，数量过时就失败。其中的 `NormativeRuleGuards` 是 2026-09-18 一次审查发现有些文档改动测试抓不到之后加上的，它把规则和表示规则方向的词一起固定下来——allowlist 还是 denylist、require 还是 may、forbidden 还是 permitted。
+- `test_behavioral_integration.py` 编译一个包含同样辅助函数的 Go fixture，并在多种环境设置下运行：门禁矩阵、写操作门禁、7 种情况的 transport 检查矩阵（请求被拒绝时底层 transport 收到 0 个请求）、重定向、跨测试的预算、`Retry-After`、打码和脱敏、gRPC 门禁，以及 `-count=1` 的缓存检查。它还在 `PATH` 上放一个替身 `go` 来运行运行脚本（env 文件白名单和参数白名单、实际执行的 `go test` 参数、全部 skip 和只有非标记测试通过时判失败、替换凭证和退出码 5），分别在 macOS `/bin/bash` 3.2 和 bash 5 下运行。从 2026-12-11 起，vendor 用一个返回固定响应的 `http.RoundTripper` 代替，所以没有测试会打开 socket；以前有 6 个测试用了 `httptest` 或去连接端口，在禁止 socket 的沙箱里会被跳过。
+- `test_llm_skill_eval.py` 是 2026-09-18 加的，评估 skill 的产出。另外两个文件检查的是规则文字是否存在，或者本仓库自己写的 fixture 行为是否正确，都不看模型的回答。这个评分器会在一组环境设置下运行回答里给出的测试，其中 `refused` 的意思是“没有尝试调用就失败了”——如果只看 `fail`，一个无视 sandbox 白名单、去连 vendor、在连接时失败的回答也会被算作正确拒绝。矩阵里的每个 host 都是 loopback 或连不上的名字，所以即使回答是错的，也碰不到任何真实服务。共有两个 fixture：`vendor_charge_http`（9 种情况的矩阵）和 `internal_handler_redirect`（作用域拒绝）。没有设置 `THIRDPARTY_SKILL_EVAL_CMD` 时，评分器只在手写的好、坏两份示例上验证过，没有用真实模型跑过。
 
 ## 5. 这个设计解决了哪些具体问题
 
-结合当前 `SKILL.md`、关键 references 和评估报告，可以把它解决的问题归纳为：
+结合当前 `SKILL.md`、关键 references、脚本和评估报告，可以把它解决的问题归纳为：
 
 | 问题类型 | skill 中的对应设计 | 实际效果 |
 |----------|-------------------|----------|
 | 第三方 / 内部 API 测试混用 | 作用域校验门禁 | 测试策略更准确 |
 | 凭证存在就误触发测试 | 显式 gate env var | 运行边界更清晰 |
-| 误打生产 vendor | 生产环境安全门禁 | 成本与副作用更可控 |
+| 误打生产 vendor | 按 `ENV`、host 白名单和账号白名单拒绝生产环境，判断不了就拒绝 | 成本与副作用更可控 |
 | 付费 / 高成本测试进入默认路径 | Build tag isolation | CI 与本地默认路径更安全 |
 | env var 格式脆弱 | TrimSpace + ParseInt + validation | 启动前就能暴露问题 |
 | 只证明“有响应” | protocol + business 双断言 | 契约验证更完整 |
 | 失败难以 triage | 失败分类 + 输出契约 | 排障更直接 |
-| test data 污染或不可重复 | lifecycle policy | 测试更可复用 |
+| test data 污染或不可重复 | lifecycle policy、idempotency key、`t.Cleanup` | 测试更可复用 |
+| 配置坏掉的 CI 任务因为全部 skip 而通过 | Skip vs Fail；运行脚本退出码 4 | 配置问题会表现为失败 |
+| 忘了调用门禁函数的测试向生产环境写数据 | `vendorTransport` 检查每个请求和每次重定向 | 不依赖测试自己配合，规则也成立 |
+| 每个测试各自花满调用上限 | 一个包级预算；固定 `-p` / `-parallel` | 上限就是字面上的那个数 |
+| 重试无视 vendor 的 `Retry-After` | 等待时间超过上限时按 `rate-limit` 失败 | 不会在 vendor 允许之前再发请求 |
+| env 文件改变了 `go test` 实际运行的内容 | env 文件 key 白名单加 `--env-prefix` | 工具链设置留在 shell 或 CI 任务里 |
+| 测试打印的 token 进了日志 | `maskID` / `redactURL` / `unwrapURLErr`；运行脚本替换凭证并以退出码 5 失败 | 泄露会被遮住，并让运行失败 |
+| 自动批准 `go test` 也就批准了 `-exec` | `allowed-tools` 只批准运行脚本 | 运行测试必须经过运行脚本的检查 |
+| 复制过去的辅助函数和 skill 里的悄悄不一致 | 原样复制、带 sha256 的版本行、完整函数体比较 | 可以拿仓库里的副本和当前版本对照 |
 
 ## 6. 主要亮点
 
@@ -322,7 +482,15 @@ paid API、rate-limit、mutation endpoint、tenant 污染、secret logging，这
 
 ### 6.6 当前版本的真正增量，在执行治理而不在基本测试代码能力
 
-评估已经说明：基础模型本来就会写 `context.WithTimeout`、基本断言、真实 client 路径、文件命名；真正的差距在 gate env vars、prod safety、构建标签、error precision、scope analysis 和 structured output。这说明 `thirdparty-api-integration-test` 的核心价值是第三方测试治理，而不是单纯“更会写 Go integration test”。
+2026-03-11 的评估已经说明：基础模型本来就会写 `context.WithTimeout`、基本断言、真实 client 路径、文件命名；真正的差距在 gate env vars、prod safety、构建标签、error precision、scope analysis 和 structured output。这说明 `thirdparty-api-integration-test` 的核心价值是第三方测试治理，而不是单纯“更会写 Go integration test”。那次评估测的是 3 月的版本，之后的版本没有重新测过。
+
+### 6.7 主要的安全规则在测试代码之下执行
+
+不向生产写数据、调用预算、`go test` 能收到什么，这些都由 transport 和运行脚本来执行，而不只是写在说明里。测试忘了调用门禁函数、env 文件里写了工具链变量、一次运行什么都没通过，这些情况都会被测试作者没写的代码拦下来。
+
+### 6.8 它的规则由测试固定下来
+
+文档里的辅助函数和实际执行的代码逐一比较，表示每条规则方向的词会被检查，运行脚本用替身 `go` 来跑，评分器会运行回答里给出的测试。
 
 ## 7. 什么时候适合用，什么时候不该硬用
 
@@ -331,13 +499,15 @@ paid API、rate-limit、mutation endpoint、tenant 污染、secret logging，这
 | 第三方 vendor HTTP / gRPC API 客户端测试 | 非常适合 | 这是核心场景 |
 | 真实外部调用失败的排障分诊 | 非常适合 | 失败分类和输出契约很有帮助 |
 | 付费或限流 API 的 gated regression | 非常适合 | 默认安全边界足够强 |
+| gRPC vendor client | 适合，有已知缺口 | 门禁函数和 `spendVendorCall` 覆盖了 gRPC，但按请求检查 host 和方法只对 HTTP 有效 |
+| 自己管理 HTTP transport 的 vendor SDK | 适合，需在报告里说明缺口 | 每次调用用 `spendVendorCall` 计入预算，报告里必须写明没有可替换 transport 的地方（检查清单 C3） |
 | 内部 HTTP / gRPC API 测试 | 不适合 | 应转到 `api-integration-test` |
 | 纯单元测试 | 不适合 | 应转到 `unit-test` |
 | 浏览器 E2E 流程 | 不适合 | 完全超出范围 |
 
 ## 8. 结论
 
-`thirdparty-api-integration-test` 的真正亮点，不是它能写出一条第三方 API 调用，而是它把第三方集成测试里最容易失控的因素系统化了：先判断 scope，再建立显式 gate、生产保护和 构建标签 隔离，再对 env vars、真实 client 路径、协议级与业务级断言、失败分类和测试数据生命周期做严格约束，最后把执行结果结构化交付出来。
+`thirdparty-api-integration-test` 的真正亮点，不是它能写出一条第三方 API 调用，而是它把第三方集成测试里最容易失控的因素系统化了：先判断 scope，再建立显式 gate、生产保护和 构建标签 隔离，再对 env vars、真实 client 路径、协议级与业务级断言、失败分类和测试数据生命周期做严格约束，最后把执行结果结构化交付出来。后来几轮审查之后，那些一旦出错就会花钱或碰到生产环境的规则——向生产写数据、调用预算、env 文件、最后的 PASS 判断——也由 transport 和运行脚本来执行，不再依赖每个生成的测试都把每次门禁调用写对。
 
 从设计上看，这个 skill 很清楚地体现了一条原则：**高质量第三方 API 集成测试的关键，不是尽快打通一次请求，而是让每次真实外部调用都默认安全、默认可控、默认可诊断，并且让团队知道什么时候该跑、为什么没跑、失败属于哪一类、下一步该怎么复现。** 这也是它特别适合 vendor contract verification、外部调用故障排查和高成本 API gated regression 场景的原因。
 
@@ -345,11 +515,13 @@ paid API、rate-limit、mutation endpoint、tenant 污染、secret logging，这
 
 当以下内容发生变化时，这份文档应该同步更新：
 
-- `skills/thirdparty-api-integration-test/SKILL.md` 中的 作用域校验门禁、必需模式、配置门禁、供应商特定安全补充、安全规则 或 输出契约 发生变化。
-- `skills/thirdparty-api-integration-test/references/common-integration-gate.md`、`common-output-contract.md`、`checklists.md` 或 `vendor-examples.md` 中的关键 gate、报告格式、checklist 或 vendor 模板发生变化。
+- `skills/thirdparty-api-integration-test/SKILL.md` 中的 作用域校验门禁、必需模式、Skip vs Fail 表、配置门禁、供应商特定安全补充、安全规则、Execution 一节、`allowed-tools` 或 输出契约 发生变化。
+- `skills/thirdparty-api-integration-test/references/common-integration-gate.md`、`common-output-contract.md`、`checklists.md`、`go-baseline.md` 或 `vendor-examples.md` 中的关键 gate、报告格式、checklist、辅助函数或 vendor 模板发生变化。
+- `skills/thirdparty-api-integration-test/scripts/run_vendor_integration.sh` 的 env 文件规则、固定参数或退出码发生变化。
+- `skills/thirdparty-api-integration-test/scripts/tests/COVERAGE.md` 中的测试分层或已知缺口发生变化。
 - `evaluate/thirdparty-api-integration-test-skill-eval-report.md` 或 `evaluate/thirdparty-api-integration-test-skill-eval-report.zh-CN.md` 中支撑本文判断的核心结果发生变化。
 
-建议按季度复查一次；如果 `thirdparty-api-integration-test` 的 scope 路由、显式 gate 规则、prod safety、构建标签 规则或输出契约有明显重构，则应立即复查。
+建议按季度复查一次；如果 `thirdparty-api-integration-test` 的 scope 路由、显式 gate 规则、prod safety、构建标签 规则、transport 检查、运行脚本或输出契约有明显重构，则应立即复查。
 
 ## 10. 相关阅读
 
@@ -357,6 +529,9 @@ paid API、rate-limit、mutation endpoint、tenant 污染、secret logging，这
 - `skills/thirdparty-api-integration-test/references/common-integration-gate.md`
 - `skills/thirdparty-api-integration-test/references/common-output-contract.md`
 - `skills/thirdparty-api-integration-test/references/checklists.md`
+- `skills/thirdparty-api-integration-test/references/go-baseline.md`
 - `skills/thirdparty-api-integration-test/references/vendor-examples.md`
+- `skills/thirdparty-api-integration-test/scripts/run_vendor_integration.sh`
+- `skills/thirdparty-api-integration-test/scripts/tests/COVERAGE.md`
 - `evaluate/thirdparty-api-integration-test-skill-eval-report.md`
 - `evaluate/thirdparty-api-integration-test-skill-eval-report.zh-CN.md`

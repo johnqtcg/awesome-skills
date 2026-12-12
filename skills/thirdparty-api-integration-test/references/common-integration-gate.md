@@ -15,7 +15,11 @@ bar, plus vendor-specific rules) — edits here do not propagate there.
    - Fail **closed**: `url.Parse` accepts relative refs (`api.vendor.com` → empty scheme/host, no
      error), so require an **absolute `http(s)` URL with a non-empty host**; treat anything else,
      an empty/missing sandbox allowlist, or an unlisted account as production.
-   - allow override only with explicit `INTEGRATION_ALLOW_PROD=1` (READ-only; never for writes).
+   - allow override of the ENV/host refusal only with explicit `INTEGRATION_ALLOW_PROD=1` (READ-only;
+     never for writes). The account allowlist is not overridable: no flag admits a non-test account.
+   - enforce it per request as well: every HTTP call goes through `vendorTransport`, which refuses a
+     non-sandbox host (and, under `INTEGRATION_ALLOW_PROD=1`, any method but `GET`/`HEAD`/`OPTIONS`)
+     on each request and each redirect hop.
    - when the run gate is enabled, this refusal is a hard failure (`t.Fatalf`), not a silent `t.Skip`.
    - **gRPC targets** are `host:port` / `dns:///host:port`, not http(s) URLs. Use
      `requireVendorGRPCIntegration` / `isProdGRPCTarget`, which extract and validate the host
@@ -27,6 +31,9 @@ bar, plus vendor-specific rules) — edits here do not propagate there.
 7. Never guess endpoints, credentials, or identifiers to make tests look runnable.
 8. Never hardcode secrets, tokens, or private endpoints; never log tokens or raw customer/tenant IDs.
 9. Require build-tag isolation: `//go:build integration`, run with `go test -tags=integration ... -count=1`.
+10. List the env-file keys for the runner: only the gate keys, `ENV`, `CONFIG_DIR`, and keys under
+    the vendor prefix passed as `--env-prefix <VENDOR>_` are accepted; toolchain, shell and proxy
+    variables are refused in the file.
 
 ## Degradation Levels
 

@@ -9,9 +9,24 @@ and config loader elsewhere, but keep these gates as written. The regression fix
 `scripts/tests/` carries a token-identical copy; the contract suite compares full normalized
 bodies so the doc and the tested code cannot drift.
 
+Put them in **one** `_test.go` file per package (for example `vendor_helpers_integration_test.go`,
+same build tag). Two copies in one package do not compile, and the run budget
+(`vendorCallsUsed`) is one counter per package test binary.
+
+Every real HTTP call goes through `vendorTransport`: build the vendor client with
+`&http.Client{Transport: newVendorTransport(t, base)}`, or call `getHonoringRateLimit`, which
+wraps its own. That is where "no writes to production" and the call budget are enforced, so
+they hold even in a test that forgot to call the gate helpers. A call that cannot go through
+it (a gRPC RPC, an SDK that owns its transport) must call `spendVendorCall(t)` first.
+
 ```go
 //go:build integration
 // +build integration
+
+// thirdparty-api-integration-test go-baseline 2026-12-11 (helpers sha256:ef55ac758511)
+// Keep this line in every copy: comparing it with the skill's references/go-baseline.md
+// tells which version a repository carries. The suite recomputes the hash over the
+// normalized helper bodies, so a helper edit that does not update this line fails.
 
 // isProdVendorTarget refuses production/live vendor targets, FAILING CLOSED.
 // url.Parse accepts relative refs ("api.vendor.com" → empty scheme/host, no error),
@@ -39,9 +54,14 @@ func isProdVendorTarget(env, rawURL string) bool {
 }
 
 // assertTestAccount refuses a non-test vendor account/project/tenant. VENDOR_TEST_ACCOUNTS
-// is REQUIRED (fail closed): unset → refuse; an account not on the list → refuse.
+// is REQUIRED (fail closed): unset → refuse; an account not on the list → refuse. An empty
+// account is refused first: a trailing comma ("acct_test_1,") puts an empty entry on the
+// list, and an empty account would otherwise match it.
 func assertTestAccount(t *testing.T, account string) {
     t.Helper()
+    if strings.TrimSpace(account) == "" {
+        t.Fatalf("vendor account is empty — refuse")
+    }
     allow := strings.TrimSpace(os.Getenv("VENDOR_TEST_ACCOUNTS"))
     if allow == "" {
         t.Fatalf("VENDOR_TEST_ACCOUNTS is required: list the exact test account/project IDs permitted")
@@ -89,8 +109,10 @@ func assertVendorDestructiveSafe(t *testing.T, env, baseURL, account, idempotenc
 }
 
 // maskID masks a sensitive identifier for logs (never log a raw account/customer/tenant ID).
+// It keeps 2+2 characters only when the ID has 9 or more, so at most 4 of 9 (44%) show;
+// "acct_live_12345" → "ac***45", and anything of 8 characters or fewer is fully masked.
 func maskID(id string) string {
-    if len(id) <= 4 {
+    if len(id) <= 8 {
         return "***"
     }
     return id[:2] + "***" + id[len(id)-2:]
@@ -141,7 +163,8 @@ func parseRetryAfter(h string) (time.Duration, bool) {
     return 0, false
 }
 
-// vendorMaxCalls reads the cost cap (VENDOR_MAX_CALLS, default 20).
+// vendorMaxCalls reads the cost cap (VENDOR_MAX_CALLS, default 20): real calls per package
+// run (one test binary), not per test.
 func vendorMaxCalls(t *testing.T) int {
     t.Helper()
     max := 20
@@ -155,60 +178,87 @@ func vendorMaxCalls(t *testing.T) int {
     return max
 }
 
-// callBudget bounds real vendor calls in a raw-HTTP loop (explicit spend()).
-type callBudget struct{ max, used int }
+// vendorCallsUsed counts real vendor calls across the whole test binary — one package run —
+// so VENDOR_MAX_CALLS caps the run, not each test. Package-level on purpose: with a per-test
+// counter, 50 tests × 20 calls could spend 1000 paid calls under a cap that read as 20.
+var vendorCallsUsed int32
 
-func newVendorBudget(t *testing.T) *callBudget {
+// spendVendorCall charges the run budget for a real call that does NOT go through
+// vendorTransport — a gRPC RPC, or an SDK that owns its own transport. Call it before each call.
+func spendVendorCall(t *testing.T) {
     t.Helper()
-    return &callBudget{max: vendorMaxCalls(t)}
-}
-
-func (b *callBudget) spend(t *testing.T) {
-    t.Helper()
-    b.used++
-    if b.used > b.max {
-        t.Fatalf("vendor call budget exceeded: %d > %d (cost guard)", b.used, b.max)
+    max := vendorMaxCalls(t)
+    if n := int(atomic.AddInt32(&vendorCallsUsed, 1)); n > max {
+        t.Fatalf("vendor call budget exceeded: %d > %d (cost guard; VENDOR_MAX_CALLS is per package run)", n, max)
     }
 }
 
-// budgetTransport counts EVERY actual HTTP request (including a vendor client's internal
-// retries) and errors once the cost cap is exceeded — wire it into the client's http.Client
-// so no real call can bypass the budget. Returning an error (not t.Fatalf) is deliberate:
-// RoundTrip may run off the test goroutine, and the client surfaces the error to the caller.
-type budgetTransport struct {
-    base http.RoundTripper
-    max  int
-    n    int32
+// vendorTransport is the RoundTripper every real HTTP call goes through. It judges each
+// request on its own — so each redirect hop too:
+//   - a host not on VENDOR_SANDBOX_HOSTS (or any host under ENV=prod) is production. It is
+//     refused unless INTEGRATION_ALLOW_PROD=1, and even then only GET/HEAD/OPTIONS pass: a
+//     write to production is never sent, whether or not the test called
+//     assertVendorDestructiveSafe;
+//   - every request it sends is charged to the run budget, a client's internal retries included.
+// It returns errors instead of calling t.Fatalf: RoundTrip may run off the test goroutine,
+// and the client hands the error back to the caller.
+type vendorTransport struct {
+    base      http.RoundTripper
+    env       string
+    allowProd bool
+    max       int
 }
 
-func newBudgetTransport(t *testing.T, base http.RoundTripper) *budgetTransport {
+func newVendorTransport(t *testing.T, base http.RoundTripper) *vendorTransport {
     t.Helper()
     if base == nil {
         base = http.DefaultTransport
     }
-    return &budgetTransport{base: base, max: vendorMaxCalls(t)}
-}
-
-func (bt *budgetTransport) RoundTrip(req *http.Request) (*http.Response, error) {
-    if int(atomic.AddInt32(&bt.n, 1)) > bt.max {
-        return nil, fmt.Errorf("vendor call budget exceeded: > %d (cost guard)", bt.max)
+    return &vendorTransport{
+        base:      base,
+        env:       strings.ToLower(strings.TrimSpace(os.Getenv("ENV"))),
+        allowProd: os.Getenv("INTEGRATION_ALLOW_PROD") == "1",
+        max:       vendorMaxCalls(t),
     }
-    return bt.base.RoundTrip(req)
 }
 
-// getHonoringRateLimit does a GET and, on 429, waits per Retry-After (capped) and retries up
-// to maxRetries. A persistent 429 is a real failure (classified rate-limit), NEVER a skip —
-// a silent skip after the gate is on false-greens CI. Every call spends the budget. Both error
-// paths unwrap the *url.Error (whose string embeds the full URL) and log only the redacted host.
-func getHonoringRateLimit(t *testing.T, ctx context.Context, budget *callBudget, rawURL string, maxRetries int, cap time.Duration) *http.Response {
+func (vt *vendorTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+    if isProdVendorTarget(vt.env, req.URL.String()) {
+        read := req.Method == "" || req.Method == http.MethodGet || req.Method == http.MethodHead || req.Method == http.MethodOptions
+        if !vt.allowProd || !read {
+            if req.Body != nil {
+                req.Body.Close()
+            }
+            return nil, fmt.Errorf("refuse %s to production/live host %s: reads need INTEGRATION_ALLOW_PROD=1, writes are never sent", req.Method, redactURL(req.URL.String()))
+        }
+    }
+    if n := int(atomic.AddInt32(&vendorCallsUsed, 1)); n > vt.max {
+        if req.Body != nil {
+            req.Body.Close()
+        }
+        return nil, fmt.Errorf("vendor call budget exceeded: %d > %d (cost guard; VENDOR_MAX_CALLS is per package run)", n, vt.max)
+    }
+    return vt.base.RoundTrip(req)
+}
+
+// getHonoringRateLimit does a GET through vendorTransport — so the host guard and the run
+// budget apply to every attempt — and, on 429, waits as Retry-After asks and retries up to
+// maxRetries. Pass the RAW transport as base (nil = http.DefaultTransport; put your auth
+// RoundTripper here), never a vendorTransport, or every attempt is charged twice.
+// A persistent 429 is a real failure (classified rate-limit), NEVER a skip — a silent skip
+// after the gate is on false-greens CI. A Retry-After longer than cap fails as rate-limit
+// too: retrying after cap instead would send the request before the vendor allows it.
+// Both error paths unwrap the *url.Error (whose string embeds the full URL) and log only
+// the redacted host.
+func getHonoringRateLimit(t *testing.T, ctx context.Context, base http.RoundTripper, rawURL string, maxRetries int, cap time.Duration) *http.Response {
     t.Helper()
+    client := &http.Client{Transport: newVendorTransport(t, base)}
     for attempt := 0; ; attempt++ {
-        budget.spend(t)
         req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
         if err != nil {
             t.Fatalf("build request for %s failed: %v", redactURL(rawURL), unwrapURLErr(err))
         }
-        resp, err := http.DefaultClient.Do(req)
+        resp, err := client.Do(req)
         if err != nil {
             t.Fatalf("request to %s failed: %v", redactURL(rawURL), unwrapURLErr(err))
         }
@@ -220,8 +270,11 @@ func getHonoringRateLimit(t *testing.T, ctx context.Context, budget *callBudget,
         if attempt >= maxRetries {
             t.Fatalf("rate-limit: still 429 after %d retries — classified rate-limit, not a skip", maxRetries)
         }
-        if !ok || wait > cap {
-            wait = cap
+        if !ok {
+            wait = cap // no usable Retry-After: back off by the cap
+        }
+        if wait > cap {
+            t.Fatalf("rate-limit: vendor asked to wait %v (Retry-After), longer than the %v cap — classified rate-limit; retrying sooner would ignore it", wait, cap)
         }
         select {
         case <-ctx.Done():

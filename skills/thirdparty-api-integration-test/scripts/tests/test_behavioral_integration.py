@@ -33,7 +33,6 @@ _FIXTURE = textwrap.dedent(
     \t"io"
     \t"net"
     \t"net/http"
-    \t"net/http/httptest"
     \t"net/url"
     \t"os"
     \t"strconv"
@@ -66,6 +65,9 @@ _FIXTURE = textwrap.dedent(
 
     func assertTestAccount(t *testing.T, account string) {
     \tt.Helper()
+    \tif strings.TrimSpace(account) == "" {
+    \t\tt.Fatalf("vendor account is empty — refuse")
+    \t}
     \tallow := strings.TrimSpace(os.Getenv("VENDOR_TEST_ACCOUNTS"))
     \tif allow == "" {
     \t\tt.Fatalf("VENDOR_TEST_ACCOUNTS is required: list the exact test account/project IDs permitted")
@@ -108,7 +110,7 @@ _FIXTURE = textwrap.dedent(
     }
 
     func maskID(id string) string {
-    \tif len(id) <= 4 {
+    \tif len(id) <= 8 {
     \t\treturn "***"
     \t}
     \treturn id[:2] + "***" + id[len(id)-2:]
@@ -167,51 +169,64 @@ _FIXTURE = textwrap.dedent(
     \treturn max
     }
 
-    type callBudget struct{ max, used int }
+    var vendorCallsUsed int32
 
-    func newVendorBudget(t *testing.T) *callBudget {
+    func spendVendorCall(t *testing.T) {
     \tt.Helper()
-    \treturn &callBudget{max: vendorMaxCalls(t)}
-    }
-
-    func (b *callBudget) spend(t *testing.T) {
-    \tt.Helper()
-    \tb.used++
-    \tif b.used > b.max {
-    \t\tt.Fatalf("vendor call budget exceeded: %d > %d (cost guard)", b.used, b.max)
+    \tmax := vendorMaxCalls(t)
+    \tif n := int(atomic.AddInt32(&vendorCallsUsed, 1)); n > max {
+    \t\tt.Fatalf("vendor call budget exceeded: %d > %d (cost guard; VENDOR_MAX_CALLS is per package run)", n, max)
     \t}
     }
 
-    type budgetTransport struct {
-    \tbase http.RoundTripper
-    \tmax  int
-    \tn    int32
+    type vendorTransport struct {
+    \tbase      http.RoundTripper
+    \tenv       string
+    \tallowProd bool
+    \tmax       int
     }
 
-    func newBudgetTransport(t *testing.T, base http.RoundTripper) *budgetTransport {
+    func newVendorTransport(t *testing.T, base http.RoundTripper) *vendorTransport {
     \tt.Helper()
     \tif base == nil {
     \t\tbase = http.DefaultTransport
     \t}
-    \treturn &budgetTransport{base: base, max: vendorMaxCalls(t)}
-    }
-
-    func (bt *budgetTransport) RoundTrip(req *http.Request) (*http.Response, error) {
-    \tif int(atomic.AddInt32(&bt.n, 1)) > bt.max {
-    \t\treturn nil, fmt.Errorf("vendor call budget exceeded: > %d (cost guard)", bt.max)
+    \treturn &vendorTransport{
+    \t\tbase:      base,
+    \t\tenv:       strings.ToLower(strings.TrimSpace(os.Getenv("ENV"))),
+    \t\tallowProd: os.Getenv("INTEGRATION_ALLOW_PROD") == "1",
+    \t\tmax:       vendorMaxCalls(t),
     \t}
-    \treturn bt.base.RoundTrip(req)
     }
 
-    func getHonoringRateLimit(t *testing.T, ctx context.Context, budget *callBudget, rawURL string, maxRetries int, cap time.Duration) *http.Response {
+    func (vt *vendorTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+    \tif isProdVendorTarget(vt.env, req.URL.String()) {
+    \t\tread := req.Method == "" || req.Method == http.MethodGet || req.Method == http.MethodHead || req.Method == http.MethodOptions
+    \t\tif !vt.allowProd || !read {
+    \t\t\tif req.Body != nil {
+    \t\t\t\treq.Body.Close()
+    \t\t\t}
+    \t\t\treturn nil, fmt.Errorf("refuse %s to production/live host %s: reads need INTEGRATION_ALLOW_PROD=1, writes are never sent", req.Method, redactURL(req.URL.String()))
+    \t\t}
+    \t}
+    \tif n := int(atomic.AddInt32(&vendorCallsUsed, 1)); n > vt.max {
+    \t\tif req.Body != nil {
+    \t\t\treq.Body.Close()
+    \t\t}
+    \t\treturn nil, fmt.Errorf("vendor call budget exceeded: %d > %d (cost guard; VENDOR_MAX_CALLS is per package run)", n, vt.max)
+    \t}
+    \treturn vt.base.RoundTrip(req)
+    }
+
+    func getHonoringRateLimit(t *testing.T, ctx context.Context, base http.RoundTripper, rawURL string, maxRetries int, cap time.Duration) *http.Response {
     \tt.Helper()
+    \tclient := &http.Client{Transport: newVendorTransport(t, base)}
     \tfor attempt := 0; ; attempt++ {
-    \t\tbudget.spend(t)
     \t\treq, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
     \t\tif err != nil {
     \t\t\tt.Fatalf("build request for %s failed: %v", redactURL(rawURL), unwrapURLErr(err))
     \t\t}
-    \t\tresp, err := http.DefaultClient.Do(req)
+    \t\tresp, err := client.Do(req)
     \t\tif err != nil {
     \t\t\tt.Fatalf("request to %s failed: %v", redactURL(rawURL), unwrapURLErr(err))
     \t\t}
@@ -223,8 +238,11 @@ _FIXTURE = textwrap.dedent(
     \t\tif attempt >= maxRetries {
     \t\t\tt.Fatalf("rate-limit: still 429 after %d retries — classified rate-limit, not a skip", maxRetries)
     \t\t}
-    \t\tif !ok || wait > cap {
+    \t\tif !ok {
     \t\t\twait = cap
+    \t\t}
+    \t\tif wait > cap {
+    \t\t\tt.Fatalf("rate-limit: vendor asked to wait %v (Retry-After), longer than the %v cap — classified rate-limit; retrying sooner would ignore it", wait, cap)
     \t\t}
     \t\tselect {
     \t\tcase <-ctx.Done():
@@ -358,10 +376,16 @@ _FIXTURE = textwrap.dedent(
     \tif os.Getenv("THIRDPARTY_INTEGRATION") != "1" {
     \t\tt.Skip("set THIRDPARTY_INTEGRATION=1 to run")
     \t}
-    \tb := newVendorBudget(t)
     \tfor i := 0; i < 3; i++ {
-    \t\tb.spend(t)
+    \t\tspendVendorCall(t)
     \t}
+    }
+
+    func TestEmptyAccountRefused_Integration(t *testing.T) {
+    \tif os.Getenv("THIRDPARTY_INTEGRATION") != "1" {
+    \t\tt.Skip("set THIRDPARTY_INTEGRATION=1 to run")
+    \t}
+    \tassertTestAccount(t, "")
     }
 
     func TestParseRetryAfter_Integration(t *testing.T) {
@@ -395,6 +419,14 @@ _FIXTURE = textwrap.dedent(
     \t}
     \tif got := maskID("acct_secret_zz"); got != "ac***zz" || strings.Contains(got, "secret") {
     \t\tt.Fatalf("maskID leaked: %q", got)
+    \t}
+    \tif got := maskID("acct_live_12345"); got != "ac***45" {
+    \t\tt.Fatalf("maskID(acct_live_12345) = %q, want the documented ac***45", got)
+    \t}
+    \tfor _, short := range []string{"12345", "12345678"} {
+    \t\tif got := maskID(short); got != "***" {
+    \t\t\tt.Fatalf("maskID(%q) = %q, want *** (8 characters or fewer are fully masked)", short, got)
+    \t\t}
     \t}
     \tif got := redactURL("https://user:pw@api.vendor.example/secret/path?token=SUPERSECRET"); got != "https://api.vendor.example" {
     \t\tt.Fatalf("redactURL = %q, want scheme://host only", got)
@@ -431,19 +463,53 @@ _FIXTURE = textwrap.dedent(
     \t}
     }
 
-    func TestBudgetTransport_Integration(t *testing.T) {
-    \tsrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-    \t\tw.WriteHeader(http.StatusOK)
-    \t}))
-    \tdefer srv.Close()
+    // rtFunc + reply stand in for the vendor: a canned response per request, so no test needs a
+    // local socket (sandboxed runners deny them, which used to turn six of these into skips).
+    type rtFunc func(*http.Request) (*http.Response, error)
+
+    func (f rtFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+    func reply(r *http.Request, code int, header, value, body string) *http.Response {
+    \th := http.Header{}
+    \tif header != "" {
+    \t\th.Set(header, value)
+    \t}
+    \treturn &http.Response{StatusCode: code, Header: h, Body: io.NopCloser(strings.NewReader(body)), Request: r}
+    }
+
+    func countingOK(sent *int32) rtFunc {
+    \treturn func(r *http.Request) (*http.Response, error) {
+    \t\tatomic.AddInt32(sent, 1)
+    \t\treturn reply(r, http.StatusOK, "", "", ""), nil
+    \t}
+    }
+
+    // rateLimited answers 429 (with the given Retry-After) for the first okAfter requests, then
+    // 200; okAfter 0 means 429 forever.
+    func rateLimited(attempts *int32, okAfter int32, retryAfter string) rtFunc {
+    \treturn func(r *http.Request) (*http.Response, error) {
+    \t\tif n := atomic.AddInt32(attempts, 1); okAfter == 0 || n <= okAfter {
+    \t\t\treturn reply(r, http.StatusTooManyRequests, "Retry-After", retryAfter, ""), nil
+    \t\t}
+    \t\treturn reply(r, http.StatusOK, "", "", ""), nil
+    \t}
+    }
+
+    func requireGate(t *testing.T) {
+    \tt.Helper()
     \tif os.Getenv("THIRDPARTY_INTEGRATION") != "1" {
     \t\tt.Skip("set THIRDPARTY_INTEGRATION=1 to run")
     \t}
-    \tclient := &http.Client{Transport: newBudgetTransport(t, nil)} // VENDOR_MAX_CALLS caps it
+    }
+
+    func TestVendorTransportBudget_Integration(t *testing.T) {
+    \trequireGate(t)
+    \tbaseURL, _ := gateVars()
+    \tvar sent int32
+    \tclient := &http.Client{Transport: newVendorTransport(t, countingOK(&sent))}
     \tvar lastErr error
     \tfor i := 0; i < 3; i++ {
-    \t\treq, _ := http.NewRequest(http.MethodGet, srv.URL, nil)
-    \t\tresp, err := client.Do(req)
+    \t\tresp, err := client.Get(baseURL)
     \t\tif err != nil {
     \t\t\tlastErr = err
     \t\t\tbreak
@@ -451,24 +517,98 @@ _FIXTURE = textwrap.dedent(
     \t\tresp.Body.Close()
     \t}
     \tif lastErr == nil || !strings.Contains(lastErr.Error(), "budget exceeded") {
-    \t\tt.Fatalf("budgetTransport did not enforce the cap; lastErr=%v", lastErr)
+    \t\tt.Fatalf("vendorTransport did not enforce the cap; lastErr=%v", lastErr)
+    \t}
+    \tif got := atomic.LoadInt32(&sent); got != 2 {
+    \t\tt.Fatalf("base transport saw %d requests, want 2 (the over-budget one must not be sent)", got)
+    \t}
+    }
+
+    func TestRunBudgetSpansTests_Integration(t *testing.T) {
+    \trequireGate(t)
+    \tbaseURL, _ := gateVars()
+    \tvar sent int32
+    \tfor _, name := range []string{"first", "second"} {
+    \t\tt.Run(name, func(t *testing.T) {
+    \t\t\tclient := &http.Client{Transport: newVendorTransport(t, countingOK(&sent))}
+    \t\t\tfor i := 0; i < 2; i++ {
+    \t\t\t\tresp, err := client.Get(baseURL)
+    \t\t\t\tif err != nil {
+    \t\t\t\t\tt.Fatalf("call %d: %v", i+1, unwrapURLErr(err))
+    \t\t\t\t}
+    \t\t\t\tresp.Body.Close()
+    \t\t\t}
+    \t\t})
+    \t}
+    }
+
+    func TestBudgetSharedAcrossPaths_Integration(t *testing.T) {
+    \trequireGate(t)
+    \tbaseURL, _ := gateVars()
+    \tvar sent int32
+    \tclient := &http.Client{Transport: newVendorTransport(t, countingOK(&sent))}
+    \tresp, err := client.Get(baseURL)
+    \tif err != nil {
+    \t\tt.Fatalf("first call: %v", unwrapURLErr(err))
+    \t}
+    \tresp.Body.Close()
+    \tspendVendorCall(t)
+    \tspendVendorCall(t)
+    }
+
+    func TestVendorTransportGuard_Integration(t *testing.T) {
+    \trequireGate(t)
+    \tmethod := os.Getenv("PROBE_METHOD")
+    \tif method == "" {
+    \t\tmethod = http.MethodGet
+    \t}
+    \tvar sent int32
+    \tclient := &http.Client{Transport: newVendorTransport(t, countingOK(&sent))}
+    \treq, err := http.NewRequest(method, os.Getenv("PROBE_URL"), strings.NewReader("{}"))
+    \tif err != nil {
+    \t\tt.Fatalf("build: %v", err)
+    \t}
+    \tresp, err := client.Do(req)
+    \tif err != nil {
+    \t\tt.Fatalf("not sent (base saw %d): %v", atomic.LoadInt32(&sent), unwrapURLErr(err))
+    \t}
+    \tresp.Body.Close()
+    \tif got := atomic.LoadInt32(&sent); got != 1 {
+    \t\tt.Fatalf("base saw %d requests, want 1", got)
+    \t}
+    }
+
+    func TestVendorTransportRedirect_Integration(t *testing.T) {
+    \trequireGate(t)
+    \tbaseURL, _ := gateVars()
+    \tvar sent int32
+    \tbase := rtFunc(func(r *http.Request) (*http.Response, error) {
+    \t\tatomic.AddInt32(&sent, 1)
+    \t\treturn reply(r, http.StatusFound, "Location", "https://api.production.example/v1/x", ""), nil
+    \t})
+    \tclient := &http.Client{Transport: newVendorTransport(t, base)}
+    \tresp, err := client.Get(baseURL)
+    \tif err == nil {
+    \t\tresp.Body.Close()
+    \t\tt.Fatalf("a redirect to a production host was followed")
+    \t}
+    \tif !strings.Contains(err.Error(), "refuse GET to production/live host") {
+    \t\tt.Fatalf("redirect hop not refused by the host guard: %v", unwrapURLErr(err))
+    \t}
+    \tif got := atomic.LoadInt32(&sent); got != 1 {
+    \t\tt.Fatalf("base saw %d requests, want 1 (the redirect hop must not be sent)", got)
     \t}
     }
 
     func TestContract_Integration(t *testing.T) {
-    \tsrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-    \t\tw.Header().Set("Content-Type", "application/json")
-    \t\tw.WriteHeader(http.StatusOK)
-    \t\t_, _ = w.Write([]byte(`{"id":"123","status":"ok"}`))
-    \t}))
-    \tdefer srv.Close()
-    \t_, account := gateVars()
-    \trequireVendorIntegration(t, srv.URL, account)
-
+    \tbaseURL, account := gateVars()
+    \trequireVendorIntegration(t, baseURL, account)
+    \tbase := rtFunc(func(r *http.Request) (*http.Response, error) {
+    \t\treturn reply(r, http.StatusOK, "Content-Type", "application/json", `{"id":"123","status":"ok"}`), nil
+    \t})
     \tctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
     \tdefer cancel()
-    \tbudget := newVendorBudget(t)
-    \tresp := getHonoringRateLimit(t, ctx, budget, srv.URL+"/v1/resources/123", 2, time.Second)
+    \tresp := getHonoringRateLimit(t, ctx, base, baseURL+"/v1/resources/123", 2, time.Second)
     \tdefer resp.Body.Close()
     \tif resp.StatusCode != http.StatusOK {
     \t\tt.Fatalf("status = %d, want 200", resp.StatusCode)
@@ -487,23 +627,12 @@ _FIXTURE = textwrap.dedent(
     }
 
     func TestRateLimitTransient_Integration(t *testing.T) {
+    \tbaseURL, account := gateVars()
+    \trequireVendorIntegration(t, baseURL, account)
     \tvar attempts int32
-    \tsrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-    \t\tif atomic.AddInt32(&attempts, 1) < 3 {
-    \t\t\tw.Header().Set("Retry-After", "0")
-    \t\t\tw.WriteHeader(http.StatusTooManyRequests)
-    \t\t\treturn
-    \t\t}
-    \t\tw.WriteHeader(http.StatusOK)
-    \t}))
-    \tdefer srv.Close()
-    \t_, account := gateVars()
-    \trequireVendorIntegration(t, srv.URL, account)
-
     \tctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
     \tdefer cancel()
-    \tbudget := newVendorBudget(t)
-    \tresp := getHonoringRateLimit(t, ctx, budget, srv.URL, 2, 50*time.Millisecond)
+    \tresp := getHonoringRateLimit(t, ctx, rateLimited(&attempts, 2, "0"), baseURL, 2, 50*time.Millisecond)
     \tdefer resp.Body.Close()
     \tif resp.StatusCode != http.StatusOK {
     \t\tt.Fatalf("status = %d, want 200 after honoring Retry-After", resp.StatusCode)
@@ -514,31 +643,57 @@ _FIXTURE = textwrap.dedent(
     }
 
     func TestRateLimitPersistent_Integration(t *testing.T) {
-    \tsrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-    \t\tw.Header().Set("Retry-After", "0")
-    \t\tw.WriteHeader(http.StatusTooManyRequests)
-    \t}))
-    \tdefer srv.Close()
-    \t_, account := gateVars()
-    \trequireVendorIntegration(t, srv.URL, account)
-
+    \tbaseURL, account := gateVars()
+    \trequireVendorIntegration(t, baseURL, account)
+    \tvar attempts int32
     \tctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
     \tdefer cancel()
-    \tbudget := newVendorBudget(t)
-    \tresp := getHonoringRateLimit(t, ctx, budget, srv.URL, 2, 10*time.Millisecond)
-    \tresp.Body.Close() // unreachable: persistent 429 must t.Fatalf (not skip)
+    \tt.Run("call", func(t *testing.T) {
+    \t\tresp := getHonoringRateLimit(t, ctx, rateLimited(&attempts, 0, "0"), baseURL, 2, 10*time.Millisecond)
+    \t\tresp.Body.Close() // unreachable: a persistent 429 must t.Fatalf (not skip)
+    \t})
+    \tt.Logf("attempts=%d", atomic.LoadInt32(&attempts))
+    }
+
+    func TestRateLimitRetryAfterAboveCap_Integration(t *testing.T) {
+    \tbaseURL, account := gateVars()
+    \trequireVendorIntegration(t, baseURL, account)
+    \tvar attempts int32
+    \tctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+    \tdefer cancel()
+    \tt.Run("call", func(t *testing.T) {
+    \t\tresp := getHonoringRateLimit(t, ctx, rateLimited(&attempts, 0, "60"), baseURL, 2, 50*time.Millisecond)
+    \t\tresp.Body.Close() // unreachable: a 60s Retry-After above the 50ms cap must fail at once
+    \t})
+    \tt.Logf("attempts=%d", atomic.LoadInt32(&attempts))
+    }
+
+    func TestRateLimitHelperIsGuarded_Integration(t *testing.T) {
+    \trequireGate(t)
+    \tvar sent int32
+    \tctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+    \tdefer cancel()
+    \t// getHonoringRateLimit wraps base in vendorTransport itself: a production URL must be
+    \t// refused there, with nothing sent, even though the caller passed a plain transport.
+    \tt.Run("call", func(t *testing.T) {
+    \t\tresp := getHonoringRateLimit(t, ctx, countingOK(&sent), os.Getenv("PROBE_URL"), 0, time.Second)
+    \t\tresp.Body.Close()
+    \t})
+    \tt.Logf("sent=%d", atomic.LoadInt32(&sent))
     }
 
     func TestRateLimitURLRedaction_Integration(t *testing.T) {
-    \tif os.Getenv("THIRDPARTY_INTEGRATION") != "1" {
-    \t\tt.Skip("set THIRDPARTY_INTEGRATION=1 to run")
-    \t}
+    \tbaseURL, account := gateVars()
+    \trequireVendorIntegration(t, baseURL, account)
     \tctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
     \tdefer cancel()
-    \tbudget := newVendorBudget(t)
-    \t// port 1 refuses fast; the URL carries a token in the query that must NOT leak into the fatal.
-    \tresp := getHonoringRateLimit(t, ctx, budget, "http://127.0.0.1:1/v1/x?token=SUPERSECRET", 0, time.Second)
-    \tresp.Body.Close() // unreachable: the dial fails and getHonoringRateLimit t.Fatalf's first
+    \tbase := rtFunc(func(r *http.Request) (*http.Response, error) {
+    \t\treturn nil, errors.New("dial tcp: connection refused")
+    \t})
+    \t// client.Do wraps the transport error in a *url.Error whose string embeds the full URL,
+    \t// query token included; the fatal must carry only the redacted host.
+    \tresp := getHonoringRateLimit(t, ctx, base, baseURL+"/v1/x?token=SUPERSECRET", 0, time.Second)
+    \tresp.Body.Close() // unreachable: the transport error makes getHonoringRateLimit t.Fatalf first
     }
 
     func TestBuildRequestURLRedaction_Integration(t *testing.T) {
@@ -547,26 +702,24 @@ _FIXTURE = textwrap.dedent(
     \t}
     \tctx, cancel := context.WithTimeout(context.Background(), time.Second)
     \tdefer cancel()
-    \tbudget := newVendorBudget(t)
     \t// an unterminated IPv6 bracket makes NewRequestWithContext fail at parse (no network); the
     \t// query token must NOT leak — unwrapURLErr drops the *url.Error's full-URL string.
-    \tresp := getHonoringRateLimit(t, ctx, budget, "http://[::1?token=SUPERSECRET", 0, time.Second)
+    \tresp := getHonoringRateLimit(t, ctx, nil, "http://[::1?token=SUPERSECRET", 0, time.Second)
     \tresp.Body.Close() // unreachable: the build fails and getHonoringRateLimit t.Fatalf's first
     }
 
     func TestTimeout_Integration(t *testing.T) {
-    \tsrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-    \t\ttime.Sleep(200 * time.Millisecond)
-    \t\tw.WriteHeader(http.StatusOK)
-    \t}))
-    \tdefer srv.Close()
-    \t_, account := gateVars()
-    \trequireVendorIntegration(t, srv.URL, account)
-
+    \tbaseURL, account := gateVars()
+    \trequireVendorIntegration(t, baseURL, account)
+    \tbase := rtFunc(func(r *http.Request) (*http.Response, error) {
+    \t\t<-r.Context().Done()
+    \t\treturn nil, r.Context().Err()
+    \t})
+    \tclient := &http.Client{Transport: newVendorTransport(t, base)}
     \tctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
     \tdefer cancel()
-    \treq, _ := http.NewRequestWithContext(ctx, http.MethodGet, srv.URL, nil)
-    \t_, err := http.DefaultClient.Do(req)
+    \treq, _ := http.NewRequestWithContext(ctx, http.MethodGet, baseURL, nil)
+    \t_, err := client.Do(req)
     \tif err == nil {
     \t\tt.Fatalf("expected a timeout error, got nil")
     \t}
@@ -632,11 +785,9 @@ class BehavioralIntegrationTests(unittest.TestCase):
         return self._module({"go.mod": _GO_MOD, "integration_test.go": _FIXTURE})
 
     def _assert(self, res, kind, ctx=""):
+        # No fixture test opens a socket (the vendor is a canned RoundTripper), so there is no
+        # "sandbox denies sockets" skip any more: one would only hide a test that started dialing.
         out = res.stdout + res.stderr
-        if ("httptest: failed to listen" in out or "bind: operation not permitted" in out
-                or "socket: operation not permitted" in out
-                or "connect: operation not permitted" in out):
-            self.skipTest(f"{ctx}: environment denies opening a local socket (sandbox)")
         if kind == "skip":
             self.assertEqual(res.returncode, 0, f"{ctx}: expected skip\n{out}")
             self.assertIn("--- SKIP", out, f"{ctx}: expected SKIP\n{out}")
@@ -821,12 +972,76 @@ class BehavioralIntegrationTests(unittest.TestCase):
         self._preflight()
         self._assert(self._run(self._fixture(), {"THIRDPARTY_INTEGRATION": "1"}, test="TestGRPCTarget_Integration"), "pass", "grpc target")
 
-    # ---- real HTTP behavior ----
-
-    def test_budget_transport_enforces_cap(self):
-        # #1: budget at the transport catches every real request (incl. client internal retries).
+    def test_empty_account_refused_even_with_trailing_comma(self):
+        # A trailing comma puts an empty entry on the allowlist; an empty account used to match it.
         self._preflight()
-        self._assert(self._run(self._fixture(), {"THIRDPARTY_INTEGRATION": "1", "VENDOR_MAX_CALLS": "2"}, test="TestBudgetTransport_Integration"), "pass", "budget transport")
+        env = {"THIRDPARTY_INTEGRATION": "1", "VENDOR_TEST_ACCOUNTS": "acct_test_1,"}
+        out = self._assert(self._run(self._fixture(), env, test="TestEmptyAccountRefused_Integration"), "fail", "empty account")
+        self.assertIn("vendor account is empty", out)
+
+    # ---- vendorTransport: the one path every real HTTP call takes ----
+
+    def test_vendor_transport_enforces_cap(self):
+        # The cap is enforced at the transport, so a client's internal retries are counted too.
+        self._preflight()
+        env = dict(self._VALID); env["VENDOR_MAX_CALLS"] = "2"
+        self._assert(self._run(self._fixture(), env, test="TestVendorTransportBudget_Integration"), "pass", "transport budget")
+
+    def test_run_budget_spans_tests(self):
+        # VENDOR_MAX_CALLS is per package run: two tests of 2 calls each must not both fit under 3.
+        self._preflight()
+        env = dict(self._VALID); env["VENDOR_MAX_CALLS"] = "3"
+        out = self._assert(self._run(self._fixture(), env, test="TestRunBudgetSpansTests_Integration"), "fail", "run budget")
+        self.assertIn("--- PASS: TestRunBudgetSpansTests_Integration/first", out)
+        self.assertIn("--- FAIL: TestRunBudgetSpansTests_Integration/second", out)
+        self.assertIn("budget exceeded: 4 > 3", out)
+
+    def test_budget_shared_by_transport_and_spend(self):
+        # One HTTP call + two spendVendorCall (gRPC-style) calls must exceed a cap of 2.
+        self._preflight()
+        env = dict(self._VALID); env["VENDOR_MAX_CALLS"] = "2"
+        out = self._assert(self._run(self._fixture(), env, test="TestBudgetSharedAcrossPaths_Integration"), "fail", "shared budget")
+        self.assertIn("budget exceeded: 3 > 2", out)
+
+    _PROD_URL = "https://api.production.example/secret/path?token=SUPERSECRET"
+    _SANDBOX_URL = "http://127.0.0.1:8080/v1/x"
+
+    def test_vendor_transport_guard_matrix(self):
+        """The host + method guard lives in the transport, so it holds in a test that never
+        called the gate helpers. `refuse` means the base transport saw 0 requests."""
+        cases = [
+            # (label, extra env, expect, required substrings)
+            ("sandbox GET", {"PROBE_URL": self._SANDBOX_URL}, "pass", ()),
+            ("sandbox POST (dev)", {"PROBE_URL": self._SANDBOX_URL, "PROBE_METHOD": "POST"}, "pass", ()),
+            ("prod GET, no override", {"PROBE_URL": self._PROD_URL}, "fail",
+             ("refuse GET to production/live host https://api.production.example", "base saw 0")),
+            ("prod GET, ALLOW_PROD", {"PROBE_URL": self._PROD_URL, "INTEGRATION_ALLOW_PROD": "1"}, "pass", ()),
+            ("prod POST, ALLOW_PROD", {"PROBE_URL": self._PROD_URL, "PROBE_METHOD": "POST",
+                                       "INTEGRATION_ALLOW_PROD": "1"}, "fail", ("refuse POST", "base saw 0")),
+            ("prod DELETE, every flag", {"PROBE_URL": self._PROD_URL, "PROBE_METHOD": "DELETE",
+                                         "INTEGRATION_ALLOW_PROD": "1", "INTEGRATION_ALLOW_DESTRUCTIVE": "1"},
+             "fail", ("refuse DELETE", "base saw 0")),
+            ("sandbox POST under ENV=prod", {"PROBE_URL": self._SANDBOX_URL, "PROBE_METHOD": "POST", "ENV": "prod",
+                                             "INTEGRATION_ALLOW_PROD": "1"}, "fail", ("refuse POST", "base saw 0")),
+        ]
+        self._preflight()
+        root = self._fixture()
+        for label, extra, expect, needles in cases:
+            with self.subTest(case=label):
+                env = dict(self._VALID); env.update(extra)
+                out = self._assert(self._run(root, env, test="TestVendorTransportGuard_Integration"), expect, label)
+                for needle in needles:
+                    self.assertIn(needle, out)
+                self.assertNotIn("SUPERSECRET", out)
+                self.assertNotIn("secret/path", out)
+
+    def test_redirect_to_production_not_followed(self):
+        # The guard runs per request, so a sandbox host that redirects to production is stopped
+        # at the redirect hop instead of being followed by http.Client.
+        self._preflight()
+        self._assert(self._run(self._fixture(), dict(self._VALID), test="TestVendorTransportRedirect_Integration"), "pass", "redirect")
+
+    # ---- HTTP behavior through getHonoringRateLimit ----
 
     def test_contract_asserts_status_and_body(self):
         self._preflight()
@@ -838,12 +1053,33 @@ class BehavioralIntegrationTests(unittest.TestCase):
 
     def test_rate_limit_persistent_fails_not_skips(self):
         self._preflight()
-        self._assert(self._run(self._fixture(), dict(self._VALID), test="TestRateLimitPersistent_Integration"), "fail", "429 persistent")
+        out = self._assert(self._run(self._fixture(), dict(self._VALID), test="TestRateLimitPersistent_Integration"), "fail", "429 persistent")
+        self.assertIn("still 429 after 2 retries", out)
+        self.assertIn("attempts=3", out)
+
+    def test_rate_limit_retry_after_above_cap_fails_at_once(self):
+        # Vendor says wait 60s, the cap is 50ms: retrying after 50ms would ignore the vendor.
+        # It must fail as rate-limit after ONE request, not send three in ~100ms.
+        self._preflight()
+        out = self._assert(self._run(self._fixture(), dict(self._VALID), test="TestRateLimitRetryAfterAboveCap_Integration"), "fail", "Retry-After above cap")
+        self.assertIn("longer than the 50ms cap", out)
+        self.assertIn("attempts=1", out)
+
+    def test_rate_limit_helper_cannot_bypass_the_guard(self):
+        # The helper builds its own client around vendorTransport; a caller's plain transport
+        # must not reach a production host through it.
+        self._preflight()
+        env = dict(self._VALID); env["PROBE_URL"] = self._PROD_URL
+        out = self._assert(self._run(self._fixture(), env, test="TestRateLimitHelperIsGuarded_Integration"), "fail", "helper guarded")
+        self.assertIn("refuse GET to production/live host", out)
+        self.assertIn("sent=0", out)
+        self.assertNotIn("SUPERSECRET", out)
 
     def test_rate_limit_error_redacts_url(self):
         # #3: a failed request (url.Error stringifies the full URL) must NOT leak the query token.
         self._preflight()
-        out = self._assert(self._run(self._fixture(), {"THIRDPARTY_INTEGRATION": "1"}, test="TestRateLimitURLRedaction_Integration"), "fail", "url redaction")
+        out = self._assert(self._run(self._fixture(), dict(self._VALID), test="TestRateLimitURLRedaction_Integration"), "fail", "url redaction")
+        self.assertIn("connection refused", out, "the transport-error path was not reached")
         self.assertNotIn("SUPERSECRET", out)
         self.assertNotIn("token=", out)
 
@@ -882,7 +1118,7 @@ class RunnerScriptTests(unittest.TestCase):
     execute) the env file, enforce the required vars, and refuse to let extra args override
     -tags/-count. These paths all exit before `go test`, so they need bash but not go."""
 
-    def _run_runner(self, env_text, args=(), pkg="./..."):
+    def _run_runner(self, env_text, args=(), pkg="./...", opts=()):
         root = tempfile.mkdtemp(prefix="tp-runner-")
         self.addCleanup(shutil.rmtree, root, ignore_errors=True)
         envfile = os.path.join(root, "env")
@@ -892,7 +1128,7 @@ class RunnerScriptTests(unittest.TestCase):
         # the OS default temp, which is an environment limit, not a runner defect.
         env = {**os.environ, "TMPDIR": root}
         try:
-            res = subprocess.run(["bash", RUNNER, envfile, pkg, *args],
+            res = subprocess.run(["bash", RUNNER, *opts, envfile, pkg, *args],
                                  cwd=root, env=env, capture_output=True, text=True, timeout=30)
         except OSError as exc:
             self.skipTest(f"cannot exec bash: {exc}")
@@ -956,49 +1192,79 @@ class RunnerScriptTests(unittest.TestCase):
         self.assertNotEqual(res.returncode, 0, "runner must reject a timeout above the 1h cap")
         self.assertIn("VENDOR_TEST_TIMEOUT", res.stdout + res.stderr)
 
-    # ── env-file key refuse-list ───────────────────────────────────────────────────────
+    # ── env-file key allowlist ─────────────────────────────────────────────────────────
     # Parsing instead of sourcing stops shell execution *inside* the file, but exporting an
-    # arbitrary key walks straight back into it. Measured before this guard existed: a single
-    # `GOFLAGS=-exec=<script>` line made `go test` run that script with the test binary as its
-    # argument (arbitrary code execution) while the suite still printed `--- PASS` and the
-    # runner still exited 0 — the strict extra-arg allowlist bypassed entirely, because the
-    # flags arrived through the environment rather than the command line.
+    # arbitrary key walks straight back into it. Measured before any guard existed: a single
+    # `GOFLAGS=-exec=<script>` line made `go test` run that script while the suite still printed
+    # `--- PASS` and the runner exited 0. The first fix refused ~30 named keys; a later probe
+    # showed GOCACHEPROG (a program go runs) and GOENV (a file that can carry GOFLAGS) still
+    # reached `go`. The file is now an allowlist: gate keys + ENV/CONFIG_DIR + declared prefixes.
 
     REFUSED_KEYS = [
         ("GOFLAGS", "GOFLAGS=-exec=/bin/echo"),          # the proven arbitrary-execution hole
+        ("GOCACHEPROG", "GOCACHEPROG=/tmp/prog"),        # go runs it as the build cache
+        ("GOENV", "GOENV=/tmp/goenv"),                   # a config file that can carry GOFLAGS
+        ("GOWORK", "GOWORK=/tmp/go.work"),               # swaps the main modules
+        ("GOAUTH", "GOAUTH=/tmp/helper"),                # go runs it for module auth
         ("GOTOOLCHAIN", "GOTOOLCHAIN=go1.21.0"),         # fetches and runs a different toolchain
         ("GOROOT", "GOROOT=/tmp/fake"),
         ("GOPROXY", "GOPROXY=http://evil.invalid"),      # substitutes the module source
-        ("GOSUMDB", "GOSUMDB=off"),
+        ("HOME", "HOME=/tmp/fakehome"),                  # moves the default GOENV file
+        ("XDG_CONFIG_HOME", "XDG_CONFIG_HOME=/tmp/cfg"),
         ("PATH", "PATH=/tmp/fake:/usr/bin"),             # substitutes the `go` binary itself
+        ("BASH_ENV", "BASH_ENV=/tmp/rc"),
         ("LD_PRELOAD", "LD_PRELOAD=/tmp/x.so"),
         ("DYLD_INSERT_LIBRARIES", "DYLD_INSERT_LIBRARIES=/tmp/x.dylib"),
         ("CC", "CC=/tmp/fake-cc"),
         ("CGO_CFLAGS", "CGO_CFLAGS=-fplugin=/tmp/x.so"),
+        ("GIT_SSH_COMMAND", "GIT_SSH_COMMAND=/tmp/x"),   # run when go fetches over ssh
+        ("HTTPS_PROXY", "HTTPS_PROXY=http://evil.invalid:8080"),  # routes the token via a proxy
+        ("https_proxy", "https_proxy=http://evil.invalid:8080"),  # the lowercase spelling too
+        ("SSL_CERT_FILE", "SSL_CERT_FILE=/tmp/ca.pem"),  # trusts a MITM CA
+        ("STRIPE_TOKEN", "STRIPE_TOKEN=sk_test_x"),      # vendor key, but no --env-prefix given
         ("VENDOR_TEST_NAME_MATCH", "VENDOR_TEST_NAME_MATCH=Test"),  # disables the PASS check
     ]
 
-    def test_env_file_cannot_set_a_build_or_exec_influencing_key(self):
+    def test_env_file_key_must_be_on_the_allowlist(self):
         for key, line in self.REFUSED_KEYS:
             with self.subTest(key=key):
                 res, _ = self._run_runner(self._GOOD_ENV + line + "\n")
                 out = res.stdout + res.stderr
-                self.assertNotEqual(res.returncode, 0,
-                                    f"env file was allowed to set {key}: {out[-300:]}")
+                self.assertEqual(res.returncode, 2,
+                                 f"env file was allowed to set {key}: {out[-300:]}")
                 self.assertIn(f"refuse env key '{key}'", out)
 
     def test_env_file_still_accepts_ordinary_vendor_config(self):
-        """Anti-vacuity, and the usability half: the refuse-list must not block the vendor
-        configuration the env file exists to carry. `ENV` in particular stays allowed — here
-        it is the environment label (dev/staging/prod), not the POSIX sh startup file, and
-        this runner never spawns an interactive sh."""
+        """Anti-vacuity, and the usability half: the allowlist must admit the vendor
+        configuration the env file exists to carry, once its prefix is declared. `ENV` in
+        particular stays allowed — here it is the environment label (dev/staging/prod), not the
+        POSIX sh startup file, and this runner never spawns an interactive sh."""
         ok = (self._GOOD_ENV + "STRIPE_BASE_URL=https://api.sandbox.example\n"
-              "STRIPE_TEST_ACCOUNT=acct_test_1\nCONFIG_DIR=/tmp/cfg\n"
-              "VENDOR_MAX_CALLS=5\nVENDOR_TEST_TIMEOUT=60s\nVENDOR_TEST_PARALLELISM=2\n")
-        res, _ = self._run_runner(ok, pkg="-count=0")     # stop before `go test`, after parsing
-        out = res.stdout + res.stderr
-        self.assertNotIn("refuse env key", out, "the refuse-list rejected ordinary config")
-        self.assertIn("invalid go-package", out, "expected to reach the package check")
+              "STRIPE_TEST_ACCOUNT=acct_test_1\nSTRIPE_TOKEN=sk_test_abc\nCONFIG_DIR=/tmp/cfg\n"
+              "VENDOR_MAX_CALLS=5\nVENDOR_TEST_TIMEOUT=60s\nVENDOR_TEST_PARALLELISM=2\n"
+              "INTEGRATION_ALLOW_DESTRUCTIVE=1\n")
+        for opts in (("--env-prefix", "STRIPE_"), ("--env-prefix=STRIPE_",)):
+            with self.subTest(opts=opts):
+                res, _ = self._run_runner(ok, pkg="-count=0", opts=opts)  # stop after parsing
+                out = res.stdout + res.stderr
+                self.assertNotIn("refuse env key", out, "the allowlist rejected ordinary config")
+                self.assertIn("invalid go-package", out, "expected to reach the package check")
+
+    def test_a_declared_prefix_cannot_admit_the_integrity_marker(self):
+        res, _ = self._run_runner(self._GOOD_ENV + "VENDOR_TEST_NAME_MATCH=Test\n",
+                                  opts=("--env-prefix", "VENDOR_"))
+        self.assertEqual(res.returncode, 2)
+        self.assertIn("refuse env key 'VENDOR_TEST_NAME_MATCH'", res.stdout + res.stderr)
+
+    def test_env_prefix_must_be_well_formed_and_not_a_tooling_family(self):
+        for prefix, needle in (("stripe_", "invalid --env-prefix"), ("STRIPE", "invalid --env-prefix"),
+                               ("", "invalid --env-prefix"), ("GIT_", "refuse --env-prefix"),
+                               ("HTTPS_", "refuse --env-prefix"), ("LD_", "refuse --env-prefix"),
+                               ("CGO_", "refuse --env-prefix")):
+            with self.subTest(prefix=prefix):
+                res, _ = self._run_runner(self._GOOD_ENV, opts=("--env-prefix", prefix))
+                self.assertEqual(res.returncode, 2, res.stdout + res.stderr)
+                self.assertIn(needle, res.stdout + res.stderr)
 
     def test_the_name_match_marker_comes_from_the_ambient_env_not_the_file(self):
         """The marker is this runner's own integrity parameter. A repo with a different
@@ -1036,13 +1302,14 @@ class RunnerScriptTests(unittest.TestCase):
         self.assertNotEqual(res.returncode, 0)
         self.assertNotIn(secret, res.stdout + res.stderr)
 
-    def _fake_go_run(self, go_body, pkg="./internal/pkg/x", args=("-run", "Integration")):
+    def _fake_go_run(self, go_body, pkg="./internal/pkg/x", args=("-run", "Integration"),
+                     env_extra="", opts=()):
         """Run the runner against a fake `go` (on PATH) that records its argv and then runs
         `go_body`. Returns (CompletedProcess, argv_file). Needs bash, not the real toolchain."""
         root = tempfile.mkdtemp(prefix="tp-runner-")
         self.addCleanup(shutil.rmtree, root, ignore_errors=True)
         with open(os.path.join(root, "env"), "w", encoding="utf-8") as fh:
-            fh.write(self._GOOD_ENV)
+            fh.write(self._GOOD_ENV + env_extra)
         bindir = os.path.join(root, "bin"); os.makedirs(bindir)
         argv_out = os.path.join(root, "argv.txt")
         with open(os.path.join(bindir, "go"), "w", encoding="utf-8") as fh:
@@ -1051,11 +1318,47 @@ class RunnerScriptTests(unittest.TestCase):
         env = dict(os.environ); env["PATH"] = bindir + os.pathsep + env.get("PATH", "")
         env["TMPDIR"] = root  # runner's mktemp must land in a writable dir (sandbox denies OS default)
         try:
-            res = subprocess.run(["bash", RUNNER, os.path.join(root, "env"), pkg, *args],
+            res = subprocess.run(["bash", RUNNER, *opts, os.path.join(root, "env"), pkg, *args],
                                  cwd=root, env=env, capture_output=True, text=True, timeout=30)
         except OSError as exc:
             self.skipTest(f"cannot exec bash: {exc}")
         return res, argv_out
+
+    _TOKEN = "sk_test_51Hq*[x]?TOKEN_MUST_NOT_APPEAR"
+
+    def test_credential_in_output_is_redacted_and_fails_the_run(self):
+        """A test that prints the token would put it in the terminal, the CI log and a model's
+        context. The runner replaces it while streaming and fails a green run with exit 5. The
+        token carries glob characters on purpose: the replacement must be literal."""
+        body = ("printf '=== RUN   TestFake_Integration\\n    x_test.go:9: auth header Bearer %s\\n"
+                "    x_test.go:10: base https://api.sandbox.example\\n"
+                "--- PASS: TestFake_Integration (0.00s)\\nPASS\\nok\\tpkg\\t0.001s\\n' \"$STRIPE_TOKEN\"\nexit 0\n")
+        env_extra = (f"STRIPE_TOKEN={self._TOKEN}\nSTRIPE_BASE_URL=https://api.sandbox.example\n")
+        res, _ = self._fake_go_run(body, env_extra=env_extra, opts=("--env-prefix", "STRIPE_"))
+        out = res.stdout + res.stderr
+        self.assertEqual(res.returncode, 5, out)
+        self.assertNotIn(self._TOKEN, out)
+        self.assertIn("auth header Bearer [REDACTED]", out)
+        self.assertIn("base https://api.sandbox.example", out,
+                      "a value under a non-credential name must not be redacted")
+        self.assertIn("credential value", out)
+
+    def test_clean_output_with_credentials_configured_still_passes(self):
+        """The other half: configuring a token that the tests never print is a normal green run."""
+        body = ("printf '=== RUN   TestFake_Integration\\n--- PASS: TestFake_Integration (0.00s)\\n"
+                "PASS\\nok\\tpkg\\t0.001s\\n'\nexit 0\n")
+        res, _ = self._fake_go_run(body, env_extra=f"STRIPE_TOKEN={self._TOKEN}\n",
+                                   opts=("--env-prefix", "STRIPE_"))
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+
+    def test_credential_leak_keeps_a_failing_go_status(self):
+        body = ("printf -- '--- FAIL: TestFake_Integration (0.00s)\\n    token %s\\nFAIL\\n' \"$STRIPE_TOKEN\"\nexit 1\n")
+        res, _ = self._fake_go_run(body, env_extra=f"STRIPE_TOKEN={self._TOKEN}\n",
+                                   opts=("--env-prefix", "STRIPE_"))
+        out = res.stdout + res.stderr
+        self.assertEqual(res.returncode, 1, out)
+        self.assertNotIn(self._TOKEN, out)
+        self.assertIn("credential value", out)
 
     def test_valid_input_execs_expected_go_command(self):
         # positive end-to-end: valid input must exec exactly

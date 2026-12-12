@@ -111,7 +111,7 @@ def norm_func(src: str, name: str) -> str:
 
 def norm_method(src: str, recv_type: str, name: str) -> str:
     """Like norm_func but for a receiver method `func (x *RecvType) name(...)` — so the
-    cost-enforcement methods (callBudget.spend, budgetTransport.RoundTrip) are drift-guarded too."""
+    enforcement method (vendorTransport.RoundTrip) is drift-guarded too."""
     start = re.compile(r"func\s*\(\s*\w+\s+\*?" + re.escape(recv_type) + r"\s*\)\s*" + re.escape(name) + r"\(")
     started, depth, out = False, 0, []
     for ln in src.splitlines():
@@ -196,13 +196,49 @@ def go_call_arities(text, name):
 HELPERS = ("isProdVendorTarget", "assertTestAccount", "requireVendorIntegration",
            "assertVendorDestructiveSafe", "maskID", "redactURL", "unwrapURLErr",
            "parseRetryAfter", "getHonoringRateLimit", "grpcTargetHost", "isProdGRPCTarget",
-           "vendorMaxCalls", "newVendorBudget", "newBudgetTransport",
+           "vendorMaxCalls", "spendVendorCall", "newVendorTransport",
            "redactGRPCTarget", "requireVendorGRPCIntegration",
            "assertVendorGRPCDestructiveSafe")
 
-# Receiver methods are not matched by norm_func; guard them separately — these two are where
-# the cost cap is actually enforced, so a doc/fixture drift here would be a real safety hole.
-METHODS = (("callBudget", "spend"), ("budgetTransport", "RoundTrip"))
+# Receiver methods are not matched by norm_func; guard them separately — RoundTrip is where the
+# host/method guard and the cost cap are enforced, so a doc/fixture drift here is a safety hole.
+METHODS = (("vendorTransport", "RoundTrip"),)
+
+# Declarations the helpers depend on that are neither funcs nor methods. The run budget is a
+# package-level counter on purpose; turning it back into a per-transport field would compile
+# and drift unnoticed without this.
+DECLS = (r"type vendorTransport struct", r"var vendorCallsUsed int32")
+
+
+def norm_decl(src: str, start: str) -> str:
+    """A `type X struct {…}` block or a one-line `var` declaration, comments and whitespace
+    stripped, found by the regex `start` at the beginning of a line."""
+    pat = re.compile(r"^\s*" + start)
+    started, depth, out = False, 0, []
+    for ln in src.splitlines():
+        code = _strip_line_comment(ln)
+        if not started:
+            if not pat.search(ln):
+                continue
+            started = True
+        out.append(code)
+        depth += _brace_delta(code)
+        if depth == 0:
+            break
+    return "".join("".join(out).split())
+
+
+def helper_digest(src: str) -> str:
+    """sha256 (first 12 hex) over every normalized helper, method and declaration body — the
+    value go-baseline.md's version line must carry."""
+    import hashlib
+    parts = [norm_func(src, h) for h in HELPERS]
+    parts += [norm_method(src, r, m) for r, m in METHODS]
+    parts += [norm_decl(src, d) for d in DECLS]
+    return hashlib.sha256("\n".join(parts).encode("utf-8")).hexdigest()[:12]
+
+
+VERSION_LINE = re.compile(r"go-baseline (\d{4}-\d{2}-\d{2}) \(helpers sha256:([0-9a-f]{12})\)")
 
 
 class Frontmatter(unittest.TestCase):
@@ -216,6 +252,39 @@ class Frontmatter(unittest.TestCase):
 
     def test_allowed_tools(self):
         self.assertIn("allowed-tools:", SKILL_TEXT)
+
+    RUNNER_RULE = "Bash(bash ${CLAUDE_SKILL_DIR}/scripts/run_vendor_integration.sh *)"
+
+    def _allowed_tools(self):
+        fm = SKILL_TEXT.split("---")[1]
+        line = next(l for l in fm.splitlines() if l.startswith("allowed-tools:"))
+        return [e.strip() for e in re.split(r",\s*(?![^()]*\))", line.split(":", 1)[1])]
+
+    def test_only_the_runner_is_auto_approved(self):
+        """allowed-tools is an auto-approval surface. `Bash(go test*)` / `go build*` / `go vet*`
+        also approve `-exec`, `-toolexec`, `-vettool` — an arbitrary program, past every runner
+        check. The only Bash entry must be the runner, by the skill's own absolute path."""
+        bash = [e for e in self._allowed_tools() if e.startswith("Bash(")]
+        self.assertEqual([self.RUNNER_RULE], bash)
+
+    def test_the_documented_command_is_the_one_approved(self):
+        """The other direction: the command SKILL.md tells the model to run must match the rule,
+        or every run asks for permission (the old relative rule never matched the documented
+        absolute-path invocation)."""
+        prefix = self.RUNNER_RULE[len("Bash("):-len(" *)")] + " "
+        execution = md_section(SKILL_TEXT, "Execution")
+        cmds = [l.strip() for l in _code_fences(execution).splitlines()
+                if "run_vendor_integration.sh" in l]
+        self.assertTrue(cmds, "Execution shows no runner command")
+        for cmd in cmds:
+            self.assertTrue(cmd.startswith(prefix), f"documented command not auto-approved: {cmd}")
+
+    def test_the_allowlist_parser_still_detects(self):
+        """Synthetic input for the two tests above: an extra go rule must show up."""
+        fm_line = "allowed-tools: Read, Bash(go test*), " + self.RUNNER_RULE
+        entries = [e.strip() for e in re.split(r",\s*(?![^()]*\))", fm_line.split(":", 1)[1])]
+        self.assertIn("Bash(go test*)", entries)
+        self.assertIn(self.RUNNER_RULE, entries)
 
     def test_line_budget(self):
         self.assertLessEqual(len(SKILL_LINES), 500, f"SKILL.md is {len(SKILL_LINES)} lines")
@@ -314,6 +383,9 @@ class Commands(unittest.TestCase):
         self.assertIn("no test PASSED", sh)                  # all-skip / zero-execution guard
         self.assertIn("none matching", sh)                   # integration-name-match guard
         self.assertNotIn('source "$envfile"', sh)            # env file parsed as data, never executed
+        self.assertIn("if ! env_key_is_allowed", sh)         # env-file keys: allowlist, not denylist
+        self.assertNotIn("env_key_is_refused", sh)
+        self.assertIn("| redact_stream | tee", sh)           # credential redaction is in the pipe
 
 
 class GateParity(unittest.TestCase):
@@ -345,11 +417,35 @@ class VendorExamples(unittest.TestCase):
     def setUp(self):
         self.ex = read(os.path.join(REFS_DIR, "vendor-examples.md"))
 
-    def test_uses_call_budget_in_chain(self):
-        # #2: the budget must actually be in the call chain, not just an env var.
-        self.assertIn("newVendorBudget(t)", self.ex)
-        self.assertTrue("getHonoringRateLimit" in self.ex or "budget.spend(t)" in self.ex,
-                        "example does not spend the call budget before a real call")
+    def test_every_example_http_call_goes_through_vendor_transport(self):
+        """The host guard, the prod-write refusal and the budget live in vendorTransport. An
+        example built on http.DefaultClient would teach the one path that skips all three."""
+        code = _code_fences(self.ex)
+        self.assertNotIn("http.DefaultClient", code)
+        clients = re.findall(r"&http\.Client\{[^}]*\}", code)
+        self.assertGreaterEqual(len(clients), 2, "the client examples disappeared")
+        for c in clients:
+            self.assertIn("newVendorTransport(t,", c, f"client without vendorTransport: {c}")
+        self.assertIn("getHonoringRateLimit", code)
+
+    def test_grpc_example_charges_the_budget(self):
+        grpc = _code_fences(self.ex.split("## gRPC mutation test", 1)[1].split("## Run Commands", 1)[0])
+        rpcs = len(re.findall(r"client\.CreateResource\(", grpc))
+        self.assertGreaterEqual(rpcs, 1)
+        self.assertEqual(rpcs, grpc.count("spendVendorCall(t)"),
+                         "each gRPC call in the example must be preceded by spendVendorCall(t)")
+
+    def test_mutation_example_cleans_up_and_keeps_the_account_out_of_the_key(self):
+        mut = self.ex.split("## Mutation test", 1)[1].split("## gRPC mutation test", 1)[0]
+        self.assertIn("t.Cleanup(", mut)
+        key_line = next(l for l in mut.splitlines() if "idemKey :=" in l)
+        self.assertNotIn("account", key_line, "the idempotency key must not embed the raw account ID")
+
+    def test_run_commands_declare_the_vendor_prefix(self):
+        runs = [l for l in self.ex.splitlines() if l.startswith("bash ") and "run_vendor_integration.sh" in l]
+        self.assertGreaterEqual(len(runs), 2)
+        for l in runs:
+            self.assertIn("--env-prefix <VENDOR>_", l)
 
     def test_no_skip_on_rate_limit(self):
         # #1: the old t.Skipf-on-429 anti-pattern (a persistent 429 false-greens CI) is gone.
@@ -361,9 +457,9 @@ class VendorExamples(unittest.TestCase):
         self.assertIn("vendor.NewClient", self.ex)
         self.assertIn("client.GetResource", self.ex)
 
-    def test_client_uses_budget_transport(self):
-        # #1: the client path budgets at the transport (catches internal retries).
-        self.assertIn("newBudgetTransport(t, nil)", self.ex)
+    def test_client_uses_vendor_transport(self):
+        # the client path is guarded and budgeted at the transport (catches internal retries).
+        self.assertIn("newVendorTransport(t, nil)", self.ex)
 
     def test_rate_limit_retry_is_two(self):
         # #2: the raw example uses maxRetries=2 (not 3).
@@ -416,6 +512,44 @@ class HelperConsistency(unittest.TestCase):
             self.assertTrue(doc, f"{recv}.{name} not found in SKILL.md")
             self.assertTrue(fix, f"{recv}.{name} not found in fixture")
             self.assertEqual(doc, fix, f"{recv}.{name}: SKILL.md and fixture bodies differ")
+
+    def test_declarations_identical_doc_vs_fixture(self):
+        _FIXTURE = load_fixture_source()
+        for decl in DECLS:
+            doc, fix = norm_decl(self.skill, decl), norm_decl(_FIXTURE, decl)
+            with self.subTest(decl=decl):
+                self.assertTrue(doc, f"{decl} not found in go-baseline.md")
+                self.assertEqual(doc, fix, f"{decl}: go-baseline.md and fixture differ")
+
+    def test_baseline_version_line_matches_the_helpers(self):
+        """Copies of the helpers live in other repositories with no link back. The version line
+        lets a reader tell which one a repo carries; it is only trustworthy if a helper edit
+        cannot ship without changing it, so the hash is recomputed here."""
+        found = VERSION_LINE.findall(BASELINE_TEXT)
+        self.assertEqual(1, len(found), "go-baseline.md must carry exactly one version line")
+        self.assertEqual(helper_digest(BASELINE_TEXT), found[0][1],
+                         "a helper changed: update the go-baseline version line (date + sha256)")
+
+    def test_helper_digest_sees_a_one_token_change(self):
+        """Anti-vacuity for the test above: the digest must move when a single helper token does."""
+        mutated = BASELINE_TEXT.replace("if len(id) <= 8 {", "if len(id) <= 4 {")
+        self.assertNotEqual(mutated, BASELINE_TEXT, "probe edit applied 0 times")
+        self.assertNotEqual(helper_digest(BASELINE_TEXT), helper_digest(mutated))
+
+    def test_exemplar_helper_copies_match_the_baseline(self):
+        """llm_eval's good.md says its helpers are "copied verbatim from go-baseline.md". After a
+        helper change that claim silently went false (old maskID, old assertTestAccount) while
+        the grader still passed it. Every helper the exemplar defines must equal the baseline."""
+        good = read(os.path.join(os.path.dirname(__file__), "llm_eval", "vendor_charge_http", "good.md"))
+        copied = [h for h in HELPERS if ("func " + h + "(") in good]
+        self.assertGreaterEqual(len(copied), 5, "the exemplar's helper copies disappeared")
+        for h in copied:
+            with self.subTest(helper=h):
+                self.assertEqual(norm_func(BASELINE_TEXT, h), norm_func(good, h))
+        if "var vendorCallsUsed" in good:
+            self.assertEqual(norm_decl(BASELINE_TEXT, DECLS[1]), norm_decl(good, DECLS[1]))
+        self.assertEqual(VERSION_LINE.findall(BASELINE_TEXT), VERSION_LINE.findall(good),
+                         "the exemplar must carry the baseline's current version line")
 
     def test_helper_call_sites_match_definition_arity(self):
         corpus = "\n".join([
@@ -530,7 +664,8 @@ class NormativeRuleGuards(unittest.TestCase):
     SKIP_VS_FAIL = {
         "Run gate unset (`THIRDPARTY_INTEGRATION != 1`)": "`t.Skip` (not requested)",
         "Gate set, a required var missing/empty": "`t.Fatalf`",
-        "Gate set, target is prod/live (ENV, host not on `VENDOR_SANDBOX_HOSTS`, or non-test account) without `INTEGRATION_ALLOW_PROD=1`": "`t.Fatalf`",
+        "Gate set, target is prod/live (ENV, or host not on `VENDOR_SANDBOX_HOSTS`) without `INTEGRATION_ALLOW_PROD=1`": "`t.Fatalf`",
+        "Gate set, account not on `VENDOR_TEST_ACCOUNTS` (no flag lifts this)": "`t.Fatalf`",
         "Gate set, destructive op without `INTEGRATION_ALLOW_DESTRUCTIVE=1`": "`t.Skip` (opt-in tier — keep in a separate CI job)",
     }
 
@@ -570,6 +705,12 @@ class NormativeRuleGuards(unittest.TestCase):
         self.assertIn("`VENDOR_MAX_CALLS` (default 20)", section)
         self.assertIn("classify the failure as `rate-limit`, never `contract`", section)
         self.assertIn("Never log tokens, API keys, or raw customer/tenant/account", section)
+        # Added with vendorTransport / the run budget / the Retry-After cap / maskID threshold.
+        self.assertIn("to a non-sandbox host it sends only `GET`/`HEAD`/`OPTIONS`", section)
+        self.assertIn("Cap real calls per package run", section)
+        self.assertIn("is a `rate-limit` failure at once", section)
+        self.assertIn("`acct_live_12345` → `ac***45`", section)
+        self.assertIn("charge each RPC with `spendVendorCall(t)`", section)
         # and the count claimed by the heading's own framing
         numbered = re.findall(r"(?m)^(\d+)\. \*\*", section)
         self.assertEqual([str(i) for i in range(1, 10)], numbered,
@@ -579,6 +720,8 @@ class NormativeRuleGuards(unittest.TestCase):
         pattern = md_section(SKILL_TEXT, "Required Pattern")
         self.assertIn("**max 2 retries (3 total attempts)**", pattern)
         self.assertIn("`getHonoringRateLimit` is called with `maxRetries=2`", pattern)
+        # The override's scope: it admits reads to a non-sandbox host, never a non-test account.
+        self.assertIn("`INTEGRATION_ALLOW_PROD=1` does not lift the account check", pattern)
         safety = md_section(SKILL_TEXT, "Safety Rules")
         self.assertIn("Keep timeout strict (for example 10-30s)", safety)
 

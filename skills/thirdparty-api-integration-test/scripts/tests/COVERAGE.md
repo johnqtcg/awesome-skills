@@ -1,8 +1,8 @@
 # thirdparty-api-integration-test — Test Coverage
 
 Four layers. Contract tests check the *docs* (SKILL.md + the extracted `references/go-baseline.md`);
-behavioral tests compile and run a real Go fixture; the two are tied together by a full-body
-helper comparison so the doc and the tested code cannot drift.
+behavioral tests compile and run a real Go fixture and the real runner; the two are tied together
+by a full-body helper comparison so the doc and the tested code cannot drift.
 
 The Go safety helpers live in `references/go-baseline.md` (extracted from SKILL.md to keep it
 lean); the contract suite reads SKILL.md and that baseline together.
@@ -11,70 +11,76 @@ lean); the contract suite reads SKILL.md and that baseline together.
 
 | Group | Validates |
 |-------|-----------|
-| `Frontmatter` | name, third-party description, allowed-tools, SKILL.md ≤ 500 lines |
+| `Frontmatter` | name, third-party description, SKILL.md ≤ 500 lines; `allowed-tools` auto-approves **only** the runner by `${CLAUDE_SKILL_DIR}` (no `go test*`/`go build*`/`go vet*`, which also approve `-exec`/`-toolexec`/`-vettool`), and the command SKILL.md's Execution section tells the model to run matches that rule (both directions, + a synthetic-input test for the entry parser) |
 | `SafetyRules` | Skip-vs-Fail documented; prod-host fail-closed (`IsAbs`/`Hostname`/scheme + `VENDOR_SANDBOX_HOSTS`); `VENDOR_TEST_ACCOUNTS` required; HTTP **and gRPC** destructive rules (flag, prod-forbidden, idempotency); cost budget; Retry-After/rate-limit; ID masking; gRPC specifics; the false "Shared with" claim is gone |
-| `Commands` | every real run command carries `-count=1`; the runner itself fixes `-tags`/`-count`/`-timeout`/`-p`/`-parallel`/`-v`, restricts extra args to a strict allowlist (so `-test.count`/`-test.timeout`/`-args` can't slip in), refuses a `-`-leading package, parses (never `source`s) the env file, and reports a green run as failure unless a marker-matching (`Integration`) test actually PASSED |
+| `Commands` | every real run command carries `-count=1`; the runner itself fixes `-tags`/`-count`/`-timeout`/`-p`/`-parallel`/`-v`, restricts extra args to a strict allowlist, refuses a `-`-leading package, parses (never `source`s) the env file through an **allowlist** (`env_key_is_allowed`, no denylist function left), pipes the output through `redact_stream`, and reports a green run as failure unless a marker-matching (`Integration`) test actually PASSED |
 | `GateParity` | the (separate) gate carries resolved-host + account validation, Full/Scaffold/Blocked, skip-vs-fatal; output-contract has the `(cached)`/skip≠pass CI-integrity rules |
-| `HelperConsistency` | the 17 safety helpers **and** the 2 receiver methods (`callBudget.spend`, `budgetTransport.RoundTrip`) have **identical full normalized bodies** across SKILL.md + `go-baseline.md` and the fixture; comment stripping AND brace counting are string-aware (a `://` or `{`/`}` inside a Go string is not mistaken for a comment or a boundary); every doc call-site arity matches the definition |
+| `VendorExamples` | every `&http.Client{…}` in the examples uses `newVendorTransport` and no code uses `http.DefaultClient`; each gRPC call is preceded by `spendVendorCall(t)`; the mutation example has `t.Cleanup` and keeps the raw account out of the idempotency key; every run command declares `--env-prefix <VENDOR>_`; `getHonoringRateLimit` is called with `maxRetries=2` |
+| `HelperConsistency` | the 17 safety helpers, the 1 receiver method (`vendorTransport.RoundTrip`) and the 2 declarations (`type vendorTransport struct`, `var vendorCallsUsed int32`) have **identical normalized bodies** in `go-baseline.md` and the fixture; the go-baseline **version line** carries the sha256 of those bodies (a helper edit without a new version line fails, + an anti-vacuity probe that a one-token edit moves the hash); every helper the `llm_eval` good exemplar copies equals the baseline and carries the same version line (its "copied verbatim" claim had gone false once); comment stripping AND brace counting are string-aware; every doc call-site arity matches the definition |
 | `CoverageDoc` | the counts stated in *this file* are derived from the source (`def test_` count, `len(HELPERS)`) and asserted, so a stale number is a test failure — not silent drift |
-| `NormativeRuleGuards` | the Skip-vs-Fail cells, the **nine** "executable" vendor rules *and the words that carry their direction* (allowlist vs denylist, require vs may, forbidden vs permitted), the retry cap, the timeout band, the build tag in every document, `disable-model-invocation: true`, and the "separate file, not shared" claim (with a synthetic-input test for that detector); plus the quality rubric's tiers and its reachability |
+| `NormativeRuleGuards` | the Skip-vs-Fail cells (incl. the account row no flag lifts), the **nine** "executable" vendor rules *and the words that carry their direction* — including the transport's GET/HEAD/OPTIONS-only rule, "per package run", "a `rate-limit` failure at once", the `maskID` example and the gRPC `spendVendorCall` rule — the retry cap, the `INTEGRATION_ALLOW_PROD` scope, the timeout band, the build tag in every document, `disable-model-invocation: true`, and the "separate file, not shared" claim; plus the quality rubric's tiers and its reachability |
 | `ShippedSurfaceIntegrity` | code fences balanced (+ a synthetic-input test for the detector), reference pointers resolve both ways, intra-document anchors resolve |
 
 ## Behavioral Tests (`test_behavioral_integration.py`)
 
-Compiles a real Go fixture and runs it under many env configs, asserting ACTUAL behavior:
+Compiles a real Go fixture and runs it under many env configs, asserting ACTUAL behavior. The
+vendor is a canned `http.RoundTripper` (`rtFunc`), so **no test opens a socket** — the six tests
+that used `httptest` or dialed a port used to skip in sandboxes that deny sockets, and now run
+everywhere `go` does.
 
 - gate: unset→skip; missing base URL→fail; missing account→fail; prod ENV→fail; bare host
   (scheme-less, not absolute)→fail; no sandbox allowlist→fail; host-off-allowlist→fail; no
   account allowlist→fail; account-off-list→fail; prod READ override (`INTEGRATION_ALLOW_PROD=1`)→pass;
-  valid sandbox→pass. (Each is an independent test — see the same-named `test_*` methods.)
-- destructive (HTTP): no flag→skip; missing idempotency→fail; prod target + both flags→fail; valid→pass.
-- destructive (gRPC): `assertVendorGRPCDestructiveSafe` mirrors the HTTP gate — no flag→skip;
-  missing idempotency→fail; prod target + both flags→fail; valid sandbox→pass.
-- cost budget: exceeding `VENDOR_MAX_CALLS`→fail; within→pass.
-- masking / redaction: an off-list account fatal masks the raw account; a prod-URL fatal redacts
-  the URL; a **failed request** and a **failed request-build** inside `getHonoringRateLimit` (both
-  yield a `*url.Error` whose string embeds the full URL) are unwrapped via `unwrapURLErr` so a
-  token in the query never leaks.
-- real Retry-After: `parseRetryAfter` handles seconds/HTTP-date/empty/negative and **clamps a
-  huge value to 24h** (a raw `secs * time.Second` would overflow int64 to a negative near-immediate
-  retry); a transient 429 is retried (attempts prove the honor loop ran) and succeeds; a
-  **persistent 429 FAILS (classified rate-limit), never skips** — spending the call budget each attempt.
-- cost budget: exceeding `VENDOR_MAX_CALLS`→fail; within→pass; and the budget is spent inside
-  `getHonoringRateLimit` (the doc example's call chain, guarded cross-file).
-- gRPC gate (closed): `requireVendorGRPCIntegration` mirrors the HTTP gate for gRPC targets —
-  unset→skip; missing target/account, prod ENV, host off the sandbox allowlist, or an unknown
-  resolver (`xds:///…`, fail-closed) → fail; valid sandbox target → pass. `grpcTargetHost`
-  restricts the resolver scheme to `dns`/`passthrough`/none.
-- budget at the TRANSPORT: `budgetTransport` counts every real request (incl. a client's
-  internal retries) and errors past `VENDOR_MAX_CALLS` — so a client-path call can't bypass
-  the cost cap.
-- retry unification: `getHonoringRateLimit` is called with `maxRetries=2` in the example and
-  fixture, matching the "max 2 retries (3 attempts)" rule.
-- real HTTP: contract (status+body), bounded retry (3×), context timeout→`DeadlineExceeded`.
+  valid sandbox→pass; an **empty account with a trailing comma in `VENDOR_TEST_ACCOUNTS`**→fail.
+- destructive (HTTP and gRPC): no flag→skip; missing idempotency→fail; prod target + both
+  flags→fail; valid→pass.
+- `vendorTransport` guard matrix (7 cases, one fixture build): sandbox GET/POST pass; a
+  production GET without the override, a production POST or DELETE under every flag, and a
+  sandbox POST under `ENV=prod` are refused **with the base transport seeing 0 requests**, and
+  the refusal never prints the URL's path or query token.
+- redirect: a sandbox host answering `302 → production` is stopped at the redirect hop (base saw
+  exactly 1 request).
+- `getHonoringRateLimit` wraps its `base` in `vendorTransport` itself: given a plain transport
+  and a production URL it fails with the guard's refusal and `sent=0`.
+- budget: the transport cap holds (base saw exactly 2 of 3); the budget spans tests — two
+  subtests of 2 calls under `VENDOR_MAX_CALLS=3` fail on the 4th call (`4 > 3`); the transport
+  and `spendVendorCall` share one counter (`3 > 2`); `spendVendorCall` alone fails past the cap.
+- Retry-After: `parseRetryAfter` handles seconds/HTTP-date/empty/negative and clamps a huge
+  value to 24h; a transient 429 is retried (attempts=3) and succeeds; a persistent 429 FAILS
+  (classified rate-limit, attempts=3), never skips; a **`Retry-After` above the cap fails after
+  one request** (`attempts=1`, "longer than the 50ms cap").
+- masking / redaction: `maskID` (`acct_live_12345`→`ac***45`, 8 characters or fewer→`***`); an
+  off-list account fatal masks the raw account; a prod-URL fatal redacts the URL; a failed request
+  and a failed request-build inside `getHonoringRateLimit` (both a `*url.Error` embedding the full
+  URL) are unwrapped so a query token never leaks — the request-failure case asserts the
+  transport error was actually reached.
+- gRPC gate (closed): `requireVendorGRPCIntegration` mirrors the HTTP gate; `grpcTargetHost`
+  restricts the resolver scheme to `dns`/`passthrough`/none; `xds:///…` fails closed.
+- contract (status + body) and context timeout → `DeadlineExceeded`, both through `vendorTransport`.
 - `-count=1` cache proof: a plain re-run prints `(cached)`; `-count=1` forces execution.
-- runner (`run_vendor_integration.sh`, bash-only, no `go` needed): a missing required var exits
-  non-zero; env-file code (`X=$(touch …)`) is **not executed** (parsed as data, never `source`d);
-  extra args are allowlisted, so `-count`/`-tags`/`-p`/`-parallel`, their `-test.count`/
-  `-test.timeout` forms, and `-args` are all refused; a `-`-leading package is refused;
-  `VENDOR_TEST_TIMEOUT` is clamped to `[1s, 3600s]` (both `0s` and `999999h` refused);
-  `VENDOR_TEST_PARALLELISM` is capped to `[1,4]`; and the **env file cannot set a build- or
-  exec-influencing key** — `GOFLAGS`/`GOTOOLCHAIN`/`GOROOT`/`GOPROXY`/`GOSUMDB`/`PATH`/`LD_*`/
-  `DYLD_*`/`CC`/`CGO_*` and `VENDOR_TEST_NAME_MATCH` are all refused, while ordinary vendor
-  config (incl. `ENV`) still passes, and a refusal never echoes the value. A fake `go` on PATH proves (a) valid input execs
-  exactly `test -tags=integration -count=1 -timeout=300s -p=1 -parallel=1 -v <pkg> <extras>`;
-  (b) a run where every test **SKIPs** is a failure; and (c) a run where only a **non-marker**
-  (unit) test passes is a failure — only a passing `…Integration` test counts (anti-false-green).
+- runner (`run_vendor_integration.sh`, bash-only, no `go` needed — run under macOS `/bin/bash`
+  3.2 and bash 5): a missing required var exits non-zero; env-file code (`X=$(touch …)`) is **not
+  executed**; extra args are allowlisted; a `-`-leading package is refused; `VENDOR_TEST_TIMEOUT`
+  is clamped to `[1s, 3600s]`; `VENDOR_TEST_PARALLELISM` is capped to `[1,4]`; the **env file is
+  an allowlist** — 22 keys are refused (`GOFLAGS`, `GOCACHEPROG`, `GOENV`, `GOWORK`, `GOAUTH`,
+  `HOME`, `XDG_CONFIG_HOME`, `PATH`, `GIT_SSH_COMMAND`, `HTTPS_PROXY`, lowercase `https_proxy`,
+  `SSL_CERT_FILE`, an undeclared `STRIPE_TOKEN`, `VENDOR_TEST_NAME_MATCH`, …) while gate keys,
+  `ENV`, `CONFIG_DIR` and keys under `--env-prefix STRIPE_` (both spellings) pass; a declared
+  `VENDOR_` prefix still cannot admit `VENDOR_TEST_NAME_MATCH`; malformed prefixes and tooling
+  families (`GIT_`, `HTTPS_`, `LD_`, `CGO_`) are refused; a refusal never echoes the value. A fake
+  `go` on PATH proves (a) valid input execs exactly
+  `test -tags=integration -count=1 -timeout=300s -p=1 -parallel=1 -v <pkg> <extras>`; (b) an
+  all-SKIP run and (c) a run where only a non-marker test passes are failures; (d) a credential
+  value printed by a test (with glob characters in it) is shown as `[REDACTED]` and fails a green
+  run with exit 5, while a non-credential value stays visible; (e) a configured but unprinted
+  credential is a normal green run; (f) a leak on a failing run keeps go's exit status.
 
-The 17 safety helpers (incl. `maskID`/`redactURL`/`unwrapURLErr`/`parseRetryAfter`/
-`getHonoringRateLimit`/`grpcTargetHost`/`isProdGRPCTarget`/`requireVendorGRPCIntegration`/
-`assertVendorGRPCDestructiveSafe`) plus the 2 receiver methods (`callBudget.spend`,
-`budgetTransport.RoundTrip`) are kept token-identical to `references/go-baseline.md`; the contract
-suite compares their **full normalized bodies** and checks every doc call-site arity.
+The 17 safety helpers plus `vendorTransport.RoundTrip` and the two declarations are kept
+token-identical to `references/go-baseline.md`; the contract suite compares their **full
+normalized bodies** and checks every doc call-site arity.
 
-Skips (never fails) only on environment limits: no `go`, no writable temp dir, or a sandbox
-that denies opening a local socket — 5 tests bind an `httptest` server and 1 dials a refused
-port for the URL-redaction check. Drops inherited `GOROOT`. The 21 runner tests need only `bash`.
+Skips (never fails) only on environment limits: no `go`, no writable temp dir. Drops inherited
+`GOROOT`. The 26 runner tests need only `bash`.
 
 ## Skill-Output Eval (`test_llm_skill_eval.py`)
 
@@ -104,9 +110,8 @@ skill states for its `common-*` references.
 
 ## Combined Total
 
-**123 runnable test methods** = 52 contract + 60 behavioral + 11 skill-output (up to 6 of the
-behavioral open a local socket and skip under a sandbox that denies it; the runner tests need
-only bash).
+**145 runnable test methods** = 62 contract + 72 behavioral + 11 skill-output (no test needs a
+local socket; the runner tests need only bash).
 
 ## Known Gaps
 
@@ -115,12 +120,17 @@ only bash).
    test it emits. The remaining boundary is the *live* arm — the grader is proven to separate
    the hand-authored good and bad exemplars, which is not the same as proving a live model
    passes. Set `THIRDPARTY_SKILL_EVAL_CMD` to close that too.
-2. gRPC coverage: the gRPC *gate* **and the gRPC destructive gate** are now closed and
-   behaviorally tested (`requireVendorGRPCIntegration` skip/fail/pass, xds fail-closed, scheme
-   allowlist; `assertVendorGRPCDestructiveSafe` skip/valid/no-idempotency/prod-forbidden). What
-   remains a gap is a **live gRPC-server** fixture for the *runtime* specifics (status-code
-   assertion, per-RPC deadline, `conn.Close()`). That is an **intentional** gap: a real gRPC
-   fixture pulls the out-of-tree `google.golang.org/grpc` + protoc toolchain, which the offline
-   test harness (it drops `GOROOT` and has no module-proxy network) cannot fetch — a fixture that
-   always skips would add maintenance with zero signal. Those specifics stay as a concrete,
-   copy-pasteable example in `vendor-examples.md` + the checklist instead.
+2. gRPC coverage: the gRPC *gate*, the gRPC destructive gate and `spendVendorCall` are closed and
+   behaviorally tested. What remains a gap is a **live gRPC-server** fixture for the *runtime*
+   specifics (status-code assertion, per-RPC deadline, `conn.Close()`), and a per-RPC host/method
+   guard: gRPC calls do not pass `vendorTransport`, so a gRPC write is stopped only by the gate
+   helpers the test calls. That is an **intentional** gap: a real gRPC fixture (or a unary client
+   interceptor) pulls the out-of-tree `google.golang.org/grpc` + protoc toolchain, which the
+   offline harness (it drops `GOROOT` and has no module-proxy network) cannot fetch.
+3. `allowed-tools` matching is checked as text here — the rule and the documented command share
+   the `bash ${CLAUDE_SKILL_DIR}/scripts/run_vendor_integration.sh ` prefix. That Claude Code
+   expands `${CLAUDE_SKILL_DIR}` in both places comes from its skills documentation; no live
+   permission-prompt run has been recorded for this skill.
+4. Credential redaction keys on the env-file KEY NAME (`*TOKEN*`, `*SECRET*`, `*_KEY`, …, values of
+   8+ characters). A secret under an unrevealing name, or one exported in the ambient shell, is
+   not redacted; `maskID`/`redactURL` in the tests remain the primary control.
