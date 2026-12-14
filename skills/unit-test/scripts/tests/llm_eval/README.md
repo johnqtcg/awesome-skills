@@ -64,17 +64,37 @@ grader keeps no second copy of a documented threshold.
 
 ## Running a real model (opt-in)
 
-Set `UNIT_TEST_SKILL_EVAL_CMD` to a shell command that reads a prompt on stdin
-and writes the model's response to stdout, then run the suite:
+Set `UNIT_TEST_SKILL_EVAL_CMD` to a shell command that reads a prompt on stdin, runs in
+the current directory, and writes the model's response to stdout, then run the suite:
 
 ```bash
-export UNIT_TEST_SKILL_EVAL_CMD='claude -p --model claude-sonnet-5'   # example
+export UNIT_TEST_SKILL_EVAL_CMD='claude -p --model sonnet --setting-sources project,local --strict-mcp-config --permission-mode dontAsk --max-turns 40'
 python3 -m unittest discover -s scripts/tests -p 'test_*.py'
 ```
 
-`LiveSkillEval` builds the prompt (skill body + fixture source), runs the model,
-and grades the output with the same `grade()` used by the self-test. It runs **every**
-discovered fixture; narrow it with `UNIT_TEST_SKILL_EVAL_FIXTURE=<id>`.
+For each fixture `LiveSkillEval` makes a scratch module (`go.mod` + the fixture's
+`sut.go`), installs this skill under `.claude/skills/unit-test`, and sends a one-line
+request: `/unit-test Write unit tests for <target> in sut.go.` It grades the `_test.go`
+file the model wrote (or, if none, the code in its response) together with the
+response, using the same `grade()` as the self-test. It runs **every** discovered
+fixture; narrow it with `UNIT_TEST_SKILL_EVAL_FIXTURE=<id>`.
+
+It does not paste SKILL.md into the prompt or list the expected outputs. That measured a
+different artifact (no `allowed-tools`, no references, the answer's shape given away) and
+could not see tool-permission failures — an installed run on 2026-12-14 found the skill
+granting `Write` but not `Edit`.
+
+`--setting-sources project,local` keeps your own CLAUDE.md, hooks and plugins out while
+loading the installed skill. Under `--permission-mode dontAsk` no `go` command is
+approved (the skill pre-approves none, see SKILL.md § Tool Approval and Sandbox), so the
+model can only report `Kill: Unverified`; the grader runs every mutation itself either way.
+
+To measure the path where the model may run `go`, allowing `Bash(go test:*)` is not
+enough. Measured 2026-12-14: the model's first command was an exploratory chain
+(`ls -a && cat go.mod sut.go …; go version`); `go version` was not allowed, the chain was
+denied, and the model concluded Bash was unavailable and never tried `go test`. Allow the
+read-only commands it explores with as well, and keep the transcript
+(`--output-format stream-json --verbose`) so a denial is visible rather than inferred.
 
 ## The fixture corpus
 

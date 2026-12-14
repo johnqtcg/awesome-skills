@@ -6,6 +6,28 @@
 
 ---
 
+> **Scope note (added 2026-12-14).** The scores below were measured on the 2026-03-11
+> version. The skill has been hardened many times since (see
+> `rationale/unit-test/design.md` §4.13–§4.17). A 2026-09-19 comparison of defect detection
+> and cost (its report was not kept in the repository) found the two arms tied on catching
+> seeded bugs.
+> None of this report's numbers were re-measured.
+>
+> On 2026-12-14 the live harness was rebuilt to install the skill and invoke `/unit-test`
+> (it used to paste SKILL.md and list the expected outputs) and run for the first time:
+> Claude Code v2.1.331, Sonnet, `--permission-mode dontAsk`, one run per cell. In every
+> run the tests the model wrote compiled, passed on the correct code and killed every
+> injected mutation; all failures were in the report. Each finding was fixed and re-run:
+> no scorecard or JSON when `go` could not run (the rules did not say they still apply,
+> and the JSON could not express "not measured" — now `coverage.measured` and a PENDING
+> verdict); a mode declared as "Standard mode" that no grader could read (now
+> `Mode: <…>`); a "Scorecard: not computed" line the grader had accepted (now requires
+> `N/13`). The last run still omitted the item-by-item scorecard when nothing could run,
+> and the path where `go` may run is not yet measured: the model gave up after its first
+> exploratory command (`… ; go version`) was denied. See `scripts/tests/llm_eval/README.md`.
+
+---
+
 `unit-test` is a Go-focused skill for generating and improving unit tests. It is suited for adding or strengthening logic tests, fixing low-signal tests, and designing more targeted test cases for concurrency, boundary, and mapping defects. Its three standout strengths are: high trigger accuracy, reliably distinguishing unit tests from benchmarks, fuzz tests, integration tests, and similar adjacent tasks; emphasis on failure hypotheses, Killer Cases, and boundary checklists, shifting test goals from "coverage chasing" to "catching real bugs"; and consistent use of table-driven tests, `t.Run`, race detection, and project assertion style adaptation so tests are both standard and aligned with existing codebase practices.
 
 ## 1. Evaluation Overview

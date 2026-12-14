@@ -34,7 +34,7 @@ Maps each core rule/section in SKILL.md to its golden fixture and contract test,
 | Output includes mode | `test_output_expectations_include_mode` | ✅ |
 | Light mode output reduction | `test_light_mode_output_reduction` | ✅ |
 | Scorecard weight tiers | `test_scorecard_has_weight_tiers`, `test_scorecard_critical_items` | ✅ |
-| SKILL.md line budget (≤ 520; raised from 500 in round 5, see the test's comment) | `test_skill_md_stays_within_line_budget` | ✅ |
+| SKILL.md line budget (≤ 510; 500 → 520 in round 5, back to 510 in round 7, see the test's comment) | `test_skill_md_stays_within_line_budget` | ✅ |
 | boundary-scorecard.md reference exists | `test_boundary_scorecard_reference_exists` | ✅ |
 | boundary-scorecard.md PASS criteria | `test_boundary_scorecard_has_pass_criteria` | ✅ |
 | Shuffle guidance | `test_shuffle_guidance_exists` | ✅ |
@@ -246,7 +246,8 @@ Grades an actual **skill-driven response** — the layer the earlier ones could 
 reach. `grade(output, fixture)` scores: correct mode, real defect hypotheses, the
 report contract (scorecard + required report markers + a JSON summary), and the
 behavioral check — a Go test that compiles, PASSES on the correct source, and FAILS
-on the mutation. `LiveSkillEval` runs a real model through the same `grade()`, gated
+on the mutation. `LiveSkillEval` installs the skill in a scratch module, invokes
+`/unit-test`, and grades the test file the model wrote through the same `grade()`, gated
 on `UNIT_TEST_SKILL_EVAL_CMD` (skipped otherwise). See `llm_eval/README.md`.
 
 Round 7 made this layer a **corpus** rather than a single case. `EveryFixtureDiscriminates

@@ -287,6 +287,22 @@ def _go_env(root: str) -> dict:
     return env
 
 
+def _behind_symlink(testcase, root: str):
+    """(cwd, env) that reach `root` through a symlink, with $PWD naming the link.
+
+    That is the shape in which `$PWD` and `$(pwd -P)` differ — and go keys an overlay
+    by the `$PWD` view. Run from the real path, the shipped recipe passed even after
+    its `$PWD` was mutated to `$(pwd -P)` (2026-12-04 and 2026-12-14)."""
+    holder = tempfile.mkdtemp(prefix="unittest-skill-recipe-")
+    testcase.addCleanup(shutil.rmtree, holder, ignore_errors=True)
+    link = os.path.join(holder, "link")
+    try:
+        os.symlink(root, link)
+    except OSError as exc:
+        testcase.skipTest(f"cannot create a symlink here: {exc}")
+    return link, dict(_go_env(root), PWD=link)
+
+
 @unittest.skipIf(GO is None, "go toolchain not installed")
 class BehavioralKillerTests(unittest.TestCase):
     def _module(self, files: dict) -> str:
@@ -446,8 +462,9 @@ class BehavioralKillerTests(unittest.TestCase):
         mutate = ('sed "s/i < len(items); i++/i < len(items)-1; i++/" "$SRC" '
                   '> "$MUT/target.go"\n')
         recipe = recipe.replace("printf '{", mutate + "printf '{", 1)
+        cwd, env = _behind_symlink(self, root)
         try:
-            res = subprocess.run(["bash", "-c", recipe], cwd=root, env=_go_env(root),
+            res = subprocess.run(["bash", "-c", recipe], cwd=cwd, env=env,
                                  capture_output=True, text=True, timeout=180)
         except OSError as exc:
             self.skipTest(f"cannot exec bash/go: {exc}")
@@ -470,8 +487,9 @@ class BehavioralKillerTests(unittest.TestCase):
                  'sed "s/i < len(items); i++/i < len(items)-1; i++/" "$SRC" > "$MUT/target.go"\n'
                  'cat > "$MUT/target_test.go" <<\'GO\'\n' + _TRANSFORM_TEST_NO_LEN + 'GO\n')
         recipe = setup + _bind_recipe(_patterns_recipe("### B. Assertion-necessity check"))
+        cwd, env = _behind_symlink(self, root)
         try:
-            res = subprocess.run(["bash", "-c", recipe], cwd=root, env=_go_env(root),
+            res = subprocess.run(["bash", "-c", recipe], cwd=cwd, env=env,
                                  capture_output=True, text=True, timeout=180)
         except OSError as exc:
             self.skipTest(f"cannot exec bash/go: {exc}")
@@ -711,7 +729,53 @@ class BehavioralKillerTests(unittest.TestCase):
             self.skipTest(f"cannot exec bash: {exc}")
         lines = out.stdout.splitlines()
         self.assertEqual(1, len(lines), f"expected the one missed block of target.go:\n{out.stdout}")
-        self.assertRegex(lines[0], r"/target\.go:4\.\d+,6\.\d+ 1 0$")
+        self.assertRegex(lines[0], r"/target\.go:4\.\d+,6\.\d+$")
+
+    # 14. The same command on the merged `-coverpkg` profile SKILL.md recommends for
+    #     multi-package runs. Every block appears once per test binary there, and the
+    #     binary of a package with no tests of its own reports 0 for code another
+    #     package's tests fully exercise. Reading single records listed all three blocks
+    #     of a 100%-covered function as never executed.
+    def test_uncovered_block_command_holds_on_a_merged_profile(self):
+        root = self._module({
+            "go.mod": "module covmerge\n\ngo 1.22\n",
+            "lib/lib.go": textwrap.dedent("""\
+                package lib
+
+                func Twice(n int) int {
+                \tif n < 0 {
+                \t\treturn 0
+                \t}
+                \treturn n * 2
+                }
+                """),
+            "app/app.go": 'package app\n\nimport "covmerge/lib"\n\nfunc Run(n int) int { return lib.Twice(n) + 1 }\n',
+            "app/app_test.go": textwrap.dedent("""\
+                package app
+
+                import "testing"
+
+                func TestRun(t *testing.T) {
+                \tif Run(2) != 5 || Run(-1) != 1 {
+                \t\tt.Fatal("Run")
+                \t}
+                }
+                """),
+        })
+        self._preflight()
+        res = self._go(root, "test", "-coverpkg=./...", "-coverprofile=cover.out",
+                       "-covermode=atomic", "./...")
+        self.assertEqual(0, res.returncode, res.stdout + res.stderr)
+        with open(os.path.join(root, "cover.out"), encoding="utf-8") as fh:
+            records = [l for l in fh if "/lib.go:" in l]
+        self.assertGreater(len(records), 3, "the profile no longer repeats blocks; the case is moot")
+        cmd = _skill_inline(r"^awk .*cover\.out").replace("/target.go:", "/lib.go:")
+        try:
+            out = subprocess.run(["bash", "-c", cmd], cwd=root, capture_output=True,
+                                 text=True, timeout=30)
+        except OSError as exc:
+            self.skipTest(f"cannot exec bash: {exc}")
+        self.assertEqual("", out.stdout, "a fully covered function was listed as never executed")
 
 
 if __name__ == "__main__":

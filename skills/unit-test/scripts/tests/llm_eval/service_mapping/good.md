@@ -287,7 +287,7 @@ clean over all 4 subtests.
       "hypothesis_covered": ["H1", "H2", "H3", "H4"]
     }
   ],
-  "coverage": {"scope": "targets", "package": "sut", "line_pct": 100.0, "gate": 80, "met": true},
+  "coverage": {"measured": true, "scope": "targets", "package": "sut", "line_pct": 100.0, "gate": 80, "met": true, "unreachable": []},
   "race": {"executed": true, "clean": true},
   "scorecard": {
     "critical_pass": 3,

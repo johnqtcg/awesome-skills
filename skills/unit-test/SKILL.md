@@ -1,7 +1,7 @@
 ---
 name: unit-test
 description: 'Use when the user asks for unit tests (e.g, "单元测试", "unit test"), wants to add/fix Go tests, wants table-driven and subtest organization, or wants to enforce a minimum coverage gate (default 80% for logic packages). Prioritize bug discovery (especially boundary, mapping loss, and concurrency defects) over test volume. Do NOT use for benchmarks, fuzz tests, integration tests, E2E tests, load tests, or mock generation.'
-allowed-tools: Read, Write, Grep, Glob
+allowed-tools: Read, Write, Edit, Grep, Glob
 ---
 
 # Go Unit Test
@@ -74,7 +74,8 @@ When writing a killer case and you need concrete Go patterns or templates:
 - Coverage gate: **>= 80%** by default **for logic-heavy packages** (pure/domain/transform code).
 - **Gate scope = the code this task answers for.** By default every **test target** (the function or method under test) must reach the gate, read from its own line in `go tool cover -func=cover.out`. Report the package total beside it, but do not gate on it: a package carrying untested code nobody asked about would fail whatever the new tests' quality, and "add cases until 80%" would turn into testing code outside the task.
 - **Package scope** applies only when the task is package-wide — the user asks for package coverage, the Coverage-recovery flow, or `coverage.scope: package` in config. Then gate the package total (merged profile, below).
-- To see what a target still misses: `awk '$NF == 0' cover.out | grep '/target.go:'` lists its never-executed blocks (a profile line ends in its hit count).
+- To see what a target still misses: `awk 'NR > 1 { hits[$1] += $NF } END { for (b in hits) if (hits[b] == 0) print b }' cover.out | grep '/target.go:'` lists its never-executed blocks. It sums each block's hits first: a `-coverpkg` profile repeats a block once per test binary, and the 0 from a binary that never calls it is not a miss.
+- **Unreachable blocks.** A target below the gate still meets it when every block it misses is unreachable from its inputs (the error return after `json.Marshal` of a struct of strings and ints). List each as `file.go:line — reason` in the report and in `coverage.unreachable`. Hard to reach is not unreachable: an error a fake dependency can return, a context you can cancel, an input you can build — write that case. One reachable miss keeps the gate failed.
 - For integration-heavy/IO-heavy packages (infra, clients, wiring, DB adapters):
   - Coverage may be lower (typical **60–80%**) **only with explicit rationale**.
   - Even when coverage is lower, **Boundary Checklist discipline remains mandatory** (full checklist in Standard + Strict; Light Boundary Check in Light mode). Failure Hypothesis and Killer Case discipline apply in Standard + Strict modes only.
@@ -110,7 +111,7 @@ If `go.mod` cannot be read, state the assumption and proceed with Go 1.21 defaul
 
 ### Tool Approval and Sandbox
 
-- **No shell command is pre-approved** — `go`, `git` and `sort` least of all, because a prefix rule cannot exclude flags: `go test -exec <prog>` and `go vet -vettool=<prog>` run any program (and `go test -exec` still prints `ok` when the program exits 0), while `git diff --output=<file>` and `sort -o <file>` write any file — all four reproduced. Each such command asks once; that prompt is the review step.
+- **Only file tools are pre-approved (`Edit` for changing existing tests, `Write` for new files); no shell command is** — `go`, `git` and `sort` least of all, because a prefix rule cannot exclude flags: `go test -exec <prog>` and `go vet -vettool=<prog>` run any program (and `go test -exec` still prints `ok` when the program exits 0), while `git diff --output=<file>` and `sort -o <file>` write any file — all four reproduced. Each such command asks once; that prompt is the review step.
 - **Inside Claude Code's sandbox the default build cache is not writable**: `go test` fails with `open …/go-build/…: operation not permitted`. Prefix Go commands with `GOCACHE="${TMPDIR:-/tmp}/go-build"` — this skill's own test harness does the same.
 
 ### Test Execution Hardening
@@ -152,7 +153,7 @@ If config is missing, use this skill's defaults and state: `Repository unit-test
 
 ## Execution Modes (Light / Standard / Strict)
 
-Select mode **before** writing tests. Declare the selected mode and rationale at the start of output.
+Select mode **before** writing tests. Declare it at the start of output as `Mode: <Light|Standard|Strict>`, then the rationale.
 
 ### Mode Selection
 
@@ -213,7 +214,7 @@ Mark each `Covered` or `N/A`:
 | L4 | Hygiene | Happy path covered |
 | L5 | Standard | Critical dependency error paths covered (or N/A) |
 | L6 | Standard | `-race` execution result reported (or N/A with rationale) |
-| L7 | **Critical** | Coverage meets gate for its scope — each target by default (logic >= 80%) |
+| L7 | **Critical** | Coverage meets gate for its scope — each target by default (logic >= 80%; listed unreachable blocks excepted) |
 
 **N/A handling**: Standard and Hygiene items marked N/A with explicit rationale count as PASS for tier and total calculations (same rule as the full scorecard). The two Critical items follow the full scorecard's restricted rule: **L3 (mutation-resistant assertions) is never N/A**; **L7 (coverage) is N/A only** for `cmd/**` smoke-tested entry points, generated code, or when coverage genuinely can't run and the exact commands are output.
 
@@ -401,11 +402,12 @@ When the task is fixing failing tests or adding tests to existing code, use thes
 
 - Do NOT claim `-race` or coverage results unless you actually ran the commands and observed output.
 - If you cannot run commands in the current environment, say so, and output the exact commands for the user to run plus what to look for.
+- **Not being able to run them does not cancel the scorecard or the JSON summary.** Score every item — `Kill: Unverified` passes item 11, an unrun `-race` is item 12 N/A, unmeasured coverage is item 13 N/A (c) — and output `Total: X/13`, but give the final result as `PENDING (not run)`: nothing was executed, so PASS would be a claim. JSON: `summary.pass: null`, `race.executed: false` with `clean: null`, `coverage.measured: false` with `line_pct` and `met` set to `null`.
 - A **skipped** case is discovered, not verified. Never mark a boundary item `Covered`, a hypothesis addressed, or a killer case `Kill: Verified` on the strength of a case that reported `--- SKIP`. If a case genuinely must skip here, say which and report the item as a gap.
 
 ## Auto Scorecard (13 Checks)
 
-Score each item `PASS` / `FAIL` / `N/A (reason)`. Output `Total: X/13` and final result.
+Score each item `PASS` / `FAIL` / `N/A (reason)`. Output `Total: X/13` and the final result: PASS, FAIL, or PENDING when the commands could not run (§Reporting Integrity).
 
 Each item has a weight tier that determines its impact on the final verdict:
 
@@ -426,6 +428,8 @@ Applicability:
 → Load `references/boundary-scorecard.md` for the full 13-item checklist and PASS criteria.
 
 ## Output Expectations
+
+Standard and Strict responses always end with the scored 13-item scorecard (`Total: X/13`) and the JSON summary — also when no command could run (§Reporting Integrity says how to score that).
 
 Include:
 
@@ -473,11 +477,13 @@ Also output a compact JSON block for CI/pipeline ingestion (skip for Light mode)
     }
   ],
   "coverage": {
+    "measured": true,
     "scope": "targets",
     "package": "internal/domain/order",
     "line_pct": 87.5,
     "gate": 80,
-    "met": true
+    "met": true,
+    "unreachable": []
   },
   "race": {
     "executed": true,
@@ -494,7 +500,7 @@ Also output a compact JSON block for CI/pipeline ingestion (skip for Light mode)
 }
 ```
 
-`coverage.line_pct` is the gated number: the lowest target's coverage under `scope: "targets"`, the package total under `scope: "package"`.
+`coverage.line_pct` is the gated number: the lowest target's coverage under `scope: "targets"`, the package total under `scope: "package"`. `met` is `true` below the gate only when `unreachable` lists every missed block.
 
 ## Skill Maintenance
 Regression checks: `bash "<path-to-skill>/scripts/run_regression.sh"`.

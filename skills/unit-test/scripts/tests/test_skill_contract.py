@@ -328,7 +328,7 @@ class UnitTestSkillContractTests(unittest.TestCase):
 
     def test_mode_declaration_required(self) -> None:
         skill = SKILL_MD.read_text()
-        self.assertIn("Declare the selected mode and rationale", skill)
+        self.assertIn("Declare it at the start of output as `Mode: <Light|Standard|Strict>`, then the rationale", skill)
 
     def test_mode_requirements_table_exists(self) -> None:
         skill = SKILL_MD.read_text()
@@ -566,6 +566,12 @@ class UnitTestSkillContractTests(unittest.TestCase):
             lines, self.SKILL_MD_LINE_BUDGET,
             f"SKILL.md too long: {lines} lines (budget: {self.SKILL_MD_LINE_BUDGET}). "
             f"Move a section into references/ rather than raising the budget.")
+
+    def test_coverage_md_states_the_budget_the_test_enforces(self) -> None:
+        """COVERAGE.md said `<= 520` for months after the constant became 510."""
+        coverage_md = (SKILL_DIR / "scripts" / "tests" / "COVERAGE.md").read_text(encoding="utf-8")
+        row = next(l for l in coverage_md.splitlines() if "SKILL.md line budget" in l)
+        self.assertIn(f"≤ {self.SKILL_MD_LINE_BUDGET};", row)
 
     def test_the_line_budget_still_constrains_the_file(self) -> None:
         """A budget set above the file by more than a rounding margin is a record, not a
@@ -1360,6 +1366,15 @@ class ToolApprovalSurfaceTests(unittest.TestCase):
         self.assertEqual(set(), rules - self.SAFE_BASH_RULES,
                          f"pre-approved Bash rules outside the allow-list: {rules}")
 
+    def test_edit_is_granted_wherever_write_is(self):
+        """`Write` replaces a whole file; `Edit` changes the lines named. Granting the
+        first and not the second pre-approved the riskier tool. Measured 2026-12-14 with
+        the skill installed and `--permission-mode dontAsk`: the Edit that would add cases
+        to an existing `_test.go` was denied, and the task ended with nothing changed."""
+        tools = [t.strip() for t in re.split(r",\s*(?![^()]*\))", self.tools)]
+        self.assertIn("Write", tools)
+        self.assertIn("Edit", tools)
+
     def test_the_reason_is_stated_where_the_agent_reads_it(self):
         section = md_section(self.text, "Tool Approval and Sandbox")
         for flag in ("go test -exec", "go vet -vettool", "git diff --output", "sort -o"):
@@ -1460,6 +1475,9 @@ class CoverageGateScopeTests(unittest.TestCase):
     def test_scope_reaches_config_and_json(self):
         config = md_section(self.skill, "Repository Config (Optional)")
         self.assertIn("`coverage.scope`: `targets|package`", config)
+        # The default is the policy: a mutant naming `package` here survived the whole
+        # suite (2026-12-04 and again 2026-12-14).
+        self.assertRegex(config, r"`coverage\.scope`:[^\n]*\(default `targets`")
         self.assertRegex(CONFIG_EXAMPLE.read_text(), r"(?m)^  scope: targets$")
         doc = json.loads(re.search(r"```json\s*\n(.*?)```", self.skill, re.S).group(1))
         self.assertEqual("targets", doc["coverage"]["scope"])
@@ -1503,6 +1521,57 @@ class TimeDependentCodeGuideTests(unittest.TestCase):
         self.assertIn("durably", section)
         self.assertIn("`GOEXPERIMENT=synctest`", section)
 
+
+
+class UnrunnableEnvironmentTests(unittest.TestCase):
+    """Live run 2026-12-14, `go` denied: the model wrote "Scorecard: not scored" and no
+    JSON. The rules already let such a run score honestly; SKILL.md has to say so, and
+    its JSON example has to be able to carry "not measured"."""
+
+    def setUp(self):
+        self.skill = SKILL_MD.read_text(encoding="utf-8")
+
+    def test_reporting_integrity_keeps_scorecard_and_json(self):
+        section = md_section(self.skill, "Reporting Integrity (Mandatory)")
+        self.assertIn("does not cancel the scorecard or the JSON summary", section)
+        for needle in ("`Kill: Unverified` passes item 11", "item 12 N/A", "item 13 N/A (c)",
+                       "`coverage.measured: false`", "`null`", "`PENDING (not run)`",
+                       "`summary.pass: null`"):
+            self.assertIn(needle, section)
+        # PASS for a run that executed nothing would be a claim the run cannot back.
+        self.assertIn("PENDING", md_section(self.skill, "Auto Scorecard (13 Checks)"))
+
+    def test_mode_is_declared_in_a_form_a_grader_can_read(self):
+        """A live run declared "## Report (Standard mode)"; nothing in SKILL.md said how,
+        and the grader read no mode at all."""
+        self.assertIn("as `Mode: <Light|Standard|Strict>`",
+                      md_section(self.skill, "Execution Modes (Light / Standard / Strict)"))
+
+    def test_json_example_carries_the_measured_flag(self):
+        doc = json.loads(re.search(r"```json\s*\n(.*?)```", self.skill, re.S).group(1))
+        self.assertIs(True, doc["coverage"]["measured"])
+
+
+class SkipDecoratorPlacementTests(unittest.TestCase):
+    """A `@unittest.skip*` decorator applies to whatever is defined right below it. Twice
+    on 2026-12-14 a helper inserted above a test class took the class's
+    `skipIf(GO is None)`: with Go installed nothing changed, and on a Go-less CI runner
+    16 tests crashed on `subprocess.run([None, ...])` instead of skipping."""
+
+    def test_skip_decorators_sit_on_test_classes_or_test_methods(self):
+        import ast
+        misplaced = []
+        for path in sorted((SKILL_DIR / "scripts" / "tests").glob("test_*.py")):
+            tree = ast.parse(path.read_text(encoding="utf-8"))
+            for node in tree.body:
+                if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    continue
+                for dec in node.decorator_list:
+                    target = dec.func if isinstance(dec, ast.Call) else dec
+                    name = getattr(target, "attr", getattr(target, "id", ""))
+                    if name.startswith("skip"):
+                        misplaced.append(f"{path.name}: {name} on module-level def {node.name}")
+        self.assertEqual([], misplaced)
 
 if __name__ == "__main__":
     unittest.main()

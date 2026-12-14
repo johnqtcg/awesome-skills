@@ -408,6 +408,48 @@ and the hypothesis is legitimate). A hypothesis with only the first can be a fab
 requirement; one with only the second is an unverified promise. Both are needed, and
 neither substitutes for the other.
 
+### 4.17 A Gate Needs an Honest Exit; an Eval Needs the Installed Skill
+
+Round 9 moved the coverage gate from the package total to each test target. That is the
+right scope, and it made one case much more likely: a small function whose only miss is
+a branch no input can reach. `Encode` returning the error from `json.Marshal` of a struct
+of strings and ints measured 75% with every reachable path tested. Item 13 is Critical
+and allowed N/A only for entry points, generated code, or unmeasurable coverage, while
+the skill forbids padding tests for coverage. The only "passing" moves left were a
+contrived test or a changed SUT. The exit added on 2026-12-14 is narrow and accounted:
+the gate is met below 80% only when **every** missed block is listed as
+`file.go:line — reason`, in the report and in `coverage.unreachable`, and the grader
+rejects `met: true` below the gate without that list. "Hard to reach" is explicitly not
+"unreachable": a dependency error a fake can return, a context you can cancel, an input
+you can build must be tested.
+
+The same round found that the command SKILL.md gave for "what does this target still
+miss" was wrong on the profile SKILL.md itself recommends. A `-coverpkg` profile repeats
+each block once per test binary; the binary of a package with no tests of its own reports
+0 for code a sibling package covers fully, so reading single records listed every block
+of a 100%-covered function as never executed. The command now sums each block's hits
+first, and a behavioral test runs it on a merged profile.
+
+Two findings came only from running the installed skill. `allowed-tools` granted `Write`
+but not `Edit`, so the tool that replaces a whole file was pre-approved and the one that
+changes the named lines was not; under `--permission-mode dontAsk` the Edit that would add
+cases to an existing test file was denied and the run changed nothing. And the live eval
+could never have shown this: it pasted SKILL.md into the prompt and listed the outputs
+it wanted, which measures a different artifact (no `allowed-tools`, no references, the
+answer's shape given away). It now installs the skill in a scratch module, sends a
+one-line `/unit-test` request, and grades the `_test.go` file the model wrote; a
+model-free test proves that wiring before any paid run.
+
+The first run of the new harness found the next gap at once. With `go` denied, the model
+wrote its tests, reported `Kill: Unverified`, printed the commands — and then "Scorecard:
+not scored" and no JSON. The rules already allowed an honest scorecard there (`Kill:
+Unverified` passes item 11, an unrun `-race` is item 12 N/A, unmeasured coverage is item 13
+N/A (c)), but SKILL.md never said they still apply, and the JSON could not carry it:
+`line_pct` had to be a number and `met` a boolean, and `0`/`false` reads as a measured
+Critical FAIL. The schema now has `coverage.measured`, with `line_pct` and `met` set to
+`null` when it is `false`, and Reporting Integrity says the scorecard and JSON stay
+mandatory when nothing could run.
+
 ## 5. Problems This Design Solves
 
 Combining the current `SKILL.md`, key references, and the evaluation report, the skill solves the following problems:

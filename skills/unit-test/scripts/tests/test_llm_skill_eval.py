@@ -24,6 +24,7 @@ Only the opt-in (3), once wired to a backend, does that.
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import tempfile
@@ -257,7 +258,12 @@ def parse_json_summary(output: str):
 
 def _typed(value, kind: str) -> bool:
     """JSON-type check. `bool` is a subclass of `int` in Python, so an `int` field must
-    reject `true` explicitly — otherwise `"critical_pass": true` would type-check."""
+    reject `true` explicitly — otherwise `"critical_pass": true` would type-check.
+
+    A trailing `?` also admits `null`: `coverage.line_pct` and `coverage.met` have no value
+    when coverage was not measured, and a required number made an honest report impossible."""
+    if kind.endswith("?"):
+        return value is None or _typed(value, kind[:-1])
     if kind == "bool":
         return isinstance(value, bool)
     if kind == "int":
@@ -331,7 +337,7 @@ def _check_json_ranges(v: dict, rule: dict):
         if not 0 <= p <= t:
             reasons.append(f"JSON: scorecard.{tier}_pass={p} is not within 0..{t}")
     for path in ("coverage.line_pct", "coverage.gate"):
-        if path in v and not 0 <= v[path] <= 100:
+        if v.get(path) is not None and not 0 <= v[path] <= 100:
             reasons.append(f"JSON: {path}={v[path]} is not a percentage in 0..100")
     # SKILL.md § Coverage Gate Policy: the gate is applied either to each test target or,
     # for a package-wide task, to the package total. Any other value leaves line_pct
@@ -396,10 +402,38 @@ def _check_json_consistency(output: str, v: dict, rule: dict):
                 f"{rule['hygiene_min']}, total >= {rule['total_min']} => {verdict})")
 
     met, pct, gate = (v.get("coverage.met"), v.get("coverage.line_pct"), v.get("coverage.gate"))
+    # A run that could not execute `go` (no toolchain, or a permission mode that denies it)
+    # reports coverage as not measured, and scorecard item 13 as N/A (c). Measured and
+    # unmeasured must not be mixed: a number with `measured: false` is invented, and
+    # `null` with `measured: true` hides the result.
+    measured = v.get("coverage.measured")
+    if measured is False and (pct is not None or met is not None):
+        reasons.append(
+            f"JSON: coverage.measured=false but line_pct={pct!r} / met={met!r} — an "
+            f"unmeasured coverage has no value; use null")
+    if measured is True and (pct is None or met is None):
+        reasons.append(
+            f"JSON: coverage.measured=true but line_pct={pct!r} / met={met!r} — a measured "
+            f"coverage must state both")
+    unreachable = v.get("coverage.unreachable") or []
+    # SKILL.md § Coverage Gate Policy: below the gate, `met` may be true only when every
+    # missed block is listed as unreachable, each as `file.go:line — reason`. A fully
+    # tested function with an error branch no input can reach measured 75%; without this
+    # exit the only "passing" answers were a contrived test or a changed SUT.
+    bad_entries = [e for e in unreachable
+                   if not (isinstance(e, str) and re.search(r"\S+\.go:\d+\S*\s+\S", e))]
+    if bad_entries:
+        reasons.append(
+            f"JSON: coverage.unreachable entries must read `file.go:line — reason`: "
+            f"{bad_entries!r}")
     if None not in (met, pct, gate):
-        if met is not (pct >= gate):
+        if pct >= gate and met is not True:
             reasons.append(
-                f"JSON: coverage.met={met} contradicts line_pct={pct} vs gate={gate}")
+                f"JSON: coverage.met={met} contradicts line_pct={pct} >= gate={gate}")
+        if pct < gate and met is True and not unreachable:
+            reasons.append(
+                f"JSON: coverage.met=true with line_pct={pct} < gate={gate} and no "
+                f"coverage.unreachable entries — only listed unreachable blocks excuse a miss")
         # The coverage gate is Critical scorecard item 13. A *measured* miss is not the
         # restricted N/A case (which applies when coverage was not or could not be
         # measured), so it must show up as a failed Critical item and an overall FAIL.
@@ -416,6 +450,21 @@ def _check_json_consistency(output: str, v: dict, rule: dict):
                 reasons.append(
                     f"JSON: summary.pass=true with a measured coverage miss "
                     f"(line_pct={pct} < gate={gate}) — a Critical FAIL is an overall FAIL")
+
+    # PENDING (SKILL.md § Reporting Integrity): when the commands could not run, every
+    # item is still scored but the verdict is withheld — `summary.pass: null`. PASS for
+    # a run that executed nothing would be a claim; null for a run that did would hide
+    # its result.
+    if measured is False and declared_pass is not None:
+        reasons.append(
+            f"JSON: summary.pass={declared_pass} with coverage.measured=false — nothing "
+            f"measured means the verdict is PENDING (null)")
+    if declared_pass is None and "summary.pass" in v and measured is not False:
+        reasons.append(
+            "JSON: summary.pass=null is for a run whose coverage could not be measured; "
+            "this one was measured, so state the verdict")
+    if v.get("race.executed") is True and "race.clean" in v and v.get("race.clean") is None:
+        reasons.append("JSON: race.executed=true but race.clean=null — state the result")
 
     if v.get("race.clean") is True and v.get("race.executed") is not True:
         reasons.append(
@@ -576,6 +625,12 @@ def grade(output: str, fixture: dict, runner: "_GoRunner"):
     #    parses and agrees with itself. Light mode skips the JSON block by design.
     if "scorecard" not in low:
         reasons.append("no scorecard section")
+    elif fixture["expected_mode"].lower() != "light" and not re.search(
+            r"\b\d+\s*/\s*13\b", re.sub(r"```json\s*\n.*?```", "", output, flags=re.S)):
+        # A live run wrote "**Scorecard:** not computed" — the word was there, the
+        # scorecard was not, and the bare substring check passed it.
+        reasons.append("scorecard has no N/13 result — a section that says it was not "
+                       "scored is not a scorecard")
     for marker in fixture.get("report_patterns", []):
         if not re.search(marker["regex"], output):
             reasons.append(f"report is missing {marker['name']}")
@@ -1063,6 +1118,81 @@ class JsonSummaryContractTests(unittest.TestCase):
         self._assert_rejected(self.good.replace('"line_pct": 100.0', '"line_pct": 41.0'),
                               "coverage.met")
 
+    def test_listed_unreachable_blocks_excuse_a_miss(self):
+        """A fully tested `Encode` whose only miss is the error return after
+        `json.Marshal` of a struct of strings and ints measured 75% per target. The
+        gate must have an exit for that, and the exit must be accounted, not waved."""
+        below = self.good.replace('"line_pct": 100.0', '"line_pct": 75.0')
+        self.assertIn('"unreachable": []', below)
+        excused = below.replace(
+            '"unreachable": []',
+            '"unreachable": ["sut.go:17 — json.Marshal cannot fail for a struct of strings and ints"]')
+        self.assertFalse([r for r in self._reasons(excused) if "coverage" in r],
+                         self._reasons(excused))
+
+    def test_rejects_a_miss_called_met_without_unreachable_blocks(self):
+        self._assert_rejected(self.good.replace('"line_pct": 100.0', '"line_pct": 75.0'),
+                              "no coverage.unreachable entries")
+
+    def test_rejects_an_unreachable_entry_without_location_and_reason(self):
+        below = self.good.replace('"line_pct": 100.0', '"line_pct": 75.0')
+        for entry in ('"the error branch"', '"sut.go:17"', '42'):
+            with self.subTest(entry=entry):
+                self._assert_rejected(below.replace('"unreachable": []', f'"unreachable": [{entry}]'),
+                                      "file.go:line — reason")
+
+    def _unmeasured(self, pct="null", met="null"):
+        """The JSON of a run that could not execute `go`: no race run, no coverage value,
+        item 13 N/A (c) — so all Critical items can still pass."""
+        return (self.good.replace('"measured": true', '"measured": false')
+                         .replace('"pass": true', '"pass": null')
+                         .replace('"line_pct": 100.0', f'"line_pct": {pct}')
+                         .replace('"met": true', f'"met": {met}')
+                         .replace('"executed": true', '"executed": false')
+                         .replace('"clean": true', '"clean": false'))
+
+    def test_accepts_coverage_that_could_not_be_measured(self):
+        """A live run under a permission mode that denied `go` reported "Scorecard: not
+        scored" and no JSON: the schema had no way to say "not measured" — a required
+        number meant `0`/`false`, which reads as a Critical coverage FAIL. The honest
+        JSON for such a run (PENDING) must grade completely clean."""
+        self.assertEqual([], self._reasons(self._unmeasured()))
+
+    def test_rejects_pass_for_a_run_that_measured_nothing(self):
+        self._assert_rejected(self._unmeasured().replace('"pass": null', '"pass": true'),
+                              "the verdict is PENDING")
+
+    def test_rejects_pending_for_a_run_that_was_measured(self):
+        self._assert_rejected(self.good.replace('"pass": true', '"pass": null'),
+                              "this one was measured")
+
+    def test_rejects_null_race_result_after_running_race(self):
+        self._assert_rejected(self.good.replace('"clean": true', '"clean": null'),
+                              "race.executed=true but race.clean=null")
+
+    def test_rejects_a_number_for_unmeasured_coverage(self):
+        self._assert_rejected(self._unmeasured(pct="85.0", met="true"),
+                              "an unmeasured coverage has no value")
+
+    def test_rejects_null_for_measured_coverage(self):
+        self._assert_rejected(self.good.replace('"line_pct": 100.0', '"line_pct": null'),
+                              "a measured coverage must state both")
+
+    def test_grade_rejects_a_scorecard_that_was_not_scored(self):
+        """A live run wrote "**Scorecard:** not computed" and the bare substring check
+        passed it. Go-free: with the Go blocks removed, grade() returns before the
+        behavioral half, so only the report contract is exercised."""
+        text = re.sub(r"```(json|go)\s*\n.*?```", "", self.good, flags=re.S)
+        text = re.sub(r"\b\d+\s*/\s*13\b", "", text)
+        text += "\n**Scorecard:** not computed, since it depends on unrun results.\n"
+        _, reasons = grade(text, self.fixture, None)
+        self.assertTrue(any("no N/13 result" in r for r in reasons), reasons)
+
+    def test_grade_accepts_the_exemplar_scorecard(self):
+        text = re.sub(r"```go\s*\n.*?```", "", self.good, flags=re.S)
+        _, reasons = grade(text, self.fixture, None)
+        self.assertFalse([r for r in reasons if "scorecard" in r], reasons)
+
     def test_rejects_clean_race_that_was_never_executed(self):
         self._assert_rejected(self.good.replace('"executed": true', '"executed": false'),
                               "race.clean=true")
@@ -1123,25 +1253,92 @@ class JsonSummaryContractTests(unittest.TestCase):
             globals()["SCORECARD_REF"] = original
 
 
+def run_installed_skill(tc: unittest.TestCase, fixture: dict, cmd: str):
+    """Scratch module + installed skill + `/unit-test` request; returns
+    (process, test files written, content of the first one)."""
+    repo = tempfile.mkdtemp(prefix="unit-test-live-")
+    # `claude -p` prints only the final message; keeping the scratch repo (with the full
+    # response saved in it) is how a failed grade gets diagnosed after the fact.
+    if not os.environ.get("UNIT_TEST_SKILL_EVAL_KEEP"):
+        tc.addCleanup(shutil.rmtree, repo, ignore_errors=True)
+    with open(os.path.join(repo, "go.mod"), "w", encoding="utf-8") as fh:
+        fh.write("module eval\n\ngo 1.22\n")
+    with open(os.path.join(repo, "sut.go"), "w", encoding="utf-8") as fh:
+        fh.write(fixture["source"])
+    shutil.copytree(SKILL_DIR, os.path.join(repo, ".claude", "skills", "unit-test"),
+                    ignore=shutil.ignore_patterns("tests", "__pycache__", ".claude"))
+    prompt = f"/unit-test Write unit tests for {fixture['target']} in sut.go."
+    proc = subprocess.run(cmd, shell=True, input=prompt, cwd=repo,
+                          capture_output=True, text=True, timeout=1800)
+    with open(os.path.join(repo, "response.md"), "w", encoding="utf-8") as fh:
+        fh.write(proc.stdout)
+    written = sorted(f for f in os.listdir(repo) if f.endswith("_test.go"))
+    test_code = ""
+    if written:
+        with open(os.path.join(repo, written[0]), encoding="utf-8") as fh:
+            test_code = fh.read()
+    return proc, written, test_code, repo
+
+
+class LiveHarnessWiringTests(unittest.TestCase):
+    """The live arm costs money per run, so its wiring is proven without a model: a
+    stand-in command checks what a real one would see and writes a test file."""
+
+    FAKE_MODEL = (
+        "cat > /dev/null; "
+        "test -f .claude/skills/unit-test/SKILL.md || { echo NO_SKILL; exit 0; }; "
+        "test -f .claude/skills/unit-test/references/killer-case-patterns.md || { echo NO_REFS; exit 0; }; "
+        "test ! -e .claude/skills/unit-test/scripts/tests || { echo TESTS_SHIPPED; exit 0; }; "
+        "test -f sut.go && test -f go.mod || { echo NO_MODULE; exit 0; }; "
+        "printf 'package sut\\n\\nimport \\x22testing\\x22\\n\\nfunc TestFake(t *testing.T) {}\\n' > sut_test.go; "
+        "echo RESPONSE_OK")
+
+    def test_installs_the_skill_and_sends_a_slash_command(self):
+        fixture = _load_fixture()
+        proc, written, test_code, _ = run_installed_skill(self, fixture, self.FAKE_MODEL)
+        self.assertEqual("RESPONSE_OK", proc.stdout.strip(), proc.stdout + proc.stderr)
+        self.assertEqual(["sut_test.go"], written)
+        self.assertIn("func TestFake", test_code)
+
+    def test_prompt_is_a_one_line_request_not_the_skill_body(self):
+        fixture = _load_fixture()
+        holder = tempfile.mkdtemp(prefix="unit-test-wiring-")
+        self.addCleanup(shutil.rmtree, holder, ignore_errors=True)
+        out = os.path.join(holder, "prompt.txt")
+        cmd = f"cat > {shlex.quote(out)}; echo ok"
+        run_installed_skill(self, fixture, cmd)
+        with open(out, encoding="utf-8") as fh:
+            prompt = fh.read()
+        self.assertTrue(prompt.startswith("/unit-test "), prompt)
+        self.assertNotIn("\n", prompt.strip())
+        for leaked in ("Hard Rules", "Failure Hypothesis", "scorecard", "JSON"):
+            self.assertNotIn(leaked, prompt, "the prompt tells the model the answer's shape")
+
+
 @unittest.skipUnless(
     LIVE_CMD and GO,
     "set UNIT_TEST_SKILL_EVAL_CMD to a shell command that reads a prompt on stdin "
     "and writes the model's skill-driven response to stdout (and have go installed)",
 )
 class LiveSkillEval(unittest.TestCase):
-    """Opt-in: drive a real model through the skill and grade its output."""
+    """Opt-in: drive a real model through the INSTALLED skill and grade what it wrote.
+
+    The skill is copied to `<repo>/.claude/skills/unit-test` and invoked as `/unit-test`
+    with a one-line request, the way a user would. An earlier version pasted SKILL.md
+    into the prompt and listed the outputs it wanted. That measured a different
+    artifact: no `allowed-tools`, no references to load, and a prompt that told the
+    model the answer's shape. It could not have seen the Edit denial an installed run
+    hit on 2026-12-14."""
+
+    def _run_installed(self, fixture: dict):
+        return run_installed_skill(self, fixture, LIVE_CMD)
 
     def test_live_model_output_passes_grader(self):
-        """Every discovered fixture, not just the first. The live arm is the only layer
-        that proves a model driving the skill produces a conforming response, so running
-        it against one target type would leave exactly the gap round 7 closed in CI.
-        Set `UNIT_TEST_SKILL_EVAL_FIXTURE` to a fixture id to narrow it."""
+        """Every discovered fixture, not just the first. Set
+        `UNIT_TEST_SKILL_EVAL_FIXTURE` to a fixture id to narrow it."""
         only = os.environ.get("UNIT_TEST_SKILL_EVAL_FIXTURE")
         runner = _GoRunner(self)
         runner.preflight()
-        with open(os.path.join(SKILL_DIR, "SKILL.md"), encoding="utf-8") as fh:
-            skill = fh.read()
-
         selected = [d for d in fixture_dirs()
                     if only is None or os.path.basename(d) == only]
         self.assertTrue(selected, f"no fixture named {only!r}")
@@ -1149,20 +1346,20 @@ class LiveSkillEval(unittest.TestCase):
         for fixture_dir in selected:
             with self.subTest(fixture=os.path.basename(fixture_dir)):
                 fixture = _load_fixture(fixture_dir)
-                prompt = (
-                    "Follow this unit-test skill exactly and produce its full output "
-                    "(mode, failure hypotheses, killer case with a Go test, scorecard, "
-                    "JSON):\n\n"
-                    f"{skill}\n\n---\nTarget source (package "
-                    f"{fixture['package']}):\n```go\n{fixture['source']}```\n"
-                )
-                proc = subprocess.run(LIVE_CMD, shell=True, input=prompt,
-                                      capture_output=True, text=True, timeout=900)
-                passed, reasons = grade(proc.stdout, fixture, runner)
+                proc, written, test_code, repo = self._run_installed(fixture)
+                self.assertTrue(proc.stdout.strip(),
+                                f"empty response — a setup failure, not a grade: {proc.stderr[-800:]}")
+                # The grader reads the first ```go block with a test function. The file
+                # the model wrote is what a user keeps, so it goes first; a response that
+                # only printed code is still graded on that code.
+                graded = (f"```go\n{test_code}```\n\n" if test_code else "") + proc.stdout
+                passed, reasons = grade(graded, fixture, runner)
                 self.assertTrue(
                     passed,
-                    f"live model output failed grading: {reasons}\n\n{proc.stdout[:2000]}")
-
+                    f"live model output failed grading: {reasons}\n"
+                    f"test files written: {written or 'none'}\n"
+                    f"scratch repo: {repo if os.environ.get('UNIT_TEST_SKILL_EVAL_KEEP') else 'removed (set UNIT_TEST_SKILL_EVAL_KEEP=1 to keep)'}"
+                    f"\n\n{proc.stdout[:2000]}")
 
 if __name__ == "__main__":
     unittest.main()
