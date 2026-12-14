@@ -5,16 +5,16 @@
 
 | Gate | What it proves | Size |
 |------|----------------|------|
-| Linter self-test (every rule fires and stays quiet) | every rule can fire AND stay quiet | 26 rules, 128 cases |
-| Semantic lint of shipped documentation | shipped docs assert no known-wrong claim | 26 rules over 5 files |
-| Mutation sweep (inverted claims must be caught) | an inverted claim is actually caught | 34 mutations |
-| Paraphrase corpus (restatements the docs never use) | restatements the docs never use are still caught | 128 probes over 26 rules |
-| Contract tests (structure + checkable claims) | required structure and checkable claims | 94 tests |
-| Golden scenarios (detector expectations + verified facts) | detector expectations + verified upstream facts | 241 tests |
-| Model-eval grader calibration (offline, no model needed) | the model-eval grader separates a correct review from a confident wrong one | 21 good/decoy pairs, margin ≥ 0.3 |
+| Linter self-test (every rule fires and stays quiet) | every rule can fire AND stay quiet | 31 rules, 156 cases |
+| Semantic lint of shipped documentation | shipped docs assert no known-wrong claim | 31 rules over 5 files |
+| Mutation sweep (inverted claims must be caught) | an inverted claim is actually caught | 39 mutations |
+| Paraphrase corpus (restatements the docs never use) | restatements the docs never use are still caught | 178 probes over 31 rules |
+| Contract tests (structure + checkable claims) | required structure and checkable claims | 112 tests |
+| Golden scenarios (detector expectations + verified facts) | detector expectations + verified upstream facts | 256 tests |
+| Model-eval grader calibration (offline, no model needed) | the model-eval grader separates a correct review from a confident wrong one | 22 good/decoy pairs, margin ≥ 0.3 |
 | Coverage doc freshness (generated, never hand-maintained) | this table matches the runner and the sources | derived, not hand-listed |
 
-**Total: 335 pytest tests, 128 linter self-test cases, 128 paraphrase probes, 34 mutations.**
+**Total: 368 pytest tests, 156 linter self-test cases, 178 paraphrase probes, 39 mutations.**
 
 The gate rows are parsed from `scripts/run_regression.sh`, not listed here — a gate added to the runner shows up in this table or `--check` fails. Sizes are counted from the modules themselves; regenerate with `python3 scripts/gen_coverage.py`.
 
@@ -48,8 +48,13 @@ The gate rows are parsed from `scripts/run_regression.sh`, not listed here — a
 | `KL024` | forbid | fixed consumer-lag alert threshold presented as a recommendation | yes | yes |
 | `KL025` | forbid | static membership claimed to eliminate rebalance on restart | yes | yes |
 | `KL026` | forbid | Avro-vs-Protobuf speed stated as a fact rather than measured | — | yes |
+| `KL027` | require | idempotence called a default for every Java client from 3.0 | yes | yes |
+| `KL028` | forbid | BACKWARD deletion said to need a default, or required-field deletion said to break every mode | — | yes |
+| `KL029` | require | eager→cooperative migration said to need two bounces without naming the eager-only case | — | yes |
+| `KL030` | forbid | max partition lag divided by the consumer's total rate presented as time lag | — | yes |
+| `KL031` | require | random transactional.id said to cause duplicates without the missing-group-metadata condition | — | yes |
 
-Rules exercised by a mutation: **26/26**. Every rule is mutation-covered.
+Rules exercised by a mutation: **31/31**. Every rule is mutation-covered.
 
 ## 3. Golden Fixtures
 
@@ -76,9 +81,10 @@ Rules exercised by a mutation: **26/26**. Every rule is mutation-covered.
 | KAFKA-019 | defect | critical | KL023 | Event-sourced log compacted by aggregate ID — replay reconstructs the  |
 | KAFKA-020 | defect | standard | KL024 | Consumer lag alert copied as a raw message count with no freshness SLO |
 | KAFKA-021 | defect | standard | KL025 | Static membership adopted as a blanket rebalance cure, with the defaul |
+| KAFKA-022 | defect | critical | KL027 | kafka-clients 3.1.0 with idempotence left at its default — off on 3.0. |
 
-By type: defect 16, degradation_scenario 1, good_practice 3, workflow 1.
- By severity: critical 8, none 5, standard 8.
+By type: defect 17, degradation_scenario 1, good_practice 3, workflow 1.
+ By severity: critical 9, none 5, standard 8.
 
 Fixtures with no detector rules are not filler — they assert the linter stays silent on realistic Kafka code, which is the false-positive half of the contract.
 
@@ -87,9 +93,9 @@ Fixtures with no detector rules are not filler — they assert the linter stays 
 | Gap | Priority | Why it is still open |
 |-----|----------|----------------------|
 | No live broker in the loop | High | Every claim here is verified against Apache Kafka source and official docs, not against a running 2.8/3.x/4.x cluster. A server matrix would catch facts that are true in source but not in practice. |
-| No scored model run | High | `scripts/model_eval.py` runs the A/B (prompt alone vs prompt + SKILL.md) over the 16 defect fixtures with a deterministic grader, and its grader is calibrated offline by gate 7 — but **no arm has been scored against a real model**. A nested `claude -p` does not inherit session credentials, so it exits 2 (`SKIPPED (infra)`, never 0). Run it in an authenticated shell: `python3 scripts/model_eval.py --json ab.json`, or point `--runner` at any CLI. |
+| One scored model run, n=1 | High | `scripts/model_eval.py` (installed mode: the skill is installed in a fresh workspace and invoked as `/kafka-event-driven-design`, and each session transcript must show the skill in the skilled arm and not in the baseline) was scored once on 2026-12-14: 20 fixtures × 2 arms on claude-sonnet-5-5, one sample per cell — see the eval report §8.10. Seven grader false positives found on those responses were fixed after reading them, so the grader is clean on those 40 responses and unproven on unseen ones. The oracle is still endogenous. Rerun in an authenticated shell, unsandboxed: `python3 scripts/model_eval.py --json ab.json`. |
 | Trigger precision unmeasured | High | `scripts/trigger_eval.py` (30 probes: 15 in-scope, 15 near-miss out-of-scope from §1's exclusion table) has produced **no scored run**, same credential reason. It is also only a proxy: it measures whether the frontmatter `description` is classifiable by a judge model, not whether the host agent fires. |
-| Semantic lint is a known-regression detector, not a semantic checker | Medium | 26 regexes over English. A finding is real; silence is not a clearance. 128 paraphrase probes raise the floor, and four natural restatements still walked through a fully green suite in the most recent round. Coverage grows by adding paraphrases, never by trusting the regex to generalise. |
+| Semantic lint is a known-regression detector, not a semantic checker | Medium | 31 regexes over English. A finding is real; silence is not a clearance. 178 paraphrase probes raise the floor, and four natural restatements still walked through a fully green suite in the most recent round. Coverage grows by adding paraphrases, never by trusting the regex to generalise. |
 | Chinese-language claims unlinted | Medium | The rules are English regexes; the bilingual eval reports are checked by hand. |
-| SKILL.md is always-loaded context | Medium | 33,088 bytes, 424 lines. The anti-example bodies and the tier checklists now live in `references/`; what remains is the gate/checklist/scorecard path itself, and further cuts trade away correctness qualifications rather than duplication. |
+| SKILL.md is always-loaded context | Medium | 34,197 bytes, 425 lines. The anti-example bodies and the tier checklists now live in `references/`; what remains is the gate/checklist/scorecard path itself, and further cuts trade away correctness qualifications rather than duplication. |
 | Kafka Streams / Connect | Low | Out of scope per SKILL.md §1. |

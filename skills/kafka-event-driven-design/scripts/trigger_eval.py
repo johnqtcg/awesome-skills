@@ -202,13 +202,16 @@ def ask(prompt: str, name: str, description: str, model: str,
     permission mode, MCP servers and CLAUDE.md unless told otherwise, and this
     repo's CLAUDE.md talks at length about skills — leaking it into the judge
     would contaminate the very decision being measured. Hence --tools "" (no tool
-    calls needed for a routing decision), --strict-mcp-config, and a neutral cwd.
+    calls needed for a routing decision), --strict-mcp-config, a neutral cwd, and
+    --setting-sources local: the first three do not stop the user-level CLAUDE.md
+    or plugin hooks (measured LEAK without it on CLI 2.1.331).
     """
     cmd = [
         "claude", "-p",
         "--tools", "",
         "--permission-mode", "dontAsk",
         "--strict-mcp-config",
+        "--setting-sources", "local",
         "--model", model,
         JUDGE_TEMPLATE.format(name=name, description=description, prompt=prompt),
     ]
@@ -299,7 +302,8 @@ def run(probes: list[Probe], model: str, timeout: int,
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--model", default="claude-haiku-4-5-20251001",
+    # An alias rather than a dated id, which stops resolving once retired.
+    ap.add_argument("--model", default="haiku",
                     help="router decisions are cheap; default is the cheap model")
     ap.add_argument("--limit", type=int, help="run only the first N of each class")
     ap.add_argument("--timeout", type=int, default=120)

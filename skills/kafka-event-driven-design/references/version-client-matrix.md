@@ -33,7 +33,8 @@ vendor blog post disagree, this file's source wins.
 | Next-gen consumer rebalance protocol | 3.7 Early Access, **4.0 GA** | KIP-848 |
 | Transactions Server Side Defense (txn v2) | **4.0** | KIP-890 |
 
-Latest release at time of writing: **4.3.1**. Kafka 4.x has no ZooKeeper mode at
+Latest release when last checked (2026-12-14, `git ls-remote --tags`): **4.4.0**; the
+§4 consumer defaults were re-read on 4.4.0 and are unchanged. Kafka 4.x has no ZooKeeper mode at
 all — a "2.x cluster on ZooKeeper" and a "4.x KRaft cluster" are different
 operational products, not different patch levels. **3.9 is the last bridge
 release**: a ZooKeeper cluster must migrate to KRaft on 3.9 before it can go to
@@ -55,7 +56,7 @@ on branches `2.8`, `3.0`, `4.3`.
 | Property | ≤ 2.8 default | ≥ 3.0 default (unchanged through 4.3) |
 |----------|--------------|--------------------------------------|
 | `acks` | `1` | **`all`** |
-| `enable.idempotence` | `false` | **`true`** |
+| `enable.idempotence` | `false` | **`true`** — but **not applied on 3.0.0 and 3.1.0** (below) |
 | `retries` | `Integer.MAX_VALUE` | `Integer.MAX_VALUE` |
 | `max.in.flight.requests.per.connection` | 5 | 5 |
 | `delivery.timeout.ms` | 120000 | 120000 |
@@ -65,6 +66,27 @@ config" means `acks=all`, not `acks=1`. Flagging an *absent* `acks` setting as a
 data-loss defect is a false positive on modern Java clients and a true positive
 on 2.x. **Read the version before scoring this item.** An explicit
 `acks=1`/`acks=0` is a finding on any version.
+
+**3.0.0 and 3.1.0 are the exception for idempotence (KAFKA-13598).** The 3.2.0
+upgrade notes: "In 3.0.0 and 3.1.0, a bug prevented the idempotence default from
+being applied which meant that it remained disabled unless the user had
+explicitly set `enable.idempotence` to true … the bug did not affect the acks=all
+change … fixed … in 3.0.1, 3.1.1, and 3.2.0." So on those two releases silence
+gives `acks=all` *without* idempotence. Score them like librdkafka: the acks are
+fine, the idempotence is the finding. The exact patch version matters here — a
+review that only knows "3.x" cannot score idempotence.
+
+**From 3.2 on, a conflicting setting turns idempotence off quietly.**
+`ProducerConfig` (4.3): "If conflicting configurations are set and idempotence is
+not explicitly enabled, idempotence is disabled" — an explicit `acks=1`/`acks=0`
+or `retries=0` disables it with only an INFO log line; with
+`enable.idempotence=true` set explicitly the same config throws
+`ConfigException`. `max.in.flight.requests.per.connection` > 5 throws either way.
+So an explicit `acks=1` on a modern client costs idempotence as well as durability.
+
+The `≤ 2.8` column is 2.1–2.8 for the last two rows: `delivery.timeout.ms` and the
+`Integer.MAX_VALUE` retries default arrived in 2.1 (KIP-91); 2.0 and older default
+`retries=0`.
 
 ### 2.1 max.in.flight with idempotence — the "must be 1" myth
 
@@ -102,13 +124,13 @@ when present — a silent ordering killer if set carelessly.
 The client library matters as much as the broker version. Verified from each
 project's own source.
 
-| | **Java** (kafka-clients 3.0+) | **librdkafka** (confluent-kafka-go/python/.NET) | **IBM/sarama** (Go) | **twmb/franz-go** (Go) |
+| | **Java** (kafka-clients 3.0.1, 3.1.1, ≥ 3.2) | **librdkafka** (confluent-kafka-go/python/.NET) | **IBM/sarama** (Go) | **twmb/franz-go** (Go) |
 |---|---|---|---|---|
 | `acks` default | `all` | `-1` (= all) | **`WaitForLocal` (= acks=1)** | `AllISRAcks()` (= all) |
 | idempotence default | **`true`** | `false` | `false` | **`true`** (opt out with `DisableIdempotentWrite()`) |
 | in-flight limit when idempotent | ≤ 5, ordering preserved | auto-set to 5 | **must equal 1** | 5 (the `maxProduceInflight: 1` default applies only when idempotency is disabled) |
 | null-key placement | sticky per `batch.size` | sticky per `sticky.partitioning.linger.ms` (default 10 ms; `0` = random) | **random** (hash partitioner falls back to random) | sticky |
-| enabling idempotence also forces | — | `retries=INT32_MAX`, `acks=all`, `queuing.strategy=fifo` | requires `Retry.Max ≥ 1`, `RequiredAcks=WaitForAll`, `Net.MaxOpenRequests=1` — else `NewConfig` errors | rejects a config with idempotency and non-`all` acks |
+| enabling idempotence also forces | — | `retries=INT32_MAX`, `acks=all`, `queuing.strategy=fifo` | requires `Retry.Max ≥ 1`, `RequiredAcks=WaitForAll`, `Net.MaxOpenRequests=1` — else `Config.Validate()` (run by `NewClient` and the producer constructors) returns a `ConfigurationError`; `NewConfig()` itself returns no error | rejects a config with idempotency and non-`all` acks |
 
 Sources: `ProducerConfig.java` (apache/kafka 4.3); `CONFIGURATION.md`
 (confluentinc/librdkafka); `config.go` + `partitioner.go` (IBM/sarama);
@@ -122,8 +144,9 @@ Sources: `ProducerConfig.java` (apache/kafka 4.3); `CONFIGURATION.md`
   a `ConfigurationError` otherwise. Do not "correct" it to 5.
 - **librdkafka**: `acks` is already `all`, but idempotence is **off** by default —
   the opposite split from Java. Flag the idempotence, not the acks.
-- **Java**: both are already safe by default; the finding is when someone has
-  explicitly downgraded them.
+- **Java**: both are already safe by default on 3.0.1, 3.1.1 and ≥ 3.2; the
+  finding is when someone has explicitly downgraded them. On 3.0.0 and 3.1.0
+  idempotence is off unless set (KAFKA-13598, §2), so there silence is the finding.
 - **franz-go**: safe on both counts by default — idempotency is opt-*out*, and
   the config is rejected outright if idempotency is combined with weaker acks.
   Here the finding is an explicit `DisableIdempotentWrite()`, and the fact that

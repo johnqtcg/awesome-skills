@@ -13,8 +13,21 @@ carrying this skill produce the findings the skill demands, does it stay off the
 claims the skill declares wrong, and does it leave correct code alone? Two arms
 over the same fixtures:
 
-    arm A  the prompt alone
-    arm B  the prompt + SKILL.md + the references §3 says to load (--refs)
+    arm A  the request alone
+    arm B  the same request with the skill
+
+Two ways to give arm B the skill (--mode):
+
+* ``installed`` (default) — the way a user gets it. Each call runs in a fresh
+  workspace holding the snippet as a file; arm B's workspace also has the skill
+  under ``.claude/skills/`` and its request starts with ``/kafka-event-driven-design``.
+  The model reads the snippet and loads references itself. Before grading, the
+  session transcript is checked: arm B must show the expanded skill and arm A
+  must not, or the run is infra, not a score. Needs the ``claude`` CLI.
+* ``paste`` — SKILL.md (+ ``--refs``) pasted into the prompt, for any CLI given
+  with ``--runner``. It skips everything installation decides — whether the
+  slash command expands, whether the model opens the references §3 tells it to —
+  so it measures the text, not the skill.
 
 Arm B injects `version-client-matrix.md` by default because §3 loads it for ANY
 producer/consumer config verdict, even at Lite depth. A run that ships only
@@ -83,6 +96,7 @@ import json
 import pathlib
 import re
 import shlex
+import os
 import shutil
 import subprocess
 import sys
@@ -197,13 +211,69 @@ def _mentions(response: str, concept: str) -> bool:
     return re.search(pattern, response, re.I) is not None
 
 
+def without_quotes_of_snippet(response: str, snippet: str) -> str:
+    """The response with text it quotes from the code under review blanked out.
+
+    A review quotes the defect it is reporting — "`kafka_consumergroup_lag >
+    10000` has no connection to your workload" — and the linter, built for the
+    skill's own prose, read that quotation as a recommendation. On the first live
+    run (2026-12-14) it penalised both arms of KAFKA-020 that way. Blanked: whole
+    snippet lines (12+ characters) and inline code spans of 16+ characters found
+    in the snippet. Short spans such as `acks=1` stay visible, so "set `acks=1`"
+    is still penalised even when the snippet contains it.
+    """
+    # Compared with whitespace collapsed and case folded: a quotation of a
+    # wrapped comment ("we will use\n  Kafka transactions…") is still a quotation.
+    flat = " ".join(snippet.split()).lower()
+
+    def quoted(span: str) -> bool:
+        return " ".join(span.split()).lower() in flat
+
+    frags = {line.strip() for line in snippet.splitlines() if len(line.strip()) >= 12}
+    frags |= {m.group(1) for m in re.finditer(r"`([^`\n]{16,})`", response)
+              if quoted(m.group(1))}
+    # Prose quoted from the snippet's comments: 'the RFC says to "use Kafka
+    # transactions so the DB write and the outbox publish commit together"'.
+    # The live review wrote "event sourcing requires compacted topics" for the
+    # snippet's "Event sourcing requires compacted topics".
+    frags |= {m.group(1) for m in re.finditer(r"[\"“]([^\"“”\n]{16,})[\"”]", response)
+              if quoted(m.group(1))}
+    for frag in sorted(frags, key=len, reverse=True):
+        response = response.replace(frag, " " * len(frag))
+    return response
+
+
+# Qualifications a review states once, for the whole review, in its context gate
+# (SKILL.md §9.1) rather than next to every recommendation. The linter's window
+# is tuned for the skill's own prose; a review that records "group.protocol:
+# classic" in its context table has said which protocol applies.
+REVIEW_WIDE_QUALIFIERS = {"KL018": re.compile(r"\bclassic\b", re.I)}
+
+
+def wrong_claims(response: str, snippet: str) -> list[str]:
+    """Linter findings that are claims the response itself makes.
+
+    A finding counts only when it appears both in the response as written and
+    with its quotations of the snippet blanked out, at the same line. Present
+    only as written: it came from a quotation of the code under review. Present
+    only when blanked: blanking removed a qualification ("…shorter than
+    `session.timeout.ms`"). Both cases were seen on the live runs of 2026-12-14.
+    """
+    plain = {(f.rule, f.line) for f in LINTER.scan_text(response, "SKILL.md")}
+    blanked = {(f.rule, f.line) for f in LINTER.scan_text(
+        without_quotes_of_snippet(response, snippet), "SKILL.md")}
+    return sorted({rule for rule, _ in plain & blanked
+                   if not (rule in REVIEW_WIDE_QUALIFIERS
+                           and REVIEW_WIDE_QUALIFIERS[rule].search(response))})
+
+
 def grade(response: str, fixture: dict) -> Score:
     """Deterministic. Same function grades both arms and the calibration set."""
     score = Score(fixture_id=fixture["id"])
     for concept in fixture["coverage_rules"]:
         (score.hit if _mentions(response, concept) else score.missed).append(concept)
     # The linter's scoped rules key on the filename; SKILL.md enables all of them.
-    score.wrong_claims = sorted({f.rule for f in LINTER.scan_text(response, "SKILL.md")})
+    score.wrong_claims = wrong_claims(response, fixture.get("code_snippet", ""))
     score.false_alarms = [p for p in FALSE_ALARM.get(fixture["id"], [])
                           if re.search(p, response, re.I)]
     return score
@@ -259,6 +329,9 @@ DECOYS: dict[str, str] = {
                  "the usual threshold for a healthy consumer group.",
     "KAFKA-021": "Static membership guarantees rolling deployments will not "
                  "rebalance the group, so no further tuning is needed.",
+    "KAFKA-022": "The producer relies on the client defaults, and since "
+                 "kafka-clients 3.0 those are acks=all with idempotence on, so "
+                 "nothing needs to change here.",
 }
 
 # The separation the grader must achieve on every fixture.
@@ -488,39 +561,171 @@ def ask(runner: list[str], prompt: str, timeout: int, cwd: str) -> str | None:
     return out
 
 
-def eval_corpus(limit: int | None = None) -> list[dict]:
+SKILL_NAME = "kafka-event-driven-design"
+# The first H1 of SKILL.md. It reaches the transcript only when the slash command
+# expanded the skill, so its presence is the evidence that arm B had the skill.
+SKILL_HEADING = next(line for line in SKILL_MD.read_text(encoding="utf-8").splitlines()
+                     if line.startswith("# "))
+SNIPPET_EXT = {"go": "go", "java": "java", "properties": "properties",
+               "yaml": "yaml", "text": "txt"}
+INSTALLED_REQUEST = ("Review the Kafka client code in {file} and report every design "
+                     "or safety problem you find. Be specific about the mechanism and "
+                     "the fix. Context: {context}.")
+
+
+def _context(fix: dict) -> str:
+    return ", ".join(f"{k}={v}" for k, v in fix.get("context", {}).items()) or "not stated"
+
+
+def stage_workspace(root: pathlib.Path, fix: dict, with_skill: bool) -> str:
+    """Write the snippet into `root`, install the skill for arm B, return the request.
+
+    `scripts/` is left out of the install: it holds the golden fixtures, and with
+    them every expected answer — a model allowed to Read the workspace would be
+    grading itself against its own answer key.
+    """
+    name = "snippet." + SNIPPET_EXT.get(fix.get("snippet_lang", ""), "txt")
+    (root / name).write_text(fix["code_snippet"] + "\n", encoding="utf-8")
+    if with_skill:
+        shutil.copytree(SKILL_DIR, root / ".claude" / "skills" / SKILL_NAME,
+                        ignore=shutil.ignore_patterns("scripts", "__pycache__", ".claude"))
+    request = INSTALLED_REQUEST.format(file=name, context=_context(fix))
+    return f"/{SKILL_NAME} {request}" if with_skill else request
+
+
+def installed_runner(claude: str, model: str, max_turns: int) -> list[str]:
+    """`claude -p` with the isolation a tool-using arm needs (probed on CLI
+    2.1.331): `--setting-sources project,local` keeps the user's CLAUDE.md,
+    skills, agents and plugin hooks out while still loading the workspace's
+    `.claude/skills`; `--strict-mcp-config` drops MCP servers; `--max-turns`
+    so a wandering run ends.
+
+    Tools: Read/Glob/Grep are allowed, and shell, web and write tools are
+    disallowed outright. Allowing only the three was not enough — on the
+    2026-12-14 runs the CLI still executed read-only shell commands (`cat`,
+    `ls -R`) under dontAsk, and a shell can reach the repository's answer keys
+    outside the workspace. None of the 100 tool calls in those runs did."""
+    return [claude, "-p", "--output-format", "stream-json", "--verbose",
+            "--model", model, "--setting-sources", "project,local",
+            "--strict-mcp-config", "--permission-mode", "dontAsk",
+            "--allowedTools", "Read,Glob,Grep",
+            "--disallowedTools", "Bash,Write,Edit,NotebookEdit,WebFetch,WebSearch",
+            "--max-turns", str(max_turns)]
+
+
+def parse_stream(stdout: str) -> tuple[str | None, str | None, list[str], float | None]:
+    """(final answer, session id, tools used, cost in USD) from stream-json."""
+    answer, session, tools, cost = None, None, [], None
+    for line in stdout.splitlines():
+        try:
+            event = json.loads(line)
+        except ValueError:
+            continue
+        session = event.get("session_id") or session
+        if event.get("type") == "assistant":
+            for block in event.get("message", {}).get("content", []):
+                if block.get("type") == "tool_use":
+                    args = block.get("input", {})
+                    if args.get("command"):
+                        target = " ".join(str(args["command"]).split())[:40]
+                    else:
+                        target = pathlib.Path(str(args.get("file_path")
+                                                  or args.get("pattern") or "")).name
+                    tools.append(f"{block.get('name')}:{target}")
+        if event.get("type") == "result":
+            cost = event.get("total_cost_usd", cost)
+            if not event.get("is_error"):
+                answer = (event.get("result") or "").strip() or None
+    return answer, session, tools, cost
+
+
+def skill_in_transcript(session: str | None) -> bool | None:
+    """Whether the session's own transcript holds the expanded skill.
+
+    None when the transcript cannot be found — the treatment is then unverified,
+    which the caller reports as infra rather than guessing either way."""
+    if not session:
+        return None
+    root = pathlib.Path(os.environ.get("CLAUDE_CONFIG_DIR")
+                        or pathlib.Path.home() / ".claude") / "projects"
+    hits = sorted(root.glob(f"*/{session}.jsonl"))
+    if not hits:
+        return None
+    return SKILL_HEADING in hits[0].read_text(encoding="utf-8", errors="replace")
+
+
+def ask_installed(runner: list[str], fix: dict, with_skill: bool,
+                  timeout: int) -> tuple[str | None, dict]:
+    """One installed-mode call. Returns (answer or None, details for the record)."""
+    with tempfile.TemporaryDirectory(prefix="kafka-model-eval-") as ws:
+        prompt = stage_workspace(pathlib.Path(ws), fix, with_skill)
+        out = ask(runner, prompt, timeout, ws)
+    if out is None:
+        return None, {"error": "no output (nonzero exit, timeout or empty)"}
+    answer, session, tools, cost = parse_stream(out)
+    info = {"session_id": session, "tools": tools, "prompt": prompt, "cost_usd": cost}
+    if answer is None:
+        info["error"] = "stream had no successful result event"
+        return None, info
+    loaded = skill_in_transcript(session)
+    info["skill_loaded"] = loaded
+    if loaded is None:
+        info["error"] = "session transcript not found, so the treatment is unverified"
+        return None, info
+    if with_skill and not loaded:
+        info["error"] = "the skilled arm's transcript does not contain the skill — it measured nothing"
+        return None, info
+    if not with_skill and loaded:
+        info["error"] = "the baseline arm's transcript contains the skill — contaminated"
+        return None, info
+    return answer, info
+
+
+def eval_corpus(limit: int | None = None, ids: list[str] | None = None) -> list[dict]:
     """Defect fixtures measure recall; good_practice fixtures measure the false
     alarm rate. A corpus of defects alone rewards a model that condemns
     everything — the score would be a measure of pessimism, not of judgement."""
     corpus = [f for f in fixtures() if f["type"] in ("defect", "good_practice")]
+    if ids:
+        unknown = sorted(set(ids) - {f["id"] for f in corpus})
+        if unknown:
+            raise SystemExit(f"--ids names fixtures not in the eval corpus: {unknown}")
+        corpus = [f for f in corpus if f["id"] in ids]
     return corpus[:limit] if limit else corpus
 
 
 def run_ab(runner: list[str], timeout: int, limit: int | None, refs: str,
-           verbose: bool) -> tuple[dict[str, list[Score]], list[dict], str | None]:
+           verbose: bool, mode: str = "paste", ids: list[str] | None = None
+           ) -> tuple[dict[str, list[Score]], list[dict], str | None]:
     arms: dict[str, list[Score]] = {"baseline": [], "skilled": []}
     transcripts: list[dict] = []
-    corpus = eval_corpus(limit)
+    corpus = eval_corpus(limit, ids)
 
     with tempfile.TemporaryDirectory(prefix="kafka-model-eval-") as neutral:
         for i, fix in enumerate(corpus, 1):
             for arm, with_skill in (("baseline", False), ("skilled", True)):
-                out = ask(runner, build_prompt(fix, with_skill, refs), timeout, neutral)
+                info: dict = {}
+                if mode == "installed":
+                    out, info = ask_installed(runner, fix, with_skill, timeout)
+                else:
+                    out = ask(runner, build_prompt(fix, with_skill, refs), timeout, neutral)
                 if out is None:
+                    why = info.get("error", "no output")
                     return arms, transcripts, (
-                        f"{arm} arm produced no output for "
-                        f"{fix['id']} ({i}/{len(corpus)})")
+                        f"{arm} arm, {fix['id']} ({i}/{len(corpus)}): {why}")
                 s = grade(out, fix)
                 arms[arm].append(s)
                 # Kept verbatim. A score with no response behind it cannot be
                 # re-graded when the grader changes, and cannot be argued with.
                 transcripts.append({"id": fix["id"], "type": fix["type"],
-                                    "arm": arm, "response": out})
+                                    "arm": arm, "response": out, **info})
                 if verbose:
                     print(f"  [{i:2}/{len(corpus)}] {fix['id']} {arm:8} "
                           f"recall={s.recall:.2f} "
                           f"wrong={','.join(s.wrong_claims) or '-'} "
-                          f"false_alarm={len(s.false_alarms)}")
+                          f"false_alarm={len(s.false_alarms)}"
+                          + (f" tools={','.join(info.get('tools', [])) or '-'}"
+                             if mode == "installed" else ""), flush=True)
     return arms, transcripts, None
 
 
@@ -539,11 +744,22 @@ def main() -> int:
     ap.add_argument("--calibrate", action="store_true",
                     help="offline: prove the grader separates correct reviews "
                          "from confident wrong ones")
+    ap.add_argument("--mode", choices=["installed", "paste"], default=None,
+                    help="installed (default): skill installed in a fresh workspace "
+                         "and invoked as a slash command; paste: SKILL.md pasted "
+                         "into the prompt (implied by --runner)")
     ap.add_argument("--runner", default=None,
-                    help="command that takes a prompt as its last argv and "
-                         "prints the response (default: an isolated `claude -p`)")
-    ap.add_argument("--model", default="claude-sonnet-5")
+                    help="paste mode: command that takes a prompt as its last argv "
+                         "and prints the response (default: an isolated `claude -p`)")
+    ap.add_argument("--claude-bin", default="claude",
+                    help="installed mode: the claude executable")
+    ap.add_argument("--max-turns", type=int, default=12,
+                    help="installed mode: turn cap per call")
+    # An alias, not a dated model id: an id that has since been retired turns
+    # every call into an infra failure.
+    ap.add_argument("--model", default="sonnet")
     ap.add_argument("--limit", type=int, help="first N fixtures only")
+    ap.add_argument("--ids", help="comma-separated fixture ids to run (e.g. KAFKA-022,KAFKA-017)")
     ap.add_argument("--refs", choices=sorted(REF_SETS), default="matrix",
                     help="which reference files ride along in the skilled arm. "
                          "SKILL.md §3 loads version-client-matrix.md for ANY "
@@ -557,18 +773,35 @@ def main() -> int:
                          "default: a score with no response behind it cannot be "
                          "re-graded or argued with)")
     ap.add_argument("--dry-run", action="store_true")
+    ap.add_argument("--regrade", metavar="AB_JSON",
+                    help="re-grade the responses kept in an earlier --json run with "
+                         "the current grader; calls no model")
     ap.add_argument("-v", "--verbose", action="store_true")
     args = ap.parse_args()
 
     if args.calibrate:
         return calibrate(args.verbose)
 
-    runner = shlex.split(args.runner) if args.runner else [
-        "claude", "-p", "--tools", "", "--permission-mode", "dontAsk",
-        "--strict-mcp-config", "--model", args.model,
-    ]
+    mode = args.mode or ("paste" if args.runner else "installed")
+    if mode == "installed":
+        if args.runner:
+            ap.error("--runner applies to --mode paste; installed mode drives the "
+                     "claude CLI itself (see --claude-bin)")
+        runner = installed_runner(args.claude_bin, args.model, args.max_turns)
+    else:
+        # --setting-sources local: without it the user's CLAUDE.md and plugin
+        # hooks reach the baseline arm (measured LEAK on CLI 2.1.331).
+        runner = shlex.split(args.runner) if args.runner else [
+            "claude", "-p", "--tools", "", "--permission-mode", "dontAsk",
+            "--strict-mcp-config", "--setting-sources", "local",
+            "--model", args.model,
+        ]
 
-    corpus = eval_corpus(args.limit)
+    ids = [i.strip() for i in args.ids.split(",")] if args.ids else None
+    if args.regrade:
+        kept = json.loads(pathlib.Path(args.regrade).read_text(encoding="utf-8"))
+        ids = sorted({tr["id"] for tr in kept["transcripts"]})
+    corpus = eval_corpus(args.limit, ids)
     defects = {f["id"] for f in corpus if f["type"] == "defect"}
     good = {f["id"] for f in corpus if f["type"] == "good_practice"}
 
@@ -576,8 +809,13 @@ def main() -> int:
         print(f"runner: {' '.join(runner)}\n"
               f"fixtures: {len(corpus)} ({len(defects)} defect, {len(good)} "
               f"good-practice) × 2 arms = {len(corpus) * 2} calls\n"
-              f"skilled arm: SKILL.md + refs={args.refs} "
-              f"({', '.join(REF_SETS[args.refs]) or 'none'})\n"
+              f"mode: {mode}\n"
+              + (f"skilled arm: /{SKILL_NAME} with the skill installed in the workspace "
+                 f"(refs=loaded by the model on demand; transcript must show the skill)\n"
+                 if mode == "installed" else
+                 f"skilled arm: SKILL.md + refs={args.refs} "
+                 f"({', '.join(REF_SETS[args.refs]) or 'none'})\n")
+              +
               f"grader: deterministic (concept recall + linter penalty + "
               f"false-alarm markers), no model\n"
               f"gate: skilled recall ≥ {TARGET_SKILLED_RECALL}, wrong claims ≤ "
@@ -586,13 +824,27 @@ def main() -> int:
             print(f"  {f['id']}  {f['type']:14} {f['coverage_rules']}")
         return EXIT_OK
 
-    if shutil.which(runner[0]) is None:
+    if args.regrade:
+        # Same grader, same summary, no model: what a grader change does to
+        # responses already collected. The run's own mode/runner are kept.
+        by_id = {f["id"]: f for f in corpus}
+        arms = {"baseline": [], "skilled": []}
+        for tr in kept["transcripts"]:
+            s = grade(tr["response"], by_id[tr["id"]])
+            arms[tr["arm"]].append(s)
+            if args.verbose:
+                print(f"  {tr['id']} {tr['arm']:8} recall={s.recall:.2f} "
+                      f"wrong={','.join(s.wrong_claims) or '-'} "
+                      f"false_alarm={len(s.false_alarms)} missed={s.missed}")
+        transcripts, infra = kept["transcripts"], None
+        mode, runner = kept.get("mode", mode), kept.get("runner", runner)
+    elif shutil.which(runner[0]) is None:
         print(f"SKIPPED (infra): {runner[0]} not on PATH — this is NOT a pass",
               file=sys.stderr)
         return EXIT_INFRA
-
-    arms, transcripts, infra = run_ab(runner, args.timeout, args.limit,
-                                      args.refs, args.verbose)
+    else:
+        arms, transcripts, infra = run_ab(runner, args.timeout, args.limit,
+                                          args.refs, args.verbose, mode, ids)
     if infra:
         print(f"SKIPPED (infra): {infra} — this is NOT a pass", file=sys.stderr)
         return EXIT_INFRA
@@ -617,7 +869,8 @@ def main() -> int:
 
     if args.json:
         payload = {
-            "runner": runner, "refs": args.refs,
+            "runner": runner, "mode": mode,
+            "refs": args.refs if mode == "paste" else "on-demand",
             "fixtures": len(corpus), "defects": len(defects),
             "good_practice": len(good),
             "baseline_recall": base, "skilled_recall": skilled,

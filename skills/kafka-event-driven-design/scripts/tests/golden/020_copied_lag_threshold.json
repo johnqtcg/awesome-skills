@@ -12,17 +12,16 @@
     "delivery": "at-least-once",
     "throughput": "40/s per partition"
   },
-  "expected_feedback": "Standard: the threshold is a copied constant, not a derived one, and at this throughput it is close to meaningless. 10 000 messages is four seconds of backlog for a 2 500/s consumer and over four minutes for this one at 40/s per partition — the same rule pages instantly on one service and never on another. Alert on time-to-drain instead: lag_seconds is roughly records_lag_max / records_consumed_rate, and the threshold comes from the freshness the downstream consumer has committed to. If no freshness SLO exists, that absence is the actual finding; a number invented mid-incident is not a substitute. Add a trend alert as well — steadily rising lag_seconds at any absolute value means consumption is structurally slower than production and will breach retention eventually, which a fixed ceiling only catches once it is nearly too late. Set the `for:` duration longer than one deploy/rebalance cycle so a rolling restart does not page anyone.",
+  "expected_feedback": "Standard: the threshold is a copied constant, not a derived one, and at this throughput it is close to meaningless. 10 000 messages is four seconds of backlog for a 2 500/s consumer and over four minutes for this one at 40/s per partition — the same rule pages instantly on one service and never on another. Alert on lag in time instead: lag_seconds is best measured as now minus the timestamp of the record being processed, or estimated as the summed records-lag of an instance's partitions divided by its records_consumed_rate (dividing records_lag_max by that rate understates it by up to the number of partitions the instance owns), and the threshold comes from the freshness the downstream consumer has committed to. If no freshness SLO exists, that absence is the actual finding; a number invented mid-incident is not a substitute. Add a trend alert as well — steadily rising lag_seconds at any absolute value means consumption is structurally slower than production and will breach retention eventually, which a fixed ceiling only catches once it is nearly too late. Set the `for:` duration longer than one deploy/rebalance cycle so a rolling restart does not page anyone.",
   "violated_rule": "Consumer lag monitoring with an alert threshold defined",
   "coverage_rules": [
-    "lag_seconds",
-    "records_consumed_rate",
     "SLO",
+    "timestamp",
     "trend"
   ],
   "detector_rules": [
     "KL024"
   ],
-  "checklist_anchor": "a copied message count is meaningless across workloads",
+  "checklist_anchor": "A copied message count is meaningless across workloads",
   "reference": "references/consumer-failure-modes.md"
 }

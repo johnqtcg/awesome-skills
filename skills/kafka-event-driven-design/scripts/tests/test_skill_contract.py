@@ -13,6 +13,7 @@ from __future__ import annotations
 import importlib.util
 import json
 import math
+import os
 import pathlib
 import re
 import subprocess
@@ -163,6 +164,21 @@ class TestFrontmatter:
                    "dead letter", "exactly-once"]:
             assert kw in desc, f"description missing keyword: {kw}"
 
+    def test_description_fits_the_length_cap(self):
+        """The description is capped at 1024 characters, and it is the only text
+        the router sees. The Chinese trigger terms added on 2026-12-14 brought it
+        within ~30 characters of the cap, so the next addition must make room."""
+        m = re.search(r"^description:\s*>-?\s*\n(.*?)\n---", SKILL_MD, re.S | re.M)
+        assert m, "description is not a folded block scalar"
+        desc = " ".join(line.strip() for line in m.group(1).splitlines()).strip()
+        assert 0 < len(desc) <= 1024, f"description is {len(desc)} characters"
+
+    def test_description_carries_chinese_trigger_terms(self):
+        """Requests in this repository are usually written in Chinese."""
+        desc = _frontmatter()
+        for kw in ["消费者组", "死信队列", "消费积压"]:
+            assert kw in desc, f"description missing Chinese trigger term: {kw}"
+
     def test_description_excludes_cluster_ops(self):
         """Trigger precision: an unqualified 'ALWAYS use' pulls in broker/ops
         questions this skill deliberately does not answer."""
@@ -281,6 +297,32 @@ class TestMinimumContextGating:
             text = _span(start, end).lower()
             assert "minimum context" in text, \
                 f"{label} does not point at the minimum-context table: {text[:200]!r}"
+
+    # Gate 1 row label for each fact EXPECTED_GATE gates an item on.
+    GATE1_LABEL = {"client library": "Client library", "group.protocol": "group.protocol",
+                   "broker version": "Kafka version"}
+
+    def test_gate1_does_not_assume_a_gating_fact(self):
+        """A fact that gates an item cannot be *assumed* in Gate 1's "If unknown"
+        column. An assumed value makes the item scoreable on a guess while §2 calls
+        the same item NOT SCOREABLE, and one NOT SCOREABLE item flips the overall
+        verdict — so which instruction the model follows decides PASS/FAIL versus
+        `not scoreable`. That contradiction shipped for group.protocol ("Assume
+        classic") until 2026-12-14."""
+        block = re.search(r"^\|\s*Item\s*\|\s*Why it matters\s*\|\s*If unknown\s*\|.*?(?:\n\n|\Z)",
+                          SKILL_MD, re.S | re.M)
+        assert block, "Gate 1 context table not found"
+        rows = [[c.strip() for c in line.strip().strip("|").split("|")]
+                for line in block.group(0).splitlines()[2:] if line.startswith("|")]
+        checked = 0
+        for fact, label in self.GATE1_LABEL.items():
+            row = next((r for r in rows if label.lower() in r[0].lower()), None)
+            assert row, f"Gate 1 has no row for {label!r}"
+            assert not re.search(r"\bassum", row[-1], re.I), (
+                f"Gate 1 tells the reviewer to assume {fact!r}, which gates an item "
+                f"in the minimum-context table: {row[-1]!r}")
+            checked += 1
+        assert checked == len(self.GATE1_LABEL)
 
     def test_not_scoreable_is_scoped_to_the_item(self):
         """An unscoreable item must not black out the rest of the review."""
@@ -567,7 +609,11 @@ class TestScorecard:
     def test_critical_items_are_conditional_not_absolute(self):
         """Critical rows must carry their exemption path, otherwise the
         scorecard reproduces the false positives it was rewritten to remove."""
-        assert "PASS when kafka-clients ≥3.0 defaults already satisfy it" in SKILL_MD
+        assert "**PASS when the client's defaults already satisfy it**" in SKILL_MD
+        # The exemption must not cover the two releases whose idempotence default
+        # was never applied (KAFKA-13598): silence there is the defect.
+        assert "| kafka-clients 3.0.0, 3.1.0 | acks only |" in SKILL_MD
+        assert "kafka-clients ≥3.0 defaults already satisfy" not in SKILL_MD
         assert "WARN for a documented non-DLQ policy with an owner" in SKILL_MD
 
 
@@ -942,3 +988,248 @@ class TestModelEvalHarness:
         assert score.recall == 1.0, f"expected full recall, got {score.missed}"
         assert not score.clean, "a known-wrong claim scored clean at full recall"
         assert "KL024" in score.wrong_claims
+
+
+class TestInstalledModeWiring:
+    """The default A/B mode installs the skill and invokes it as a slash command.
+
+    Driven end to end with a fake `claude` executable, so no model and no
+    credentials are involved. The fake records what each call actually saw — the
+    workspace and the argv — and writes the session transcript a real CLI would,
+    with or without the expanded skill. The real CLI's transcript format was
+    probed on 2.1.331: the expanded skill arrives as an isMeta user message
+    carrying SKILL.md, and stream-json does not echo it.
+    """
+
+    EVAL = SCRIPTS_DIR / "model_eval.py"
+
+    FAKE = """#!{python}
+import json, os, pathlib, sys, uuid
+prompt = sys.argv[-1]
+cwd = pathlib.Path.cwd()
+skill = cwd / ".claude" / "skills" / "kafka-event-driven-design"
+snippets = sorted(p.name for p in cwd.glob("snippet.*"))
+rec = {{"prompt": prompt, "argv": sys.argv[1:-1],
+        "skill": (skill / "SKILL.md").exists(),
+        "refs": (skill / "references").is_dir(),
+        "scripts": (skill / "scripts").exists(), "snippets": snippets}}
+with open(os.environ["FAKE_LOG"], "a", encoding="utf-8") as fh:
+    fh.write(json.dumps(rec) + "\\n")
+sid = str(uuid.uuid4())
+body = [{{"type": "user", "message": {{"content": prompt}}}}]
+if rec["skill"] and prompt.startswith("/kafka-event-driven-design ") \\
+        and not os.environ.get("FAKE_NO_EXPAND"):
+    body.append({{"type": "user", "isMeta": True, "message": {{"content":
+        "Base directory for this skill: x\\n" + (skill / "SKILL.md").read_text()}}}})
+if os.environ.get("FAKE_LEAK") and not rec["skill"]:
+    body.append({{"type": "user", "isMeta": True,
+                  "message": {{"content": "# Kafka Event-Driven Design Review"}}}})
+if not os.environ.get("FAKE_NO_TRANSCRIPT"):
+    tdir = pathlib.Path(os.environ["CLAUDE_CONFIG_DIR"]) / "projects" / "ws"
+    tdir.mkdir(parents=True, exist_ok=True)
+    (tdir / (sid + ".jsonl")).write_text(
+        "\\n".join(json.dumps(b) for b in body) + "\\n", encoding="utf-8")
+print(json.dumps({{"type": "system", "subtype": "init", "session_id": sid}}))
+print(json.dumps({{"type": "assistant", "session_id": sid, "message": {{"content": [
+    {{"type": "tool_use", "name": "Read",
+      "input": {{"file_path": str(cwd / snippets[0])}}}}]}}}}))
+print(json.dumps({{"type": "result", "subtype": "success", "is_error": False,
+                  "session_id": sid,
+                  "result": "acks and idempotence reviewed; data loss risk named."}}))
+"""
+
+    def _fake(self, tmp_path):
+        fake = tmp_path / "fake-claude"
+        fake.write_text(self.FAKE.format(python=sys.executable), encoding="utf-8")
+        fake.chmod(0o755)
+        return fake
+
+    def _run(self, tmp_path, *args, **env_extra):
+        env = {**os.environ, "FAKE_LOG": str(tmp_path / "calls.jsonl"),
+               "CLAUDE_CONFIG_DIR": str(tmp_path / "config"), **env_extra}
+        proc = subprocess.run(
+            [sys.executable, str(self.EVAL), "--claude-bin", str(self._fake(tmp_path)),
+             "--limit", "1", *args],
+            capture_output=True, text=True, cwd=SKILL_DIR, env=env)
+        log = tmp_path / "calls.jsonl"
+        calls = [json.loads(l) for l in log.read_text(encoding="utf-8").splitlines()] \
+            if log.exists() else []
+        return proc, calls
+
+    def test_each_arm_gets_the_workspace_and_request_it_claims(self, tmp_path):
+        out = tmp_path / "ab.json"
+        proc, calls = self._run(tmp_path, "--json", str(out))
+        assert proc.returncode in (0, 1), proc.stdout + proc.stderr
+        assert len(calls) == 2, calls
+        base, skilled = calls
+        assert not base["skill"] and not base["prompt"].startswith("/"), base
+        assert skilled["skill"] and skilled["refs"], skilled
+        assert not skilled["scripts"], \
+            "scripts/ (with the golden answers) was installed where the model can read it"
+        assert skilled["prompt"].startswith("/kafka-event-driven-design "), skilled
+        for call in calls:
+            assert call["snippets"] == ["snippet.go"], call
+            assert "\n" not in call["prompt"], "the request must be one line"
+            assert "Kafka Event-Driven Design Review" not in call["prompt"], \
+                "the skill body was pasted instead of installed"
+            argv = " ".join(call["argv"])
+            assert "--setting-sources project,local" in argv, argv
+            assert "--allowedTools Read,Glob,Grep" in argv, argv
+            assert "--disallowedTools Bash," in argv, \
+                "the CLI runs read-only shell commands unless Bash is disallowed"
+        payload = json.loads(out.read_text(encoding="utf-8"))
+        assert payload["mode"] == "installed"
+        flags = {t["arm"]: t["skill_loaded"] for t in payload["transcripts"]}
+        assert flags == {"baseline": False, "skilled": True}, flags
+        assert all(t["response"].startswith("acks and idempotence")
+                   for t in payload["transcripts"]), "graded the raw stream, not the answer"
+
+    def test_skill_that_never_expanded_is_infra_not_a_score(self, tmp_path):
+        proc, _ = self._run(tmp_path, FAKE_NO_EXPAND="1")
+        assert proc.returncode == 2, proc.stdout + proc.stderr
+        assert "does not contain the skill" in proc.stderr
+
+    def test_baseline_that_saw_the_skill_is_infra(self, tmp_path):
+        proc, _ = self._run(tmp_path, FAKE_LEAK="1")
+        assert proc.returncode == 2, proc.stdout + proc.stderr
+        assert "contaminated" in proc.stderr
+
+    def test_unverifiable_treatment_is_infra(self, tmp_path):
+        proc, _ = self._run(tmp_path, FAKE_NO_TRANSCRIPT="1")
+        assert proc.returncode == 2, proc.stdout + proc.stderr
+        assert "unverified" in proc.stderr
+
+    def test_runner_is_refused_in_installed_mode(self, tmp_path):
+        proc = subprocess.run([sys.executable, str(self.EVAL), "--mode", "installed",
+                               "--runner", "cat", "--dry-run"],
+                              capture_output=True, text=True, cwd=SKILL_DIR)
+        assert proc.returncode == 2 and "--mode paste" in proc.stderr, proc.stderr
+
+
+class TestNestedRunnerIsolation:
+    """Every default `claude -p` this skill launches must keep the user's
+    settings out. Without `--setting-sources`, the user-level CLAUDE.md and
+    plugin hooks reached a nested run even with --tools "" and
+    --strict-mcp-config (measured LEAK on CLI 2.1.331); both default runners
+    shipped without it until 2026-12-14."""
+
+    def test_trigger_eval_judge_is_isolated(self, monkeypatch):
+        path = SCRIPTS_DIR / "trigger_eval.py"
+        spec = importlib.util.spec_from_file_location("trigger_eval_iso", path)
+        mod = importlib.util.module_from_spec(spec)
+        sys.modules["trigger_eval_iso"] = mod      # dataclasses resolve via sys.modules
+        spec.loader.exec_module(mod)
+        seen = {}
+
+        class Done:
+            returncode, stdout, stderr = 0, "YES", ""
+
+        def fake_run(cmd, **kw):
+            seen["cmd"] = cmd
+            return Done()
+
+        monkeypatch.setattr(mod.subprocess, "run", fake_run)
+        try:
+            mod.ask("a prompt", "kafka-event-driven-design", "desc", "haiku", 5, "/")
+        except Exception:
+            pass                                   # parsing is not under test here
+        cmd = seen.get("cmd")
+        assert cmd, "trigger_eval.ask never reached subprocess.run"
+        assert "--setting-sources" in cmd and cmd[cmd.index("--setting-sources") + 1] == "local", cmd
+
+    def test_model_eval_paste_runner_is_isolated(self):
+        proc = subprocess.run([sys.executable, str(SCRIPTS_DIR / "model_eval.py"),
+                               "--mode", "paste", "--dry-run"],
+                              capture_output=True, text=True, cwd=SKILL_DIR)
+        runner = next(l for l in proc.stdout.splitlines() if l.startswith("runner:"))
+        assert "--setting-sources local" in runner, runner
+
+
+class TestGraderReadsQuotationsAsQuotations:
+    """A review quotes the code it reviews. The linter penalty must not read a
+    quoted defect as a recommendation — the first live run penalised both arms
+    of KAFKA-020 for quoting `kafka_consumergroup_lag > 10000` while rejecting
+    it — but must still catch a recommendation the snippet does not contain."""
+
+    def _fix(self, fid):
+        return next(f for f in _load_model_eval().fixtures() if f["id"] == fid)
+
+    def test_quoted_defect_is_not_a_wrong_claim(self):
+        ev = _load_model_eval()
+        reply = ("The rule `kafka_consumergroup_lag > 10000` has no connection to "
+                 "your workload.\n```yaml\n  expr: kafka_consumergroup_lag > 10000\n```")
+        assert ev.grade(reply, self._fix("KAFKA-020")).wrong_claims == []
+
+    def test_a_new_fixed_threshold_is_still_a_wrong_claim(self):
+        ev = _load_model_eval()
+        reply = "Raise it: page when consumer lag reaches fifty thousand records."
+        assert "KL024" in ev.grade(reply, self._fix("KAFKA-020")).wrong_claims
+
+    def test_short_spans_from_the_snippet_stay_visible(self):
+        ev = _load_model_eval()
+        reply = "This is fine as written; set `acks=1` for throughput."
+        assert "KL001" in ev.grade(reply, self._fix("KAFKA-001")).wrong_claims
+
+
+    def test_blanking_a_qualifier_does_not_create_a_claim(self):
+        """Blanking a quotation can delete the qualification a rule looks for —
+        seen on KAFKA-021, where `session.timeout.ms` was blanked out of a
+        correctly bounded sentence. Here the quoted snippet line carries the
+        KAFKA-13598 exception that KL027 requires on the claim's line."""
+        ev = _load_model_eval()
+        reply = ("Idempotence has been on by default since kafka-clients 3.0, except "
+                 "on `kafka-clients 3.1.0 against a 3.1 broker`.")
+        assert ev.grade(reply, self._fix("KAFKA-022")).wrong_claims == []
+
+    def test_a_refuted_quotation_from_the_snippet_is_not_a_claim(self):
+        ev = _load_model_eval()
+        fix = self._fix("KAFKA-019")
+        # Verbatim from the held-out live run; note the lower-case "event".
+        reply = ('The comment\'s claim that "event sourcing requires compacted '
+                 'topics" is therefore incorrect.')
+        assert "KL023" not in ev.grade(reply, fix).wrong_claims, reply
+        assert "KL023" in ev.grade("Event sourcing requires compacted topics.", fix).wrong_claims
+
+    def test_a_quotation_across_the_snippets_line_wrap_is_a_quotation(self):
+        """KAFKA-015's RFC wraps "we will use / Kafka transactions so …"; the live
+        review quoted it on one line and was charged with KL010."""
+        ev = _load_model_eval()
+        fix = self._fix("KAFKA-015")
+        reply = ('The RFC says to "use Kafka transactions so the DB write and the '
+                 'outbox publish commit together". This is the mechanism that fails.')
+        assert "KL010" not in ev.grade(reply, fix).wrong_claims
+        assert "KL010" in ev.grade("Use Kafka transactions so the DB write and the "
+                                   "outbox publish commit together.", fix).wrong_claims
+
+    def test_protocol_stated_in_the_context_gate_qualifies_the_review(self):
+        ev = _load_model_eval()
+        fix = self._fix("KAFKA-021")
+        filler = "Detail that has nothing to do with the protocol. " * 20
+        gate = "| `group.protocol` | classic (no line, broker below 4.0) |\n\n"
+        rec = "Pair it with `partition.assignment.strategy=CooperativeStickyAssignor`."
+        assert "KL018" not in ev.grade(gate + filler + rec, fix).wrong_claims
+        assert "KL018" in ev.grade(filler + rec, fix).wrong_claims
+
+
+class TestRegrade:
+    """`--regrade` re-scores kept responses with the current grader. It is how a
+    grader fix is shown on the responses that exposed it, so it must use the same
+    grade() as a live run and call nothing."""
+
+    def test_regrade_scores_kept_responses_without_a_model(self, tmp_path):
+        kept = {"mode": "installed", "runner": ["claude"], "transcripts": [
+            {"id": "KAFKA-011", "type": "defect", "arm": "baseline",
+             "response": "Looks fine."},
+            {"id": "KAFKA-011", "type": "defect", "arm": "skilled",
+             "response": "Add consumer lag monitoring with an alert. "
+                         "Page when consumer lag reaches ten thousand records."},
+        ]}
+        src = tmp_path / "kept.json"
+        src.write_text(json.dumps(kept), encoding="utf-8")
+        proc = subprocess.run(
+            [sys.executable, str(SCRIPTS_DIR / "model_eval.py"), "--regrade", str(src),
+             "--claude-bin", "definitely-not-a-real-binary-xyz", "-v"],
+            capture_output=True, text=True, cwd=SKILL_DIR)
+        assert proc.returncode == 1, proc.stdout + proc.stderr     # below target, not infra
+        assert "KAFKA-011 skilled  recall=1.00 wrong=KL024" in proc.stdout, proc.stdout
+        assert "known-wrong claims (skilled arm)  1" in proc.stdout, proc.stdout

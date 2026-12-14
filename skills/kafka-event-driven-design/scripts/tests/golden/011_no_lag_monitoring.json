@@ -10,7 +10,7 @@
     "delivery": "at-least-once",
     "throughput": "1000/s"
   },
-  "expected_feedback": "Standard: No consumer lag monitoring configured. Consumer lag (latest offset minus committed offset) is the primary health metric for any Kafka consumer. Without monitoring, a consumer that falls behind (due to slow processing, resource exhaustion, or partial failure) creates a growing delay between event production and processing — invisible until it causes a business incident. Fix: export consumer_lag metric per partition via JMX or kafka-consumer-groups.sh, set alert threshold (e.g., >5000 messages for >5 minutes), and integrate into the service dashboard.",
+  "expected_feedback": "Standard: No consumer lag monitoring configured. Consumer lag (latest offset minus committed offset) is the primary health metric for any Kafka consumer. Without monitoring, a consumer that falls behind (due to slow processing, resource exhaustion, or partial failure) creates a growing delay between event production and processing — invisible until it causes a business incident. Fix: export consumer_lag metric per partition via JMX or kafka-consumer-groups.sh, alert on lag in time (age of the record being processed, or summed partition lag over the consumed rate) against the downstream freshness SLO for longer than one deploy/rebalance cycle rather than on a copied message count, and integrate into the service dashboard.",
   "violated_rule": "Consumer lag monitoring with alert threshold defined",
   "coverage_rules": [
     "consumer lag",

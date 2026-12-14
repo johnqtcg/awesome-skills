@@ -82,7 +82,7 @@ MUTATIONS: list[Mutation] = [
     ),
     Mutation(
         "M05", "references/event-schema-patterns.md",
-        "- **BACKWARD does allow deleting a field.**",
+        "- **BACKWARD allows deleting any field — required ones included.**",
         "- Under BACKWARD you must not delete existing fields.",
         "KL004",
         "Re-introduces the add-only myth.",
@@ -312,6 +312,42 @@ MUTATIONS: list[Mutation] = [
         "| **Protobuf** | Confluent | Excellent | Fastest | No |",
         "KL026",
         "Restores the unmeasured 'Protobuf is fastest' ranking the table shipped with.",
+    ),
+    # ---- 2026-12-14 review: claims that were wrong in the shipped docs ------
+    Mutation(
+        "M35", "SKILL.md",
+        "| kafka-clients 3.0.1, 3.1.1, ≥ 3.2 | both |",
+        "| kafka-clients ≥ 3.0 | both |",
+        "KL027",
+        "Restores the row that passed 3.0.0/3.1.0 producers running without idempotence.",
+    ),
+    Mutation(
+        "M36", "SKILL.md",
+        "BACKWARD permits deleting **any** field, required ones included — the new reader ignores it (Avro);",
+        "BACKWARD permits deleting a field only if it had a default;",
+        "KL028",
+        "Moves the default condition back onto BACKWARD deletion.",
+    ),
+    Mutation(
+        "M37", "references/consumer-failure-modes.md",
+        "How many rolling bounces it takes depends on the list the group runs today:",
+        "Moving to cooperative always takes two rolling bounces:",
+        "KL029",
+        "Drops the single-bounce path the 3.0 default list exists for.",
+    ),
+    Mutation(
+        "M38", "SKILL.md",
+        "else Σ partition lag ÷ the instance's consumed rate.",
+        "else `records_lag_max / records_consumed_rate`.",
+        "KL030",
+        "Restores the formula that understates lag by up to the partition count.",
+    ),
+    Mutation(
+        "M39", "references/consumer-anti-examples.md",
+        "## AE-15: Per-process random `transactional.id` — a crashed predecessor's transaction left hanging",
+        "## AE-15: Per-process random `transactional.id` — fencing silently disabled",
+        "KL031",
+        "Restores the pre-KIP-447 claim that a random id alone disables fencing.",
     ),
 ]
 

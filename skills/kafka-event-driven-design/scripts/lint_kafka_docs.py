@@ -86,7 +86,18 @@ REFUTATION_MARKERS = re.compile(
     r"|\bWRONG\b|\bSUSPECT\b|\bNOT SAFE\b"
     r"|\bis the defect\b|\bthe defect is\b"
     r"|\bdo not describe\b|\bnever present\b|\bnever be scored\b"
-    r"|\bnot a substitute\b|\bnot an automatic defect\b",
+    r"|\bnot a substitute\b|\bnot an automatic defect\b"
+    # A hypothetical about someone else's future change describes a risk, not a
+    # recommendation: "if anyone later sets acks=1, idempotence turns off". The
+    # skill teaches exactly that warning (KAFKA-13598 section), and the first live
+    # A/B run on 2026-12-14 saw KL001 penalise it in both arms.
+    r"|\bif\s+(?:some|any)(?:one|body)\b|\bshould\s+(?:some|any)(?:one|body)\b"
+    # A prohibition is not a recommendation ("don't set acks=1, which would turn
+    # idempotence off"), and "X doesn't help" refutes X. Both seen in model
+    # reviews on the held-out live run, 2026-12-14. The clause-break cut still
+    # applies, so "don't use acks=all; set acks=1" keeps firing on its second half.
+    r"|\bdon'?t\s+(?:add|set|use|configure|enable|turn)\b|\bdo\s+not\s+(?:add|set|use|configure|enable|turn)\b"
+    r"|\b(?:doesn'?t|does\s+not|won'?t|will\s+not)\s+(?:help|work|fix)\b",
     re.IGNORECASE,
 )
 
@@ -252,6 +263,23 @@ IS_FINE = (r"(?:is|are)\s+(?:the\s+)?(?:safe|safer|safest|fine|enough|sufficient
            r"|acceptable|correct|right|recommended|preferred|minimum|best|adequate)")
 
 
+# Like GAP, but a dot followed by a non-space (a config key, a version, a URL) does
+# not end the clause: "enable.idempotence" and "3.0.1" are one token, not a
+# sentence break. A dot followed by whitespace still stops it.
+GAPK = r"(?:[^.;\n]|\.(?=\S))"
+# GAPK that also survives one line wrap, for claims the docs split across lines.
+WRAPK = r"(?:[^.;\n]|\.(?=\S)|\n(?!\s*\n))"
+
+# "3.0" as a lower bound on the Java client. 3.0.0 and 3.1.0 are the two releases
+# whose idempotence default never took effect (KAFKA-13598), so "since 3.0" is the
+# claim, while "3.0.1" or "3.0.0" names a specific release and is not.
+V30 = r"3\.0(?!\.\d|\d)"
+LOWER30 = (r"(?:(?:since|from|as\s+of|starting\s+(?:with|at|from)|on)\s+"
+           r"(?:kafka(?:-clients)?\s+|the\s+java\s+client\s+|version\s+)?" + V30
+           + r"|(?:≥|>=)\s*" + V30
+           + r"|" + V30 + r"\s*(?:\+|or\s+(?:newer|later|above|up)|onwards?"
+           r"|and\s+(?:up|later|newer|above)))")
+
 RULES: list[Rule] = [
     # ---------------------------------------------------------------- durability
     Rule(
@@ -272,6 +300,8 @@ RULES: list[Rule] = [
         should_pass=[
             "acks=1 risks data loss on leader failure.",
             "sarama defaults to WaitForLocal (= acks=1), which is the defect.",
+            "If anyone later sets `acks=1` without enable.idempotence=true, idempotence silently turns off.",
+            "Don't set `acks=1` or `retries=0`, which would silently switch idempotence off.",
         ],
     ),
     Rule(
@@ -345,8 +375,8 @@ RULES: list[Rule] = [
             r"|only\s+ever\s+be\s+added"
         ),
         message=(
-            "BACKWARD permits deleting optional/defaulted fields; FULL permits "
-            "adding AND deleting optional fields. Neither is add-only."
+            "BACKWARD permits deleting any field (the new reader ignores it); FULL "
+            "permits adding AND deleting optional fields. Neither is add-only."
         ),
         should_fire=[
             "FULL compatibility: cannot remove any fields.",
@@ -356,8 +386,11 @@ RULES: list[Rule] = [
         ],
         should_pass=[
             "BACKWARD | Delete fields; add optional fields | Last version only",
-            "Deleting a required field with no default is incompatible in every mode.",
-            "BACKWARD does allow deleting a field. The constraint is that the field must have been optional.",
+            # Was "Deleting a required field with no default is incompatible in
+            # every mode." — listed here as a correct sentence until 2026-12-14,
+            # although BACKWARD accepts exactly that deletion. KL028 now flags it.
+            "Deleting a required field is BACKWARD compatible but breaks FORWARD.",
+            "BACKWARD permits deleting any field, even a required one.",
         ],
     ),
     Rule(
@@ -802,10 +835,10 @@ RULES: list[Rule] = [
             + r"{0,40}?[<>]=?\s*" + LAGNUM
         ),
         message=(
-            "Derive the lag alert from time-to-drain "
-            "(records_lag_max / records_consumed_rate) against a stated freshness "
-            "SLO. A copied message count is four seconds for one consumer and "
-            "three hours for another."
+            "Derive the lag alert from lag in time (record timestamps, or summed "
+            "partition lag over the instance's consumed rate) against a stated "
+            "freshness SLO. A copied message count is four seconds for one consumer "
+            "and three hours for another."
         ),
         should_fire=[
             "# Alert: lag > 10000 messages sustained for > 5 minutes",
@@ -816,7 +849,7 @@ RULES: list[Rule] = [
             "Escalate once lag tops fifty thousand events.",
         ],
         should_pass=[
-            "lag_seconds ≈ records_lag_max / records_consumed_rate",
+            "lag_seconds ≈ Σ records-lag over the partitions it owns / records-consumed-rate",
             "Set the threshold from the freshness the downstream consumer has committed to",
             "Alert on sustained lag > threshold.",
             # A magnitude that is not a threshold: describing observed scale is
@@ -848,7 +881,12 @@ RULES: list[Rule] = [
             # \b after \w* is load-bearing: without it the engine backtracks to
             # "rebalanc", the lookahead then inspects "e only" instead of " only",
             # and the qualified-correct sentence matches anyway.
+            # A trailing bound is the same correct statement as a leading "only":
+            # "avoids a rebalance for restarts shorter than session.timeout.ms"
+            # (a model review on the held-out live run, 2026-12-14).
             + DOTGAP + r"{0,40}?rebalanc\w*\b(?!\s+only\b)"
+            r"(?!\s+(?:for|on)\s+(?:a\s+)?restarts?\s+(?:that\s+\w+\s+)?"
+            r"(?:shorter\s+than|within|inside|under|below|before))"
             # "a static member can restart without causing a rebalance"
             r"|(?:static\s+(?:group\s+)?member\w*|static\s+id)" + DOTGAP
             + r"{0,70}?without" + DOTGAP + r"{0,50}?rebalanc"
@@ -877,6 +915,7 @@ RULES: list[Rule] = [
             "a restart that completes within session.timeout.ms rejoins as the same member",
             # The qualifier before the verb, not after it.
             "Static membership only avoids a rebalance for a restart inside session.timeout.ms.",
+            "Static membership avoids a rebalance for restarts shorter than `session.timeout.ms`.",
             "It does not abolish rebalancing — it buys a window.",
             # Guarding the guard: the sentence that corrects the myth states the
             # myth, and must not be graded as an assertion of it.
@@ -929,6 +968,202 @@ RULES: list[Rule] = [
             "| **Protobuf** | Confluent | Excellent | Binary, compact | No |",
             # A superlative about something other than the format ranking.
             "Size the partition count from the topic's highest sustained throughput.",
+        ],
+    ),
+    Rule(
+        id="KL027",
+        summary="idempotence called a default for every Java client from 3.0",
+        kind="require",
+        # The 3.0 flip was documented for both acks and idempotence, but on 3.0.0
+        # and 3.1.0 the idempotence half never took effect (KAFKA-13598; fixed in
+        # 3.0.1, 3.1.1, 3.2.0). "Safe by default since 3.0" therefore passes a
+        # producer that runs acks=all without idempotence.
+        trigger=_rx(
+            r"idempoten\w*" + GAPK + r"{0,100}?" + LOWER30
+            + r"|" + LOWER30 + GAPK + r"{0,100}?idempoten\w*"
+            + r"|\|\s*kafka-clients\s*(?:≥|>=)\s*" + V30 + r"\s*\|\s*both\b"
+            + r"|kafka-clients\s*(?:≥|>=)\s*" + V30
+            + r"\s+defaults?\s+(?:already\s+)?satisf"
+        ),
+        expect=_rx(r"13598|3\.0\.0|3\.1\.0|3\.0\.1|3\.1\.1|3\.2\b"),
+        window="line",
+        message=(
+            "kafka-clients 3.0.0 and 3.1.0 never applied the idempotence default "
+            "(KAFKA-13598, fixed in 3.0.1/3.1.1/3.2.0). Name the exception, or "
+            "start the claim at 3.0.1/3.1.1/3.2."
+        ),
+        should_fire=[
+            "Idempotence is enabled by default since kafka-clients 3.0.",
+            "| kafka-clients ≥ 3.0 | both | only an explicit downgrade |",
+            "**PASS when kafka-clients ≥3.0 defaults already satisfy it**.",
+        ],
+        should_pass=[
+            "| kafka-clients 3.0.0, 3.1.0 | acks only | silence on idempotence |",
+            "Idempotence is on by default since 3.0 (not on 3.0.0/3.1.0, KAFKA-13598).",
+            "acks defaults to all since kafka-clients 3.0.",
+        ],
+    ),
+    Rule(
+        id="KL028",
+        summary="BACKWARD deletion said to need a default, or required-field deletion said to break every mode",
+        kind="forbid",
+        # Under BACKWARD the NEW reader reads OLD data and ignores a field it no
+        # longer declares (Avro spec, schema resolution). Any field may go. The
+        # default is the condition for ADDING under BACKWARD and for DELETING under
+        # FORWARD/FULL; moving it onto BACKWARD deletion keeps fields alive that
+        # could be removed. The veto keeps a sentence that contrasts the modes
+        # ("unlike BACKWARD, FORWARD deletion needs a default") sayable.
+        pattern=_rx(
+            r"\bBACKWARD\b(?:_TRANSITIVE)?" + WRAPK + r"{0,140}?(?:delet|remov|drop)\w*"
+            # The condition often arrives in the next sentence ("…deleting a field.
+            # The constraint is that it must have had a default"), so this gap may
+            # cross a full stop, though not a semicolon or a blank line.
+            + r"(?:[^;\n]|\n(?!\s*\n)){0,100}?"
+            r"(?:only\s+(?:if|when)|as\s+long\s+as|so\s+long\s+as|provided|"
+            r"must\s+(?:have|be|carry)|\bneeds?\b|\brequires?\b|that\s+(?:have|has|had|carr\w+)|"
+            r"with\s+(?:a\s+)?default|if\s+(?:it|they)\s+(?:was|were|had|has|have))"
+            + WRAPK + r"{0,40}?(?:default|optional)"
+            + r"|(?:delet|remov|drop)\w*\s+(?:a\s+|the\s+|any\s+)?(?:\*\*)?required(?:\*\*)?\s+fields?"
+            + GAPK + r"{0,80}?(?:incompatible|\bbreaks?\b|is\s+not\s+(?:allowed|permitted)|is\s+rejected)"
+            + GAPK + r"{0,40}?(?:every|all|any)\s+(?:compatibility\s+)?modes?"
+            + r"|no\s+(?:compatibility\s+)?mode\s+(?:permits|allows|lets\s+you|accepts)"
+            + GAPK + r"{0,40}?(?:delet|remov|drop)\w*" + GAPK + r"{0,30}?required"
+            # The deletion often sits in the previous sentence: "…currency was
+            # removed. Here currency is required with no default, which is
+            # incompatible under every mode" (fixture 006 shipped exactly that).
+            + r"|required" + GAPK + r"{0,60}?(?:incompatible|\bbreaks?\b|is\s+not\s+(?:allowed|permitted)|is\s+rejected)"
+            + GAPK + r"{0,30}?(?:under|in|for|across)\s+(?:every|all|any)\s+(?:compatibility\s+)?modes?"
+        ),
+        # Contrasting the modes stays sayable, and so do the changes that really
+        # are incompatible everywhere (a type change, a rename).
+        unless=re.compile(r"\b(?:FORWARD|FULL)\b|(?i:\badd\w*|\btype\b|renam\w*)"),
+        message=(
+            "BACKWARD accepts deleting ANY field, required ones included — the new "
+            "reader ignores it. A default is needed to ADD a field under BACKWARD, "
+            "or to DELETE one under FORWARD/FULL."
+        ),
+        should_fire=[
+            "BACKWARD does allow deleting a field. The constraint is that the field "
+            "must have been optional or carried a default.",
+            "Deleting a required field with no default is incompatible in every mode.",
+            "No mode permits deleting a **required** field.",
+        ],
+        should_pass=[
+            "BACKWARD permits deleting any field, required ones included.",
+            "Unlike BACKWARD, FORWARD only lets you delete a field that has a default.",
+            "BACKWARD: deleting is free; adding a field needs a default.",
+        ],
+    ),
+    Rule(
+        id="KL029",
+        summary="eager→cooperative migration said to need two bounces without naming the eager-only case",
+        kind="require",
+        # The Java default since 3.0 is [RangeAssignor, CooperativeStickyAssignor]
+        # precisely so that ONE rolling bounce removing RangeAssignor goes
+        # cooperative (Kafka 3.0 upgrade notes). Two bounces are needed only from
+        # an eager-only list.
+        trigger=_rx(
+            r"cooperative\w*" + GAPK + r"{0,80}?"
+            r"(?:\*\*)?(?:two|2)(?:\s+|-)(?:rolling\s+)?(?:deploy\w*|bounces?|restarts?|steps?|rollouts?|phases?)"
+            r"|(?:\*\*)?(?:two|2)(?:\s+|-)(?:rolling\s+)?(?:deploy\w*|bounces?|restarts?|steps?|rollouts?|phases?)"
+            + GAPK + r"{0,80}?cooperative\w*"
+        ),
+        expect=_rx(
+            r"eager-only|eager\s+assignors?\s+(?:alone|only)|only\s+(?:an?\s+)?eager|\balone\b"
+            r"|pre-3\.0|before\s+3\.0|older\s+than\s+3\.0|default\s+list|\[Range"
+            r"|(?:one|single)\s+(?:rolling\s+)?(?:bounce|deploy|restart)"
+        ),
+        window="line",
+        message=(
+            "From the 3.0+ default [RangeAssignor, CooperativeStickyAssignor] one "
+            "rolling bounce that removes RangeAssignor goes cooperative. Two bounces "
+            "apply only to an eager-only assignor list — say which case you mean."
+        ),
+        should_fire=[
+            "Rolling from eager to cooperative requires **two deploys**: first add",
+            "Switching to cooperative rebalancing requires two rolling bounces.",
+        ],
+        should_pass=[
+            "From an eager-only list, going cooperative takes two rolling bounces.",
+            "From the 3.0+ default list, cooperative is one rolling bounce away.",
+            "Upgrading the brokers takes two rolling restarts.",
+        ],
+    ),
+    Rule(
+        id="KL030",
+        summary="max partition lag divided by the consumer's total rate presented as time lag",
+        kind="forbid",
+        # records-lag-max is ONE partition's backlog; records-consumed-rate is the
+        # whole consumer's rate across all its partitions. The quotient understates
+        # time-to-drain by up to the number of partitions the consumer owns, so an
+        # alert derived from it fires that many times too late.
+        pattern=_rx(
+            r"records[_-]lag[_-]max\s*(?:/|÷|over|divided\s+by)\s*(?:the\s+)?(?:total\s+)?"
+            r"records[_-]consumed[_-]rate"
+            r"(?!" + GAPK + r"{0,60}?(?:understat|underestimat|lower\s+bound|too\s+(?:low|small)))"
+            + r"|(?:max(?:imum)?\s+(?:partition\s+)?lag|lag[_ -]max)(?:\s+metric)?"
+            + GAPK + r"{0,30}?(?:/|÷|\bover\b|divided\s+by)" + GAPK + r"{0,30}?(?:consum\w*|consume)\s+rate"
+            + r"|divid\w*" + GAPK + r"{0,30}?max(?:imum)?\s+(?:partition\s+)?lag"
+            + GAPK + r"{0,40}?\bby\b" + GAPK + r"{0,30}?(?:consum\w*|consume)\s+rate"
+        ),
+        message=(
+            "records-lag-max / records-consumed-rate divides one partition's backlog "
+            "by the whole consumer's rate and understates the delay by up to the "
+            "partition count. Use the timestamp of the record being processed, or "
+            "the summed lag of the consumer's partitions over its rate."
+        ),
+        should_fire=[
+            "lag_seconds ≈ records_lag_max / records_consumed_rate",
+            "(`records_lag_max / records_consumed_rate`) against a stated freshness SLO",
+        ],
+        should_pass=[
+            "lag_seconds ≈ Σ records-lag over the consumer's partitions / records-consumed-rate",
+            "`records_lag_max / records_consumed_rate` understates it by up to the partition count.",
+        ],
+    ),
+    Rule(
+        id="KL031",
+        summary="random transactional.id said to cause duplicates without the missing-group-metadata condition",
+        kind="require",
+        # With sendOffsetsToTransaction(offsets, consumer.groupMetadata()) a zombie
+        # is fenced by its consumer-group generation (KafkaProducer javadoc: a
+        # member kicked out of the group gets CommitFailedException and must abort),
+        # so a random transactional.id does not by itself produce duplicates. The
+        # claim is true only without group metadata (the String overload, removed
+        # in 4.x). What a random id does cost: the predecessor's open transaction
+        # is not aborted at once and holds the LSO until transaction.timeout.ms.
+        trigger=_rx(
+            r"(?:random\w*|uuid)" + WRAPK + r"{0,60}?`?transactional[._]id`?" + WRAPK + r"{0,120}?"
+            r"(?:(?:disabl\w*|defeat\w*|break\w*|los\w*|turn\w*\s+off)\s+(?:the\s+|all\s+)?(?:zombie\s+)?fencing"
+            r"|fencing\s+(?:is\s+)?(?:silently\s+)?(?:disabled|lost|broken|defeated|gone)"
+            r"|never\s+(?:be\s+)?fenced|duplicat\w*|both\s+commit|keeps?\s+committing"
+            r"|exactly[- ]once\s+(?:breaks|is\s+broken|fails)|breaks\s+exactly[- ]once)"
+            r"|`?transactional[._]id`?" + WRAPK + r"{0,60}?(?:random\w*|uuid)" + WRAPK + r"{0,120}?"
+            r"(?:(?:disabl\w*|defeat\w*|break\w*|los\w*|turn\w*\s+off)\s+(?:the\s+|all\s+)?(?:zombie\s+)?fencing"
+            r"|fencing\s+(?:is\s+)?(?:silently\s+)?(?:disabled|lost|broken|defeated|gone)"
+            r"|never\s+(?:be\s+)?fenced|duplicat\w*|both\s+commit|keeps?\s+committing"
+            r"|exactly[- ]once\s+(?:breaks|is\s+broken|fails)|breaks\s+exactly[- ]once)"
+            r"|(?:random\w*|uuid)" + WRAPK + r"{0,40}?"
+            r"(?:disabl\w*|defeat\w*|break\w*|turn\w*\s+off)\s+(?:the\s+|all\s+)?(?:zombie\s+)?fencing"
+        ),
+        expect=_rx(r"groupMetadata|group\s+metadata|String\s+overload|group[- ]id\s+string"
+                   r"|KIP-447|generation"),
+        window="line",
+        message=(
+            "With sendOffsetsToTransaction(offsets, consumer.groupMetadata()) a zombie "
+            "is fenced by its group generation, so a random transactional.id alone "
+            "does not duplicate. Name the condition (no group metadata), or describe "
+            "the real cost: the predecessor's open transaction holds the LSO until "
+            "transaction.timeout.ms."
+        ),
+        should_fire=[
+            "## AE-15: Per-process random `transactional.id` — fencing silently disabled",
+            "Deriving the id from a random UUID per process\n  disables fencing entirely",
+        ],
+        should_pass=[
+            "Without group metadata, a random transactional.id means duplicates.",
+            "A random transactional.id leaves the predecessor's transaction open "
+            "until transaction.timeout.ms.",
         ],
     ),
     Rule(

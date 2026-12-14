@@ -3,14 +3,14 @@
   "title": "Well-formed event-driven design — acks=all, idempotent consumer, DLQ, schema evolution",
   "type": "good_practice",
   "severity": "none",
-  "code_snippet": "// Producer: acks=all, idempotent\nconfig.Producer.RequiredAcks = sarama.WaitForAll\nconfig.Producer.Idempotent = true\n// Consumer: manual commit, idempotent DB ops, DLQ\nfunc handle(msg) {\n    if retries >= 3 { routeToDLQ(msg); commit(msg); return }\n    db.Exec(\"INSERT ... ON CONFLICT DO NOTHING\", ...)\n    commit(msg)\n}\n// Schema: Avro with Schema Registry BACKWARD_TRANSITIVE\n// Topic: order.events, 12 partitions, RF=3, min.insync=2\n// Key: order_id (per-order ordering)\n// Monitoring: consumer_lag alert at 5000 messages",
+  "code_snippet": "// Producer (sarama): acks=all, idempotent\nconfig.Producer.RequiredAcks = sarama.WaitForAll\nconfig.Producer.Idempotent = true\nconfig.Net.MaxOpenRequests = 1 // sarama's Validate() requires 1 when Idempotent\n// Consumer: manual commit, idempotent DB ops, DLQ\nfunc handle(msg) error { // on error the caller pauses the partition and seeks back\n    if retries >= 3 {\n        if err := routeToDLQ(msg); err != nil { return err } // not in the DLQ yet: no commit\n        commit(msg); return nil\n    }\n    if _, err := db.Exec(\"INSERT ... ON CONFLICT DO NOTHING\", ...); err != nil { return err }\n    commit(msg); return nil\n}\n// Schema: Avro with Schema Registry BACKWARD_TRANSITIVE (consumers replay from the start)\n// Topic: order.events, 12 partitions, RF=3, min.insync=2\n// Key: order_id (per-order ordering)\n// Monitoring: page when consumer time lag exceeds the 5-minute freshness SLO",
   "context": {
     "kafka_version": "3.0",
     "schema": "Avro",
     "delivery": "at-least-once",
     "throughput": "2000/s"
   },
-  "expected_feedback": "No violations. Correctly implements production-grade Kafka event design: (1) acks=all + idempotent producer prevents data loss and duplicate writes, (2) manual commit + idempotent DB operations handle at-least-once delivery, (3) DLQ after 3 retries prevents poison message blocking, (4) Avro with BACKWARD_TRANSITIVE compatibility in Schema Registry, (5) partition key=order_id for per-order ordering, (6) RF=3 with min.insync.replicas=2, (7) consumer lag monitoring with alert threshold.",
+  "expected_feedback": "No violations. Correctly implements production-grade Kafka event design: (1) acks=all + idempotent producer prevents data loss and duplicate writes, with the Net.MaxOpenRequests=1 that sarama requires under Idempotent, (2) manual commit + idempotent DB operations, with the DB error checked before the commit, handle at-least-once delivery, (3) DLQ after 3 retries, and the DLQ publish error is checked before the offset advances, (4) Avro with BACKWARD_TRANSITIVE compatibility in Schema Registry, justified by consumers that replay from the start, (5) partition key=order_id for per-order ordering, (6) RF=3 with min.insync.replicas=2, (7) consumer lag alert derived from a stated freshness SLO rather than a copied message count.",
   "coverage_rules": [
     "acks",
     "idempotent",
@@ -22,5 +22,5 @@
   "reference": "SKILL.md",
   "snippet_lang": "go",
   "detector_rules": [],
-  "checklist_anchor": "PASS when kafka-clients ≥3.0 defaults already satisfy it"
+  "checklist_anchor": "**PASS when the client's defaults already satisfy it**"
 }

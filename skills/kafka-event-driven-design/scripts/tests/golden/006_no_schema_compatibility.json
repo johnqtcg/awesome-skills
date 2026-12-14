@@ -10,10 +10,10 @@
     "delivery": "at-least-once",
     "schema_registry": "none"
   },
-  "expected_feedback": "Standard: a field (currency) was removed from the event schema with no compatibility gate. Whether this is safe depends on the mode and on whether the field carried a default — BACKWARD does permit deleting an optional/defaulted field, so 'never delete anything' is the wrong rule. Here currency is required with no default, which is incompatible under every mode. Fix: (1) register the subject in Schema Registry with a deliberate compatibility mode and verify candidates against the registry's /compatibility endpoint before deploy; (2) remember the deployment order the mode implies — BACKWARD means a NEW reader reads OLD data, so consumers upgrade first; (3) for a genuinely breaking change, dual-publish to a new topic (order.events.v2) and migrate consumers.",
+  "expected_feedback": "Standard: a field (currency) was removed from the event schema with no compatibility gate. Whether this is safe depends on the mode and on the deployment order — 'never delete anything' is the wrong rule. BACKWARD accepts deleting any field, required or not, because a new reader ignores a field it no longer declares. What breaks here is the other direction: existing consumers still read currency and it has no default, so old readers meeting new data fail — a FORWARD (and FULL) violation. The safe order is the one BACKWARD prescribes: ship consumers that no longer read currency, then drop it from the producer. Fix: (1) register the subject in Schema Registry with a deliberate compatibility mode and verify candidates against the registry's /compatibility endpoint before deploy; (2) remember the deployment order the mode implies — BACKWARD means a NEW reader reads OLD data, so consumers upgrade first; (3) for a genuinely breaking change, dual-publish to a new topic (order.events.v2) and migrate consumers.",
   "violated_rule": "Schema compatibility mode configured",
   "coverage_rules": [
-    "Schema Registry",
+    "registry",
     "compatibility",
     "BACKWARD"
   ],

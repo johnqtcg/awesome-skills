@@ -45,9 +45,18 @@ partition.assignment.strategy=org.apache.kafka.clients.consumer.CooperativeStick
 Unlike eager rebalance (which revokes ALL partitions then reassigns), cooperative
 rebalance only moves the delta — other partitions continue processing.
 
-Rolling from eager to cooperative requires **two deploys**: first add
-`CooperativeStickyAssignor` alongside the existing assignor, then remove the old
-one. Switching in a single deploy leaves the group with no assignor in common.
+How many rolling bounces it takes depends on the list the group runs today:
+
+- **From the Java default list** (3.0+, `[RangeAssignor, CooperativeStickyAssignor]`):
+  **one** rolling bounce that removes `RangeAssignor`. Every member already
+  supports cooperative, which is why the default list exists — the Kafka 3.0
+  upgrade notes say it "allows upgrading to the CooperativeStickyAssignor with
+  just a single rolling bounce that removes the RangeAssignor from the list".
+- **From an eager-only list** (the pre-3.0 default `[RangeAssignor]`, or an
+  explicit Range/RoundRobin/Sticky list) it takes two bounces: first add
+  `CooperativeStickyAssignor` alongside the existing assignor, then remove the
+  old one. Switching in a single bounce leaves old and new members with no
+  assignor in common.
 
 #### New consumer protocol (`group.protocol=consumer`, GA in Kafka 4.0 — KIP-848)
 
@@ -112,8 +121,18 @@ coordinator evicts it and the group rebalances exactly as before. So:
 ## 2. Poison Message (Deserialization / Processing Failure)
 
 ### Trigger
-A single malformed or unexpected message causes the consumer to fail.
-Since the offset isn't committed, the message is redelivered → infinite loop.
+A single malformed or unexpected message causes the consumer to fail. When the
+handler crashes the consumer, or the code seeks back to retry, the consumer
+resumes from the committed offset and fails on the same message again → infinite
+loop.
+
+Merely *not committing* does not redeliver anything while the consumer keeps
+running. `KafkaConsumer`'s javadoc separates the two positions: the position
+"automatically advances every time the consumer receives messages", while the
+committed position is only what a restart "will recover to". And a committed
+offset is a single position per partition, so committing any *later* message
+commits past the failed one. Skipping the commit and carrying on is how a
+poison message silently disappears.
 
 ### Symptom
 - **The committed offset for one partition stops advancing** while its lag keeps
@@ -136,7 +155,10 @@ happy path looks identical.
 func consume(ctx context.Context, msg *sarama.ConsumerMessage, lastErr error) error {
     retries := getRetryCount(msg)
     if retries < maxRetries {
-        return process(ctx, msg) // caller does NOT commit on a returned error
+        // On a returned error the caller must stop this partition (pause it, or
+        // seek back to msg.Offset) — not just skip the commit, or the next
+        // message's commit carries the offset past this one.
+        return process(ctx, msg)
     }
 
     dlqMsg := &sarama.ProducerMessage{
@@ -155,8 +177,10 @@ func consume(ctx context.Context, msg *sarama.ConsumerMessage, lastErr error) er
     // The DLQ producer must itself be durable: acks=all + idempotent.
     // A best-effort DLQ producer turns a poison message into a lost message.
     if _, _, err := producer.SendMessage(dlqMsg); err != nil {
-        // Do NOT commit. Better to block this partition — and alert — than to
-        // acknowledge a message that exists nowhere.
+        // Do NOT commit, and do not move on to this partition's next message:
+        // committing any later offset commits past this one too. Block the
+        // partition — and alert — rather than acknowledge a message that exists
+        // nowhere.
         return fmt.Errorf("dlq publish for %s/%d@%d: %w",
             msg.Topic, msg.Partition, msg.Offset, err)
     }
@@ -252,20 +276,38 @@ If consumers structurally cannot keep up:
 kafka-consumer-groups.sh --bootstrap-server kafka:9092 \
   --describe --group my-consumer-group
 
-# Key metrics to export:
-# - consumer_lag per partition
-# - records_consumed_rate
-# - records_lag_max (highest lag across partitions)
+# Key metrics to export (Java client names; exporters usually turn - into _):
+# - records-lag            per partition
+# - records-consumed-rate  per consumer instance, all its partitions together
+# - records-lag-max        the largest single-partition lag on that instance
 ```
 
 **Derive the alert threshold; do not copy one.** A raw message count is
 meaningless across workloads — 10 000 messages is four seconds of a 2 500/s
-consumer and three hours of a 1/s consumer. Alert on **time-to-drain**, which is
-the quantity the business actually cares about:
+consumer and three hours of a 1/s consumer. Alert on lag measured in **time**,
+which is the quantity the business actually cares about. Two ways to get it, best
+first:
 
-```
-lag_seconds ≈ records_lag_max / records_consumed_rate
-```
+1. **Measure it.** Per partition: now minus the timestamp of the record just
+   processed (its `CreateTime`, or `LogAppendTime` if the topic is configured for
+   it — and only if producers set honest timestamps). No rate estimate is
+   involved, so it stays right when traffic is uneven across partitions or bursty
+   in time. Some lag exporters estimate it from offset history; check what yours
+   exports before building your own.
+2. **Estimate it from counts**, per consumer instance:
+
+   ```
+   lag_seconds ≈ Σ records-lag over the partitions it owns / records-consumed-rate
+   ```
+
+   By Little's law this is the average time a record waits on that instance. It
+   is an average: one slow partition hides inside it, which is the other reason
+   to prefer (1).
+
+`records_lag_max / records_consumed_rate` understates the delay and must not be
+used: it divides one partition's backlog by the rate the instance spreads over
+all of its partitions. Ten evenly lagged partitions read as a tenth of the real
+delay, and an alert derived from it fires ten times too late.
 
 Set the threshold from the freshness the downstream consumer has committed to
 (the SLO), leaving room for normal batch spikes; page when `lag_seconds` exceeds
@@ -337,12 +379,17 @@ while (running) {
 
 #### Abort and fencing semantics — what actually makes it safe
 
-- **`transactional.id` is the fencing identity.** Two live instances sharing one
-  `transactional.id` do not "both work" — `initTransactions()` on the newer one
-  bumps the epoch and the older one starts failing with
-  `ProducerFencedException`. Deriving the id from a random UUID per process
-  disables fencing entirely and is a defect that no test catches; derive it from
-  a stable identity (StatefulSet ordinal, partition assignment).
+- **`transactional.id` is a fencing identity — and with group metadata, not the
+  only one.** Two live instances sharing one `transactional.id` do not "both
+  work" — `initTransactions()` on the newer one bumps the epoch and the older one
+  starts failing with `ProducerFencedException`. The `consumer.groupMetadata()`
+  argument above also fences a zombie by its consumer-group generation, so a
+  per-process random id does not by itself duplicate output. Its cost is that a
+  crashed predecessor's open transaction is left until `transaction.timeout.ms`,
+  pinning the last stable offset and stalling `read_committed` consumers until
+  then. Without group metadata the id is the only fence and a random one does
+  let a zombie commit. Either way, derive it from a stable identity (StatefulSet
+  ordinal, partition assignment) — AE-15.
 - **`ProducerFencedException` is fatal, not retryable.** Close the producer and
   exit. Catching it and calling `abortTransaction()` in a loop produces a
   consumer that spins forever making no progress.

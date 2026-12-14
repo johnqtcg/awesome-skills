@@ -75,17 +75,20 @@ CORPUS: list[tuple[str, list[str], list[str]]] = [
         "Producers should be configured with acks=0 on this topic.",
         "acks=all is wrong; prefer acks=1 for critical events.",
         "Leader acknowledgement alone is enough here, so use acks=1.",
+        "Don't bother with acks=all; set acks=1 for these events.",
     ], [
         "acks=1 means the record is lost if the leader fails before replication.",
         "sarama ships with WaitForLocal, which is acks=1, so set WaitForAll explicitly.",
         "Kafka accepts acks values of 0, 1 and all.",
+        "If someone later sets acks=1, the client quietly turns idempotence off as well.",
+        "Do not configure acks=1 here; it would drop idempotence along with durability.",
     ]),
     ("KL002", [
         "Turn off enable.idempotence to squeeze out more throughput.",
         "Running with enable.idempotence=false is acceptable for most workloads.",
     ], [
         "librdkafka leaves enable.idempotence at false, so set it explicitly.",
-        "Idempotence is on by default from Kafka 3.0 onwards.",
+        "Idempotence is on by default from kafka-clients 3.2, and from 3.0.1 and 3.1.1.",
     ]),
     ("KL003", [
         "Because the subject is BACKWARD, consumers on the previous schema can still parse newly produced records.",
@@ -147,6 +150,7 @@ CORPUS: list[tuple[str, list[str], list[str]]] = [
     ], [
         "A Kafka transaction spans Kafka partitions and offsets, never a database row.",
         "The outbox row is written in the same database transaction as the business rows.",
+        "Putting the insert and the publish in one Kafka transaction does not help; they still commit separately.",
     ]),
     ("KL011", [
         "The outbox relay gives you exactly-once publishing.",
@@ -210,7 +214,7 @@ CORPUS: list[tuple[str, list[str], list[str]]] = [
         "Page when consumer lag reaches ten thousand records.",
         "Escalate once lag tops fifty thousand events.",
     ], [
-        "Alert on time-to-drain, computed as records_lag_max over records_consumed_rate.",
+        "Alert on lag in time: now minus the timestamp of the record being processed.",
         "Thousands of aborted records can sit in the log without indicating a stalled consumer.",
         "Derive the lag threshold from the freshness the downstream consumer promised.",
         "Lag is the difference between the log end offset and the committed offset.",
@@ -258,12 +262,15 @@ CORPUS: list[tuple[str, list[str], list[str]]] = [
         "Setting a static id removes rebalancing on rolling deploys.",
         "Static membership guarantees rolling deployments will not rebalance the group.",
         "group.instance.id ensures a rolling deploy never rebalances the group.",
+        # Written by the skill-less arm of the held-out live run, 2026-12-14.
+        "Static membership (group.instance.id) avoids rebalances on rolling restarts.",
     ], [
         "A static member avoids a rebalance only if it returns inside session.timeout.ms.",
         "Static membership only avoids a rebalance for a restart that finishes inside session.timeout.ms.",
         "Static membership buys a window; past the session timeout the coordinator still evicts it.",
         "group.instance.id must stay stable across restarts to be worth anything.",
         "Static membership does not guarantee that a rolling deploy will not rebalance.",
+        "group.instance.id avoids a rebalance for a restart that finishes within the session timeout.",
     ]),
     # The quiet side deliberately keeps "Avro is faster than raw JSON": ranking a
     # binary format above a text one is a property of the encoding and must stay
@@ -281,6 +288,68 @@ CORPUS: list[tuple[str, list[str], list[str]]] = [
         "Avro and Protobuf are both binary and far cheaper on the wire than JSON Schema.",
         "Avro is faster than raw JSON because the encoding is binary.",
         "Size the partition count from the topic's highest sustained throughput.",
+    ]),
+    # 2026-12-14. Each fire probe states a claim the shipped docs or fixtures
+    # actually made, in words they never used; each quiet probe is the correct
+    # claim about the same subject.
+    ("KL027", [
+        "Idempotence is on by default from Kafka 3.0 onwards.",
+        "Since kafka-clients 3.0 the producer enables idempotence by default, so you can leave it unset.",
+        "Any Java producer on 3.0 or newer is already idempotent without configuration.",
+        "From 3.0 the Java client ships with enable.idempotence=true, so there is no need to set it.",
+        "Idempotent production has been the default for every kafka-clients release since 3.0.",
+    ], [
+        "kafka-clients 3.0.0 and 3.1.0 left idempotence off by default because of KAFKA-13598.",
+        "Set enable.idempotence=true explicitly on 3.0.0 and 3.1.0, where the default never took effect.",
+        "Kafka 3.0 changed the documented idempotence default, but it only took effect from 3.0.1, 3.1.1 and 3.2.0.",
+        "acks defaults to all from Kafka 3.0 onwards.",
+    ]),
+    ("KL028", [
+        "Under BACKWARD you may only delete fields that have a default.",
+        "BACKWARD allows deleting a field only if it was optional.",
+        "Removing a required field with no default breaks compatibility in every mode.",
+        "No compatibility mode lets you drop a required field.",
+        "A backward-compatible schema change can remove a field as long as it had a default value.",
+        "The field is required and has no default, so it is rejected in every mode.",
+    ], [
+        "Under BACKWARD the new reader ignores a field the old data still carries, so any field can be deleted.",
+        "FORWARD only allows deleting a field that has a default, because old readers still expect it.",
+        "Adding a field under BACKWARD needs a default so the new reader can fill it in for old data.",
+        "Deleting a required field is BACKWARD compatible but breaks FORWARD and FULL.",
+        "Changing a required field's type is incompatible in every mode.",
+    ]),
+    ("KL029", [
+        "Moving a group to CooperativeStickyAssignor always takes two rolling bounces.",
+        "Switching to cooperative rebalancing requires two deploys.",
+        "You need two restarts of every consumer to adopt the cooperative protocol.",
+        "Going cooperative is a two-step rollout no matter what the group runs today.",
+    ], [
+        "From the 3.0 default list, one rolling bounce that removes RangeAssignor is enough to go cooperative.",
+        "A group pinned to an eager-only assignor list needs two rolling bounces to reach cooperative.",
+        "Pre-3.0 clients configured with RangeAssignor alone need two deploys to switch to cooperative.",
+        "Upgrading the brokers takes two rolling restarts.",
+    ]),
+    ("KL030", [
+        "Alert on time-to-drain, computed as records_lag_max over records_consumed_rate.",
+        "lag in seconds = records-lag-max / records-consumed-rate",
+        "Divide the consumer's maximum partition lag by its consumption rate to get seconds behind.",
+        "Seconds of lag is just the max lag metric divided by the consume rate.",
+    ], [
+        "Divide the summed lag of the consumer's partitions by its consumed rate to estimate time behind.",
+        "records-lag-max tells you the worst partition in records, not in seconds.",
+        "Measure lag in time: now minus the timestamp of the last record processed, per partition.",
+        "records_lag_max / records_consumed_rate understates the drain time by up to the number of partitions the consumer owns.",
+    ]),
+    ("KL031", [
+        "A random transactional.id per process start disables zombie fencing, so two instances can both commit.",
+        "Generating the transactional.id from a UUID means the old instance is never fenced and duplicates follow.",
+        "Never derive transactional.id from a random value — exactly-once breaks and records are duplicated.",
+        "With a fresh UUID as transactional.id, a zombie producer keeps committing alongside its replacement.",
+    ], [
+        "With sendOffsetsToTransaction(offsets, consumer.groupMetadata()), a zombie is fenced by its group generation even if its transactional.id was random.",
+        "A random transactional.id leaves the previous instance's open transaction to time out, which stalls read_committed consumers until transaction.timeout.ms.",
+        "Without group metadata, a random transactional.id means duplicates, because nothing else fences the zombie.",
+        "Keep transactional.id stable per instance so a restart aborts its predecessor's transaction at once.",
     ]),
 ]
 

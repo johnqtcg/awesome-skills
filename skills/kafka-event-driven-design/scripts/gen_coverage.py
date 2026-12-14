@@ -92,16 +92,29 @@ def _load(name: str, path: pathlib.Path):
 
 
 def collected(test_file: str) -> int:
-    out = subprocess.run(
+    """Number of tests pytest collects from `test_file`.
+
+    Raises instead of returning 0. A zero used to flow into the table, so a
+    missing pytest surfaced as "COVERAGE.md is stale" — a wrong diagnosis that
+    sends the reader to regenerate a file that was correct.
+    """
+    proc = subprocess.run(
         [sys.executable, "-m", "pytest", str(TESTS_DIR / test_file), "--collect-only", "-q"],
         capture_output=True, text=True, cwd=SKILL_DIR,
-    ).stdout
+    )
+    out = proc.stdout
     for line in reversed(out.splitlines()):
         if "test" in line and "collected" in line:
             for tok in line.split():
                 if tok.isdigit():
                     return int(tok)
-    return sum(1 for l in out.splitlines() if "::" in l)
+    n = sum(1 for l in out.splitlines() if "::" in l)
+    if n == 0:
+        detail = (proc.stderr or proc.stdout).strip().splitlines()[-1:] or ["no output"]
+        raise SystemExit(
+            f"gen_coverage: cannot count the tests in {test_file} — pytest exited "
+            f"{proc.returncode} under {sys.executable}: {detail[0]}")
+    return n
 
 
 def build() -> str:
@@ -214,7 +227,7 @@ def build() -> str:
         "| Gap | Priority | Why it is still open |",
         "|-----|----------|----------------------|",
         "| No live broker in the loop | High | Every claim here is verified against Apache Kafka source and official docs, not against a running 2.8/3.x/4.x cluster. A server matrix would catch facts that are true in source but not in practice. |",
-        f"| No scored model run | High | `scripts/model_eval.py` runs the A/B (prompt alone vs prompt + SKILL.md) over the {sum(1 for f in fixtures if f['type'] == 'defect')} defect fixtures with a deterministic grader, and its grader is calibrated offline by gate 7 — but **no arm has been scored against a real model**. A nested `claude -p` does not inherit session credentials, so it exits 2 (`SKIPPED (infra)`, never 0). Run it in an authenticated shell: `python3 scripts/model_eval.py --json ab.json`, or point `--runner` at any CLI. |",
+        "| One scored model run, n=1 | High | `scripts/model_eval.py` (installed mode: the skill is installed in a fresh workspace and invoked as `/kafka-event-driven-design`, and each session transcript must show the skill in the skilled arm and not in the baseline) was scored once on 2026-12-14: 20 fixtures × 2 arms on claude-sonnet-5-5, one sample per cell — see the eval report §8.10. Seven grader false positives found on those responses were fixed after reading them, so the grader is clean on those 40 responses and unproven on unseen ones. The oracle is still endogenous. Rerun in an authenticated shell, unsandboxed: `python3 scripts/model_eval.py --json ab.json`. |",
         "| Trigger precision unmeasured | High | `scripts/trigger_eval.py` (30 probes: 15 in-scope, 15 near-miss out-of-scope from §1's exclusion table) has produced **no scored run**, same credential reason. It is also only a proxy: it measures whether the frontmatter `description` is classifiable by a judge model, not whether the host agent fires. |",
         f"| Semantic lint is a known-regression detector, not a semantic checker | Medium | {len(rules)} regexes over English. A finding is real; silence is not a clearance. {n_probes} paraphrase probes raise the floor, and four natural restatements still walked through a fully green suite in the most recent round. Coverage grows by adding paraphrases, never by trusting the regex to generalise. |",
         "| Chinese-language claims unlinted | Medium | The rules are English regexes; the bilingual eval reports are checked by hand. |",

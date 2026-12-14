@@ -93,10 +93,15 @@ Per Confluent Schema Registry's compatibility rules:
 
 Two corrections to the folklore this table replaces:
 
-- **BACKWARD does allow deleting a field.** The constraint is that the field must
-  have been optional or carried a default, so a new reader can supply a value
-  when reading old data. "BACKWARD = never delete anything" is wrong and pushes
-  teams into permanent field accretion.
+- **BACKWARD allows deleting any field — required ones included.** The new
+  reader simply ignores a field it no longer declares; the Avro specification's
+  resolution rule is "if the writer's record contains a field with a name not
+  present in the reader's record, the writer's value for that field is ignored".
+  A default is needed in two *other* places: a field **added** under BACKWARD
+  (the new reader must fill it in for old data), and a field **deleted** under
+  FORWARD or FULL (old readers still expect it). "BACKWARD = never delete
+  anything" is wrong and pushes teams into permanent field accretion. These are
+  Avro's rules; JSON Schema turns on the content model (§2.3).
 - **FULL does allow deletion**, of optional/defaulted fields. It is not
   "add-only". It restricts you to *optional* fields in both directions.
 
@@ -142,11 +147,13 @@ change compatible. Never port an Avro-derived verdict onto a JSON Schema subject
 ### 2.4 Changes that no mode permits
 
 - Changing a field's type incompatibly (Avro `string` → `int`)
-- Deleting a **required** field with no default
 - Renaming a field in a name-identified format (Avro, JSON Schema — Protobuf
   differs, see above)
 - Changing the meaning of the partition key (not a schema check at all — the
   registry will happily accept it and consumer ordering will break silently)
+
+Deleting a required field with no default is **not** on this list: BACKWARD and
+BACKWARD_TRANSITIVE accept it (§2.1); FORWARD and FULL reject it.
 
 **Solution**: create a new topic (e.g., `order.events.v2`), dual-publish during
 migration, migrate consumers, then decommission the old topic.
@@ -258,8 +265,10 @@ next time the cleaner runs.
 
 For genuinely unbounded retention, an **empty `cleanup.policy` list** disables
 cleanup entirely — no policy is applied and segments are retained indefinitely.
-`retention.ms=-1` under the default `delete` policy also retains indefinitely;
-either is fine, but say which you mean, and pair unbounded retention with tiered
+That meaning is documented from Kafka 4.2 (`TopicConfig`; the 4.0 and 4.1
+descriptions do not mention an empty list), so on older brokers use
+`retention.ms=-1` under the default `delete` policy, which also retains
+indefinitely. Either is fine where supported, but say which you mean, and pair unbounded retention with tiered
 storage rather than local disk on any topic that actually grows.
 
 There is one case where compaction on the event log is harmless: if every event
@@ -470,6 +479,6 @@ is not a real requirement; find out which before choosing a mitigation.
 If the consumer genuinely needs both throughput and ordering for a single hot
 entity, the ordering has to move into the application: carry a monotonic
 `sequence_number` per entity and re-sequence (or reject gaps) on the consumer
-side, as in §5's ordering-violation defence. That is a real cost — buffering,
+side, as in `consumer-failure-modes.md` §5's ordering-violation defence. That is a real cost — buffering,
 gap detection, and a stall policy — and it should be a deliberate decision, not
 a side effect of adding a shard suffix to a key.

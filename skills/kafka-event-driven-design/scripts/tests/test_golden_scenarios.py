@@ -304,7 +304,10 @@ VERIFIED_FACTS = [
     ("Java producer acks default flipped to all at 3.0",
      "references/version-client-matrix.md", "| `acks` | `1` | **`all`** |"),
     ("Java producer idempotence default flipped to true at 3.0",
-     "references/version-client-matrix.md", "| `enable.idempotence` | `false` | **`true`** |"),
+     "references/version-client-matrix.md", "| `enable.idempotence` | `false` | **`true`** "),
+    # docs/upgrade.html@3.2.0, "Notable changes in 3.0.0" and 3.2.0.
+    ("3.0.0 and 3.1.0 never applied the idempotence default (KAFKA-13598)",
+     "references/version-client-matrix.md", "fixed … in 3.0.1, 3.1.1, and 3.2.0"),
     ("idempotence permits in-flight up to 5, not 1",
      "references/version-client-matrix.md", "with message ordering\npreserved for any allowable value"),
     ("consumer auto-commit still defaults true",
@@ -335,6 +338,18 @@ VERIFIED_FACTS = [
      "references/event-schema-patterns.md", "| Consumers |"),
     ("FORWARD requires upgrading producers first",
      "references/event-schema-patterns.md", "| Producers |"),
+    # Added 2026-12-14, each from a source outside this repository.
+    # Avro specification, "Schema Resolution", record rule 3.
+    ("BACKWARD accepts deleting a required field: the reader ignores it",
+     "references/event-schema-patterns.md", "the writer's value for that field is ignored"),
+    ("BACKWARD deletion is unconditional",
+     "references/event-schema-patterns.md", "**BACKWARD allows deleting any field — required ones included.**"),
+    # docs/upgrade.html@3.2.0, "Notable changes in 3.0.0".
+    ("cooperative is one bounce away from the 3.0 default list",
+     "references/consumer-failure-modes.md", "just a single rolling bounce that removes the RangeAssignor from the list"),
+    # KafkaProducer#sendOffsetsToTransaction javadoc, 4.3.
+    ("group metadata fences a zombie by generation",
+     "references/consumer-anti-examples.md", "a zombie is fenced by its consumer-group"),
 ]
 
 

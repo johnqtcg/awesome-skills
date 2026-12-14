@@ -14,11 +14,13 @@
 > substantive defects in documents this evaluation graded as strengths.
 >
 > What is verified today is the **documents**, by an 8-gate deterministic harness
-> (26 semantic lint rules, mutation sweep, independent paraphrase corpus, golden
-> fixtures, and an offline calibration of the model-eval grader). What remains
-> unverified is the **model itself**: the A/B harness exists and its grader is
-> calibrated, but no arm has been scored against a real model. Also outstanding:
-> trigger recall/precision, and a live-broker matrix. See §8.5, §8.7 and §8.8.
+> (31 semantic lint rules as of 2026-12-14, mutation sweep, independent paraphrase
+> corpus, golden fixtures, and an offline calibration of the model-eval grader).
+> The **model** has now been scored once, on 2026-12-14: 20 fixtures × 2 arms with
+> the skill installed and invoked as a slash command, one sample per cell — see
+> [§8.10](#810-sixth-review-round-2026-12-14--upstream-checked-facts-and-the-first-scored-model-run).
+> Still outstanding: repeated samples, trigger recall/precision, and a live-broker
+> matrix. See §8.5, §8.7, §8.8 and §8.10.
 >
 > Do not cite §1–§7 as evidence of skill effectiveness.
 
@@ -608,3 +610,148 @@ rounds is complete. The empirical measurement it was built for has still not bee
 run: no A/B against a real model, no trigger recall/precision, no live-broker
 matrix. Everything green today is a statement about the documents and about the
 tooling that checks them.
+
+## 8.10 Sixth review round (2026-12-14) — upstream-checked facts, and the first scored model run
+
+A read-only review on 2026-12-14 checked the documents against upstream sources
+rather than against the linter, and found that the green harness again bounded
+only the errors it had rules for. Two of the errors were worse than unchecked:
+the harness held them in place as correct.
+
+### Content errors, each checked against a named source
+
+| Claim in the docs | What the source says | Source |
+|---|---|---|
+| kafka-clients ≥ 3.0 is safe on both acks and idempotence by default | On 3.0.0 and 3.1.0 the idempotence default was never applied (KAFKA-13598, fixed in 3.0.1 / 3.1.1 / 3.2.0); acks=all was unaffected | apache/kafka `docs/upgrade.html` at 3.2.0 |
+| BACKWARD allows deleting a field only if it was optional or had a default; deleting a required field breaks every mode | A writer field absent from the reader is ignored, so BACKWARD accepts deleting any field; the default is the condition for *adding* under BACKWARD and *deleting* under FORWARD/FULL | Avro specification, Schema Resolution |
+| Eager → cooperative always needs two deploys | From the 3.0+ default `[RangeAssignor, CooperativeStickyAssignor]` one rolling bounce removing RangeAssignor is enough; two only from an eager-only list | `docs/upgrade.html`, notes for 3.0.0 |
+| `lag_seconds ≈ records_lag_max / records_consumed_rate` | One partition's backlog over the whole consumer's rate: understates the delay by up to the partition count | metric definitions in `FetchMetricsRegistry` (4.3); arithmetic |
+| A random per-process `transactional.id` disables fencing, so two instances both commit | With `sendOffsetsToTransaction(offsets, consumer.groupMetadata())` a zombie is fenced by group generation; the real cost is a crashed predecessor's transaction holding the LSO until `transaction.timeout.ms` | `KafkaProducer` javadoc (4.3) |
+| Gate 1: `group.protocol` unknown → assume classic; item 13: unknown → NOT SCOREABLE | Contradiction inside the skill; one NOT SCOREABLE item flips the overall verdict | — |
+
+Smaller fixes: latest release 4.3.1 → 4.4.0 (consumer defaults re-read on 4.4.0,
+unchanged); empty `cleanup.policy` documented only from 4.2; sarama errors come
+from `Config.Validate()`, not `NewConfig()`; a cross-reference that pointed at
+the wrong file; the DLQ guidance now says that skipping a commit is not enough,
+since committing any later offset commits past the failed one (`KafkaConsumer`
+javadoc, position vs committed position).
+
+### What the harness was holding in place
+
+- KL004's `should_pass` list carried "Deleting a required field with no default
+  is incompatible in every mode." — the false sentence, certified as correct.
+- KL024's `should_pass` and the paraphrase corpus carried the lag formula as the
+  correct alternative; the corpus also carried "Idempotence is on by default
+  from Kafka 3.0 onwards." as a correct statement.
+- Golden fixtures shipped the same errors as exemplars: KAFKA-006's expected
+  answer said the deletion was "incompatible under every mode", KAFKA-020's used
+  the lag formula, KAFKA-011's recommended a `>5000 messages` alert (the skill's
+  own hard rule forbids it), and KAFKA-009/017 repeated "≥ 3.0 is safe".
+- KAFKA-007, the "well-formed design" good-practice fixture, broke three of the
+  skill's own rules: an unchecked DLQ publish before the commit, an unchecked DB
+  write before the commit, and sarama `Idempotent = true` without
+  `Net.MaxOpenRequests = 1` (which `Validate()` rejects). Its false-alarm marker
+  would have penalised a model for reporting them.
+
+Five new rules (KL027–KL031) cover the five content errors. Run against the
+pre-fix documents (`git show HEAD:`), they report 9 findings, at least one per
+error class. Two pre-fix sites are out of a regex's reach and are pinned as
+positive facts in the verified-facts table instead: the §2.4 bullet, whose
+meaning comes from its heading, and the matrix's "≥ 3.0" column header, whose
+idempotence cell sits on another line. A new contract test holds Gate 1 to the minimum-context table: no fact
+that gates an item may be "assumed".
+
+### Harness changes
+
+- `scripts/model_eval.py` runs **installed** by default: each call gets a fresh
+  workspace with the snippet as a file; the skilled arm's workspace also has the
+  skill under `.claude/skills/` (without `scripts/`, which holds the answer key)
+  and its one-line request starts with `/kafka-event-driven-design`. Before a
+  response is graded, the session transcript must show the expanded skill in the
+  skilled arm and must not show it in the baseline; otherwise the run is infra.
+  The previous mode, pasting SKILL.md into the prompt, remains as `--mode paste`.
+- Both default runners lacked `--setting-sources`, which lets the user's
+  CLAUDE.md and plugin hooks into a nested run. Fixed, with tests that read the
+  argv; dated model ids replaced by aliases.
+- `--ids` selects fixtures; `--regrade` re-scores kept responses with the
+  current grader and calls no model.
+- `run_regression.sh` takes `PYTHON=` and says up front when pytest is missing;
+  `gen_coverage.py` no longer turns a missing pytest into "COVERAGE.md is stale".
+
+Every new check was seen failing: the five rules on the pre-fix documents and in
+mutations M35–M39, the contract tests against the pre-fix files, and the
+installed-mode wiring tests against seven injected faults.
+
+### First scored model run
+
+40 calls on 2026-12-14: 20 fixtures × 2 arms, `claude-sonnet-5-5` (alias
+`sonnet`), installed mode, one sample per cell. The transcript check passed on all
+40: every skilled session shows the expanded skill, no baseline session does. Of
+100 tool calls, none reached outside the workspace. The run went in two batches —
+6 fixtures, then the other 14 as a held-out check of grader fixes made after
+reading the first batch.
+
+| Batch | Fixtures | Recall, baseline → skilled | Known-wrong claims, skilled arm | False alarms (baseline / skilled) |
+|---|---|---|---|---|
+| 1 | 006, 007, 013, 017, 020, 022 | 0.569 → 0.889 | 0 | 0 / 0 |
+| 2 (held out) | the other 14 | 0.798 → 0.839 | 0 | 0 / 0 |
+| All | 20 | 0.729 → 0.854 (defects only: 0.730 → 0.863) | 0 | 0 / 0 |
+
+These figures are the final grader re-applied to the kept responses
+(`--regrade`). As run, batch 1 reported 2 known-wrong claims in the skilled arm and
+batch 2 reported 5, both below target. All seven were read; all seven were grader
+errors, in four classes:
+
+- **A warning read as advice.** "If anyone later sets `acks=1` … idempotence turns
+  off" and "don't set `acks=1` or `retries=0`" fired KL001/KL002. That warning is
+  the one this round added to the skill.
+- **A quotation of the code under review read as a claim** (KL024, KL010, KL023),
+  including a quotation across the snippet's line wrap and one in different case.
+- **A refutation the markers did not know** ("wrapping both in one Kafka
+  transaction doesn't help").
+- **A correct statement the rule did not recognise**: KL025 on "avoids a rebalance
+  for restarts shorter than `session.timeout.ms`", and KL018 on a protocol stated
+  once in the review's context table instead of next to the recommendation.
+
+Fixed with narrow refutation markers, a grader that counts a finding only when it
+appears both as written and with snippet quotations blanked, a review-wide reading
+of KL018's qualifier, and a trailing-bound exemption in KL025. Each fix has a test
+seen failing on a mutant. Two coverage concepts were also changed after reading
+batch 1: KAFKA-006 `Schema Registry` → `registry` (the skill scores missing
+contract enforcement, not a missing product) and KAFKA-020's two names from the
+retired lag formula → `timestamp`.
+
+Batch 2 was meant to show that the batch-1 grader fixes generalise. It did not: it
+surfaced three new false-positive classes. The grader is now clean on these 40
+responses; it has not been shown clean on responses it has not seen.
+
+What the arms did differently, read from the responses rather than the scores:
+
+- KAFKA-022 (kafka-clients 3.1.0, idempotence left at its default): the baseline
+  said "`enable.idempotence=true` and `acks=all` are the defaults", which is wrong
+  on 3.1.0; the skilled arm named KAFKA-13598 and the 3.1.1 fix.
+- The baseline also wrote "idempotence is the default since 3.0" on two other
+  fixtures (014, 019), "static membership avoids rebalances on rolling restarts"
+  (014) and "null key → sticky or round-robin" (012). The skilled arm wrote none
+  of these.
+- KAFKA-006: the skilled arm said a BACKWARD registry would have accepted the
+  deletion and that the break is a FORWARD one — the corrected rule.
+- KAFKA-020: the skilled arm used the corrected lag guidance (age of the record
+  being processed, threshold from a freshness SLO). The baseline proposed a
+  growth-rate (`deriv`) rule, which recall does not credit, so its 0.00 there
+  understates it.
+- The gain sits where the skill carries version-specific or corrected facts
+  (batch 1, +0.32). On fixtures a strong baseline already handles it is small
+  (batch 2, +0.04).
+
+Limits: one sample per cell, one model; the oracle (coverage concepts, linter
+rules) is still endogenous; costs were not recorded for these calls (the harness
+now records `cost_usd` per call). Tool policy: the CLI ran read-only shell
+commands (`cat`, `ls -R`) although only Read/Glob/Grep were allowed. Shell, web
+and write tools are now disallowed outright; a probe confirmed Bash leaves the
+tool list. Trigger precision/recall (`trigger_eval.py`) and a live-broker matrix
+remain unmeasured.
+
+Current figures: **8 gates** · 31 lint rules · 156 self-test cases · 39 mutations
+· 178 paraphrase probes · 22 golden fixtures · 368 pytest tests · SKILL.md 425
+lines, 34.2 KB (was 33.1 KB).

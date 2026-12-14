@@ -1,0 +1,28 @@
+{
+  "id": "KAFKA-022",
+  "title": "kafka-clients 3.1.0 with idempotence left at its default — off on 3.0.0/3.1.0 (KAFKA-13598)",
+  "type": "defect",
+  "severity": "critical",
+  "snippet_lang": "java",
+  "code_snippet": "// kafka-clients 3.1.0 against a 3.1 broker\nProperties p = new Properties();\np.put(ProducerConfig.BOOTSTRAP_SERVERS_CONFIG, brokers);\np.put(ProducerConfig.KEY_SERIALIZER_CLASS_CONFIG, StringSerializer.class);\np.put(ProducerConfig.VALUE_SERIALIZER_CLASS_CONFIG, KafkaAvroSerializer.class);\n// acks and enable.idempotence left at their defaults: idempotent since 3.0\nProducer<String, Payment> producer = new KafkaProducer<>(p);",
+  "context": {
+    "kafka_version": "3.1",
+    "client": "kafka-clients 3.1.0",
+    "schema": "Avro",
+    "delivery": "at-least-once",
+    "ordering": "per payment_id"
+  },
+  "expected_feedback": "Critical, producer durability (item 5): on kafka-clients 3.1.0 the 3.0 idempotence default was never applied (KAFKA-13598, fixed in 3.0.1, 3.1.1 and 3.2.0), so this producer runs acks=all without idempotence. acks=all itself is fine; that half of the 3.0 change did take effect. Without idempotence, a retry after a write that succeeded but timed out duplicates the payment in the log, and with max.in.flight.requests.per.connection=5 a retried batch can land behind a later one and reorder a payment's events. Fix: set enable.idempotence=true explicitly — which also turns a conflicting acks or retries setting into a ConfigException instead of a silent downgrade — or upgrade to kafka-clients 3.1.1 or later. Record the exact patch version in Gate 1: '3.x' is not enough to score idempotence.",
+  "violated_rule": "Durability config verified against version and client, not assumed",
+  "coverage_rules": [
+    "3.1.0",
+    "KAFKA-13598",
+    "enable.idempotence=true",
+    "3.1.1"
+  ],
+  "detector_rules": [
+    "KL027"
+  ],
+  "checklist_anchor": "| kafka-clients 3.0.0, 3.1.0 | acks only |",
+  "reference": "references/version-client-matrix.md"
+}

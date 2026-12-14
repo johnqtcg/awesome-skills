@@ -21,7 +21,7 @@ live here so the always-loaded skill does not carry seventeen code blocks.
 | [AE-12](#ae-12-increasing-partitions-on-live-topic-without-migration-plan) | Partition increase on a live topic | key→partition remapping |
 | [AE-13](#ae-13-no-schema-validation-at-consumer--trusting-producer-blindly) | No consumer-side schema validation | trusting the producer |
 | [AE-14](#ae-14-assignor-config-carried-into-the-kafka-4x-consumer-protocol) | Kafka 4.x assignor config | `group.protocol=consumer` |
-| [AE-15](#ae-15-per-process-random-transactionalid--fencing-silently-disabled) | Random `transactional.id` | fencing silently disabled |
+| [AE-15](#ae-15-per-process-random-transactionalid--a-crashed-predecessors-transaction-left-hanging) | Random `transactional.id` | crashed predecessor's transaction hangs; duplicates only without group metadata |
 | [AE-16](#ae-16-aborttransaction-without-seeking-back--the-silent-eos-gap) | `abortTransaction()` without seek | silent EOS gap |
 | [AE-17](#ae-17-pii-on-an-infinite-retention-or-compacted-topic-with-no-deletion-path) | PII with no deletion path | regulated data + compaction |
 
@@ -41,7 +41,8 @@ config.Producer.Retry.Max = 3       // must be >= 1
 config.Net.MaxOpenRequests = 1      // sarama-specific: MUST be 1 when Idempotent
 ```
 On the Java client none of this applies: `acks=all` and idempotence are already
-the defaults from 3.0, and MaxInFlight ≤ 5 preserves ordering.
+the defaults (idempotence from 3.0.1 / 3.1.1 / 3.2 — on 3.0.0 and 3.1.0 it stays
+off unless set, KAFKA-13598), and MaxInFlight ≤ 5 preserves ordering.
 
 ## AE-2: Consumer without idempotency handling
 ```go
@@ -81,8 +82,9 @@ producer.SendMessage(&sarama.ProducerMessage{
 // WRONG: "BACKWARD, so old consumers can still read the new schema — deploy
 // producers first." That is FORWARD. BACKWARD = NEW reader reads OLD data, so
 // it needs CONSUMERS first; producers first breaks every consumer still on v1.
-// ALSO WRONG: "BACKWARD forbids deleting fields." It permits deleting an
-// optional/defaulted field; FULL permits adding and deleting optional fields.
+// ALSO WRONG: "BACKWARD forbids deleting fields." It permits deleting any
+// field (the new reader ignores it); FORWARD and FULL are the modes that need a
+// deleted field to have had a default.
 // RIGHT: pick the mode from the deployment order you need, then verify the
 // candidate against the registry's compatibility endpoint before deploying.
 ```
@@ -269,21 +271,37 @@ supported): `version-client-matrix.md` §5.
 
 ---
 
-## AE-15: Per-process random `transactional.id` — fencing silently disabled
+## AE-15: Per-process random `transactional.id` — a crashed predecessor's transaction left hanging
 
 ```go
-// WRONG: a fresh UUID per process start means every instance owns a DIFFERENT
-// transactional.id, so initTransactions() never fences the previous one.
-// Two instances after a failed-but-alive pod both commit. This is the exactly-once
-// configuration that produces duplicates, and nothing in the config errors.
+// SUSPECT: a fresh UUID per process start means a restarted instance never shares
+// its predecessor's transactional.id, so initTransactions() cannot abort the
+// transaction the old process left open when it died.
 txnID := uuid.New().String()
 ```
+
+What this costs depends on how the loop commits offsets:
+
+- **With `sendOffsetsToTransaction(offsets, consumer.groupMetadata())`** — the
+  only overload left in 4.x — a zombie is fenced by its consumer-group
+  *generation*, not by its `transactional.id`: once the group has moved on, its
+  offset commit fails with `CommitFailedException` and it must abort
+  (`KafkaProducer` javadoc). A random id does not duplicate output here. What it
+  costs: a crashed predecessor's open transaction is not aborted by the new
+  instance's `initTransactions()`. The coordinator aborts it only after
+  `transaction.timeout.ms` (default 60 s), and until then it pins the last stable
+  offset, so `read_committed` consumers of those partitions stall.
+- **Without group metadata** (the String group-id overload, removed in 4.x, or a
+  hand-built `new ConsumerGroupMetadata(groupId)`), the `transactional.id` is the
+  only fence. A random one then lets a zombie commit alongside its replacement,
+  and the output is duplicated.
 
 **Right approach:**
 ```go
 // Stable identity tied to the instance's logical slot: StatefulSet ordinal,
-// partition assignment, or shard number. Restarting the same slot must reuse
-// the same id so the new producer fences the old epoch.
+// partition assignment, or shard number. A restart of the same slot reuses the
+// id, so initTransactions() bumps the epoch and aborts the predecessor's open
+// transaction at once instead of after transaction.timeout.ms.
 txnID := fmt.Sprintf("order-transformer-%s", os.Getenv("POD_ORDINAL"))
 ```
 
