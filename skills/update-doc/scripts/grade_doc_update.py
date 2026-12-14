@@ -38,18 +38,32 @@ import sys
 from pathlib import Path
 
 
+# The three parsers below must agree with the resolver's in
+# discover_doc_scope.sh. Where they share a blind spot, the drift test between
+# them cannot see it: both once assumed a two-space Taskfile indent, so a
+# four-space Taskfile had no tasks on either side and every `task build` in a
+# document graded as undefined.
+
+# A rule names one or more targets before `:` or `::`; `X := y`, `X ::= y`
+# and `X :::= y` are assignments.
+MAKE_RULE = re.compile(
+    r"^([a-zA-Z0-9_][a-zA-Z0-9_.-]*(?:[ \t]+[a-zA-Z0-9_][a-zA-Z0-9_.-]*)*)[ \t]*(?::(?:[^:=]|$)|::(?:[^:=]|$))",
+    re.MULTILINE,
+)
+
+# just recipe: name, optional parameters, then `:` not followed by `=`.
+JUST_RECIPE = re.compile(
+    r"^@?([A-Za-z0-9_][A-Za-z0-9_-]*)(?:[ \t][^:\n]*)?:(?:[^=\n].*)?$",
+    re.MULTILINE,
+)
+
+
 def make_targets(repo):
     for name in ("Makefile", "makefile", "GNUmakefile"):
         path = repo / name
         if path.exists():
-            return {
-                m.group(1)
-                for m in re.finditer(
-                    r"^([a-zA-Z0-9_][a-zA-Z0-9_.-]*)[ \t]*:",
-                    path.read_text(encoding="utf-8", errors="replace"),
-                    re.MULTILINE,
-                )
-            }
+            text = path.read_text(encoding="utf-8", errors="replace")
+            return {t for m in MAKE_RULE.finditer(text) for t in m.group(1).split()}
     return set()
 
 
@@ -69,31 +83,35 @@ def just_targets(repo):
     for name in ("justfile", "Justfile", ".justfile"):
         path = repo / name
         if path.exists():
-            return {
-                m.group(1)
-                for m in re.finditer(
-                    r"^([a-zA-Z0-9_][a-zA-Z0-9_.-]*)[ \t]*:",
-                    path.read_text(encoding="utf-8", errors="replace"),
-                    re.MULTILINE,
-                )
-            }
+            text = path.read_text(encoding="utf-8", errors="replace")
+            return {m.group(1) for m in JUST_RECIPE.finditer(text)}
     return set()
 
 
 def task_targets(repo):
+    """Keys one level under `tasks:`, at whatever indent the file uses."""
     for name in ("Taskfile.yml", "Taskfile.yaml"):
         path = repo / name
         if not path.exists():
             continue
-        out, inside = set(), False
+        out, inside, indent = set(), False, None
         for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
-            if re.match(r"^tasks:", line):
-                inside = True
+            if re.match(r"^tasks:\s*(#.*)?$", line):
+                inside, indent = True, None
                 continue
-            if inside and re.match(r"^[a-zA-Z0-9_-]", line):
+            if not inside or re.match(r"^\s*(#.*)?$", line):
+                continue
+            n = len(line) - len(line.lstrip(" "))
+            if n == 0:
                 inside = False
-            m = re.match(r"^  ([a-zA-Z0-9_-]+):", line)
-            if inside and m:
+                continue
+            if indent is None:
+                indent = n
+            if n != indent:
+                continue
+            body = line[n:]
+            m = re.match(r'^"([^"]+)":', body) or re.match(r"^([A-Za-z0-9_.:-]+):(?:\s|$)", body)
+            if m:
                 out.add(m.group(1))
         return out
     return set()

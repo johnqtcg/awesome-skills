@@ -18,7 +18,12 @@ import unittest
 from pathlib import Path
 
 SKILL_DIR = Path(__file__).resolve().parents[2]
-SCRIPT = SKILL_DIR / "scripts" / "discover_doc_scope.sh"
+# UPDATE_DOC_DISCOVER_SCRIPT points the suite at another copy of the script,
+# e.g. the pre-fix version, to show that a new regression test can fail.
+SCRIPT = Path(
+    os.environ.get("UPDATE_DOC_DISCOVER_SCRIPT")
+    or SKILL_DIR / "scripts" / "discover_doc_scope.sh"
+)
 GOLDEN_DIR = Path(__file__).resolve().parent / "golden"
 
 GIT = shutil.which("git")

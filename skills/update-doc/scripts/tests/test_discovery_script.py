@@ -5,6 +5,7 @@ conditions a fixture cannot express: argument handling, unresolvable base refs,
 degraded modes, and the report contract itself.
 """
 
+import json
 import os
 import shutil
 import subprocess
@@ -13,7 +14,12 @@ import unittest
 from pathlib import Path
 
 SKILL_DIR = Path(__file__).resolve().parents[2]
-SCRIPT = SKILL_DIR / "scripts" / "discover_doc_scope.sh"
+# UPDATE_DOC_DISCOVER_SCRIPT points the suite at another copy of the script,
+# e.g. the pre-fix version, to show that a new regression test can fail.
+SCRIPT = Path(
+    os.environ.get("UPDATE_DOC_DISCOVER_SCRIPT")
+    or SKILL_DIR / "scripts" / "discover_doc_scope.sh"
+)
 
 GIT = shutil.which("git")
 
@@ -635,6 +641,353 @@ class TestRoutingSignals(unittest.TestCase):
             repo.commit()
             proc = run("--repo", str(repo.path))
         self.assertEqual(field(proc.stdout, "DOC_CI"), "present")
+
+
+
+def listing(stdout, key):
+    """Indented lines that follow `KEY: n` up to the next unindented line."""
+    lines = stdout.splitlines()
+    for i, line in enumerate(lines):
+        if line.startswith(f"{key}:"):
+            out = []
+            for nxt in lines[i + 1:]:
+                if not nxt.startswith("  "):
+                    break
+                out.append(nxt.strip())
+            return out
+    raise AssertionError(f"field {key} not found in report")
+
+
+def resolved(stdout, indent="  "):
+    """{kind: value} from the RESOLVED block (or a module block at 4 spaces)."""
+    out = {}
+    for line in stdout.splitlines():
+        for kind in ("build", "test", "lint", "run", "install"):
+            prefix = f"{indent}{kind}: "
+            if line.startswith(prefix) and kind not in out:
+                out[kind] = line[len(prefix):]
+    return out
+
+
+@unittest.skipIf(GIT is None, "git not available")
+class TestManifestParsing(unittest.TestCase):
+    """Each case here reported a wrong command before 2026-12-14. SKILL.md tells
+    the agent to document from RESOLVED, so a parser defect becomes a doc defect."""
+
+    def test_brace_inside_a_script_value_does_not_end_the_scan(self):
+        """`prettier "src/**/*.{ts,tsx}"` before build/test made both NOT_FOUND:
+        the scan stopped at the first `}` it saw, inside the value."""
+        pretty = (
+            '{\n  "scripts": {\n'
+            '    "format": "prettier --write \\"src/**/*.{ts,tsx}\\"",\n'
+            '    "build": "tsc",\n    "test": "jest"\n  }\n}\n'
+        )
+        minified = r'{"scripts":{"win":"dir C:\\","fmt":"prettier \"**/*.{js,ts}\"","build":"tsc","test":"jest"}}'
+        for label, manifest in (("pretty", pretty), ("minified", minified)):
+            with self.subTest(form=label):
+                json.loads(manifest)  # the fixture itself must be valid JSON
+                with TempRepo() as repo:
+                    repo.write("package.json", manifest)
+                    repo.write("package-lock.json", "{}\n")
+                    repo.commit()
+                    out = run("--repo", str(repo.path)).stdout
+                got = resolved(out)
+                self.assertEqual(got["build"], "package-scripts (npm run build)")
+                self.assertEqual(got["test"], "package-scripts (npm run test)")
+
+    def test_format_is_not_lint(self):
+        """A formatter rewrites files; documenting it as the lint command is wrong."""
+        with TempRepo() as repo:
+            repo.write("package.json", '{"scripts": {"format": "prettier -w ."}}\n')
+            repo.write("package-lock.json", "{}\n")
+            repo.commit()
+            out = run("--repo", str(repo.path)).stdout
+        self.assertEqual(resolved(out)["lint"], "NOT_FOUND")
+
+    def test_nested_bin_key_is_not_a_cli_entry(self):
+        with TempRepo() as repo:
+            repo.write(
+                "package.json",
+                '{"name": "x", "main": "index.js", "directories": {"bin": "./bin"}}\n',
+            )
+            repo.commit()
+            out = run("--repo", str(repo.path)).stdout
+        self.assertNotIn("package-bin-entry", out)
+        self.assertEqual(field(out, "LIKELY"), "library")
+
+    def test_yarn_object_form_workspaces(self):
+        with TempRepo() as repo:
+            repo.write(
+                "package.json",
+                '{"private": true, "workspaces": {"packages": ["libs/*"], "nohoist": ["**/x"]}}\n',
+            )
+            repo.write("libs/a/package.json", '{"scripts": {"build": "tsc"}}\n')
+            repo.write("yarn.lock", "\n")
+            repo.commit()
+            out = run("--repo", str(repo.path)).stdout
+        self.assertIn("  libs/a:", out)
+        self.assertNotIn("**/x", out)
+
+    def test_workspace_member_uses_the_root_lockfile(self):
+        """The lockfile lives at the workspace root only. Looking inside the
+        member reported `npm run build` for a pnpm member."""
+        cases = (
+            ("pnpm-lock.yaml", "pnpm run build", "pnpm install",
+             {"pnpm-workspace.yaml": "packages:\n  - packages/*\n",
+              "package.json": '{"private": true}\n'}),
+            ("yarn.lock", "yarn build", "yarn install",
+             {"package.json": '{"private": true, "workspaces": ["packages/*"]}\n'}),
+        )
+        for lockfile, build, install, root_files in cases:
+            with self.subTest(lockfile=lockfile):
+                with TempRepo() as repo:
+                    for rel, body in root_files.items():
+                        repo.write(rel, body)
+                    repo.write(lockfile, "\n")
+                    repo.write("packages/web/package.json", '{"scripts": {"build": "vite build"}}\n')
+                    repo.commit()
+                    out = run("--repo", str(repo.path)).stdout
+                module = out.split("  packages/web:\n", 1)[1]
+                got = resolved(module, indent="    ")
+                self.assertEqual(got["build"], f"package-scripts ({build})")
+                self.assertEqual(got["install"], f"native ({install})")
+
+    def test_taskfile_tasks_at_any_indent(self):
+        """A four-space Taskfile reported no tasks at all."""
+        for width in (2, 4):
+            pad = " " * width
+            body = (
+                "version: '3'\n\ntasks:\n"
+                f"{pad}# comment\n"
+                f"{pad}build:\n{pad}{pad}cmds:\n{pad}{pad}{pad}- go build ./...\n"
+                f"{pad}test:\n{pad}{pad}cmds:\n{pad}{pad}{pad}- go test ./...\n"
+            )
+            with self.subTest(indent=width):
+                with TempRepo() as repo:
+                    repo.write("Taskfile.yml", body)
+                    repo.commit()
+                    got = resolved(run("--repo", str(repo.path)).stdout)
+                self.assertEqual(got["build"], "taskfile (task build)")
+                self.assertEqual(got["test"], "taskfile (task test)")
+
+    def test_make_assignment_is_not_a_target(self):
+        """`LINT := golangci-lint` was reported as `make LINT`."""
+        with TempRepo() as repo:
+            repo.write(
+                "Makefile",
+                "LINT := golangci-lint\nFMT ::= gofmt\nexport GOFLAGS := -mod=mod\n"
+                "build test: deps\n\t@echo $@\n",
+            )
+            repo.commit()
+            got = resolved(run("--repo", str(repo.path)).stdout)
+        self.assertEqual(got["lint"], "NOT_FOUND")
+        self.assertEqual(got["build"], "makefile (make build)")
+        self.assertEqual(got["test"], "makefile (make test)")
+
+    def test_just_recipe_parameters_and_assignments(self):
+        with TempRepo() as repo:
+            repo.write(
+                "justfile",
+                'build := "dist"\nalias t := test\n\ntest *ARGS:\n    go test {{ARGS}} ./...\n',
+            )
+            repo.commit()
+            got = resolved(run("--repo", str(repo.path)).stdout)
+        self.assertEqual(got["test"], "justfile (just test)")
+        self.assertEqual(got["build"], "NOT_FOUND")
+
+
+@unittest.skipIf(GIT is None, "git not available")
+class TestCiCommandKeying(unittest.TestCase):
+    """CI steps are matched on the token that carries their meaning only."""
+
+    def ci_repo(self, steps, files=()):
+        with TempRepo() as repo:
+            for rel, body in files:
+                repo.write(rel, body)
+            repo.write(
+                ".github/workflows/ci.yml",
+                "jobs:\n  t:\n    steps:\n" + "".join(f"      - run: {s}\n" for s in steps),
+            )
+            repo.commit()
+            return run("--repo", str(repo.path)).stdout
+
+    def test_tool_subcommands_are_not_the_project_run_command(self):
+        out = self.ci_repo(
+            ["golangci-lint run ./...", "go test -race -run Integration ./...",
+             "uv run pytest", "poetry run mypy .", "docker run --rm img", "pre-commit run -a"],
+            files=[("go.mod", "module x\n\ngo 1.22\n"),
+                   ("cmd/server/main.go", "package main\n\nfunc main() {}\n")],
+        )
+        got = resolved(out)
+        self.assertEqual(got["run"], "NOT_FOUND")
+        self.assertEqual(got["lint"], "ci (golangci-lint run ./...)")
+
+    def test_go_has_no_native_lint_default(self):
+        """`go vet` is a convention, not evidence of this project's lint."""
+        out = self.ci_repo(["go test ./..."], files=[("go.mod", "module x\n\ngo 1.22\n")])
+        self.assertEqual(resolved(out)["lint"], "NOT_FOUND")
+
+    def test_legitimate_ci_commands_still_resolve(self):
+        """The keying must not over-restrict: each of these is the real command."""
+        for kind, step in (
+            ("test", "make -j4 test"),
+            ("test", "npm test"),
+            ("test", "CI=1 npm test"),
+            ("test", "bash scripts/test.sh"),
+            ("test", "python manage.py test"),
+            ("build", "./gradlew build"),
+            ("build", "cd web && pnpm run build"),
+            ("build", "pnpm --filter web run build"),
+            ("run", "go run ./cmd/server"),
+            ("lint", "npm run lint:ci"),
+        ):
+            with self.subTest(step=step):
+                out = self.ci_repo([step], files=[("README.md", "# x\n")])
+                self.assertEqual(resolved(out)[kind], f"ci ({step})")
+                if kind != "run":
+                    self.assertEqual(resolved(out)["run"], "NOT_FOUND")
+
+    def test_launcher_arguments_are_not_keyed(self):
+        """`uv run ruff check .` was keyed on `check` and reported as the test
+        command; after skipping the launcher the key is `ruff`."""
+        out = self.ci_repo(["uv run ruff check ."], files=[("README.md", "# x\n")])
+        self.assertEqual(resolved(out)["test"], "NOT_FOUND")
+
+
+@unittest.skipIf(GIT is None, "git not available")
+class TestPythonManagers(unittest.TestCase):
+    PYPROJECT = '[project]\nname = "x"\n\n[tool.pytest.ini_options]\ntestpaths = ["tests"]\n'
+
+    def test_lockfile_names_the_runner(self):
+        for lockfile, test_cmd, install in (
+            ("uv.lock", "uv run pytest", "uv sync"),
+            ("poetry.lock", "poetry run pytest", "poetry install"),
+            (None, "pytest", None),
+        ):
+            with self.subTest(lockfile=lockfile):
+                with TempRepo() as repo:
+                    repo.write("pyproject.toml", self.PYPROJECT)
+                    if lockfile:
+                        repo.write(lockfile, "\n")
+                    repo.commit()
+                    got = resolved(run("--repo", str(repo.path)).stdout)
+                self.assertEqual(got["test"], f"native ({test_cmd})")
+                self.assertEqual(got["install"], f"native ({install})" if install else "NOT_FOUND")
+
+    def test_python_lockfile_does_not_leak_into_a_node_member(self):
+        with TempRepo() as repo:
+            repo.write("pyproject.toml", self.PYPROJECT)
+            repo.write("uv.lock", "\n")
+            repo.write("packages/web/package.json", '{"scripts": {"build": "vite build"}}\n')
+            repo.commit()
+            out = run("--repo", str(repo.path)).stdout
+        module = out.split("  packages/web:\n", 1)[1]
+        self.assertEqual(resolved(module, indent="    ")["install"], "NOT_FOUND")
+
+
+@unittest.skipIf(GIT is None, "git not available")
+class TestScopeEdges(unittest.TestCase):
+
+    def test_deleted_source_is_reported(self):
+        with TempRepo() as repo:
+            for rel in ("a.go", "b.go", "c.go", "d.go", "e.go"):
+                repo.write(rel, "package x\n")
+            repo.write("notes.md", "# n\n")
+            repo.commit("base")
+            repo.git("branch", "base")
+            repo.git("rm", "-q", "a.go")
+            repo.commit("branch deletes a.go")
+            os.remove(repo.path / "b.go")              # worktree delete
+            repo.git("rm", "-q", "c.go")               # staged delete
+            repo.git("mv", "d.go", "moved.go")         # rename: old path is gone
+            repo.git("rm", "-q", "notes.md")           # not source
+            os.remove(repo.path / "e.go")
+            repo.write("e.go", "package x\n")         # deleted then re-created
+            out = run("--repo", str(repo.path), "--base", "base").stdout
+        self.assertEqual(field(out, "DELETED_SOURCE"), "4")
+        self.assertEqual(listing(out, "DELETED_SOURCE"), ["a.go", "b.go", "c.go", "d.go"])
+
+    def test_new_source_lists_only_paths_that_exist(self):
+        with TempRepo() as repo:
+            repo.write("README.md", "# x\n")
+            repo.commit("base")
+            repo.git("branch", "base")
+            repo.write("a.go", "package x\n")
+            repo.commit("add a.go")
+            repo.git("rm", "-q", "a.go")
+            out = run("--repo", str(repo.path), "--base", "base").stdout
+        self.assertEqual(field(out, "NEW_SOURCE"), "0")
+
+    def test_pushed_main_reports_empty_scope_and_head_in_base(self):
+        """After a push on the default branch, origin/HEAD contains HEAD and the
+        base range is empty by construction. That must not read as 'no change'."""
+        with TempRepo() as repo:
+            repo.write("go.mod", "module x\n\ngo 1.22\n")
+            repo.write("w.go", "package x\n")
+            repo.commit()
+            origin = repo.path.parent / "origin.git"
+            subprocess.run([GIT, "clone", "-q", "--bare", str(repo.path), str(origin)], check=True)
+            repo.git("remote", "add", "origin", str(origin))
+            repo.git("fetch", "-q", "origin")
+            out = run("--repo", str(repo.path)).stdout
+            # Recent git creates origin/HEAD on fetch (remote.<name>.followRemoteHEAD,
+            # default "create"; seen on 2.51); older git leaves only origin/main.
+            self.assertIn(field(out, "BASE_REF"), ("origin/HEAD", "origin/main"))
+            self.assertEqual(field(out, "HEAD_IN_BASE"), "yes")
+            self.assertEqual(field(out, "SCOPE"), "EMPTY")
+
+            repo.git("checkout", "-q", "-b", "feature")
+            repo.write("v.go", "package x\n")
+            repo.commit("feature work")
+            out = run("--repo", str(repo.path)).stdout
+        self.assertEqual(field(out, "HEAD_IN_BASE"), "no")
+        self.assertEqual(field(out, "SCOPE"), "CHANGES")
+
+    def test_without_git_scope_is_unknown_not_empty(self):
+        with TempRepo(git_init=False) as repo:
+            repo.write("a.go", "package x\n")
+            out = run("--repo", str(repo.path)).stdout
+        self.assertEqual(field(out, "SCOPE"), "UNKNOWN")
+        self.assertEqual(field(out, "DELETED_SOURCE"), "0")
+
+    def test_lightweight_verdict_follows_new_and_deleted_source(self):
+        """A live run chose lightweight with `NEW_SOURCE: 1` in front of it. The
+        script now states the verdict, so the agent does not re-derive it."""
+        with TempRepo() as repo:
+            repo.write("a.go", "package x\n")
+            repo.write("README.md", "# x\n")
+            repo.commit()
+            repo.write("README.md", "# x\n\nfixed link\n")          # doc-only edit
+            out = run("--repo", str(repo.path)).stdout
+            self.assertTrue(field(out, "LIGHTWEIGHT_ALLOWED").startswith("maybe"))
+            repo.write("b.go", "package x\n")                          # new source
+            out = run("--repo", str(repo.path)).stdout
+            self.assertEqual(field(out, "LIGHTWEIGHT_ALLOWED"), "no (NEW_SOURCE: 1, DELETED_SOURCE: 0)")
+            os.remove(repo.path / "b.go")
+            os.remove(repo.path / "a.go")                               # deleted source
+            out = run("--repo", str(repo.path)).stdout
+            self.assertEqual(field(out, "LIGHTWEIGHT_ALLOWED"), "no (NEW_SOURCE: 0, DELETED_SOURCE: 1)")
+        with TempRepo(git_init=False) as repo:
+            repo.write("a.go", "package x\n")
+            out = run("--repo", str(repo.path)).stdout
+        self.assertTrue(field(out, "LIGHTWEIGHT_ALLOWED").startswith("no"))
+
+    def test_module_readmes_are_inventoried(self):
+        with TempRepo() as repo:
+            repo.write("README.md", "# root\n")
+            repo.write("packages/a/README.md", "# a\n")
+            repo.write("services/b/readme.md", "# b\n")
+            repo.write("vendor/github.com/x/README.md", "# vendored\n")
+            repo.write("docs/guide/README.md", "# guide\n")
+            repo.write(".gitignore", "node_modules/\n")
+            repo.write("node_modules/dep/README.md", "# dep\n")
+            repo.commit()
+            repo.write("apps/new/README.md", "# untracked\n")
+            out = run("--repo", str(repo.path)).stdout
+        self.assertEqual(
+            listing(out, "MODULE_DOCS"),
+            ["apps/new/README.md", "packages/a/README.md", "services/b/readme.md"],
+        )
 
 
 if __name__ == "__main__":

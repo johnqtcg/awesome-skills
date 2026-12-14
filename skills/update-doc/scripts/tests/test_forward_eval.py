@@ -13,6 +13,7 @@ gated behind UPDATE_DOC_EVAL_CMD.
 import importlib.util
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -268,6 +269,108 @@ class ForwardEvalGraderTests(unittest.TestCase):
             [sys.executable, str(GRADER)], capture_output=True, text=True
         )
         self.assertEqual(proc.returncode, 2)
+
+
+
+def load_grader():
+    spec = importlib.util.spec_from_file_location("update_doc_grader", GRADER)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+RESOLVER = SKILL_DIR / "scripts" / "discover_doc_scope.sh"
+
+
+def resolver_list(function, manifest):
+    """Run one lister function out of discover_doc_scope.sh on a file."""
+    text = RESOLVER.read_text(encoding="utf-8")
+    bodies = []
+    for name in ("json_paths", "json_keys", function):
+        m = re.search(rf"^{name}\(\) \{{\n.*?^\}}\n", text, re.MULTILINE | re.DOTALL)
+        # The JSON helpers are only needed by list_pkg_scripts.
+        assert m or name != function, f"{name} not found in the resolver"
+        if m:
+            bodies.append(m.group(0))
+    program = "TAB=\"$(printf '\\t')\"\n" + "\n".join(bodies) + f'\n{function} "$1"\n'
+    proc = subprocess.run(
+        ["bash", "-c", program, "lister", str(manifest)], capture_output=True, text=True
+    )
+    assert proc.returncode == 0, proc.stderr
+    return {line for line in proc.stdout.splitlines() if line}
+
+
+# Spellings taken from what each tool accepts, not from this repo's fixtures,
+# which share one house style. Each row: (manifest text, targets it defines).
+MAKEFILES = [
+    ("build:\n\tgo build\n", {"build"}),
+    ("build test: deps\n\t@echo $@\n", {"build", "test"}),
+    ("check:: a\n\techo\n", {"check"}),
+    ("run: ; ./app\n", {"run"}),
+    ("lint: GOFLAGS := -mod=mod\n", {"lint"}),
+    ("LINT := golangci-lint\nA ::= x\nB :::= y\nC = d\nE ?= f\nG += h\nI != date\n", set()),
+    ("export X := 1\noverride Y := 2\n", set()),
+    (".PHONY: build\n%.o: %.c\n$(BIN): main.go\n# test: x\n\tdeploy: x\n", set()),
+]
+
+JUSTFILES = [
+    ("build:\n    go build\n", {"build"}),
+    ("test *ARGS:\n    go test {{ARGS}}\n", {"test"}),
+    ("deploy env='dev' region=\":1\":\n    echo\n", {"deploy"}),
+    ("lint +PATHS: build\n    echo\n", {"lint"}),
+    ("@quiet:\n    echo\n", {"quiet"}),
+    ("serve $PORT:\n    echo\n", {"serve"}),
+    ("ci: && test\n    echo\n", {"ci"}),
+    ('version := "1"\nexport X := "y"\nalias b := build\nset shell := ["bash", "-c"]\n', set()),
+    ("[private]\n[group('ci')]\n# test: x\nmod tools\nimport 'x.just'\n", set()),
+]
+
+TASKFILES = [
+    ("version: '3'\ntasks:\n  build:\n    cmds:\n      - go build\n", {"build"}),
+    ("version: '3'\ntasks:\n    build:\n        cmds:\n            - go build\n", {"build"}),
+    ("tasks:   # all tasks\n\n  # a comment\n  docker:build:\n    cmds: [x]\n", {"docker:build"}),
+    ('tasks:\n  "lint:go":\n    cmds: [x]\n  test: go test ./...\n', {"lint:go", "test"}),
+    ("tasks:\n  build:\n    cmds: [x]\nvars:\n  test: 1\n", {"build"}),
+]
+
+PACKAGE_JSONS = [
+    ('{"scripts": {"fmt": "prettier \\"**/*.{ts,tsx}\\"", "build": "tsc"}}', {"fmt", "build"}),
+    (r'{"scripts":{"win":"dir C:\\","b}":"x","test":"jest"}}', {"win", "b}", "test"}),
+    ('{"config": {"scripts": {"nested": 1}}, "scripts": {"start": "node ."}}', {"start"}),
+    ('{"name": "no-scripts"}', set()),
+]
+
+
+class ResolverGraderAgreementTests(unittest.TestCase):
+    """The grader decides whether a documented command exists; the resolver
+    decides which command to document. A spelling they read differently is a
+    false grade, and a spelling both misread is invisible to any drift test
+    between them. So both are held to the same hand-written expectation."""
+
+    def check(self, filename, rows, function, grader_fn):
+        grader = load_grader()
+        for text, expected in rows:
+            with self.subTest(manifest=text):
+                with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR") or None) as tmp:
+                    repo = Path(tmp)
+                    (repo / filename).write_text(text, encoding="utf-8")
+                    if filename == "package.json":
+                        json.loads(text)  # fixtures must be valid JSON
+                    self.assertEqual(resolver_list(function, repo / filename), expected, "resolver")
+                    self.assertEqual(getattr(grader, grader_fn)(repo), expected, "grader")
+
+    def test_makefile_spellings(self):
+        self.check("Makefile", MAKEFILES, "list_make_targets", "make_targets")
+
+    def test_justfile_spellings(self):
+        self.check("justfile", JUSTFILES, "list_just_recipes", "just_targets")
+
+    def test_taskfile_spellings(self):
+        self.check("Taskfile.yml", TASKFILES, "list_taskfile_tasks", "task_targets")
+
+    def test_package_json_spellings(self):
+        self.check("package.json", PACKAGE_JSONS, "list_pkg_scripts", "npm_scripts")
 
 
 if __name__ == "__main__":

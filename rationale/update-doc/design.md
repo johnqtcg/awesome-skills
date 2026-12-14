@@ -119,6 +119,15 @@ documentation. `scripts/discover_doc_scope.sh` now takes the union of all four s
 labels the ones it cannot resolve, so a partial scope is reported rather than silently
 treated as "nothing changed".
 
+Two more ways an empty or partial scope could pass for "nothing changed" were closed on
+2026-12-14. On the default branch after a push, the default base (`origin/HEAD`) already
+contains HEAD, so the base range is empty by construction; the report now says
+`HEAD_IN_BASE: yes` and `SCOPE: EMPTY`, and SKILL.md says what to do instead of
+concluding the docs are current (re-run with `--base`, audit the whole repository, or
+ask). And `--name-only` shows a deleted file exactly like an edited one, so a removed
+worker looked like a one-line change; `DELETED_SOURCE:` now lists deleted source paths,
+including the old path of a moved file, and lightweight mode requires it to be zero.
+
 This is critical because many documentation-update tasks are not "rewrite the README." They are "repair the 1-2 places that no longer match the code." Without diff-scope discipline, a model can easily decide to reorganize the whole document, which leads to:
 
 - damaged navigation,
@@ -268,6 +277,54 @@ The real gap was elsewhere:
 
 That means the core value of `update-doc` is not "making the model smarter at reading code." It is making the model update docs in a way that is traceable, controlled, and maintainable.
 
+### 4.13 Discovery Output Is Evidence, Not Authority
+
+SKILL.md tells the agent to document each command from `RESOLVED:` and to write
+`Not found in repo` when a kind is `NOT_FOUND`. That instruction is what keeps
+conventional defaults out of the docs, and it is also what turns a parser bug into a doc
+bug. A 2026-12-14 review found six such bugs on ordinary repositories: a `}` inside a
+package.json script value (`prettier "src/**/*.{ts,tsx}"`) ended the scan, so `build`
+and `test` became `NOT_FOUND`; a pnpm workspace member was given `npm run` because the
+lockfile was looked for inside the member, not at the root; `golangci-lint run`,
+`uv run pytest` and `go test -run` were reported as the project's run command; a
+four-space Taskfile had no tasks; `LINT := golangci-lint` became `make LINT`; and Go got
+`go vet` as its lint command by convention, ahead of the golangci-lint that CI ran.
+
+The fixes follow two rules rather than six patches:
+
+- **Parse the format, do not scan for punctuation.** package.json is read by a
+  string-aware JSON walker; Taskfile keys are found at whatever indent the file uses;
+  make and just assignments (`:=`, `::=`, `:::=`) are told apart from rules. The grader
+  parses the same manifests, and a shared blind spot is invisible to any drift test
+  between the two, so both are now held to one hand-written expectation per spelling.
+- **Name the one token that carries meaning.** Three earlier rounds each excluded one
+  more way a CI command could contain the word `run`. Now a CI step is keyed on a single
+  position — the wrapper's target, the toolchain's subcommand, or the program's own name,
+  after skipping launchers such as `uv run` and `npx` — and only that token is matched.
+
+The agent is also told to open the file `RESOLVED:` names before printing a command,
+and to trust the file when the two disagree. The script narrows the search; it does not
+replace reading the manifest.
+
+The same reasoning applies to the per-language evidence commands. They were checked for
+the shape of their regexes but never run, and they returned nothing for
+`async fn main()`, gin's `r.GET`, `os.LookupEnv`, `.mjs`/`.tsx` files and
+`process.env["X"]`. An empty search combined with the `Not found in repo` rule would
+declare a real env var absent. The commands are now executed against fixtures written in
+those shapes, and an absence claim requires a search that could have come back positive.
+
+The first live run of the skill (2026-12-14) found two things no deterministic test had.
+First, SKILL.md showed the discovery command with the path in quotes, and its
+`allowed-tools` grant was written without them. Claude Code matches a grant against the
+command text, so under `--permission-mode dontAsk` the quoted form was denied (measured on
+v2.1.331: `bash <path>` allowed, `bash "<path>"` denied) and the mandatory first step never
+ran; the agent fell back to reading files and skipped routing. The contract test compared
+command heads only, so any `bash ...` counted as granted. Second, with discovery working,
+the agent still chose lightweight mode in front of `NEW_SOURCE: 1` ("only one section
+changes") and left the scorecard out of a full-mode answer. The script now states the
+mechanical half of Rule 2 as `LIGHTWEIGHT_ALLOWED: no (...)`, and SKILL.md lists each
+mode's required blocks in one table whose titles the grader checks.
+
 ## 5. Problems This Design Solves
 
 Combining the current `SKILL.md`, key references, and the evaluation report, the skill solves the following problems:
@@ -340,6 +397,7 @@ Review quarterly; review immediately if the project-type routing rules, output m
 
 - `skills/update-doc/SKILL.md`
 - `skills/update-doc/scripts/discover_doc_scope.sh`
+- `skills/update-doc/scripts/grade_doc_update.py`
 - `skills/update-doc/scripts/validate_frontmatter.py`
 - `skills/update-doc/references/update-doc.md`
 - `skills/update-doc/references/evidence-commands.md`

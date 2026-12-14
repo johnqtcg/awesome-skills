@@ -8,6 +8,7 @@ no longer exists, or an output-mode rule that two branches can both satisfy.
 
 import importlib.util
 import os
+import json
 import re
 import subprocess
 import sys
@@ -160,6 +161,48 @@ class TestFrontmatter(unittest.TestCase):
             missing,
             f"commands instructed by the skill but not granted: {missing}",
         )
+
+    def test_skill_script_commands_match_their_grant_literally(self):
+        """The check above compares command heads only, so any `bash ...` counts
+        as granted. Claude Code compares the command TEXT. Measured on v2.1.331,
+        --permission-mode dontAsk, grant
+        `Bash(bash ${CLAUDE_SKILL_DIR}/scripts/discover_doc_scope.sh *)`:
+
+            bash <path>                  allowed
+            bash <path> --base main      allowed
+            bash "<path>" --base main    denied
+            bash "<path>"                denied
+
+        SKILL.md showed the quoted form, so the mandatory first step was denied
+        in every non-interactive run while this suite stayed green. The live
+        eval is what surfaced it.
+        """
+        grants = [
+            g.strip() for g in re.findall(
+                r"Bash\(([^)]+)\)",
+                re.search(r"^allowed-tools:\s*(.+)$", self.fm, re.MULTILINE).group(1),
+            )
+        ]
+
+        def matches(grant, cmd):
+            rx = re.escape(grant)
+            # A trailing ` *` also matched the no-argument form in the measurement.
+            rx = re.sub(r"\\ \\\*$", "(?: .*)?", rx).replace("\\*", ".*")
+            return re.fullmatch(rx, cmd) is not None
+
+        body = read(SKILL_MD)[len(self.fm):] + "".join(
+            read(p) for p in sorted(REFERENCES_DIR.glob("*.md"))
+        )
+        invocations = re.findall(r"bash\s+[\"']?\$\{CLAUDE_SKILL_DIR\}[^`\n]*", body)
+        self.assertGreaterEqual(len(invocations), 2, "found almost no skill-script commands")
+        for inv in invocations:
+            cmd = re.sub(r"\s*\[[^\]]*\]", "", inv).strip()
+            with self.subTest(command=cmd):
+                for form in (cmd, cmd + " --base main"):
+                    self.assertTrue(
+                        any(matches(g, form) for g in grants),
+                        f"no allowed-tools grant matches the text {form!r}",
+                    )
 
     def test_no_unjustified_grants(self):
         """Reverse check: a grant must be used or explicitly justified."""
@@ -377,6 +420,41 @@ class TestDiffScopeGate(unittest.TestCase):
         for token in ("DEGRADED_NO_GIT", "NOT_RESOLVED", "=== END ===", "NEW_SOURCE"):
             self.assertIn(token, self.text, f"discovery contract token missing: {token}")
 
+    def test_empty_scope_has_a_documented_next_step(self):
+        """On the default branch after a push the base contains HEAD and every
+        source is empty. Without an instruction, an empty report reads as
+        'docs are current'."""
+        for token in ("HEAD_IN_BASE: yes", "SCOPE: EMPTY", "SCOPE: UNKNOWN", "--base"):
+            self.assertIn(token, self.text, f"empty-scope handling missing: {token}")
+        self.assertRegex(self.text, r"SCOPE: EMPTY`? is not \"docs are current\"")
+
+    def test_deletions_are_a_scope_input(self):
+        self.assertIn("DELETED_SOURCE:", self.text)
+        self.assertIn("MODULE_DOCS:", self.text)
+
+    def test_every_report_field_cited_is_emitted(self):
+        """Bind the prose to the script: a `FIELD:` or `FIELD: VALUE` the skill
+        tells the agent to read must be something the script prints."""
+        script = read(DISCOVER)
+        cited = set(re.findall(r"`([A-Z][A-Z_]{3,}):(?: ([A-Za-z_]+))?`", self.text))
+        self.assertGreaterEqual(len(cited), 8, "found almost no cited fields")
+        for name, value in sorted(cited):
+            with self.subTest(field=name, value=value):
+                if not value:
+                    self.assertIn(f'echo "{name}:', script, f"SKILL.md cites {name}: but the script never prints it")
+                    continue
+                # A literal value (`SCOPE: EMPTY`) or a computed one (`PRIMARY: $PRIMARY`
+                # where `makefile` is one of the values assigned).
+                # The value may be followed by an explanation: `maybe (the other ...)`.
+                literal = (f'echo "{name}: {value}"' in script
+                           or f'echo "{name}: {value} (' in script)
+                computed = f'echo "{name}: $' in script and re.search(rf"\b{re.escape(value)}\b", script)
+                self.assertTrue(literal or computed, f"SKILL.md cites {name}: {value} but the script never prints it")
+
+    def test_absence_needs_a_search_that_could_find_it(self):
+        hard_rules = self.text.split("## Hard Rules", 1)[1].split("\n## ", 1)[0]
+        self.assertIn("only after a search that could have found it", hard_rules)
+
 
 class TestOutputModeRouting(unittest.TestCase):
     def setUp(self):
@@ -400,6 +478,10 @@ class TestOutputModeRouting(unittest.TestCase):
         self.assertIsNotNone(lightweight)
         self.assertIn("**all**", lightweight.group(1))
         self.assertNotIn("any 2", lightweight.group(1))
+        # A deletion is as invisible in TOTAL_UNIQUE as an addition.
+        self.assertIn("`DELETED_SOURCE: 0`", lightweight.group(1))
+        # The verdict is the script's, not re-derived by the agent.
+        self.assertIn("`LIGHTWEIGHT_ALLOWED: maybe`", lightweight.group(1))
 
     def test_full_mode_lists_escalation_triggers(self):
         full = re.search(
@@ -411,6 +493,37 @@ class TestOutputModeRouting(unittest.TestCase):
 
     def test_any_two_formulation_is_gone(self):
         self.assertNotIn("Trigger conditions (any 2)", self.text)
+
+
+class TestOutputFormat(unittest.TestCase):
+    """In a live run, full mode was chosen and the scorecard left out ("minimal
+    patch"), and a lightweight answer renamed `Command verification` to
+    `Commands`. The table states both per mode; the grader must check the
+    same titles the table names."""
+
+    def setUp(self):
+        text = read(SKILL_MD)
+        self.section = text.split("## Output Format\n", 1)[1].split("\n## ", 1)[0]
+        self.rows = {
+            m.group(1): (m.group(2).strip(), m.group(3).strip())
+            for m in re.finditer(r"^\| `([^`]+)`[^|]*\|([^|]*)\|([^|]*)\|$", self.section, re.MULTILINE)
+        }
+
+    def test_blocks_per_mode(self):
+        self.assertEqual(
+            set(self.rows),
+            {"Changed files", "Evidence map", "Command verification", "Scorecard", "Open gaps"},
+        )
+        self.assertTrue(self.rows["Scorecard"][1].startswith("required, even for a small patch"))
+        self.assertEqual(self.rows["Scorecard"][0], "skip")
+        self.assertIn("verbatim", self.section)
+
+    def test_grader_requires_the_titles_the_table_names(self):
+        required = set()
+        for path in sorted((SKILL_DIR / "scripts" / "tests" / "eval").glob("scenario_*.json")):
+            required |= set(json.loads(read(path))["grade"]["required_blocks"])
+        self.assertTrue(required)
+        self.assertLessEqual(required, set(self.rows), f"grader titles not in the table: {required - set(self.rows)}")
 
 
 class TestScorecard(unittest.TestCase):
@@ -443,6 +556,12 @@ class TestScorecard(unittest.TestCase):
 class TestCommandSourceResolution(unittest.TestCase):
     def setUp(self):
         self.text = read(SKILL_MD)
+
+    def test_resolved_is_confirmed_against_the_named_file(self):
+        """RESOLVED comes from parsers that have been wrong (a `}` inside a script
+        value hid every later script). The agent must check the file it names."""
+        self.assertIn("open the file it names", self.text)
+        self.assertIn("the file wins", self.text)
 
     def test_all_priority_levels_defined(self):
         section = re.search(
@@ -541,6 +660,7 @@ class TestDiscoveryScript(unittest.TestCase):
     def test_reports_every_contract_field(self):
         for field in (
             "STATUS:", "BASE_REF:", "TOTAL_UNIQUE:", "NEW_SOURCE:", "DOMINANT:",
+            "DELETED_SOURCE:", "SCOPE:", "HEAD_IN_BASE:", "MODULE_DOCS:",
             "POLYGLOT:", "PRIMARY:", "RESOLVED:", "MODULES:", "LIKELY:", "SCORES:",
             "CODEMAPS:", "DOC_CI:", "NOT_FOUND",
         ):

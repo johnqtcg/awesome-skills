@@ -114,6 +114,8 @@ skill 也明确要求：如果用户没指定语言，就跟随仓库现有语�
 
 这个闸门最初只读 `git diff --name-only`。该命令只报告已跟踪文件的未暂存改动，因此暂存过的改动、或者一个刚建好还没 add 的新模块，对闸门是完全不可见的——而新模块恰恰是最需要补文档的那类变更。现在由 `scripts/discover_doc_scope.sh` 取四个来源的并集，并把无法解析的来源明确标出来，这样拿到的是一个“部分范围”的如实报告，而不是被当成“没有任何改动”。
 
+2026-12-14 又堵上了两种让空范围或不完整范围被当成“没有改动”的情况。在默认分支上推送之后，默认 base（`origin/HEAD`）已经包含 HEAD，所以 base 区间必然为空；报告现在会给出 `HEAD_IN_BASE: yes` 和 `SCOPE: EMPTY`，SKILL.md 也写明了接下来该怎么做（用 `--base` 重跑、审查整个仓库，或者询问用户），而不是得出“文档已是最新”的结论。另外，`--name-only` 显示删除的文件和修改的文件完全一样，删掉一个 worker 看起来就像改了一行；现在由 `DELETED_SOURCE:` 列出被删除的源码路径（包括被移动文件的旧路径），轻量模式要求它为 0。
+
 这层设计非常关键，因为很多文档更新任务其实不是“重写 README”，而是“修 1-2 处已经和代码不一致的地方”。如果没有 diff scope 纪律，模型很容易顺手把整篇文档重排一遍，结果：
 
 - 导航被打乱
@@ -263,6 +265,21 @@ skill 明确要求：
 
 这说明 `update-doc` 的核心价值不是“让模型更会读代码”，而是“让模型以一种可追溯、可控、可维护的方式更新文档”。
 
+### 4.13 发现脚本的输出是证据，不是定论
+
+SKILL.md 要求按 `RESOLVED:` 记录每条命令，某种命令为 `NOT_FOUND` 时写 `Not found in repo`。这条规定让惯例默认值进不了文档，但也让解析器的 bug 直接变成文档的 bug。2026-12-14 的审查在普通仓库上找到六个这样的 bug：package.json 脚本值里的 `}`（如 `prettier "src/**/*.{ts,tsx}"`）让扫描提前结束，`build` 和 `test` 都变成 `NOT_FOUND`；pnpm 工作区的子包被写成 `npm run`，因为只在子包目录里找 lockfile，没去根目录找；`golangci-lint run`、`uv run pytest`、`go test -run` 被当成项目的运行命令；4 空格缩进的 Taskfile 读不出任何任务；`LINT := golangci-lint` 变成了 `make LINT`；Go 项目按惯例得到 `go vet` 作为 lint 命令，排在 CI 实际运行的 golangci-lint 前面。
+
+修复遵循两条原则，而不是打六个补丁：
+
+- **按格式解析，不靠扫描标点。** package.json 用能识别字符串的 JSON 遍历读取；Taskfile 的任务按文件实际使用的缩进识别；make 和 just 的赋值（`:=`、`::=`、`:::=`）与规则区分开。评分器解析同样的清单文件，两者共有的盲点在它们之间的一致性测试里看不出来，所以现在两边都要对上同一份手写的预期结果，每种写法一条。
+- **只认那一个承载含义的词。** 之前三轮修复，每轮只多排除一种 CI 命令里出现 `run` 的情况。现在每个 CI 步骤只取一个位置的词：包装工具的目标名、工具链的子命令，或程序本身的名字（先跳过 `uv run`、`npx` 这类只负责启动别的命令的前缀），只拿这个词去匹配。
+
+SKILL.md 还要求在写出命令之前打开 `RESOLVED:` 指向的文件确认一遍，两者不一致时以文件为准。脚本只是缩小查找范围，不能代替阅读清单文件本身。
+
+各语言的证据命令也是同样的道理。以前只检查正则的写法，从没实际运行过，结果对 `async fn main()`、gin 的 `r.GET`、`os.LookupEnv`、`.mjs`/`.tsx` 文件和 `process.env["X"]` 全都返回空。空结果再加上 `Not found in repo` 规则，就会把真实存在的环境变量写成不存在。现在这些命令会在按上述写法构造的测试文件上实际运行；而要写“仓库里没有”，必须先做一次本来能找到它的搜索。
+
+2026-12-14 第一次实际运行这个 skill，发现了两个确定性测试都没发现的问题。第一，SKILL.md 里的发现命令给路径加了引号，而 `allowed-tools` 里的授权规则没有引号。Claude Code 是拿授权规则去匹配命令文本的，所以在 `--permission-mode dontAsk` 下带引号的写法被拒绝（v2.1.331 实测：`bash <path>` 允许，`bash "<path>"` 拒绝），必须执行的第一步根本没跑成，模型只好直接读文件，也跳过了模式判断。契约测试只比较命令开头的程序名，任何 `bash ...` 都算已授权，所以没发现。第二，发现脚本能运行之后，模型在看到 `NEW_SOURCE: 1` 的情况下仍然选了轻量模式（理由是“只改一个小节”），在完整模式下也漏掉了评分表。现在脚本直接给出规则 2 中可机械判断的那一半：`LIGHTWEIGHT_ALLOWED: no (...)`；SKILL.md 用一张表列出每种模式必须包含的输出块，评分器检查的标题与这张表一致。
+
 ## 5. 这个设计解决了哪些具体问题
 
 结合当前 `SKILL.md`、关键 references 和评估报告，可以把它解决的问题归纳为：
@@ -335,6 +352,7 @@ skill 的关键增量不在内容正确本身，而在“能指回哪段代码�
 
 - `skills/update-doc/SKILL.md`
 - `skills/update-doc/scripts/discover_doc_scope.sh`
+- `skills/update-doc/scripts/grade_doc_update.py`
 - `skills/update-doc/scripts/validate_frontmatter.py`
 - `skills/update-doc/references/update-doc.md`
 - `skills/update-doc/references/evidence-commands.md`

@@ -12,7 +12,7 @@
 # must accept a prompt on stdin and write the assistant response to stdout, with
 # the working directory as the repository under test. Example:
 #
-#   export UPDATE_DOC_EVAL_CMD='claude -p --strict-mcp-config --permission-mode dontAsk'
+#   export UPDATE_DOC_EVAL_CMD='claude -p --model sonnet --setting-sources project,local --strict-mcp-config --permission-mode dontAsk --max-turns 40'
 #   bash scripts/run_live_eval.sh
 #
 # Isolation notes, measured on Claude Code 2.1.220:
@@ -24,6 +24,14 @@
 #   - `--bare` skips hooks, LSP and plugins, but also skips the credential path,
 #     so it trades the hook problem for an auth problem. Fix the hook instead.
 #   - `--strict-mcp-config` keeps interactively-authenticated MCP servers out.
+#   - Measured on 2.1.331: `--setting-sources project,local` keeps the user's
+#     CLAUDE.md, hooks and plugins out while still loading the project-level
+#     skill this harness installs. `--max-turns` bounds a run that would
+#     otherwise look like a hang.
+#   - `--permission-mode dontAsk` denies every Bash call the skill's
+#     allowed-tools does not cover. That is deliberate: it is how this harness
+#     found SKILL.md instructing a quoted script path that its grant never
+#     matched (2026-12-14). Read the response for "denied" before scoring.
 #   - The parent's project CLAUDE.md is not inherited because the run happens in
 #     a temp repo, but the user-level ~/.claude/CLAUDE.md still applies and is a
 #     confound worth naming when reporting numbers.
@@ -55,7 +63,7 @@ setup: UPDATE_DOC_EVAL_CMD is not set, so no live evaluation ran.
   This is a setup failure (exit 2), not a skill result. Nothing was measured;
   do not record it as either a pass or a failure.
 
-  export UPDATE_DOC_EVAL_CMD='claude -p --strict-mcp-config --permission-mode dontAsk'
+  export UPDATE_DOC_EVAL_CMD='claude -p --model sonnet --setting-sources project,local --strict-mcp-config --permission-mode dontAsk --max-turns 40'
 
   A nested `claude -p` needs its own login; it does not inherit the parent
   session's credentials. Run this from an authenticated terminal.

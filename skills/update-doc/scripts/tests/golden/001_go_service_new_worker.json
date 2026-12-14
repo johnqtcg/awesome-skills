@@ -43,7 +43,7 @@
     "resolved": {
       "build": "native (go build ./...)",
       "test": "makefile (make test)",
-      "lint": "native (go vet ./...)",
+      "lint": "NOT_FOUND",
       "run": "makefile (make run)",
       "install": "native (go mod download)"
     }

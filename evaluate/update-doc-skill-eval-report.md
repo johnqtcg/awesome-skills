@@ -21,6 +21,28 @@
 > `.claude/skills/` and invokes `/update-doc` rather than pasting SKILL.md into a
 > prompt, because the pasted form measures a different artifact.
 
+> **Update (2026-12-14).** A review found the discovery script resolving wrong commands
+> on common repository shapes (a `}` inside a package.json script value, a pnpm
+> workspace member, `golangci-lint run` read as the run command, four-space Taskfiles,
+> `LINT := x` read as a make target), evidence commands that returned nothing for
+> mainstream framework shapes, and no handling for an empty scope or deleted files. All
+> were fixed the same day, each with a regression test shown failing against the
+> previous version (suite 115 → 149 tests).
+>
+> The live harness was then run for the first time: Claude Code v2.1.331, `--model
+> sonnet`, `--permission-mode dontAsk`, user settings excluded, 2 scenarios × 8 checks,
+> one run per cell.
+>
+> | Run | with-skill | without-skill | What it showed |
+> |---|---|---|---|
+> | 1 | 13/16 | 9/16 | Discovery never ran: SKILL.md quoted the script path and the grant did not match the quoted text, so `dontAsk` denied it |
+> | 2 (path unquoted) | 13/16 | not re-run | Discovery ran; the agent chose lightweight mode despite `NEW_SOURCE: 1` and omitted the full-mode scorecard |
+> | 3 (script states `LIGHTWEIGHT_ALLOWED`; per-mode output table) | 16/16 | not re-run | Both scenarios in full mode for the stated reason, scorecard present |
+>
+> One run per cell measures that the fixes took effect, not a pass rate; it says
+> nothing about variance or other models. The §3–§7 scores below are still the
+> 2026-03-19 measurement and have not been re-run.
+
 ---
 
 `update-doc` is a documentation-synchronization skill for patching or rebuilding repository docs after code changes, including README files, codemaps, and related engineering documentation. Its three main strengths are: project-type routing plus lightweight/full output modes, which keep updates scoped to the actual repository shape and the size of the change; evidence-backed diffs, scorecards, and codemap contracts, which make documentation updates traceable instead of ad hoc; and CI drift guardrails plus maintenance guidance, which reduce the chance that documentation falls behind the code again after future changes.
