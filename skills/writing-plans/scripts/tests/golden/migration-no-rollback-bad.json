@@ -1,0 +1,14 @@
+{
+  "scenario": "Deep migration with a High risk declared but no rollback on any task",
+  "mode": "Deep",
+  "expected_result": "FAIL",
+  "expected_failures": [
+    "C6"
+  ],
+  "failure_reasons": [
+    "C6: High risk declared, yet Tasks 1-3 have no Rollback line — a failed backfill or constraint has no way back"
+  ],
+  "must_contain_patterns": [],
+  "must_not_contain_patterns": [],
+  "plan_text": "# Add region Column to Accounts Implementation Plan\n\n**Goal:** Store each account's billing region so invoices can be routed per region\n**Mode:** Deep\n**Risk:** High\n**Architecture:** Nullable column, backfill from the latest invoice, then NOT NULL\n**Tech Stack:** PostgreSQL 16, Go 1.23, goose\n**Repo Discovery:** goose migrations in db/migrations/, integration tests use testcontainers\n\n**Dependency Graph:**\nTask 1 [blocks: 2] → Task 2 [blocks: 3]\n\n### Task 1: Add nullable column\n**Files:**\n- Create: `db/migrations/20261215001_add_region.sql` [New]\n\n- [ ] Step 1: `ALTER TABLE accounts ADD COLUMN region text;`\n- [ ] Step 2: Run: `goose -dir db/migrations up`\n\n### Task 2: Backfill region\n**Files:**\n- Create: `cmd/backfill-region/main.go` [New]\n\n- [ ] Step 1: Backfill in batches of 2000\n- [ ] Step 2: Validation: `SELECT count(*) FROM accounts WHERE region IS NULL;` → 0\n\n### Task 3: Enforce NOT NULL\n**Files:**\n- Create: `db/migrations/20261215002_region_not_null.sql` [New]\n\n- [ ] Step 1: `ALTER TABLE accounts ADD CONSTRAINT accounts_region_nn CHECK (region IS NOT NULL) NOT VALID;`\n- [ ] Step 2: `ALTER TABLE accounts VALIDATE CONSTRAINT accounts_region_nn;`\n- [ ] Step 3: `ALTER TABLE accounts ALTER COLUMN region SET NOT NULL;`\n- [ ] Step 4: Run: `go test ./... -tags=integration`\n\n---\n\nPlan saved to `docs/plans/2026-12-15-x.md`. Execution options:\n\n1. **Subagent-Driven (this session)** — fresh subagent per task, review between tasks\n2. **Parallel Session** — open new session, batch execution with checkpoints\n\nWhich approach?"
+}

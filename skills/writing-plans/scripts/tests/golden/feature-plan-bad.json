@@ -2,10 +2,17 @@
   "scenario": "Multi-file feature — over-decomposed with fabricated paths",
   "mode": "Standard",
   "expected_result": "FAIL",
-  "expected_failures": ["B2", "B5"],
+  "expected_failures": [
+    "C1",
+    "C2",
+    "C3",
+    "C4"
+  ],
   "failure_reasons": [
-    "File paths lack [Existing]/[New] labels",
-    "Contains complete implementation code"
+    "C1: no Mode line",
+    "C2: src/models/token.go cited without a label, with fabricated line numbers",
+    "C3: complete NewVerificationToken implementation in the plan",
+    "C4: none of the seven tasks has a runnable verification command"
   ],
   "must_contain_patterns": [],
   "must_not_contain_patterns": [],

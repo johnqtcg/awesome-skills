@@ -1,21 +1,40 @@
-"""Golden fixture tests for writing-plans skill.
+"""Golden fixture tests for writing-plans.
 
-Validates that plan examples in golden/*.json match expected structural patterns.
-All checks are pure text/regex — no network, no AI, no side effects.
+Every plan the skill ships — golden/*.json fixtures, the GOOD/BAD blocks in
+references/golden-scenarios.md, and the template skeletons — is graded by the same
+scripts/lint_plan.py the skill tells the model to run. A PASS fixture must produce no finding;
+a FAIL fixture must produce exactly the rule IDs it declares, and those IDs must exist in the
+linter's live rule list. Pure text checks — no network, no model.
 """
 
 import glob
+import importlib.util
 import json
 import os
 import re
+import sys
 
 import pytest
 
-GOLDEN_DIR = os.path.join(os.path.dirname(__file__), "golden")
+TESTS_DIR = os.path.dirname(__file__)
+SKILL_DIR = os.path.abspath(os.path.join(TESTS_DIR, "..", ".."))
+GOLDEN_DIR = os.path.join(TESTS_DIR, "golden")
+REFS = os.path.join(SKILL_DIR, "references")
+SCRIPT = os.environ.get("LINT_PLAN_SCRIPT", os.path.join(SKILL_DIR, "scripts", "lint_plan.py"))
+
+
+def _load_linter():
+    spec = importlib.util.spec_from_file_location("lint_plan_golden", SCRIPT)
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
+LP = _load_linter()
 
 
 def load_golden_fixtures():
-    """Load all golden fixture JSON files."""
     fixtures = []
     for path in sorted(glob.glob(os.path.join(GOLDEN_DIR, "*.json"))):
         with open(path, "r", encoding="utf-8") as f:
@@ -27,6 +46,12 @@ def load_golden_fixtures():
 
 FIXTURES = load_golden_fixtures()
 FIXTURE_IDS = [f["_fixture_file"] for f in FIXTURES]
+PASSING = [f for f in FIXTURES if f["expected_result"] == "PASS"]
+FAILING = [f for f in FIXTURES if f["expected_result"] == "FAIL"]
+
+
+def lint_rules(text, **kw):
+    return sorted({f.rule for f in LP.lint_text(text, **kw)})
 
 
 @pytest.fixture(params=FIXTURES, ids=FIXTURE_IDS)
@@ -35,141 +60,112 @@ def golden_fixture(request):
 
 
 class TestGoldenScenarios:
-    """Validate structural patterns in golden plan examples."""
-
     def test_fixture_has_required_fields(self, golden_fixture):
-        """Every fixture must declare scenario, mode, and plan_text."""
-        required = ["scenario", "mode", "expected_result", "plan_text"]
-        for field in required:
-            assert field in golden_fixture, (
-                f"Fixture {golden_fixture['_fixture_file']} missing required field: {field}"
-            )
+        for field in ["scenario", "mode", "expected_result", "plan_text"]:
+            assert field in golden_fixture, f"{golden_fixture['_fixture_file']} missing {field}"
+        assert golden_fixture["expected_result"] in ("PASS", "FAIL")
 
     def test_must_contain_patterns_present(self, golden_fixture):
-        """Patterns in must_contain_patterns must appear in the plan text."""
-        plan_text = golden_fixture["plan_text"]
         for pattern in golden_fixture.get("must_contain_patterns", []):
-            assert re.search(pattern, plan_text), (
-                f"Fixture {golden_fixture['_fixture_file']}: "
-                f"expected pattern '{pattern}' not found in plan_text"
-            )
+            assert re.search(pattern, golden_fixture["plan_text"]), pattern
 
     def test_must_not_contain_patterns_absent(self, golden_fixture):
-        """Patterns in must_not_contain_patterns must NOT appear in the plan text."""
-        plan_text = golden_fixture["plan_text"]
         for pattern in golden_fixture.get("must_not_contain_patterns", []):
-            assert not re.search(pattern, plan_text), (
-                f"Fixture {golden_fixture['_fixture_file']}: "
-                f"forbidden pattern '{pattern}' found in plan_text"
-            )
+            assert not re.search(pattern, golden_fixture["plan_text"]), pattern
+
+    def test_declared_mode_matches_the_text(self, golden_fixture):
+        text, mode = golden_fixture["plan_text"], golden_fixture["mode"]
+        if golden_fixture["expected_result"] == "FAIL" and "C1" in golden_fixture["expected_failures"]:
+            pytest.skip("this fixture's defect is the missing mode line")
+        if mode == "SKIP":
+            assert "SKIP" in text and not LP.MODE_RE.search(text)
+        else:
+            m = LP.MODE_RE.search(text)
+            assert m and (m.group(1) or m.group(2)) == mode
 
 
-class TestGoodPlans:
-    """Additional checks for plans expected to PASS."""
+class TestFixturesGradedByTheLinter:
+    @pytest.mark.parametrize("fx", PASSING, ids=[f["_fixture_file"] for f in PASSING])
+    def test_passing_fixture_has_no_findings(self, fx):
+        found = LP.lint_text(fx["plan_text"])
+        assert found == [], [f.as_dict() for f in found]
 
-    @pytest.fixture(params=[f for f in FIXTURES if f["expected_result"] == "PASS"],
-                    ids=[f["_fixture_file"] for f in FIXTURES if f["expected_result"] == "PASS"])
-    def good_fixture(self, request):
-        return request.param
+    @pytest.mark.parametrize("fx", FAILING, ids=[f["_fixture_file"] for f in FAILING])
+    def test_failing_fixture_reports_exactly_its_declared_rules(self, fx):
+        assert lint_rules(fx["plan_text"]) == sorted(fx["expected_failures"])
 
-    def test_file_path_labels_present(self, good_fixture):
-        """Good plans (non-SKIP, non-Lite) should have file path labels."""
-        if good_fixture["mode"] in ("SKIP", "Lite"):
-            pytest.skip("SKIP/Lite mode plans have relaxed path label requirements")
-        plan_text = good_fixture["plan_text"]
-        assert re.search(r"\[(Existing|New|Speculative)\]", plan_text), (
-            f"Good plan {good_fixture['_fixture_file']} should have [Existing]/[New]/[Speculative] labels"
-        )
+    @pytest.mark.parametrize("fx", FAILING, ids=[f["_fixture_file"] for f in FAILING])
+    def test_declared_rules_exist_in_the_live_rule_list(self, fx):
+        unknown = set(fx["expected_failures"]) - set(LP.RULES)
+        assert not unknown, f"{fx['_fixture_file']} cites rules the linter does not have: {unknown}"
+        reasons = fx.get("failure_reasons", [])
+        assert [r.split(":")[0] for r in reasons] == fx["expected_failures"], "one reason per rule, same order"
 
-    def test_verification_commands_present(self, good_fixture):
-        """Good plans should contain runnable verification commands."""
-        if good_fixture["mode"] == "SKIP":
-            pytest.skip("SKIP mode plans don't need verification commands")
-        plan_text = good_fixture["plan_text"]
-        has_run = re.search(r"Run:", plan_text)
-        has_command = re.search(r"go test|pytest|npm test|make test", plan_text)
-        has_command_label = re.search(r"\[command\]", plan_text)
-        assert has_run or has_command or has_command_label, (
-            f"Good plan {good_fixture['_fixture_file']} should have verification commands"
-        )
+    def test_every_rule_is_expected_by_some_failing_fixture(self):
+        covered = set().union(*(f["expected_failures"] for f in FAILING))
+        assert covered == set(LP.RULES), f"rules without a failing fixture: {set(LP.RULES) - covered}"
 
-    def test_no_complete_implementation_in_standard_deep(self, good_fixture):
-        """Standard/Deep mode good plans should not contain complete function implementations."""
-        if good_fixture["mode"] not in ("Standard", "Deep"):
-            pytest.skip("Only Standard/Deep mode plans checked for implementation code")
-        plan_text = good_fixture["plan_text"]
-        # Check for Go function implementations (>3 lines)
-        go_impl = re.search(r"func \w+\([^)]*\)\s*\{[^}]{100,}\}", plan_text, re.DOTALL)
-        # Check for Python function implementations (>3 lines)
-        py_impl = re.search(r"def \w+\([^)]*\):\s*\n(?:\s{4,}.*\n){4,}", plan_text)
-        assert not go_impl and not py_impl, (
-            f"Good plan {good_fixture['_fixture_file']} should not contain complete implementations"
-        )
+    def test_both_outcomes_present(self):
+        assert len(PASSING) >= 8 and len(FAILING) >= 5
 
 
-class TestBadPlans:
-    """Verify that bad plans exhibit expected failures."""
+def golden_blocks(kind):
+    text = open(os.path.join(REFS, "golden-scenarios.md"), encoding="utf-8").read()
+    return [(text[: m.start()].count("\n") + 1, m.group(1))
+            for m in re.finditer(rf"^### {kind}[^\n]*\n```markdown\n(.*?)\n```", text, re.MULTILINE | re.DOTALL)]
 
-    @pytest.fixture(params=[f for f in FIXTURES if f["expected_result"] == "FAIL"],
-                    ids=[f["_fixture_file"] for f in FIXTURES if f["expected_result"] == "FAIL"])
-    def bad_fixture(self, request):
-        return request.param
 
-    def test_has_expected_failures(self, bad_fixture):
-        """Bad plans should declare what failures to expect."""
-        assert "expected_failures" in bad_fixture or "failure_reasons" in bad_fixture, (
-            f"Bad fixture {bad_fixture['_fixture_file']} should declare expected_failures or failure_reasons"
-        )
+class TestGoldenScenarioExamples:
+    def test_every_example_block_was_extracted(self):
+        text = open(os.path.join(REFS, "golden-scenarios.md"), encoding="utf-8").read()
+        assert len(golden_blocks("GOOD")) == len(re.findall(r"^### GOOD", text, re.MULTILINE)) == 6
+        assert len(golden_blocks("BAD")) == len(re.findall(r"^### BAD", text, re.MULTILINE)) == 6
 
-    def test_bad_plan_violates_rules(self, bad_fixture):
-        """Bad plans should actually violate at least one structural rule."""
-        plan_text = bad_fixture["plan_text"]
-        violations = []
+    @pytest.mark.parametrize("line,block", golden_blocks("GOOD"), ids=lambda v: f"L{v}" if isinstance(v, int) else "")
+    def test_good_example_passes_the_linter(self, line, block):
+        found = LP.lint_text(block, excerpt=True)
+        assert found == [], f"GOOD example at golden-scenarios.md:{line}: {[f.as_dict() for f in found]}"
 
-        # Check B2: missing path labels
-        has_file_refs = re.search(r"[`'][\w/]+\.\w+", plan_text)
-        has_labels = re.search(r"\[(Existing|New|Speculative)\]", plan_text)
-        if has_file_refs and not has_labels:
-            violations.append("B2: missing file path labels")
+    @pytest.mark.parametrize("line,block", golden_blocks("BAD"), ids=lambda v: f"L{v}" if isinstance(v, int) else "")
+    def test_bad_example_fails_the_linter(self, line, block):
+        assert lint_rules(block, excerpt=True), f"BAD example at golden-scenarios.md:{line} passes every check"
 
-        # Check B5: complete implementation code
-        has_long_code = re.search(r"```\w*\n.{200,}```", plan_text, re.DOTALL)
-        if has_long_code:
-            violations.append("B5: contains complete implementation code")
 
-        # Check B4: no verification commands
-        has_verification = re.search(r"Run:|go test|pytest|npm test|\[command\]", plan_text)
-        if not has_verification:
-            violations.append("B4: no verification commands")
+def skeletons():
+    out = []
+    for path in sorted(glob.glob(os.path.join(REFS, "plan-templates", "*.md"))):
+        text = open(path, encoding="utf-8").read()
+        found = re.findall(r"^## Skeleton[^\n]*\n\n```markdown\n(.*?)\n```", text, re.MULTILINE | re.DOTALL)
+        out.append((os.path.basename(path), found))
+    return out
 
-        assert len(violations) > 0, (
-            f"Bad fixture {bad_fixture['_fixture_file']} should violate at least one rule "
-            f"but no violations detected"
-        )
+
+class TestTemplateSkeletons:
+    @pytest.mark.parametrize("name,found", skeletons(), ids=[s[0] for s in skeletons()])
+    def test_each_template_has_one_skeleton(self, name, found):
+        assert len(found) == 1
+
+    @pytest.mark.parametrize("name,found", skeletons(), ids=[s[0] for s in skeletons()])
+    def test_skeleton_passes_in_template_mode(self, name, found):
+        assert LP.lint_text(found[0], template=True) == []
+
+    @pytest.mark.parametrize("name,found", [s for s in skeletons() if re.search(r"<[a-z]", s[1][0])],
+                             ids=[s[0] for s in skeletons() if re.search(r"<[a-z]", s[1][0])])
+    def test_copied_unfilled_skeleton_fails(self, name, found):
+        assert "C7" in lint_rules(found[0]), "a plan that keeps <slots> must not pass"
 
 
 class TestDegradedModePlans:
-    """Verify degraded mode plans follow degraded rules."""
-
     @pytest.fixture(params=[f for f in FIXTURES if f.get("degraded", False)],
                     ids=[f["_fixture_file"] for f in FIXTURES if f.get("degraded", False)])
     def degraded_fixture(self, request):
         return request.param
 
     def test_declares_degraded_mode(self, degraded_fixture):
-        plan_text = degraded_fixture["plan_text"]
-        assert re.search(r"[Dd]egraded", plan_text), (
-            "Degraded mode plan must declare degraded mode"
-        )
+        assert re.search(r"[Dd]egraded", degraded_fixture["plan_text"])
 
     def test_uses_speculative_labels(self, degraded_fixture):
-        plan_text = degraded_fixture["plan_text"]
-        assert re.search(r"\[Speculative\]", plan_text), (
-            "Degraded mode plan must use [Speculative] labels"
-        )
+        assert re.search(r"\[Speculative\]", degraded_fixture["plan_text"])
 
-    def test_no_existing_labels(self, degraded_fixture):
-        plan_text = degraded_fixture["plan_text"]
-        assert not re.search(r"\[Existing\]", plan_text), (
-            "Degraded mode plan must not claim [Existing] (repo not verified)"
-        )
+    def test_still_declares_risk(self, degraded_fixture):
+        assert LP.RISK_RE.search(degraded_fixture["plan_text"]), "Degraded mode still runs Gate 4"

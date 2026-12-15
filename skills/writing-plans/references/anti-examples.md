@@ -76,20 +76,27 @@ Why: Framework mismatch causes failed imports and wasted debugging time.
 
 ```
 BAD:  Migration plan for adding NOT NULL column with no rollback steps
-GOOD: Phase 1: Add nullable column → Phase 2: Backfill → Phase 3: Add constraint NOT VALID
-      Rollback: ALTER TABLE DROP COLUMN (if Phase 1), remove backfill job (if Phase 2)
+GOOD: Phase 1: Add nullable column → Phase 2: Backfill in batches
+      → Phase 3: CHECK (col IS NOT NULL) NOT VALID, VALIDATE CONSTRAINT, then SET NOT NULL
+      Rollback: DROP COLUMN (Phase 1); stop the job, never NULL the column back out (Phase 2);
+      DROP NOT NULL (Phase 3)
 ```
+
+`NOT VALID` alone is not the end state: until `VALIDATE CONSTRAINT` runs, existing rows are
+unchecked. PostgreSQL facts behind this: `plan-templates/migration.md` § Engine Facts.
 
 Why: Medium/High risk changes without rollback leave production exposed if something goes wrong.
 
-## 9. Hardcoded Save Path
+## 9. Ignored Save Convention
 
 ```
-BAD:  "Save plan to docs/superpowers/plans/..."  ← ignoring project conventions
-GOOD: Check CLAUDE.md for plan_dir → check if docs/plans/ exists → fallback to project root
+BAD:  "Save plan to docs/superpowers/plans/..."  ← while CLAUDE.md says "write plan to tasks/todo.md"
+GOOD: project instructions → `plansDirectory` setting → docs/plans/ → project root
+      (SKILL.md § Plan Save Location)
 ```
 
-Why: Projects have different conventions. Hardcoded paths create files in unexpected locations.
+Why: Projects state their conventions in prose instructions, not in a fixed key. A plan saved where
+nobody looks is a plan nobody follows.
 
 ## 10. Planning Against Vague Requirements
 

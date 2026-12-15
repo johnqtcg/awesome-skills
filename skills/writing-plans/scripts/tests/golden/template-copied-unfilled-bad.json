@@ -1,0 +1,14 @@
+{
+  "scenario": "Feature skeleton copied without filling its slots",
+  "mode": "Standard",
+  "expected_result": "FAIL",
+  "expected_failures": [
+    "C7"
+  ],
+  "failure_reasons": [
+    "C7: [One sentence] goal and `<test command>` slots copied from the template unfilled"
+  ],
+  "must_contain_patterns": [],
+  "must_not_contain_patterns": [],
+  "plan_text": "# Export Orders CSV Implementation Plan\n\n**Goal:** [One sentence]\n**Mode:** Standard\n**Risk:** Low\n**Repo Discovery:** Go project, testify\n\n### Task 1: Add CSV exporter\n**Files:**\n- Create: `internal/export/csv.go` [New]\n- Modify: `internal/api/router.go` [Existing] — add /orders/export route\n\n- [ ] Step 1: [test-assertion] export of 2 orders → header + 2 rows\n- [ ] Step 2: Run: `<test command>` — expected: FAIL\n- [ ] Step 3: Implement exporter\n- [ ] Step 4: Run: `go test ./internal/export/... -v` — expected: PASS\n\n---\n\nPlan saved to `docs/plans/2026-12-15-x.md`. Execution options:\n\n1. **Subagent-Driven (this session)** — fresh subagent per task, review between tasks\n2. **Parallel Session** — open new session, batch execution with checkpoints\n\nWhich approach?"
+}

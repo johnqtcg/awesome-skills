@@ -15,7 +15,7 @@
 ## Skippable Sections
 
 - Dependency graph (unless Deep mode)
-- Rollback strategy (unless Medium/High risk)
+- Rollback lines (only when Gate 4 gives Low risk)
 - Migration steps (unless data model changes)
 
 ## Skeleton (Standard)
@@ -25,12 +25,15 @@
 
 **Goal:** [One sentence]
 **Mode:** Standard
+**Risk:** Medium
 **Repo Discovery:** [Language, test framework, CI setup]
 
 ### Task 1: [Component Name]
 **Files:**
 - Create: `path/to/new_file` [New]
 - Modify: `path/to/existing_file` [Existing] — add X method
+
+**Rollback:** <how to undo this task>
 
 - [ ] Step 1: [test-assertion] Write failing test for core behavior
 - [ ] Step 2: Run: `<test command>` — expected: FAIL

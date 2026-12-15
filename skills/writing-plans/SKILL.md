@@ -3,10 +3,10 @@ name: writing-plans
 description: >
   Create implementation plans for multi-step tasks. Use when you have a spec,
   requirements, or feature request that needs decomposition into concrete steps
-  before implementation. Covers feature, bugfix, refactor, migration, API change,
-  and docs-only plans. NOT for single-file edits, trivial fixes, or tasks
-  completable in under 5 minutes.
-allowed-tools: Read, Write, Grep, Glob, Bash(git log*)
+  before implementation (实现计划、开发计划、任务拆解、写计划). Covers feature,
+  bugfix, refactor, migration, API change, and docs-only plans. NOT for
+  single-file edits, trivial fixes, or tasks completable in under 5 minutes.
+allowed-tools: Read, Write, Edit, Grep, Glob, Agent, Bash(git log*), Bash(python3 -I ${CLAUDE_SKILL_DIR}/scripts/lint_plan.py *), Bash(python3 ${CLAUDE_SKILL_DIR}/scripts/lint_plan.py *)
 ---
 
 # Writing Plans
@@ -44,28 +44,30 @@ Load `references/requirements-clarity-gate.md` for the full dimension checklist,
 
 ## Gate 2: Applicability Gate
 
-Before writing any plan, classify the task:
+Classify the task before writing anything. Modes rank SKIP < Lite < Standard < Deep. **Take the highest mode that any matching row gives** — a risky area overrides a small size.
 
-| Complexity Signal | Decision |
+| Signal | Mode at least |
 |---|---|
-| Single file, <30 lines changed, no cross-module deps | **SKIP** — execute directly, no plan needed |
-| Docs/config/README only, no logic changes | **SKIP** or Lite checklist |
-| Single module feature, clear scope, <200 lines | **Lite** mode |
-| Multi-file feature, tests + impl, 200-800 lines | **Standard** mode |
-| Cross-module, migration, architecture change, >800 lines | **Deep** mode |
+| One file, <30 lines, no cross-module deps | **SKIP** — execute directly, no plan |
+| Docs/config/README only, no logic change | **SKIP**; Lite when several files must stay consistent |
+| Under ~200 lines in one or two modules | **Lite** |
+| Three or more modules, or 200-800 lines | **Standard** |
+| Touches a high-risk area (Gate 4 list), at any size | **Standard** |
+| Existing data must be backfilled, constrained or converted; cross-module architecture change; or >800 lines | **Deep** |
+
+**Size is an estimate** — no code exists yet. Estimate from the files you expect to touch and the modules they sit in. When the estimate straddles a boundary, take the higher mode. If you cannot estimate at all and no high-risk row matches, start Lite and upgrade by the Upgrade Protocol in `references/applicability-gate.md`.
 
 If SKIP: tell the user "This task doesn't need a formal plan. Proceeding directly."
-If unclear: default to Lite, upgrade during execution if complexity emerges.
 
-Load `references/applicability-gate.md` for edge cases and language-specific signals.
+Load `references/applicability-gate.md` for edge cases, language-specific signals, and the Upgrade Protocol.
 
 ## Execution Modes
 
 ### Lite (single-module, low risk)
-- 5-15 line checklist (not a full plan document)
-- No code blocks — only steps and verification commands
-- No reviewer loop
-- Execute immediately in current session
+- 5-15 line checklist written in the reply — not saved to a file, unless project instructions say where plans go (Plan Save Location, rule 1)
+- No fenced code blocks — only steps, inline paths, and verification commands
+- No reviewer loop, no Execution Handoff
+- Execute immediately in the current session
 
 ### Standard (typical feature or bugfix)
 - Full plan document saved to file
@@ -83,7 +85,7 @@ Load `references/applicability-gate.md` for edge cases and language-specific sig
 
 Before writing ANY file path into the plan:
 
-1. **Read project structure**: top-level dirs, package manager, test framework, CI config
+1. **Read project structure** with Glob and Read: top-level dirs, package manager, test framework, CI config
 2. **Label every path** (all four levels defined in `references/repo-discovery-protocol.md`):
    - `[Existing]` — verified via Glob/Read
    - `[New]` — will be created, parent dir verified
@@ -98,14 +100,22 @@ If repo is not accessible: see Degraded Mode below.
 
 ## Gate 4: Scope & Risk Gate
 
-| Change Size | Risk | Action |
-|---|---|---|
-| ≤200 lines | Low | Standard flow |
-| 201-800 lines | Medium | Include rollback notes per phase |
-| >800 lines | High | Dependency graph required, phased rollout, validation checkpoints |
+Risk is the **higher** of two readings. Record it in the plan header as `**Risk:** Low | Medium | High`.
 
-High-risk areas requiring explicit rollback strategy:
-- Auth/authz, payment, database schema, public API, concurrency, infrastructure
+| Reading | Low | Medium | High |
+|---|---|---|---|
+| Size estimate | ≤200 lines | 201-800 lines | >800 lines |
+| Area | none below | — | auth/authz, payment, schema or stored data, public API contract, concurrency, infrastructure |
+
+The area reading needs no repository: it comes from the request itself.
+
+| Risk | What the plan must contain |
+|---|---|
+| Low | Nothing extra |
+| Medium / High | Every task carries a `**Rollback:**` line, plus a verification that would surface a failure before rollback stops being possible |
+| High by size (>800 lines) | Also a dependency graph, phased rollout, and validation checkpoints between phases (Deep mode) |
+
+A task may state its own `**Risk:**`; otherwise it inherits the plan's.
 
 ## Plan Content Rules
 
@@ -113,7 +123,7 @@ High-risk areas requiring explicit rollback strategy:
 
 | Mode | What to Include | What NOT to Include |
 |---|---|---|
-| Lite | Step descriptions + verification commands | Any code blocks |
+| Lite | Step descriptions + verification commands | Any fenced code blocks |
 | Standard | `[interface]` signatures, `[test-assertion]` key assertions, `[command]` CLI commands | Complete function implementations |
 | Deep | Same as Standard + data flow sketches, migration SQL, sequence outlines | Complete implementations, hardcoded config values |
 
@@ -125,18 +135,21 @@ High-risk areas requiring explicit rollback strategy:
 
 ## Plan Document Structure (Output Contract)
 
-### Header (all modes except Lite)
+### Header (Standard and Deep)
 ```markdown
 # [Feature Name] Implementation Plan
 
 **Goal:** [One sentence]
-**Mode:** Lite | Standard | Deep
+**Mode:** Standard | Deep
+**Risk:** Low | Medium | High
 **Architecture:** [2-3 sentences]
 **Tech Stack:** [Key technologies]
 **Repo Discovery:** [Verified project conventions, test framework, CI setup]
 
 ---
 ```
+
+A Lite checklist starts with `**Mode:** Lite` and nothing else.
 
 ### Dependency Graph (Deep mode only)
 ```
@@ -149,13 +162,14 @@ Tasks 2, 3 are parallelizable.
 Each task has:
 - **Files:** with `[Existing]` / `[New]` / `[Inferred]` / `[Speculative]` labels
 - **Steps:** using `- [ ]` checkbox syntax
-- **Verification:** at least 1 runnable command per task
+- **Verification:** at least 1 runnable command per task, written as `Run: \`...\``, `Validation: \`...\`` or a `[command]` block
+- **Rollback:** when the task's risk is Medium or High (Gate 4)
 
 ### Risk & Rollback (Standard + Deep)
-- Per-phase rollback strategy for Medium/High risk changes
+- Per-task rollback for Medium/High risk, as Gate 4 requires
 - Validation checkpoints between phases
 
-### Execution Handoff (mandatory)
+### Execution Handoff (Standard and Deep)
 ```
 Plan saved to `<path>`. Execution options:
 
@@ -165,16 +179,21 @@ Plan saved to `<path>`. Execution options:
 Which approach?
 ```
 
+Lite has no handoff: the checklist is executed right away.
+
 If companion skills (`subagent-driven-development`, `executing-plans`) are unavailable:
 provide inline execution guidance without external skill dependency.
 
 ## Plan Save Location
 
-1. Check CLAUDE.md for `plan_dir` setting → use it
-2. Check if `docs/plans/` exists in project → use it
-3. Fallback: save to project root as `plan-YYYY-MM-DD-<name>.md`
+Use the first rule that applies. A Lite checklist is saved only under rule 1.
 
-Filename: `YYYY-MM-DD-<feature-name>.md`
+1. **Project instructions** (`CLAUDE.md`, `AGENTS.md`, `CONTRIBUTING.md`) say where plans go → follow them. If they name a file (for example "write plan to `tasks/todo.md`"), write the plan into that file.
+2. **`plansDirectory`** is set in Claude Code settings (`.claude/settings.json` or `.claude/settings.local.json`; a path relative to the project root) → save there.
+3. **`docs/plans/`** exists → save there.
+4. Otherwise save to the project root.
+
+Filename: `YYYY-MM-DD-<feature-name>.md`. In the project root, prefix it with `plan-` so it stands out among other root files.
 
 ## Anti-Examples
 
@@ -188,7 +207,7 @@ Load `references/anti-examples.md` for the full list. Key suppressions:
 6. **No verification commands**: steps ending with "check that it works"
 7. **Framework assumption**: "use Jest" when project actually uses Vitest
 8. **Missing rollback**: database migration without undo steps
-9. **Hardcoded paths**: fixed save location ignoring project conventions
+9. **Ignored save convention**: plan written to a fixed folder while the project's instructions name another
 10. **Planning against vague requirements**: writing a plan without clarifying ambiguous instructions first
 
 ## Plan Update Protocol
@@ -211,7 +230,7 @@ If repo is not accessible or discovery cannot run:
 3. Do not write line-number references
 4. Include "Discovery commands to run first" section in the plan
 5. Reduce code blocks to `[speculative]` interface sketches only
-6. Skip Gate 4 (cannot classify risk without evidence)
+6. Still run Gate 4: the area reading comes from the request, and size from what the request describes. Missing repo evidence never lowers the risk.
 
 ## Post-Writing Workflow
 
@@ -220,12 +239,20 @@ After finishing the plan document, run these two gates in sequence. **Both are r
 ```
 Step 1 → Self-Check (Format Gate)       — always run, fixes structural errors
 Step 2 → Reviewer Loop (Substance Gate) — mandatory for Standard/Deep, skip for Lite
-Step 3 → Execution Handoff
+Step 3 → Execution Handoff              — Standard/Deep only
 ```
 
 ### Step 1 — Plan Quality Scorecard (Format Gate)
 
-Self-evaluate for structural correctness. Fix any Critical failures before moving to Step 2.
+For a saved plan (Standard/Deep), run the linter as a call of its own — the tool result reports a non-zero exit:
+
+```
+python3 -I ${CLAUDE_SKILL_DIR}/scripts/lint_plan.py --repo <project-root> <plan-file>
+```
+
+Keep this spelling: the permission grant matches the command text, so a relative script path, another interpreter flag, or a `cd …&&` / `; echo` around it is denied in non-interactive runs. If the call is denied anyway, check C1-C4, C6 and C7 by reading the plan, and say in the handoff that the linter did not run.
+
+It checks C1-C4, C6, C7 and the mechanical half of C5 (a Goal line), and with `--repo` confirms every `[Existing]` path exists and no `[New]` path does. Leave out `--repo` in Degraded mode. Fix every finding it prints, then judge the rest yourself. For a Lite checklist, check C1, C2, C4 and C7 by reading it.
 
 **Critical (ALL must pass)**
 
@@ -236,43 +263,46 @@ Self-evaluate for structural correctness. Fix any Critical failures before movin
 | C3 | No complete implementation code in Standard/Deep mode |
 | C4 | Every task has ≥1 runnable verification command |
 | C5 | Requirements clarity confirmed (or assumptions explicitly marked `[Assumption]`) |
+| C6 | Risk declared (Gate 4); every Medium/High task has a rollback step |
+| C7 | No unfilled placeholders (`TODO`, `TBD`, `FIXME`, `<...>`) |
 
-**Standard (≥4/6 must pass)**
+**Standard (≥4/5 must pass)**
 
 | # | Check |
 |---|---|
 | S1 | Repo discovery ran (or Degraded mode declared) |
-| S2 | Risk classification assigned; rollback included for Medium/High |
-| S3 | Tasks are single-responsibility (one concern per task) |
-| S4 | Independent tasks identified and not forced sequential |
-| S5 | Test/verification steps precede commit steps |
-| S6 | Plan follows Output Contract structure |
+| S2 | Tasks are single-responsibility (one concern per task) |
+| S3 | Independent tasks identified and not forced sequential |
+| S4 | Test/verification steps precede commit steps |
+| S5 | Plan follows Output Contract structure |
 
 **Hygiene (≥3/4 must pass)**
 
 | # | Check |
 |---|---|
-| H1 | Plan saved to correct location (project convention or fallback) |
-| H2 | Execution handoff offered |
+| H1 | Plan saved to the location the Plan Save Location rules give |
+| H2 | Execution handoff offered (Standard/Deep) |
 | H3 | No hardcoded environment assumptions without fallback |
 | H4 | Mode-appropriate depth (Lite not over-engineered, Deep not too thin) |
 
-**Format Gate PASS**: All Critical pass AND ≥4/6 Standard AND ≥3/4 Hygiene
+**Format Gate PASS**: All Critical pass AND ≥4/5 Standard AND ≥3/4 Hygiene
 
 ### Step 2 — Reviewer Loop (Substance Gate)
 
-**Lite mode**: Skip — go directly to Execution Handoff.
+**Lite mode**: Skip — execute the checklist.
 
-**Standard and Deep mode**: The Reviewer Loop is **MANDATORY regardless of Step 1 result**. A plan that passes the Scorecard is well-formatted; it is not necessarily logically sound. The Reviewer catches what the Scorecard cannot: task dependencies that contradict the stated order, parallel tasks that write to the same file, verification commands that run but don't test the claimed behavior, and scope that silently exceeds the stated goal.
+**Standard and Deep mode**: The Reviewer Loop is **MANDATORY regardless of Step 1 result**. A plan that passes the Scorecard is well-formatted; it is not necessarily logically sound. The Reviewer catches what the Scorecard cannot: task dependencies that contradict the stated order, parallel tasks that write to the same file, verification commands that run but don't test the claimed behavior, scope that silently exceeds the stated goal, and rollbacks that cannot detect or undo a failure.
 
-Load `references/reviewer-checklist.md` and apply every item. Two execution paths:
+`references/reviewer-checklist.md` is the only copy of the checklist. Two execution paths:
 
-- **Subagent available**: Dispatch an independent reviewer subagent with the plan text and checklist. The subagent reviews without author context and returns a structured report.
-- **Single session (no subagent)**: Deliberately adopt a reviewer mindset — step back from authorship and read the plan as a skeptic seeing it for the first time. Work through every checklist item, with extra attention to the Substance section (SB1–SB6 in the checklist), which requires adversarial reasoning the self-check cannot perform.
+- **Subagent available**: dispatch a reviewer with `plan-document-reviewer-prompt.md`, pasting the checklist into it in full. The subagent reviews without author context and returns the checklist's output block.
+- **Single session (no subagent)**: Deliberately adopt a reviewer mindset — step back from authorship and read the plan as a skeptic seeing it for the first time. Work through every checklist item, with extra attention to the Substance section (SB1–SB6), which requires adversarial reasoning the self-check cannot perform.
+
+The checklist's Status rule decides whether issues are blocking.
 
 **Rounds:**
 - Standard: 1 round. Fix any blocking issues, then proceed.
-- Deep: up to 3 rounds. Iterate until no blocking issues remain.
+- Deep: up to 3 rounds. If blocking issues remain after round 3, stop and show them to the user.
 
 If blocking issues are found: fix them, re-run Step 1 on the changed sections, then proceed to Step 3.
 
@@ -285,11 +315,12 @@ Proceed only after both gates pass. Offer the user execution options per the Exe
 | Scenario | Load |
 |---|---|
 | Unsure whether requirements are clear enough | `references/requirements-clarity-gate.md` |
-| Unsure whether to write a plan | `references/applicability-gate.md` |
+| Unsure whether to write a plan, or the mode must change | `references/applicability-gate.md` |
 | Starting a plan (always) | `references/repo-discovery-protocol.md` |
 | Choosing plan shape | `references/plan-templates/<scenario>.md` |
-| Self-checking quality | scorecard in Step 1 above |
+| Self-checking quality | `scripts/lint_plan.py` + scorecard in Step 1 above |
 | Reviewer evaluating plan | `references/reviewer-checklist.md` |
+| Dispatching a reviewer subagent | `plan-document-reviewer-prompt.md` |
 | Execution diverges from plan | `references/plan-update-protocol.md` |
 | Need examples of good/bad plans | `references/golden-scenarios.md` |
 | Checking common mistakes | `references/anti-examples.md` |

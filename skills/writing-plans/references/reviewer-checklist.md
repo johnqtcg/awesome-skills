@@ -2,10 +2,14 @@
 
 Use this checklist when reviewing a plan document. Each item is PASS / FAIL / N/A.
 
+This file is the only copy of the checklist. `plan-document-reviewer-prompt.md` pastes it into the
+reviewer subagent's prompt rather than keeping its own list — an earlier embedded copy had lost the
+whole Substance section.
+
 The checklist has three sections:
-- **Blocking Items** — format violations; any FAIL → plan not approved
+- **Blocking Items** — format and safety violations; any FAIL → plan not approved
 - **Non-Blocking Items** — structural observations; flag but don't reject
-- **Substance Items** — logic and soundness checks; SB1/SB3/SB4 are blocking for Standard/Deep
+- **Substance Items** — logic and soundness checks; SB1/SB3/SB4/SB6 are blocking for Standard/Deep
 
 ---
 
@@ -13,12 +17,13 @@ The checklist has three sections:
 
 | # | Check | How to Verify |
 |---|---|---|
-| B1 | Applicability Gate ran and mode declared | Plan header states "Mode: Lite/Standard/Deep" |
-| B2 | Every file path has `[Existing]`/`[New]`/`[Inferred]`/`[Speculative]` label | Search for unlabeled file paths |
-| B3 | No TODO/TBD/placeholder unfilled | Search for "TODO", "TBD", "FIXME", "..." |
-| B4 | Every task has ≥1 runnable verification command | Look for `Run:` or code block with `[command]` per task |
+| B1 | Applicability Gate ran and mode declared | Plan header states "Mode: Lite/Standard/Deep", or a SKIP decision is documented |
+| B2 | Every file path has `[Existing]`/`[New]`/`[Inferred]`/`[Speculative]` label | Search for unlabeled file paths. With repo access, Glob every `[Existing]` path — a missing file is a FAIL |
+| B3 | No TODO/TBD/placeholder unfilled | Search for "TODO", "TBD", "FIXME" and `<...>` slots copied from a template |
+| B4 | Every task has ≥1 runnable verification command | Look for `Run:`, `Validation:` or a `[command]` block per task |
 | B5 | No complete implementation code in Standard/Deep plans | Code blocks should be labeled `[interface]` or `[test-assertion]`, not full functions |
 | B6 | Requirements clarity gate ran — plan goal is specific and scope is bounded, or assumptions are explicitly marked `[Assumption]` | Read the Goal sentence. Is it concrete and actionable? Check for `[Assumption]` markers if scope was ambiguous. |
+| B7 | Risk declared, and every Medium/High-risk task has a rollback step | Header has `Risk:`. Risk is High whenever the plan touches auth/authz, payment, schema or stored data, public API, concurrency or infrastructure, whatever its size. Each Medium/High task has a `Rollback:` line that undoes what that task added |
 
 ---
 
@@ -27,12 +32,10 @@ The checklist has three sections:
 | # | Check | How to Verify |
 |---|---|---|
 | N1 | Independent tasks identified and marked parallelizable | Look for `[parallel]` or `[depends:]` annotations |
-| N2 | Risk classification assigned | Plan has Scope & Risk section or risk labels |
-| N3 | Medium/High risk tasks have rollback steps | Rollback section exists for risky phases |
-| N4 | Code blocks labeled with type | `[interface]`/`[test-assertion]`/`[command]`/`[speculative]` |
-| N5 | Plan saved to correct project-conventional location | Path matches project convention or documented fallback |
-| N6 | Execution handoff section present | Plan ends with execution options |
-| N7 | Discovery summary included (or Degraded mode declared) | Header has "Repo Discovery" or "Degraded mode" note |
+| N2 | Code blocks labeled with type | `[interface]`/`[test-assertion]`/`[command]`/`[speculative]` |
+| N3 | Plan saved to the location SKILL.md § Plan Save Location gives | Project instructions, then `plansDirectory`, then `docs/plans/`, then project root |
+| N4 | Execution handoff section present (Standard/Deep) | Plan ends with execution options |
+| N5 | Discovery summary included (or Degraded mode declared) | Header has "Repo Discovery" or "Degraded mode" note |
 
 ---
 
@@ -40,7 +43,7 @@ The checklist has three sections:
 
 These checks require reading the plan as a skeptic who has NOT seen the codebase. The Scorecard self-check cannot catch these — they demand an outside perspective.
 
-**SB1, SB3, SB4 are blocking for Standard/Deep mode.**
+**SB1, SB3, SB4, SB6 are blocking for Standard/Deep mode.**
 
 | # | Check | How to Verify | Blocking? |
 |---|---|---|---|
@@ -49,7 +52,21 @@ These checks require reading the plan as a skeptic who has NOT seen the codebase
 | SB3 | **Verification commands test the stated claim** — each `[command]` block actually exercises the behavior described in the step, not just that the command exits 0 | Read each verification command in isolation. Would it pass even if the step's implementation was wrong? If `go build ./...` is the only verification for a behavioral change, flag it — build success ≠ correct behavior. | **Yes** |
 | SB4 | **Scope is bounded by the stated Goal** — no step implements something not required by the Goal | Re-read the Goal sentence, then scan every task and step. Flag any step that adds functionality, changes unrelated files, or refactors code not mentioned in the Goal. | **Yes** |
 | SB5 | **`[Speculative]` paths are mutually consistent** — inferred paths follow the same naming/structure convention | For plans with multiple `[Speculative]` paths, check they use consistent naming patterns (e.g., all controllers in `src/controllers/`, not some in `src/handlers/`). Inconsistent speculation signals that discovery was incomplete. | No (flag) |
-| SB6 | **High-risk tasks have a failure detection step** — for tasks flagged Medium/High risk, there is a step or command that would surface a failure, not just undo it | A rollback command is not enough. Look for a verification step (e.g., `alembic current`, health check, smoke test) that runs BEFORE the rollback opportunity is lost. | No (flag) |
+| SB6 | **Medium/High-risk tasks detect failure and their rollback really undoes them** — a step or command surfaces a failure before the rollback opportunity is lost, and the rollback reverses exactly what the task added without destroying data written since | A rollback command alone is not enough: look for a verification (e.g. a count query, health check, smoke test) that runs before the next phase. Then read the rollback against the task: a rollback that drops a different object than the task created, or that resets a column other code has started writing, is a FAIL. | **Yes** (Standard/Deep) |
+
+---
+
+## Calibration
+
+- Only FAIL blocking items when the issue would cause real implementation problems.
+- A missing `[Existing]` label is blocking (the implementer might create a file that already exists).
+- A missing `[parallel]` annotation is non-blocking (just slower execution).
+- If the plan is Lite mode, B5 is N/A (Lite plans have no fenced code blocks), and SB items are not run.
+- If the plan declares Degraded mode, B2 labels should all be `[Speculative]` — verify they are. Degraded mode does not lower risk: B7 still applies.
+
+## Status Rule
+
+**Issues Found** when any Blocking item (B1–B7) FAILs, or — for a Standard or Deep plan — when SB1, SB3, SB4 or SB6 FAILs. Otherwise **Approved**.
 
 ---
 
@@ -66,6 +83,6 @@ These checks require reading the plan as a skeptic who has NOT seen the codebase
 **Non-Blocking Notes:**
 - [N# or SB#]: [observation] — [suggestion]
 
-**Scorecard:** B: _/6 | N: _/7 | SB: _/6
+**Scorecard:** B: _/7 | N: _/5 | SB: _/6
 **Overall:** PASS | FAIL
 ```

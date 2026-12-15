@@ -24,6 +24,7 @@
 
 **Goal:** [One sentence]
 **Mode:** Deep
+**Risk:** Medium
 
 **Dependency Graph:**
 Task 1 [blocks: 2, 3]
@@ -44,6 +45,6 @@ Task 4 [depends: 2, 3]
 **Rollback:** Re-add inline code from git history
 
 - [ ] Step 1: Remove old code
-- [ ] Step 2: Run full test suite — all PASS
+- [ ] Step 2: Run full test suite: `<command>` — all PASS
 - [ ] Step 3: Commit: `refactor(<scope>): remove deprecated inline <X>`
 ```

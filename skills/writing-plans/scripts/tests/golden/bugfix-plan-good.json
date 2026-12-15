@@ -11,5 +11,5 @@
   "must_not_contain_patterns": [
     "### Task \\d+:.*\\n### Task \\d+:.*\\n### Task \\d+:.*\\n### Task \\d+:"
   ],
-  "plan_text": "**Mode:** Lite\n\n- [ ] Write test: nil config input → expect ErrMissingConfig, not panic\n  Run: `go test ./pkg/config/... -run TestLoadConfig_Nil -v`\n- [ ] Fix: add nil guard in `LoadConfig` [Existing: `pkg/config/loader.go`]\n- [ ] Run: `go test ./pkg/config/... -v` — all pass\n- [ ] Commit: `fix(config): guard nil config to prevent panic`"
+  "plan_text": "**Mode:** Lite\n\n- [ ] Write test: nil config input → expect ErrMissingConfig, not panic\n  Run: `go test ./pkg/config/... -run TestLoadConfig_Nil -v`\n- [ ] Fix: add nil guard in `LoadConfig` in `pkg/config/loader.go` [Existing]\n- [ ] Run: `go test ./pkg/config/... -v` — all pass\n- [ ] Commit: `fix(config): guard nil config to prevent panic`"
 }

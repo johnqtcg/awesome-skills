@@ -4,9 +4,11 @@ Run this protocol before writing any file paths into a plan.
 
 ## Step 1: Project Structure
 
-```bash
-ls -1 .                          # top-level directories
-ls .github/workflows/ 2>/dev/null # CI config
+Use the Glob and Read tools — they need no shell permission:
+
+```
+Glob  *                       → top-level files and directories
+Glob  .github/workflows/*     → CI config (empty result = no GitHub Actions)
 ```
 
 Identify:
@@ -34,8 +36,8 @@ Read the detected config file to extract:
 
 ## Step 3: Test Convention Discovery
 
-```bash
-# Find test files (adapt glob to detected language)
+```
+# Glob patterns for test files (adapt to the detected language)
 # Go:    **/*_test.go
 # Node:  **/*.test.{ts,tsx,js} or **/__tests__/**
 # Python: **/test_*.py or **/*_test.py
@@ -79,3 +81,11 @@ After discovery, when writing paths in the plan:
 | `[Speculative]` | Degraded mode guess | No verification possible |
 
 **Hard rule**: NEVER present a `[Speculative]` path as `[Existing]`.
+
+`scripts/lint_plan.py --repo <project-root>` re-checks the labels mechanically: every `[Existing]`
+path must exist and every `[New]` path must not.
+
+## Where Plans Are Saved
+
+While reading `CLAUDE.md`/`AGENTS.md`/`CONTRIBUTING.md` and `.claude/settings.json`, note any plan
+location they state — SKILL.md § Plan Save Location uses it.

@@ -4,6 +4,8 @@
 
 **Default mode:** Standard (additive changes) or Deep (breaking changes, versioned API)
 
+**Risk:** High — a public API contract is a Gate 4 risk area at any size, so every task carries a rollback.
+
 ## Required Sections
 
 1. **Backward compatibility analysis** — will existing clients break? How to handle old format?
@@ -14,7 +16,6 @@
 
 ## Skippable Sections
 
-- Rollback strategy (for purely additive changes)
 - Dependency graph (unless multi-service)
 - Phased rollout (unless breaking change)
 
@@ -25,6 +26,7 @@
 
 **Goal:** [One sentence]
 **Mode:** Standard
+**Risk:** High
 
 **Backward Compatibility:**
   Existing clients send no new params → default to <sensible defaults>.
@@ -34,6 +36,8 @@
 **Files:**
 - Modify: `path/to/handler` [Existing]
 - Modify: `path/to/handler_test` [Existing]
+
+**Rollback:** revert the deploy — new parameters are optional, so no client depends on them yet
 
 - [ ] Step 1: [test-assertion] Test: no params → returns current behavior unchanged
 - [ ] Step 2: [test-assertion] Test: new params → returns expected new behavior

@@ -133,8 +133,21 @@ class TestScorecard:
 
     def test_standard_items_exist(self, skill_content):
         standard_items = re.findall(r"\|\s*S\d\s*\|", skill_content)
-        assert len(standard_items) >= 6, (
-            f"scorecard must have ≥6 Standard items, found {len(standard_items)}"
+        assert len(standard_items) >= 5, (
+            f"scorecard must have ≥5 Standard items, found {len(standard_items)}"
+        )
+
+    @pytest.mark.parametrize("tier,prefix", [("Standard", "S"), ("Hygiene", "H")])
+    def test_tier_threshold_matches_item_count(self, skill_content, tier, prefix):
+        m = re.search(rf"\*\*{tier} \(≥(\d+)/(\d+) must pass\)\*\*", skill_content)
+        assert m, f"{tier} tier heading with ≥N/M threshold not found"
+        need, total = int(m.group(1)), int(m.group(2))
+        ids = re.findall(rf"^\|\s*{prefix}(\d+)\s*\|", skill_content, re.MULTILINE)
+        assert [int(i) for i in ids] == list(range(1, len(ids) + 1)), f"{prefix} ids not contiguous: {ids}"
+        assert total == len(ids), f"{tier} says /{total} but lists {len(ids)} items"
+        assert need <= total
+        assert re.search(rf"≥{need}/{total} {tier}", skill_content), (
+            f"Format Gate PASS line must repeat the {tier} threshold ≥{need}/{total}"
         )
 
     def test_hygiene_items_exist(self, skill_content):
@@ -459,200 +472,3 @@ class TestPlanTemplateContent:
         assert re.search(r"[Ss]keleton|[Ee]xample|```", content), (
             f"plan-templates/{filename} must include a skeleton example"
         )
-
-
-# ═══════════════════════════════════════════════════════════════
-# NEW: Reviewer Prompt Contract Tests
-# ═══════════════════════════════════════════════════════════════
-
-
-class TestReviewerPromptContract:
-    """Verify plan-document-reviewer-prompt.md enforces checklist-based review."""
-
-    @pytest.fixture(scope="class")
-    def content(self):
-        return _read(REVIEWER_PROMPT)
-
-    def test_has_all_blocking_items(self, content):
-        for b in ["B1", "B2", "B3", "B4", "B5", "B6"]:
-            assert re.search(rf"\b{b}\b", content), (
-                f"reviewer prompt must reference blocking item {b}"
-            )
-
-    def test_has_all_nonblocking_items(self, content):
-        for n in ["N1", "N2", "N3", "N4", "N5", "N6", "N7"]:
-            assert re.search(rf"\b{n}\b", content), (
-                f"reviewer prompt must reference non-blocking item {n}"
-            )
-
-    def test_has_calibration_section(self, content):
-        assert re.search(r"[Cc]alibration", content), (
-            "reviewer prompt must have calibration section to prevent false positives"
-        )
-
-    def test_has_output_format(self, content):
-        assert re.search(r"[Oo]utput\s*[Ff]ormat", content), (
-            "reviewer prompt must define output format"
-        )
-
-    def test_has_scorecard_output(self, content):
-        assert re.search(r"Scorecard.*C:.*S:.*H:", content), (
-            "reviewer prompt output must include scorecard tally (C: _/4 | S: _/6 | H: _/4)"
-        )
-
-    def test_specifies_pass_fail_status(self, content):
-        assert re.search(r"Approved.*Issues Found|PASS.*FAIL", content), (
-            "reviewer prompt must specify Approved/Issues Found status output"
-        )
-
-    def test_specifies_max_iterations(self, content):
-        assert re.search(r"[Mm]ax\s*\d+\s*iteration|3\s*iteration", content), (
-            "reviewer prompt must specify max review iterations"
-        )
-
-
-# ═══════════════════════════════════════════════════════════════
-# NEW: Cross-Document Terminology Consistency Tests
-# ═══════════════════════════════════════════════════════════════
-
-
-class TestTerminologyConsistency:
-    """Verify path label terminology is consistent across all documents."""
-
-    ALL_FOUR_LABELS = ["Existing", "New", "Inferred", "Speculative"]
-
-    DOCS_THAT_MUST_LIST_ALL_LABELS = [
-        ("SKILL.md Gate 3 Repo Discovery", SKILL_MD, r"Gate 3.*?(?=## )", re.DOTALL),
-        ("SKILL.md Scorecard C2", SKILL_MD, r"C2\s*\|[^|]+\|", 0),
-        ("repo-discovery-protocol.md Path Verification",
-         os.path.join(REFS_DIR, "repo-discovery-protocol.md"),
-         r"Path Verification.*", re.DOTALL),
-    ]
-
-    @pytest.mark.parametrize(
-        "name,path,pattern,flags",
-        DOCS_THAT_MUST_LIST_ALL_LABELS,
-        ids=[d[0] for d in DOCS_THAT_MUST_LIST_ALL_LABELS],
-    )
-    def test_section_lists_all_four_labels(self, name, path, pattern, flags):
-        content = _read(path)
-        section_match = re.search(pattern, content, flags)
-        assert section_match, f"Could not find section '{name}' in {os.path.basename(path)}"
-        section = section_match.group(0)
-        for label in self.ALL_FOUR_LABELS:
-            assert re.search(rf"\[{label}\]", section), (
-                f"'{name}' must list [{label}] — found in section: {section[:200]}..."
-            )
-
-    def test_reviewer_checklist_b2_lists_all_labels(self):
-        content = _read(os.path.join(REFS_DIR, "reviewer-checklist.md"))
-        b2_match = re.search(r"B2\s*\|[^|]+\|", content)
-        assert b2_match, "reviewer-checklist.md must have B2 item"
-        b2 = b2_match.group(0)
-        for label in self.ALL_FOUR_LABELS:
-            assert re.search(rf"\[{label}\]", b2), (
-                f"reviewer-checklist.md B2 must list [{label}]"
-            )
-
-    def test_reviewer_prompt_b2_lists_all_labels(self):
-        content = _read(REVIEWER_PROMPT)
-        b2_match = re.search(r"B2\s*\|[^|]+\|", content)
-        assert b2_match, "reviewer prompt must have B2 item"
-        b2 = b2_match.group(0)
-        for label in self.ALL_FOUR_LABELS:
-            assert re.search(rf"\[{label}\]", b2), (
-                f"reviewer prompt B2 must list [{label}]"
-            )
-
-    def test_skill_md_tasks_section_lists_all_labels(self):
-        content = _read(SKILL_MD)
-        tasks_match = re.search(
-            r"### Tasks \(mandatory\).*?(?=###|\Z)", content, re.DOTALL
-        )
-        assert tasks_match, "SKILL.md must have '### Tasks (mandatory)' section"
-        tasks = tasks_match.group(0)
-        for label in self.ALL_FOUR_LABELS:
-            assert re.search(rf"\[{label}\]", tasks), (
-                f"SKILL.md Tasks section must list [{label}]"
-            )
-
-
-# ═══════════════════════════════════════════════════════════════
-# NEW: Lightweight Plan Linter (validates plan text against rules)
-# ═══════════════════════════════════════════════════════════════
-
-
-class TestPlanLinter:
-    """Reusable plan text validation — can be imported by golden tests too."""
-
-    @staticmethod
-    def lint_plan(plan_text, mode):
-        """Return list of (rule_id, message) violations found in plan_text."""
-        violations = []
-
-        # B1: Mode declared
-        if mode != "SKIP" and not re.search(r"Mode:", plan_text):
-            violations.append(("B1", "Mode not declared in plan"))
-
-        # B2: File paths have labels
-        file_refs = re.findall(r"`[\w/.-]+\.\w+`", plan_text)
-        if file_refs and not re.search(r"\[(Existing|New|Inferred|Speculative)", plan_text):
-            violations.append(("B2", "File paths present but no labels found"))
-
-        # B3: No unfilled placeholders
-        for placeholder in ["TODO", "TBD", "FIXME"]:
-            if re.search(rf"\b{placeholder}\b", plan_text):
-                violations.append(("B3", f"Unfilled placeholder: {placeholder}"))
-
-        # B4: Verification commands
-        if mode != "SKIP":
-            has_verification = re.search(
-                r"Run:|go test|pytest|npm test|make test|\[command\]", plan_text
-            )
-            if not has_verification:
-                violations.append(("B4", "No verification command found"))
-
-        # B5: No complete implementation code in Standard/Deep
-        if mode in ("Standard", "Deep"):
-            # Go functions >100 chars
-            if re.search(r"func \w+\([^)]*\)\s*\{[^}]{100,}\}", plan_text, re.DOTALL):
-                violations.append(("B5", "Complete Go function implementation found"))
-            # Python functions >4 lines
-            if re.search(r"def \w+\([^)]*\):\s*\n(?:\s{4,}.*\n){4,}", plan_text):
-                violations.append(("B5", "Complete Python function implementation found"))
-
-        return violations
-
-    def test_linter_catches_missing_mode(self):
-        violations = self.lint_plan("Some plan without mode", "Standard")
-        assert any(v[0] == "B1" for v in violations)
-
-    def test_linter_catches_missing_labels(self):
-        violations = self.lint_plan(
-            "Modify `src/foo.go` — no labels here\nRun: go test",
-            "Standard",
-        )
-        assert any(v[0] == "B2" for v in violations)
-
-    def test_linter_catches_todo(self):
-        violations = self.lint_plan("Mode: Standard\nTODO: fill in later", "Standard")
-        assert any(v[0] == "B3" for v in violations)
-
-    def test_linter_catches_missing_verification(self):
-        violations = self.lint_plan("Mode: Standard\n[Existing] `foo.go`", "Standard")
-        assert any(v[0] == "B4" for v in violations)
-
-    def test_linter_passes_clean_plan(self):
-        clean = (
-            "Mode: Standard\n"
-            "Modify `foo.go` [Existing]\n"
-            "Run: go test ./...\n"
-            "[test-assertion] assert result == expected\n"
-        )
-        violations = self.lint_plan(clean, "Standard")
-        assert len(violations) == 0, f"Clean plan should have no violations: {violations}"
-
-    def test_linter_skip_mode_relaxed(self):
-        skip = "SKIP — proceeding directly"
-        violations = self.lint_plan(skip, "SKIP")
-        assert len(violations) == 0, f"SKIP mode should have no violations: {violations}"

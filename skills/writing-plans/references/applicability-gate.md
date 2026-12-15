@@ -1,20 +1,41 @@
 # Applicability Gate — When to Write a Plan
 
-Load this file when unsure whether a task needs a formal plan.
+Load this file when unsure whether a task needs a formal plan, or when the mode must change during
+execution. SKILL.md Gate 2 holds the decision table; this file adds the edge cases. The rule is the
+same in both places: **take the highest mode that any matching signal gives** (SKIP < Lite <
+Standard < Deep).
 
 ## Decision Tree
 
 ```
-Task received
+Task received — walk every branch, keep the highest mode reached
 │
-├─ Can be done in a single file, <30 lines? ──→ SKIP (execute directly)
-├─ Docs/config/README only, no logic? ──→ SKIP or Lite checklist
-├─ "Looks small" but touches ≥3 packages? ──→ Reassess: likely Standard
-├─ Involves database schema change? ──→ At least Standard (migration risk)
-├─ Involves public API contract change? ──→ At least Standard (compatibility risk)
-├─ Crosses module boundaries, >800 lines? ──→ Deep mode
-└─ Unsure? ──→ Start with Lite, upgrade if complexity emerges
+├─ Single file, <30 lines, no cross-module deps? ──→ SKIP (execute directly)
+├─ Docs/config/README only, no logic? ──→ SKIP, or Lite checklist if several files must agree
+├─ Under ~200 lines in one or two modules? ──→ Lite
+├─ Three or more modules (even if it "looks small"), or 200-800 lines? ──→ Standard
+├─ Touches auth/authz, payment, schema or stored data, public API, concurrency,
+│  or infrastructure (SKILL.md Gate 4 areas)? ──→ Standard at least, at any size
+├─ Existing data must be backfilled, constrained or converted? ──→ Deep
+├─ Crosses module boundaries as an architecture change, or >800 lines? ──→ Deep
+└─ Cannot estimate the size at all, and no risk area matched? ──→ Lite, upgrade as below
 ```
+
+A purely additive schema change (a new table, a nullable column nothing reads yet) is Standard.
+It becomes Deep once rows that already exist must be rewritten, validated against a new constraint,
+or converted to a new type.
+
+## Estimating Size Before Code Exists
+
+Line counts in Gate 2 and Gate 4 are estimates. Make them from evidence you can collect now:
+
+1. List the files you expect to touch (Gate 3 discovery gives you the real ones).
+2. Mark which modules or packages they belong to.
+3. Estimate per file from the nearest existing example: Read a comparable file (a sibling
+   handler, a similar test) and use its size, rather than a number from memory.
+
+When the estimate straddles a boundary, take the higher mode. File and module counts are more
+reliable than line counts: three or more packages is Standard regardless of the line estimate.
 
 ## Complexity Signals by Language
 
@@ -34,6 +55,9 @@ These tasks LOOK like they should be Lite but require Standard or Deep:
 4. **Auth boundary**: any change touching authentication or authorization paths
 5. **CI pipeline**: changes that alter what gates run or how artifacts are built
 
+Dependency upgrades are sized like any other change: a patch bump with no code change is SKIP or
+Lite; a major version with API breaks is Standard or Deep by the files it forces you to touch.
+
 ## Team Size Adjustment
 
 | Context | Default Bias |
@@ -44,9 +68,13 @@ These tasks LOOK like they should be Lite but require Standard or Deep:
 
 ## Upgrade Protocol
 
-If you started with Lite and discover during execution that:
-- The change touches ≥3 files across different modules → upgrade to Standard
-- The change has migration, rollback, or phased deployment needs → upgrade to Deep
-- The plan keeps growing beyond 15 lines → upgrade to Standard
+This is the only copy of the upgrade rule; `plan-update-protocol.md` points here.
 
-Announce: "Upgrading from Lite to Standard — complexity exceeded initial estimate."
+| From → To | Upgrade when any of these appears |
+|---|---|
+| Lite → Standard | the checklist grows past 15 lines; the change touches ≥3 files across different modules; a Gate 4 risk area turns up |
+| Standard → Deep | existing data must be backfilled, constrained or converted; a phased rollout or a dependency graph is needed to order the work; the estimate passes 800 lines |
+
+Announce: "Upgrading plan from [old mode] to [new mode] — [specific reason]". Then write the parts
+the new mode requires (a saved plan document for Standard; dependency graph and per-phase rollback
+for Deep) before continuing.

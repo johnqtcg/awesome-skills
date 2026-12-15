@@ -7,6 +7,7 @@ Each scenario shows a GOOD plan excerpt and a BAD plan excerpt for the same task
 ### GOOD (Standard mode)
 ```markdown
 **Mode:** Standard
+**Risk:** High (touches internal/auth — Gate 4 area)
 **Repo Discovery:** Go project, go.mod v1.22, tests use testify, CI runs `make test`
 
 ### Task 1: Add verification token model
@@ -14,6 +15,8 @@ Each scenario shows a GOOD plan excerpt and a BAD plan excerpt for the same task
 - Create: `internal/auth/verification_token.go` [New]
 - Create: `internal/auth/verification_token_test.go` [New]
 - Modify: `internal/auth/service.go` [Existing] — add SendVerification method
+
+**Rollback:** revert the commit; the token model is new and nothing else reads it
 
 - [ ] Step 1: Write failing test
   [test-assertion] assert token is created with 24h expiry, linked to user ID
@@ -42,7 +45,7 @@ Each scenario shows a GOOD plan excerpt and a BAD plan excerpt for the same task
 
 - [ ] Write test: nil config input → expect ErrMissingConfig, not panic
   Run: `go test ./pkg/config/... -run TestLoadConfig_Nil -v`
-- [ ] Fix: add nil guard in `LoadConfig` [Existing: `pkg/config/loader.go`]
+- [ ] Fix: add nil guard in `LoadConfig` in `pkg/config/loader.go` [Existing]
 - [ ] Run: `go test ./pkg/config/... -v` — all pass
 - [ ] Commit: `fix(config): guard nil config to prevent panic`
 ```
@@ -72,10 +75,14 @@ Task 4 [depends: 2, 3]
 ### Task 1: Create shared validation package
 **Risk:** Medium — 5 packages import current inline validators
 **Rollback:** Revert extraction, keep inline validators
+- [ ] Run baseline: `go test ./...` — all PASS before any change
+- [ ] Create `internal/validation/rules.go` [New] with the shared rules
+- [ ] Run: `go test ./internal/validation/... ./...` — still all PASS
 
 ### Task 4: Remove old inline validators
 **Depends:** Tasks 2, 3 complete and tested
 **Rollback:** Re-add inline validators from git history
+- [ ] Run: `go test ./...` — all PASS with the inline copies gone
 ```
 
 ### BAD (Deep refactor without rollback or dependencies)
@@ -89,25 +96,36 @@ Task 4 [depends: 2, 3]
 
 ## 4. Migration: Add tenant_id column
 
-### GOOD (Deep mode — phased with validation)
+### GOOD (Deep mode — phased with validation; PostgreSQL)
 ```markdown
 **Mode:** Deep | **Risk:** High
+**Lock/downtime:** Tasks 1 and 4 take ACCESS EXCLUSIVE briefly, each under `SET lock_timeout = '3s'` with retry
+
+**Dependency Graph:** Task 1 → Task 2 → Task 3 → Task 4 (strictly sequential)
 
 ### Task 1: Add nullable column
   Migration SQL: `ALTER TABLE orders ADD COLUMN tenant_id bigint;`
+  Validation: `SELECT count(*) FROM information_schema.columns WHERE table_name = 'orders' AND column_name = 'tenant_id';` → 1
   Rollback: `ALTER TABLE orders DROP COLUMN tenant_id;`
 ### Task 2: Deploy dual-write code
+  Run: `go test ./internal/orders/... -run TestCreateOrder_SetsTenant -v`
+  Rollback: revert the deploy (the column is nullable and nothing reads it yet)
 ### Task 3: Backfill in batches of 5000
   Validation: `SELECT count(*) FROM orders WHERE tenant_id IS NULL;` → must reach 0
-### Task 4: Add NOT NULL constraint with NOT VALID
-  Rollback: `ALTER TABLE orders DROP CONSTRAINT ...;`
+  Rollback: stop the job — never NULL the column back out (Task 2 rows carry real values)
+### Task 4: Enforce NOT NULL
+  Migration SQL: `CHECK (tenant_id IS NOT NULL) NOT VALID` → `VALIDATE CONSTRAINT` → `SET NOT NULL` (scan skipped) → drop the CHECK
+  Validation: `SELECT attnotnull FROM pg_attribute WHERE attrelid = 'orders'::regclass AND attname = 'tenant_id';` → t
+  Rollback: `ALTER TABLE orders ALTER COLUMN tenant_id DROP NOT NULL;`
 ```
 
 ### BAD (one-shot, no rollback)
 ```markdown
 ### Task 1: Add column and set NOT NULL
   `ALTER TABLE orders ADD COLUMN tenant_id bigint NOT NULL DEFAULT 0;`
-  (table rewrite on million-row table, blocking writes, no rollback)
+  (fast on PostgreSQL 11+ — a constant default is stored in the catalog, no rewrite — but every
+   existing order now belongs to tenant 0, which no tenant owns, and nothing in the plan detects
+   or undoes that)
 ```
 
 ## 5. Docs-only: Update API reference
@@ -134,6 +152,7 @@ Proceeding directly: update docs/api/endpoints.md, verify links, commit.
 ### GOOD (Standard mode — includes compatibility)
 ```markdown
 **Mode:** Standard
+**Risk:** High (public API contract — Gate 4 area)
 
 **Backward Compatibility:** Existing clients send no pagination params →
   default to page=1, limit=20. No breaking change.
@@ -142,6 +161,8 @@ Proceeding directly: update docs/api/endpoints.md, verify links, commit.
 **Files:**
 - Modify: `internal/api/handlers/list.go` [Existing]
 - Modify: `internal/api/handlers/list_test.go` [Existing]
+
+**Rollback:** revert the deploy — pagination params are optional, so old clients never depended on them
 
 - [ ] Step 1: [test-assertion] Test: no params → returns first 20 items + total count
 - [ ] Step 2: [test-assertion] Test: page=2&limit=10 → returns items 11-20

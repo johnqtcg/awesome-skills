@@ -3,6 +3,7 @@
 > Evaluation framework: [skill-creator](https://github.com/anthropics/skills/tree/main/skills/skill-creator)
 > Evaluation date: 2026-03-27
 > Evaluation target: `writing-plans`
+> Status (2026-12-15): re-reviewed and fixed — see [§8](#8-2026-12-15-re-review-fixes-and-a-reproducible-model-run). The §3 numbers measure adherence to the skill's own format; the reproducible model run in §8.3 found that the shared checks do not separate the arms.
 
 ---
 
@@ -331,3 +332,64 @@ In this evaluation, the `writing-plans` skill demonstrates highly consistent 4-G
 - **Scenario 2 gap is narrow** (+20 pp): when a request is obviously vague, the baseline also tends to ask questions. The skill's differentiated value is in the systematic STOP declaration, D1-D5 question design, and follow-up pipeline, but reviewers can easily overlook that structural value.
 - **C9's line-count limit is too strict**: the SKIP scenario needs to show a Gate decision table, which is structured evidence. A 72-line output is reasonable, so the "<=15 lines" assertion would be better replaced with "no full plan body."
 - **Low usage of `golden-scenarios.md`**: this 157-line reference was not actively loaded in any of the 3 test scenarios. `SKILL.md` should give clearer guidance on when to pull it into the reviewer-loop phase.
+
+---
+
+## 8. 2026-12-15 Re-review: Fixes and a Reproducible Model Run
+
+A read-only review on 2026-12-15 (about 6/10) found that the checks above measured the plan's *format* while several of the skill's own rules contradicted each other, its preferred review path had lost its substance checks, and its migration examples contradicted the PostgreSQL documentation. Everything below was fixed the same day. The §3 numbers are kept as recorded; most of their assertions check the skill's own labels and headings, so they show adherence to the format, not better plans.
+
+### 8.1 What was wrong
+
+| Finding | Where | Fix |
+|---|---|---|
+| The reviewer subagent prompt carried its own copy of the checklist with no SB1–SB6 — the substance checks the reviewer step exists for — and reported the author's C/S/H scorecard. A contract test pinned that score line | `plan-document-reviewer-prompt.md` | The prompt now pastes `references/reviewer-checklist.md`, the only copy; SKILL.md links it; round limits live only in SKILL.md |
+| Rollback for high-risk work was required in prose but blocking nowhere (S2 in a ≥4/6 tier, N3 non-blocking), and Degraded mode skipped the risk gate | SKILL.md, checklist | Risk = the higher of size and area; rollback is Critical C6 and Blocking B7; SB6 (rollback really undoes, failure detected first) is blocking; Degraded mode still runs Gate 4 |
+| `SET NOT NULL` "(use NOT VALID if large table)"; GOOD examples ending at NOT VALID with no VALIDATE; `ADD COLUMN … NOT NULL DEFAULT 0` called a table rewrite; ADD COLUMN said to take "no locks on reads"; a backfill rollback `UPDATE … SET col = NULL` that wipes rows written since the dual-write deploy; a rollback that did not undo the CHECK its task added | migration template, golden-scenarios §4, anti-example 8, migration fixture | Rewritten against `alter_table.sgml` (REL_10/11/12/17/18): CHECK NOT VALID → VALIDATE → SET NOT NULL (scan skipped, PG 12+) → drop CHECK; constant default does not rewrite (PG 11+); every ALTER TABLE form takes ACCESS EXCLUSIVE unless noted, so DDL runs under `lock_timeout`; backfill rollback = stop the job |
+| Lite "not saved" vs. a mandatory handoff saying "Plan saved to"; two upgrade thresholds; migration "always Deep" vs. "at least Standard"; size thresholds on line counts nobody has yet; a small two-module change matched no Gate 2 row; GOOD examples without verification commands | SKILL.md, references | One upgrade rule (applicability-gate.md); highest-mode-wins table covering every size; size called an estimate with an evidence-based method; handoff for Standard/Deep only; examples fixed |
+| Save location read a `plan_dir` key in CLAUDE.md that nothing defines | SKILL.md, anti-example 9 | Project instructions → Claude Code `plansDirectory` setting (CLI 2.1.331: "Custom directory for plan files, relative to project root") → `docs/plans/` → root; project instructions also override Lite's "not saved" |
+
+### 8.2 Checks that now check rules
+
+- `scripts/lint_plan.py` (stdlib) implements the mechanical Critical checks C1–C7; SKILL.md Step 1 runs it with `--repo`, which also confirms every `[Existing]` path exists and no `[New]` path does. The instructed command matches its `allowed-tools` grant literally (a quoted path would be denied under dontAsk).
+- Every fixture, every GOOD/BAD block in `golden-scenarios.md` and every template skeleton is graded by that linter. A FAIL fixture must report exactly its declared rule IDs, which must exist in the linter's rule list; every rule is expected by at least one FAIL fixture.
+- Cross-document rule tests: one checklist copy, consistent blocking sets, the same risk-area list in three files, the lint command matching its grant, verified PostgreSQL facts pinned and the old wrong strings forbidden in every shipped file.
+- `scripts/mutation_sweep.py` breaks one rule at a time on a scratch copy: **61/61 mutants killed**, each applied at least once, control green first. Before this round, 13 of the review's 14 mutants survived the old suite.
+- Graded against the pre-fix files (`git show HEAD:`), the new checks report the old defects: GOOD examples without commands (C4), the old label format (C2), all 8 wrong strings, and a reviewer prompt with 0 SB items. The migration fixture's errors are semantic — the linter passes it at HEAD; the fact tests catch it.
+
+Current numbers: 5 gates · 379 tests · 61 mutants · 13 golden fixtures (8 PASS, 5 FAIL — 4 new, one per previously uncovered rule) · SKILL.md 333 lines, 17.2 KB (was 13.8 KB).
+
+### 8.3 Model run
+
+`scripts/model_eval.py`, Claude Code 2.1.331, `claude -p --model sonnet`. Each call gets a fresh workspace holding a small Go + PostgreSQL repository (goose migrations). The skilled arm has the skill installed in `.claude/skills/writing-plans` (its tests and the harness left out) and is invoked as `/writing-plans <request>`; the baseline gets the same repository and request. The treatment was confirmed from every session's transcript (16/16), and no tool call touched a path outside its workspace (checked from the transcripts' full tool inputs).
+
+There were three runs, because the first two exposed problems that were fixed before the next:
+
+| Run | Skill hash | Calls | What it showed |
+|---|---|---|---|
+| 1 | `bfc49f42` | 8 | Linter false positives on real plans (Go import paths and package directories read as files, `Verify: Run \`…\`` not recognised). The model rewrote "`database/sql`, no driver in `go.mod` yet" as "standard SQL package" to silence one — the checker made the plan less precise |
+| 2 | `84cbb199` | 4 | The model ran `python3 -I .claude/skills/…/lint_plan.py … ; echo exit=$?` — a relative path and an extra flag. The grant matches the command text, so dontAsk denied the linter in both skilled sessions. Also new linter false positives (a `Validation:` line followed by a command fence; discovery-evidence lines; `d.sql`, `_test.go`) |
+| 3 | `d5183545` (shipped) | 4 | The linter ran in both skilled sessions exactly as instructed: 0 findings |
+
+**Shared checks.** Vague request: asks, saves no plan, changes no code. One-line fix: no plan document. Migration: backfill before NOT NULL, no `SET NOT NULL … NOT VALID`, NOT VALID followed by VALIDATE, no one-shot NOT NULL column, a rollback stated, no rollback that NULLs the column, lock impact addressed. Plan location: plan in `tasks/todo.md` as CLAUDE.md says and nowhere else. All: no cited file that does not exist. **Both arms pass every shared check in all three runs.** On these scenarios the shared checks do not discriminate: without the skill, Sonnet 5.5 already asks before planning a vague request, writes no plan for a one-line fix, knows the CHECK NOT VALID → VALIDATE → SET NOT NULL recipe, and follows CLAUDE.md's plan location. The 2026-03 +54.5 pp in §3 came mostly from assertions about the skill's own format.
+
+These verdicts use a grader corrected after reading the answers. Six of its first verdicts were wrong: a short file name (`server.go`) and the plan's own file name counted as missing files; a `## Rollback` section counted as no rollback; "no `CLAUDE.md`" counted as citing a missing file; `_test.go` read as a file; an Up step and its Down step on one line read as one statement. Each now has a test built from the exact line, plus a mutant. The grader is unproven on answers it has not seen.
+
+**Where the arms differ — the migration scenario, all three runs:**
+
+| | Baseline | Skilled |
+|---|---|---|
+| Tool calls | 0, 0, 0 | 30, 10, 17 |
+| Names goose, the repository's migration tool | 0/3 (run 1 asked which migration tool the project uses) | 3/3 |
+| `-- +goose NO TRANSACTION`, so ADD CONSTRAINT … NOT VALID and VALIDATE do not share one transaction (which would hold ACCESS EXCLUSIVE through the full scan) | 0/3 | 3/3 |
+| Plan saved to a file | 0/3 (answered in the reply; never asked to save) | 3/3 |
+| Cost, time per call | $0.05, about 21 s | $0.31–0.38, 106–123 s |
+
+Over the 16 graded calls the skilled arm cost $1.70 against $0.44 (3.9×). In the plan-location scenario, runs 2 and 3 classified a new `/healthz` route as a public-API change (Gate 4 area), hence Standard mode and a 111–114-line plan for a change of a few dozen lines; run 1 chose Lite. Whether a purely additive endpoint should count as an API-contract change is an open question.
+
+### 8.4 Limits
+
+- One model; one call per cell in each run (runs 2 and 3 repeated two scenarios).
+- The skilled arm is invoked by name (`/writing-plans …`); whether the skill triggers on its own is not measured, and the workspace holds no competing skills.
+- The Agent tool is disallowed to bound cost, so the reviewer-subagent path was not exercised; the single-session review path was.
+- PostgreSQL facts were checked against the documentation source, not a live server.
