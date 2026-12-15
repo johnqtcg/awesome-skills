@@ -67,6 +67,8 @@ So the rules here check **values, structure, and scope** rather than vocabulary:
     GD008  every `site:` target is on the verified allow-list, with its evidence
     GD009  degradation levels are defined in SKILL.md only
     GD010  every recommended Google example is valid Google syntax
+    GD011  no instruction makes `before:`/`after:` mandatory or calls it proof of recency
+    GD012  no literal date inside a date operator (outside dated samples and probe records)
 
 Three rules deliberately return `unknown` instead of a pass, because the input does not let
 them decide: GS003 and GS011 need an explicit executed-query list, and GQ012 needs to know
@@ -119,6 +121,20 @@ NEGATION = re.compile(
     r"is not a)\b",
     re.IGNORECASE,
 )
+
+# GD011: "always add `after:`", "forgetting `after:`", "`after:` ... for current behaviour"
+DATE_OP_MANDATORY = re.compile(
+    r"\b(?:always|must)\s+(?:add|use|include|append)\s+(?:an?\s+)?`?(?:after|before):"
+    r"|\bforget(?:s|ting)?\s+`?(?:after|before):",
+    re.IGNORECASE,
+)
+DATE_OP_AS_PROOF = re.compile(
+    r"`?(?:after|before):[^.\n]{0,80}?\b(?:for current behaviou?r|guarantees?|ensures?|"
+    r"only (?:recent|new|current))",
+    re.IGNORECASE,
+)
+# GD012: a literal date inside a date operator (`after:2024-01-01`, `before:2026`)
+LITERAL_DATE_OP = re.compile(r"\b(?:after|before):\d{4}\b[-/\d]*")
 
 # ── Operator vocabularies ───────────────────────────────────────────────────────
 
@@ -1142,6 +1158,38 @@ def lint_docs(overrides: dict[str, str] | None = None) -> list[Finding]:
                     Finding("GD010", f"recommended example: {f.rule} {f.message}",
                             where=f"{name}: {q}")
                 )
+
+    # GD011 -- no instruction makes a date operator mandatory or treats it as proof of
+    # recency. `before:` / `after:` filter on last-updated time and `WebSearch` ignores them;
+    # until 2026-12-15 three tactics still said "always add `after:`" or called leaving it
+    # out a mistake, two lines away from the anti-example that says a date bound is not the fix.
+    for name, text in all_docs:
+        for sent in sentences(strip_fenced(text)):
+            hit = DATE_OP_MANDATORY.search(sent)
+            if not hit:
+                proof = DATE_OP_AS_PROOF.search(sent)
+                hit = proof if proof and not NEGATION.search(sent) else None
+            if hit:
+                findings.append(
+                    Finding("GD011", f"date operator presented as required or as proof of "
+                                     f"recency: {hit.group(0)!r}", where=name)
+                )
+
+    # GD012 -- a literal date inside a date operator goes stale in a reference. Two places
+    # keep theirs on purpose: worked-examples.md is a dated sample output, and the
+    # Execution Environment table records the probes that were actually run.
+    for name, text in all_docs:
+        if name == "worked-examples.md":
+            continue
+        if name == "SKILL.md":
+            probes = section(text, "Execution Environment — `WebSearch` Is Not Google")
+            if probes:
+                text = text.replace(probes, "\n")
+        for m in LITERAL_DATE_OP.finditer(text):
+            findings.append(
+                Finding("GD012", f"`{m.group(0)}` will go stale; write `YYYY-MM-DD`",
+                        where=name)
+            )
     return findings
 
 
@@ -1150,7 +1198,7 @@ def lint_docs(overrides: dict[str, str] | None = None) -> list[Finding]:
 ALL_RULES = (
     [f"GQ{n:03d}" for n in range(1, 15)]
     + [f"GS{n:03d}" for n in range(1, 19)]
-    + [f"GD{n:03d}" for n in range(1, 11)]
+    + [f"GD{n:03d}" for n in range(1, 13)]
 )
 
 
@@ -1296,7 +1344,7 @@ def self_test() -> int:
     covered = {r for r, _, fs in cases for f in fs if f.rule == r}
     # GD rules are exercised by the doc mutations in tests/test_lint_mutations.py, which
     # feed lint_docs() overrides; the self-test only runs them against the live docs.
-    doc_rules = {f"GD{n:03d}" for n in range(1, 11)}
+    doc_rules = {f"GD{n:03d}" for n in range(1, 13)}
     uncovered = sorted(set(ALL_RULES) - covered - doc_rules)
     if uncovered:
         failed.append(f"rules never exercised by self-test: {uncovered}")

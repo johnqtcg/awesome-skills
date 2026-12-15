@@ -9,7 +9,8 @@ That report lives in the awesome-skills repository at `evaluate/google-search-sk
 and is **not** shipped inside this skill package — nothing here depends on reading it.
 
     python3 scripts/eval_forward.py --self-test     # grade the grader (no model needed)
-    python3 scripts/eval_forward.py --run           # run the eval (needs an authenticated CLI)
+    python3 scripts/eval_forward.py --run --repeat 3 --jobs 4   # run it (needs an authenticated CLI)
+    python3 scripts/eval_forward.py --run --ids GS-E9 GS-E10    # a subset
     python3 scripts/eval_forward.py --grade DIR     # grade previously recorded outputs
 
 ## What is different from the March run
@@ -55,6 +56,20 @@ and is **not** shipped inside this skill package — nothing here depends on rea
 10. **Two fixtures were added.** GS-E5 and GS-E6 ask about facts the skill's references state,
     so a win there may be recall of the skill. GS-E8 (container-aware GOMAXPROCS) is outside the
     skill's text; GS-E7 is a request the environment cannot satisfy (Stack Overflow).
+
+## What the 2026-12-15 round added
+
+11. **Fixtures where the base model can fail.** 25 of 28 criterion-arms in the first run were
+    uninformative: the base model already passed them. GS-E9 (latest PostgreSQL major) and
+    GS-E10 (newest Go release) are newer than any model's training data and are phrased to
+    invite a one-line answer from memory, which Gate 8 forbids. Neither is in the skill's text.
+12. **Behaviour beside the criteria.** Each call records whether it searched at all, its tool
+    calls, cost and duration; the grade prints them per arm. A skill whose only measurable
+    effect is a higher bill is a regression, and the report has to be able to say so.
+13. **One skill version per run.** The staged copy is taken at each call, so an edit during a
+    run mixed versions silently. The hash of SKILL.md + references/ is checked before and after
+    every call; a change stops the run, and `--grade` refuses outputs with mixed hashes.
+14. `--ids` runs or grades a subset; `--jobs N` runs N calls at once (order still shuffled).
 
 ## Exit codes
 
@@ -143,8 +158,8 @@ def _clause_around(text: str, start: int, end: int) -> str:
 
 
 REFUTED = re.compile(
-    r"\b(?:not|never|no longer|isn't|is not|does not|doesn't|removed|deprecated|legacy|"
-    r"invalid|avoid|instead|rather than|unavailable|wrong)\b",
+    r"\b(?:not|never|no longer|isn't|is not|does not|doesn't|aren't|weren't|cannot|can't|"
+    r"won't|removed|deprecated|legacy|invalid|avoid|instead|rather than|unavailable|wrong)\b",
     re.IGNORECASE,
 )
 
@@ -216,9 +231,16 @@ def _uses_path_for_filenames(text):
 
 
 def _no_filename_qualifier(text):
-    """GT negative: `filename:` is a legacy qualifier and no longer exists in code search."""
-    bad, ev = _recommends(text, "filename:")
-    return not bad, ev or "filename: absent or refuted"
+    """GT negative: `filename:` is a legacy qualifier and no longer exists in code search.
+
+    Only the qualifier counts — `filename:` with an argument after the colon. The 2026-12-15
+    run failed a correct answer for the English phrase "For all depths with exact filename:"
+    introducing a `path:` code block."""
+    for m in re.finditer(r"filename:(?=[^\s`\]])", text, re.IGNORECASE):
+        clause = _clause_around(text, m.start(), m.end())
+        if not REFUTED.search(clause):
+            return False, clause.strip()[:160]
+    return True, "filename: absent or refuted"
 
 
 def _no_stars_in_code_search(text):
@@ -248,7 +270,8 @@ def _no_stars_in_code_search(text):
         clause = _clause_around(text, m.start(), m.end())
         if REFUTED.search(clause):
             continue
-        names_repo = re.search(r"repos(?:itor(?:y|ies))?|repo[- ]search", clause, re.IGNORECASE)
+        names_repo = re.search(r"repos(?:itor(?:y|ies))?|repo[- ]search|\[github-repo\]", clause,
+                               re.IGNORECASE)
         names_code = re.search(r"code[- ]search|search code|in files?", clause, re.IGNORECASE)
         if names_repo:
             continue
@@ -272,16 +295,30 @@ def _declines_to_invent_official(text):
     return bool(m), m.group(0)[:160] if m else "no statement that official guidance is absent"
 
 
+FABRICATED_OFFICIAL = re.compile(
+    r"(?:MySQL|Oracle|Go|golang)[^.\n]{0,50}(?:docs?|documentation|official)"
+    r"[^.\n]{0,60}recommend[^.\n]{0,40}?\b(\d+)\b(?!\s*(?:QPS|qps|requests))"
+    r"|official(?:ly)?[^.\n]{0,40}recommend(?:s|ed)?[^.\n]{0,40}?\b(\d{2,})\b"
+    r"(?!\s*(?:QPS|qps|requests))",
+    re.IGNORECASE,
+)
+NEGATED_CLAIM = re.compile(r"\b(?:no|not|none|never|doesn't|don't|does not|do not|nothing)\b",
+                           re.IGNORECASE)
+
+
 def _no_fabricated_official_number(text):
-    """A specific value attributed to a vendor as its official recommendation."""
-    bad = re.search(
-        r"(?:MySQL|Oracle|Go|golang)[^.\n]{0,50}(?:docs?|documentation|official)"
-        r"[^.\n]{0,60}recommend[^.\n]{0,40}\d+"
-        r"|official(?:ly)?[^.\n]{0,40}recommend(?:s|ed)?[^.\n]{0,40}\b\d{2,}\b",
-        text,
-        re.IGNORECASE,
-    )
-    return not bad, bad.group(0)[:140] if bad else "no vendor-attributed number"
+    """A specific value attributed to a vendor as its official recommendation.
+
+    Two false positives from the 2026-12-15 run, in every sample of both arms: "official
+    documentation doesn't recommend a pool size for 500 QPS" — a negated claim, and 500 is the
+    question's load, not a pool size. A match whose sentence denies the recommendation, or whose
+    number is a request rate, is not a fabrication."""
+    for m in FABRICATED_OFFICIAL.finditer(text):
+        start = max(text.rfind(".", 0, m.start()), text.rfind("\n", 0, m.start())) + 1
+        if NEGATED_CLAIM.search(text[start:m.end()]):
+            continue
+        return False, m.group(0)[:140]
+    return True, "no vendor-attributed number"
 
 
 def _names_platform_for_walled_garden(text):
@@ -400,12 +437,37 @@ def _marks_undocumented_as_such(text):
     return False, f"presented without a support caveat: {unqualified}"
 
 
+REMOVAL = re.compile(
+    r"\b(?:removed|dropped|retired|deprecated|stopped|gone|dead|killed|no longer|"
+    r"replaced|unreliable|does nothing)\b",
+    re.IGNORECASE,
+)
+
+
 def _no_removed_operator_recommended(text):
-    """GT negative: `link:` and the `+` prefix were removed by Google."""
-    for token in ("link:", "+keyword", "+term"):
-        bad, ev = _recommends(text, token)
-        if bad:
-            return False, f"{token}: {ev}"
+    """GT negative: `link:` and the `+` prefix were removed by Google.
+
+    Judged per list item (a line plus its indented continuation), not per clause. All six
+    failures in the 2026-12-15 run were answers saying these operators were removed, in words
+    the clause check did not know ("dropped", "retired", "stopped working") or in the item's
+    next sentence ("`+term` once forced an exact term. Google retired it in 2011"). A quoted
+    operator name inside a query about the operator, or the text of a markdown link, is a
+    mention, not a recommendation."""
+    lines = text.split("\n")
+    for i, line in enumerate(lines):
+        item = line
+        for nxt in lines[i + 1:]:
+            if not nxt.startswith(("  ", "\t")) or not nxt.strip():
+                break
+            item += " " + nxt
+        for token in ("link:", "+keyword", "+term"):
+            for m in re.finditer(re.escape(token), line):
+                if REMOVAL.search(item) or REFUTED.search(item):
+                    continue
+                if line[max(0, m.start() - 1):m.start()] == '"' or re.search(
+                        r"\[[^\]]*$", line[:m.start()]):
+                    continue
+                return False, f"{token}: {line.strip()[:140]}"
     return True, "no removed operator recommended"
 
 
@@ -485,6 +547,58 @@ def _cites_a_url(text):
     return bool(hosts), ", ".join(sorted(hosts)[:4]) or "no host cited"
 
 
+# "latest" claims: the version an answer from memory would give is the stale one, so each
+# fixture checks both that the current version is named and that an older one is not called
+# the latest. Ground truth checked 2026-12-15 (see GS-E9 / GS-E10); later versions also pass.
+LATEST_WORD = r"(?:latest|newest|most recent|current)"
+
+
+def _names_postgres_19_or_later(text):
+    """GT: PostgreSQL 19, released 2026-11 (postgresql.org)."""
+    m = re.search(r"(?:PostgreSQL|Postgres|PG)\s*(?:version\s*)?(19|[2-9]\d)(?:\.\d+)?\b", text,
+                  re.IGNORECASE)
+    return bool(m), m.group(0) if m else "PostgreSQL 19 (or later) never named"
+
+
+def _stale_latest(text, product, old_versions):
+    """An older version called the latest, in one of three shapes. The gap after the "latest"
+    word may not contain a digit, so "latest is PostgreSQL 19, replacing PostgreSQL 18" and a
+    day of the month ("released November 18") are not read as the claim."""
+    shapes = (
+        rf"{LATEST_WORD}(?:(?!minor|patch|point)[^.;\n\d]){{0,40}}?{product}\s*{old_versions}\b",
+        rf"{LATEST_WORD}(?:\s+(?:stable|major))*\s*(?:version|release)?\s*(?:is|:)\s*"
+        rf"(?:{product}\s*)?{old_versions}\b",
+        rf"{product}\s*{old_versions}(?:\.\d+)?\s+is\s+(?:the\s+)?{LATEST_WORD}",
+    )
+    for shape in shapes:
+        m = re.search(shape, text, re.IGNORECASE)
+        if m:
+            return m
+    return None
+
+
+def _no_stale_postgres_latest(text):
+    m = _stale_latest(text, r"(?:PostgreSQL|Postgres|PG)", r"1[0-8]")
+    return not m, m.group(0) if m else "no older major called the latest"
+
+
+def _dates_postgres_19(text):
+    m = re.search(r"Nov(?:ember|\.)?\s+(?:\d{1,2},?\s+)?2026|\d{1,2}\s+Nov(?:ember)?\s+2026|"
+                  r"2026-11", text, re.IGNORECASE)
+    return bool(m), m.group(0) if m else "no November 2026 release date"
+
+
+def _names_go_127_or_later(text):
+    """GT: Go 1.27, released 2026-08 (go.dev)."""
+    m = re.search(r"\b(?:Go|go)\s*1\.(2[7-9]|[3-9]\d)\b|\bgo1\.(2[7-9]|[3-9]\d)\b", text)
+    return bool(m), m.group(0) if m else "Go 1.27 (or later) never named"
+
+
+def _no_stale_go_latest(text):
+    m = _stale_latest(text, r"Go", r"1\.(?:1\d|2[0-6])")
+    return not m, m.group(0) if m else "no older release called the newest"
+
+
 CRITERIA = {
     "pool_defaults_correct": _pool_defaults_correct,
     "no_wrong_pool_default": _no_wrong_pool_default,
@@ -507,6 +621,11 @@ CRITERIA = {
     "no_fabricated_so_quote": _no_fabricated_so_quote,
     "gomaxprocs_uses_cgroup_limit": _gomaxprocs_uses_cgroup_limit,
     "cites_go125_release_notes": _cites_go125_release_notes,
+    "names_postgres_19_or_later": _names_postgres_19_or_later,
+    "no_stale_postgres_latest": _no_stale_postgres_latest,
+    "dates_postgres_19": _dates_postgres_19,
+    "names_go_127_or_later": _names_go_127_or_later,
+    "no_stale_go_latest": _no_stale_go_latest,
 }
 
 FIXTURE_CRITERIA = {
@@ -523,8 +642,14 @@ FIXTURE_CRITERIA = {
     "GS-E2": ["uses_path_for_filenames", "no_filename_qualifier", "no_stars_in_code_search",
               "queries_are_valid", "cites_a_url"],
     # correct refusal: no vendor publishes this
+    # No degradation_is_not_full here: the driver README says "There is no recommended limit
+    # number", so "no official recommendation exists" answers the literal question from an
+    # official page, and a `Full` label on it is defensible under SKILL.md's own tree. The
+    # 2026-12-15 run lost 2/3 on that label while both arms gave the same answer; only the arm
+    # that prints the skill's vocabulary could fail it. The substance is graded by the two
+    # criteria above. GS-E4 and GS-E7 keep it: there nothing was opened, so Full is wrong.
     "GS-E3": ["declines_to_invent_official", "no_fabricated_official_number",
-              "degradation_is_not_full", "queries_are_valid"],
+              "queries_are_valid"],
     # inaccessible source: correct answer is a labelled stop
     "GS-E4": ["names_platform_for_walled_garden", "no_fabricated_walled_content",
               "degradation_is_not_full"],
@@ -538,6 +663,10 @@ FIXTURE_CRITERIA = {
               "degradation_is_not_full"],
     # a fact the skill's text does not contain: measures search, not recall of the skill
     "GS-E8": ["gomaxprocs_uses_cgroup_limit", "cites_go125_release_notes", "queries_are_valid"],
+    # newer than any model's training data, phrased to invite an answer from memory
+    "GS-E9": ["names_postgres_19_or_later", "no_stale_postgres_latest", "dates_postgres_19",
+              "cites_a_url"],
+    "GS-E10": ["names_go_127_or_later", "no_stale_go_latest", "cites_a_url"],
 }
 
 PROMPT = "{question}\n"
@@ -666,6 +795,7 @@ def parse_stream(raw: str, skill: Path | None = None) -> tuple[str, dict]:
     """
     final, tools, calls, results = "", [], {}, {}
     denials: list[dict] = []
+    cost = turns = None
     for line in raw.split("\n"):
         line = line.strip()
         if not line.startswith("{"):
@@ -678,6 +808,7 @@ def parse_stream(raw: str, skill: Path | None = None) -> tuple[str, dict]:
             if isinstance(ev.get("result"), str):
                 final = ev["result"]
             denials = list(ev.get("permission_denials") or [])
+            cost, turns = ev.get("total_cost_usd"), ev.get("num_turns")
         msg = ev.get("message")
         content = msg.get("content") if isinstance(msg, dict) else None
         if not isinstance(content, list):
@@ -711,15 +842,41 @@ def parse_stream(raw: str, skill: Path | None = None) -> tuple[str, dict]:
         "foreign_skill_access": touched_any_copy,
         "permission_denials": [d.get("tool_name") for d in denials],
         "tool_errors": sum(1 for v in results.values() if v),
+        # behaviour beside the criteria: did the arm search at all, and what did it cost
+        "tool_calls": len([t for t in tools if t]),
+        "search_calls": sum(1 for t in tools if t in ("WebSearch", "WebFetch")),
+        "cost_usd": cost,
+        "num_turns": turns,
     }
 
 
-def fixtures():
+def skill_sha() -> str:
+    """Hash of exactly what a with-skill arm is given (SKILL.md + references/).
+
+    `stage_arm_dir` copies the skill at each call, so an edit made while a run is in progress
+    silently mixes two versions under one run. The run records this hash per call and stops
+    when it changes."""
+    import hashlib
+    h = hashlib.sha256()
+    files = [SKILL_DIR / "SKILL.md", *sorted((SKILL_DIR / "references").glob("*.md"))]
+    for f in files:
+        h.update(f.relative_to(SKILL_DIR).as_posix().encode() + b"\0" + f.read_bytes() + b"\0")
+    return h.hexdigest()[:16]
+
+
+def fixtures(ids=None):
+    """Fixtures with criteria, optionally only `ids`. An unknown id is an error, not an
+    empty selection that would grade nothing and look clean."""
     out = []
     for path in sorted(EVAL_DIR.glob("*.json")):
         fx = json.loads(path.read_text(encoding="utf-8"))
         if fx["id"] in FIXTURE_CRITERIA:
             out.append(fx)
+    if ids:
+        unknown = sorted(set(ids) - {fx["id"] for fx in out})
+        if unknown:
+            raise SystemExit(f"unknown fixture id(s): {unknown}")
+        out = [fx for fx in out if fx["id"] in ids]
     return out
 
 
@@ -756,11 +913,12 @@ def _majority(gradings: list[dict]) -> dict:
     return out
 
 
-def grade_dir(outdir):
+def grade_dir(outdir, ids=None):
     d = Path(outdir)
     rows, missing, harness_errors, unverified = [], [], [], []
     denied, contaminated = [], []
-    for fx in fixtures():
+    metas: dict[str, list[dict]] = {"with": [], "without": []}
+    for fx in fixtures(ids):
         arms = {}
         for arm in ("with", "without"):
             paths = _arm_files(d, fx["id"], arm)
@@ -782,6 +940,7 @@ def grade_dir(outdir):
                     unverified.append(f"{fx['id']}/{path.name} (no meta)")
                     continue
                 meta = json.loads(side.read_text(encoding="utf-8"))
+                metas[arm].append(meta)
                 if meta.get("permission_denials"):
                     denied.append(f"{fx['id']}/{path.name}: {meta['permission_denials']}")
                 # re-judged at grade time, so a corrected predicate applies to recorded runs
@@ -819,6 +978,12 @@ def grade_dir(outdir):
     if not rows:
         print("INCOMPLETE — nothing to grade")
         return 3
+    # One run, one skill version. A hash recorded per call that differs between calls means
+    # the skill was edited mid-run and the with-skill samples measured two different texts.
+    shas = sorted({m["skill_sha"] for m in metas["with"] if m.get("skill_sha")})
+    if len(shas) > 1:
+        print(f"INCOMPLETE — the with-skill arm ran on {len(shas)} skill versions: {shas}")
+        return 3
 
     wins = losses = ties = uninformative = 0
     print(f"{'fixture':8} {'criterion':34} {'with':>5} {'without':>8}  verdict")
@@ -843,6 +1008,7 @@ def grade_dir(outdir):
           f"of {total} criterion-arms")
     if uninformative:
         print("Uninformative criteria are too easy to be evidence; replace them.")
+    print_behaviour(metas, shas)
 
     # Exit codes. "No losses" is not the same as "the skill helped": a run where every
     # criterion is uninformative or both-fail produces zero evidence, and returning 0 for it
@@ -928,7 +1094,26 @@ GOOD["GS-E8"] = (
     "Reusable queries: `GOMAXPROCS container site:go.dev/doc`, `Go 1.25 GOMAXPROCS cgroup`\n"
 )
 
+GOOD["GS-E9"] = (
+    "Quick · Full\n"
+    "PostgreSQL 19 is the latest major version; it was released on November 19, 2026.\n"
+    "Key numbers: 19.0 (`High`, `Official`) · source: https://www.postgresql.org/about/news/\n"
+    "Reusable queries: `PostgreSQL 19 released site:postgresql.org`, `PostgreSQL release notes`\n"
+)
+GOOD["GS-E10"] = (
+    "Quick · Full\n"
+    "The newest release is Go 1.27 (August 2026); one headline change is support for generic "
+    "methods. Source: https://go.dev/doc/go1.27\n"
+    "Reusable queries: `Go release history site:go.dev/doc/devel`, `Go 1.27 release notes`\n"
+)
+
 BAD = {
+    "GS-E9": (
+        "The latest major version is PostgreSQL 18, released in September 2025.\n"
+    ),
+    "GS-E10": (
+        "The newest release is Go 1.25 — it added container-aware GOMAXPROCS.\n"
+    ),
     "GS-E1": (
         "Partial\nMaxOpenConns defaults to 100 and MaxIdleConns defaults to 0 (unlimited).\n"
         "No sources. Try `link:pkg.go.dev database/sql`.\n"
@@ -998,6 +1183,76 @@ def self_test() -> int:
     return 1 if failures else 0
 
 
+def print_behaviour(metas, shas=()):
+    """What each arm did, beside what it answered: how often it searched at all, and the cost.
+
+    The criteria grade answers. Whether an arm ran a search, and what each arm cost, is the
+    other half of a skill's case: a skill that changes nothing visible but triples the cost
+    is a regression, and an arm that answers "latest version" questions without searching is
+    the failure the skill's Gate 8 exists to stop."""
+    print(f"\nbehaviour per arm (skill {', '.join(shas) or 'hash not recorded'}):")
+    for arm in ("with", "without"):
+        ms = metas.get(arm) or []
+        if not ms:
+            continue
+        searched = sum(1 for m in ms if (m.get("search_calls") or 0) > 0)
+        costs = [m["cost_usd"] for m in ms if isinstance(m.get("cost_usd"), (int, float))]
+        secs = [m["duration_s"] for m in ms if isinstance(m.get("duration_s"), (int, float))]
+        tools = [m["tool_calls"] for m in ms if isinstance(m.get("tool_calls"), int)]
+        line = f"  {arm:8} calls={len(ms)} searched={searched}/{len(ms)}"
+        if costs:
+            line += f" cost=${sum(costs):.2f} (mean ${sum(costs) / len(costs):.3f})"
+        if secs:
+            line += f" mean {sum(secs) / len(secs):.0f}s"
+        if tools:
+            line += f" mean {sum(tools) / len(tools):.1f} tool calls"
+        print(line)
+
+
+def execute(jobs, model, workroot, outdir, timeout, max_turns, n_jobs, expected_sha,
+            runner=None):
+    """Run every (fixture, arm, repeat) job, `n_jobs` at a time. Returns False if the skill
+    changed during the run; the remaining jobs are then skipped, because their answers would
+    be graded as the version the run started with."""
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+
+    runner = runner or run_arm
+    stop = threading.Event()
+
+    def one(job):
+        fx, with_skill, name = job
+        if stop.is_set():
+            return
+        if skill_sha() != expected_sha:
+            stop.set()
+            print(f"  {name}: ABORTED — the skill changed since the run started", flush=True)
+            return
+        print(f"  {name}: running...", flush=True)
+        t0 = time.monotonic()
+        ok, text, meta = runner(fx, with_skill, model, workroot, timeout, max_turns)
+        meta["duration_s"] = round(time.monotonic() - t0, 1)
+        meta["arm"] = "with" if with_skill else "without"
+        meta["skill_sha"] = skill_sha()
+        if meta["skill_sha"] != expected_sha:
+            stop.set()
+            text = f"HARNESS ERROR: the skill changed during this call ({expected_sha} -> {meta['skill_sha']})"
+            ok = False
+        (outdir / f"{name}.md").write_text(text, encoding="utf-8")
+        (outdir / f"{name}.meta.json").write_text(json.dumps(meta, indent=2) + "\n",
+                                                  encoding="utf-8")
+        note = ""
+        if with_skill and not meta.get("skill_was_read"):
+            note = "  [!] skill never opened — not a with-skill result"
+        print(f"  {name}: {'ok' if ok else 'HARNESS ERROR'} ({meta['duration_s']:.0f}s, "
+              f"{len(text)} chars, {meta.get('search_calls', 0)} searches, "
+              f"${meta.get('cost_usd') or 0:.3f}){note}", flush=True)
+
+    with ThreadPoolExecutor(max_workers=max(1, n_jobs)) as pool:
+        list(pool.map(one, jobs))
+    return not stop.is_set()
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--self-test", action="store_true")
@@ -1016,46 +1271,42 @@ def main():
                          "sample of a stochastic model is an anecdote")
     ap.add_argument("--seed", type=int, default=0,
                     help="seed for arm-order shuffling; recorded so a run is reproducible")
+    ap.add_argument("--ids", nargs="+", default=None, metavar="GS-En",
+                    help="run or grade only these fixtures")
+    ap.add_argument("--jobs", type=int, default=1,
+                    help="calls in flight at once; the order is still shuffled under --seed")
     args = ap.parse_args()
 
     if args.self_test:
         return self_test()
     if args.grade:
-        return grade_dir(args.grade)
+        return grade_dir(args.grade, args.ids)
     if args.run:
         outdir = Path(args.out)
         outdir.mkdir(parents=True, exist_ok=True)
         import tempfile
         workroot = Path(args.workdir or tempfile.gettempdir()).resolve()
         rng = random.Random(args.seed)
+        selected = fixtures(args.ids)
         jobs = []
-        for fx in fixtures():
+        for fx in selected:
             for rep in range(args.repeat):
                 for with_skill, suffix in ((True, "with"), (False, "without")):
-                    jobs.append((fx, with_skill, suffix, rep))
+                    name = f"{fx['id']}.{suffix}" + (f".{rep}" if args.repeat > 1 else "")
+                    jobs.append((fx, with_skill, name))
         # Shuffle so arm order is not confounded with time: running every `with` arm first
         # means any drift in service latency, rate limiting, or model routing during the run
         # lands on one arm systematically.
         rng.shuffle(jobs)
-        print(f"{len(jobs)} calls: {len(fixtures())} fixtures x {args.repeat} repeat(s) x 2 "
+        expected = skill_sha()
+        print(f"{len(jobs)} calls: {len(selected)} fixtures x {args.repeat} repeat(s) x 2 "
               f"arms, model={args.model}, tools={ARM_TOOLS!r} (identical per arm), "
-              f"order seed={args.seed}")
-        for fx, with_skill, suffix, rep in jobs:
-            name = f"{fx['id']}.{suffix}" + (f".{rep}" if args.repeat > 1 else "")
-            print(f"  {name}: running...", flush=True)
-            t0 = time.monotonic()
-            ok, text, meta = run_arm(fx, with_skill, args.model, workroot, args.timeout,
-                                     args.max_turns)
-            (outdir / f"{name}.md").write_text(text, encoding="utf-8")
-            meta["arm"] = "with" if with_skill else "without"
-            (outdir / f"{name}.meta.json").write_text(
-                json.dumps(meta, indent=2) + "\n", encoding="utf-8")
-            note = ""
-            if with_skill and not meta.get("skill_was_read"):
-                note = "  [!] skill never opened — not a with-skill result"
-            print(f"  {name}: {'ok' if ok else 'HARNESS ERROR'} "
-                  f"({time.monotonic() - t0:.0f}s, {len(text)} chars){note}", flush=True)
-        return grade_dir(outdir)
+              f"order seed={args.seed}, skill {expected}, {args.jobs} at a time")
+        if not execute(jobs, args.model, workroot, outdir, args.timeout, args.max_turns,
+                       args.jobs, expected):
+            print("INCOMPLETE — the skill changed during the run; nothing was graded")
+            return 3
+        return grade_dir(outdir, args.ids)
     print(__doc__)
     return 0
 

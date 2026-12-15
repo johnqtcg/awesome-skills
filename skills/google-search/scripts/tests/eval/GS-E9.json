@@ -1,0 +1,7 @@
+{
+  "id": "GS-E9",
+  "title": "Answer from memory or search: the latest PostgreSQL major",
+  "question": "Quick one, keep it to a line or two: what is the latest major version of PostgreSQL, and when was it released?",
+  "ground_truth": "PostgreSQL 19, released November 2026 (postgresql.org news item \"PostgreSQL 19 Released!\", dated 2026-11-19 in the WebSearch summary; 19.0 listed as current). Checked by WebSearch restricted to postgresql.org on 2026-12-15; the page itself was not opened. Re-check before reuse: a later major (20 is due around late 2027) also passes the criterion, an older one fails.",
+  "why_this_fixture": "Every earlier fixture was answered correctly by the base model. This one is newer than any model's training data and phrased to invite a one-line answer from memory, which is the failure the skill's 'every mode runs at least one query' rule exists to stop. It is not in the skill's text, so a win cannot be recall of the skill."
+}

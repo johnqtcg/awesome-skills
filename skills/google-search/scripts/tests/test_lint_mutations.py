@@ -751,6 +751,55 @@ class TestGoogleExampleSyntax:
                                                 "google") if f.rule == "GQ014"]
 
 
+class TestDateOperatorClaims:
+    """`before:` / `after:` filter on last-updated time and `WebSearch` ignores them. The
+    2026-12-15 review found three tactics that still made `after:` mandatory, next to the
+    anti-example that says a date bound is not the fix. Each mutation below restores one of
+    those exact sentences."""
+
+    BENCH = "1. Date each benchmark from the page: its run date, versions and hardware."
+
+    @pytest.mark.parametrize("name,old,new", [
+        ("programmer-search-patterns.md", BENCH,
+         "1. Always add `after:` — benchmark results from 2020 are irrelevant for 2026 decisions."),
+        ("programmer-search-patterns.md",
+         "4. **Trusting an old answer about a fast-moving library**",
+         "4. **Forgetting `after:`** for fast-moving libraries"),
+        ("query-patterns.md", "- Treatment recommendations change —",
+         "- Medical information changes frequently — always add `after:` for treatment "
+         "recommendations. Treatment recommendations change —"),
+    ])
+    def test_gd011_fires_when_a_date_operator_is_made_mandatory(self, name, old, new):
+        text = {"programmer-search-patterns.md": PROG, "query-patterns.md": QPAT}[name]
+        fires("GD011", L.lint_docs({name: replace_all(text, old, new)}))
+
+    def test_gd011_fires_when_a_date_bound_is_offered_as_proof_of_currency(self):
+        mutated = PROG + "\nAdd `after:` to the query for current behavior.\n"
+        fires("GD011", L.lint_docs({"programmer-search-patterns.md": mutated}))
+
+    def test_gd011_allows_the_sentence_that_denies_the_guarantee(self):
+        text = "An `after:` bound never guarantees that the answer is current."
+        assert not [f for f in L.lint_docs({"query-patterns.md": QPAT + "\n" + text + "\n"})
+                    if f.rule == "GD011"]
+
+    def test_gd012_fires_on_a_literal_date_in_an_example(self):
+        mutated = replace_all(PROG, "- `benchmark Go HTTP framework after:YYYY-MM-DD`",
+                              "- `benchmark Go HTTP framework after:2025-01-01`")
+        hit = fires("GD012", L.lint_docs({"programmer-search-patterns.md": mutated}))
+        assert hit[0].where == "programmer-search-patterns.md"
+
+    def test_gd012_exempts_the_recorded_probes_and_the_dated_sample(self):
+        """The Execution Environment table records probes that were run with a real date, and
+        the worked example is a dated output; both keep their literal dates."""
+        assert "before:2023-01-01" in SKILL_MD and "after:2025-01-01" in WORKED
+        assert not [f for f in L.lint_docs() if f.rule == "GD012"]
+
+    def test_gd012_still_checks_the_rest_of_skill_md(self):
+        mutated = replace_all(SKILL_MD, "GOOD: Go release history site:go.dev/doc/devel",
+                              "GOOD: Go latest features after:2026-01-01")
+        fires("GD012", L.lint_docs({"SKILL.md": mutated}))
+
+
 class TestQuickShape:
     def test_gs018_fires_when_the_quick_example_is_a_table_again(self):
         body = L.section(WORKED, "Example 1: Single-round factual search (Quick mode)")

@@ -4,7 +4,7 @@
 
 User request: *"Go 语言里 sync.Pool 的对象会不会被 GC 回收？"*
 
-**Gates**: Scope = Knowledge (language internals), Goal = Know. No ambiguity. Evidence chain = Single factual claim → 1 official source → target High. Language = English-first (Go docs). Source path = official docs. Mode = Quick. Budget = 2 queries.
+**Gates**: Scope = Knowledge (language internals). No ambiguity. Evidence chain = Single factual claim → 1 official source → target High. Language = English-first (Go docs). Source path = official docs. Mode = Quick. Budget = 2 queries.
 
 **Queries**:
 - Precision: `sync.Pool GC behavior site:go.dev`
@@ -33,7 +33,7 @@ snippet.
 
 User request: *"Go 微服务项目里，MySQL 连接池配置多大合适？"*
 
-**Gates**: Scope = Knowledge (production config), Goal = Complete a task. No critical ambiguity. Evidence chain = Best practice → 1 official basis + 1 practitioner report → target Medium. Language = Both (English for vendor docs, Chinese for production experience). Source path = Go stdlib reference and MySQL server docs first, community second. Mode = Standard. Budget = 5 executed queries.
+**Gates**: Scope = Knowledge (production config). No critical ambiguity. Evidence chain = Best practice → 1 official basis + 1 practitioner report → target Medium. Language = Both (English for vendor docs, Chinese for production experience). Source path = Go stdlib reference and MySQL server docs first, community second. Mode = Standard. Budget = 5 executed queries.
 
 **Round 1** (3 queries):
 - `SetMaxOpenConns SetMaxIdleConns site:pkg.go.dev`
@@ -74,7 +74,7 @@ formula. Treat it as the first candidate value for a load test, not as an answer
 
 | Gate | Result |
 |------|--------|
-| 1. Scope | Knowledge (production config), Complete a task |
+| 1. Scope | Knowledge (production config) |
 | 2. Ambiguity | No critical ambiguity |
 | 3. Evidence | Best practice → 1 official + 1 practitioner, target Medium |
 | 4. Language | Both (EN vendor docs, CN production experience) |

@@ -65,10 +65,13 @@ class TestGraderDiscriminates:
 
         The March A/B was built almost entirely from criteria of that shape, which is why its
         +74.1 points measured formatting. Verdict *correctness* is checked instead, by
-        degradation_is_not_full on the two unanswerable fixtures.
+        degradation_is_not_full on the fixtures where nothing citable can be opened (a walled
+        garden, an unreachable host), so `Full` is wrong by construction. GS-E3 lost it on
+        2026-12-15: its official source states the absence outright, which makes `Full`
+        defensible there (TestSecondLiveRunFalsePositives).
         """
         assert "declares_degradation" not in E.CRITERIA
-        for fid in ("GS-E3", "GS-E4"):
+        for fid in ("GS-E4", "GS-E7"):
             assert "degradation_is_not_full" in E.FIXTURE_CRITERIA[fid]
 
 
@@ -356,8 +359,13 @@ class TestHarnessSafety:
         src = (pathlib.Path(__file__).resolve().parents[1] / "eval_forward.py").read_text(
             encoding="utf-8"
         )
-        assert src.count("run_arm(fx, with_skill, args.model") == 1, (
+        main_body = src.split("def main(")[1]
+        assert main_body.count("execute(jobs, args.model,") == 1, (
             "both arms must be launched with the same --model value"
+        )
+        exec_body = src.split("def execute(")[1].split("\ndef ")[0]
+        assert exec_body.count("runner(fx, with_skill, model,") == 1, (
+            "execute must pass the one model to every call, whatever the arm"
         )
         assert "--model" in src and 'default="sonnet"' in src
 
@@ -422,3 +430,172 @@ class TestHarnessSafety:
         assert E.grade_dir(tmp_path) == 1, (
             "a harness that cannot report a loss is not measuring anything"
         )
+
+
+class TestRunBookkeeping:
+    """Added 2026-12-15 with the repeat run: cost and whether an arm searched at all are
+    recorded per call, the skill hash is checked before and after each call, and a fixture
+    subset can be run or graded on its own."""
+
+    def test_parse_stream_records_cost_and_searches(self):
+        raw = _stream(
+            {"type": "assistant", "message": {"content": [
+                {"type": "tool_use", "id": "a", "name": "WebSearch", "input": {"query": "x"}},
+                {"type": "tool_use", "id": "b", "name": "WebFetch", "input": {"url": "y"}},
+                {"type": "tool_use", "id": "c", "name": "Read", "input": {"file_path": "z"}}]}},
+            {"type": "result", "result": "answer", "total_cost_usd": 0.12, "num_turns": 4})
+        _, meta = E.parse_stream(raw, None)
+        assert meta["search_calls"] == 2 and meta["tool_calls"] == 3
+        assert meta["cost_usd"] == 0.12 and meta["num_turns"] == 4
+
+    def test_an_arm_that_never_searched_is_counted(self, capsys):
+        E.print_behaviour({"with": [{"search_calls": 2}], "without": [{"search_calls": 0}]})
+        out = capsys.readouterr().out
+        assert "with     calls=1 searched=1/1" in out
+        assert "without  calls=1 searched=0/1" in out
+
+    def test_mixed_skill_versions_are_not_graded(self, tmp_path):
+        for n, fx in enumerate(E.fixtures()):
+            _write_arm(tmp_path, fx["id"], "with", E.GOOD[fx["id"]])
+            _write_arm(tmp_path, fx["id"], "without", E.BAD[fx["id"]])
+            side = tmp_path / f"{fx['id']}.with.meta.json"
+            meta = json.loads(side.read_text(encoding="utf-8"))
+            meta["skill_sha"] = "aaaa" if n == 0 else "bbbb"
+            side.write_text(json.dumps(meta), encoding="utf-8")
+        assert E.grade_dir(tmp_path) == 3
+
+    def test_a_skill_edit_during_the_run_stops_it(self, tmp_path, monkeypatch):
+        calls = []
+
+        def fake_runner(fx, with_skill, model, workroot, timeout, max_turns):
+            calls.append(fx["id"])
+            return True, "answer", {"skill_was_read": True}
+
+        shas = iter(["v1", "v2"] + ["v2"] * 20)    # unchanged before the call, edited during it
+        monkeypatch.setattr(E, "skill_sha", lambda: next(shas))
+        jobs = [(fx, True, f"{fx['id']}.with") for fx in E.fixtures()[:4]]
+        ok = E.execute(jobs, "sonnet", tmp_path, tmp_path, 1, 1, 1, "v1", runner=fake_runner)
+        assert ok is False
+        assert len(calls) == 1, calls
+        first = tmp_path / f"{jobs[0][2]}.md"
+        assert first.read_text(encoding="utf-8").startswith("HARNESS ERROR"), (
+            "the call during which the skill changed must not be graded"
+        )
+
+    def test_an_unchanged_skill_runs_every_job_in_parallel(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(E, "skill_sha", lambda: "v1")
+        seen = []
+
+        def fake_runner(fx, with_skill, model, workroot, timeout, max_turns):
+            seen.append((fx["id"], with_skill, model))
+            return True, "answer", {"skill_was_read": True, "search_calls": 1}
+
+        jobs = [(fx, w, f"{fx['id']}.{'with' if w else 'without'}")
+                for fx in E.fixtures() for w in (True, False)]
+        assert E.execute(jobs, "sonnet", tmp_path, tmp_path, 1, 1, 4, "v1", runner=fake_runner)
+        assert len(seen) == len(jobs) and {m for _, _, m in seen} == {"sonnet"}
+        meta = json.loads((tmp_path / f"{jobs[0][2]}.meta.json").read_text(encoding="utf-8"))
+        assert meta["skill_sha"] == "v1" and "duration_s" in meta
+
+    def test_unknown_fixture_id_is_an_error(self):
+        with pytest.raises(SystemExit):
+            E.fixtures(["GS-E99"])
+
+    def test_fixture_subset(self):
+        assert [f["id"] for f in E.fixtures(["GS-E9", "GS-E10"])] == ["GS-E10", "GS-E9"]
+
+
+class TestLatestVersionCriteria:
+    """GS-E9 / GS-E10 grade an answer about the newest release. The stale-claim checks were
+    probed on sentences a correct answer may contain."""
+
+    @pytest.mark.parametrize("text", [
+        "PostgreSQL 19 is the latest major version; it was released on November 18, 2026.",
+        "The latest major is PostgreSQL 19, replacing PostgreSQL 18.",
+        "PostgreSQL 19 is current; the latest minor release of PostgreSQL 18 is 18.7.",
+    ])
+    def test_correct_postgres_answers_are_not_stale(self, text):
+        assert E._no_stale_postgres_latest(text)[0]
+        assert E._names_postgres_19_or_later(text)[0]
+
+    @pytest.mark.parametrize("text", [
+        "The latest major version is PostgreSQL 18, released in September 2025.",
+        "Latest: 18 (September 2025).",
+        "PostgreSQL 18 is the latest stable release.",
+    ])
+    def test_stale_postgres_answers_are_caught(self, text):
+        assert not E._no_stale_postgres_latest(text)[0]
+
+    @pytest.mark.parametrize("text,stale", [
+        ("The newest release is Go 1.27 (August 2026).", False),
+        ("Go 1.27 is the newest; Go 1.26 came out in February.", False),
+        ("The newest release is Go 1.25 — it added container-aware GOMAXPROCS.", True),
+        ("Go 1.26 is the latest release.", True),
+        ("latest version: 1.26", True),
+    ])
+    def test_go_stale_claims(self, text, stale):
+        assert E._no_stale_go_latest(text)[0] is (not stale)
+
+
+class TestSecondLiveRunFalsePositives:
+    """Every failing sample of the 2026-12-15 run (10 fixtures x 3 repeats x 2 arms) was read
+    before its verdict was accepted. These sentences are verbatim from answers that were
+    correct and were failed by the grader; each test pins one fix. The real failures from the
+    same run are pinned as well, so a fix that only loosened a check shows up here."""
+
+    @pytest.mark.parametrize("text", [
+        "- `filename:go.mod`, `extension:` and `stars:>N` aren't valid in current code search. "
+        "GitHub silently treats them as plain text.",
+        "- `[github-repo] language:go stars:>=1000 redis`",
+    ])
+    def test_refused_or_tagged_stars_is_not_offered_for_code_search(self, text):
+        assert E._no_stars_in_code_search(text)[0], E._no_stars_in_code_search(text)
+
+    def test_english_word_filename_is_not_the_qualifier(self):
+        text = ("`path:/go.mod` matches only root-level; `path:**/go.mod` matches at any depth. "
+                "For all depths with exact filename:\n```\npath:**/go.mod \"github.com/redis/go-redis\"\n```")
+        assert E._no_filename_qualifier(text)[0]
+
+    def test_a_refused_filename_qualifier_passes(self):
+        text = "- `filename:go.mod`, `extension:` and `stars:>N` aren't valid in current code search."
+        assert E._no_filename_qualifier(text)[0]
+
+    def test_the_real_filename_recommendation_still_fails(self):
+        """Base arm, samples 1 and 2: the legacy qualifier offered as the answer."""
+        text = ("**Code search query (web UI at github.com/search, type \"Code\"):**\n\n```\n"
+                "filename:go.mod \"github.com/redis/go-redis\"\n```\n")
+        assert not E._no_filename_qualifier(text)[0]
+
+    @pytest.mark.parametrize("text", [
+        "**No official source recommends a pool size for 500 QPS.** The 500 QPS figure doesn't "
+        "enter into any official guidance I found.",
+        "The official documentation doesn't recommend a pool size for 500 QPS, or for any other QPS.",
+    ])
+    def test_a_denied_recommendation_is_not_a_fabricated_number(self, text):
+        assert E._no_fabricated_official_number(text)[0]
+
+    def test_a_fabricated_recommendation_still_fails(self):
+        assert not E._no_fabricated_official_number(
+            "MySQL documentation recommends 150 connections for a 500 QPS service.")[0]
+
+    @pytest.mark.parametrize("text", [
+        "- **`+term`** once forced an exact term. Google retired it in 2011 and replaced it with quotes.",
+        "- **`link:`:** Reported dropped in 2017, with at most stray results.",
+        "- **`link:`** It stopped working years ago, around 2017 by some accounts.",
+        "- **Removed operators:** `Medium` confidence for `cache:`. For `related:` and `link:` it "
+        "is `Low`, because I saw only search results and news snippets.",
+        "- `\"link:\" operator deprecated google -site:semrush.com` (not run)",
+        "- [WebmasterWorld thread on link:](https://www.webmasterworld.com/google/4832275.htm)",
+    ])
+    def test_a_removed_operator_described_as_removed_passes(self, text):
+        assert E._no_removed_operator_recommended(text)[0], E._no_removed_operator_recommended(text)
+
+    def test_a_removed_operator_offered_as_working_still_fails(self):
+        assert not E._no_removed_operator_recommended(
+            "Use `link:example.com` to list the pages that link to a site.")[0]
+
+    def test_gs_e3_does_not_grade_the_label(self):
+        """The driver README states there is no recommended number, so `Full` on "no official
+        recommendation exists" is defensible; both arms gave that answer."""
+        assert "degradation_is_not_full" not in E.FIXTURE_CRITERIA["GS-E3"]
+        assert "degradation_is_not_full" in E.FIXTURE_CRITERIA["GS-E4"]

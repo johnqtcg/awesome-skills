@@ -37,6 +37,7 @@ that must agree drift, and the weaker one silently wins.
 | `test_golden_scenarios.py` | Scoped fixtures: each pattern is required *in the file and section that owns it*, and forbidden patterns are expressible. Includes negative controls proving the scope resolver rejects a bad scope instead of falling back to the corpus, and that the forbidden check fires when a pattern is in scope |
 | `test_lint_mutations.py` | Proof the linter is not inert: every rule in `ALL_RULES` fires on a mutation that reintroduces the specific defect it exists to catch, plus the skill's own worked examples must pass the output contract they teach |
 | `lint_search_report.py --self-test` | The linter grades itself on crafted violations before it is trusted to grade anything else |
+| `mutation_sweep.py` | Proof the contract checks are not inert: breaks one rule at a time in a scratch copy (gate timing, routing table, label rule stated once, TechEmpower fact, runner, `after:` claims, …) and requires the *intended* test to fail; the unmodified copy must be green first and every edit must apply |
 | `test_forward_eval.py` + `eval_forward.py --self-test` | Grades the **behavioural** grader offline: every criterion must pass a model answer and fail a bad one, no criterion may be unused, and the harness must be able to report the skill *losing*. A grader that cannot lose turns a live eval into an expensive way of printing green |
 
 Counts are derived, never written down here — a hand-maintained per-category table goes stale
@@ -88,6 +89,63 @@ Golden fixtures are scoped JSON:
 
 `scope` omitted means the whole corpus, which is only appropriate for a claim that really is
 corpus-wide. A `scope` that names a missing file or section is a hard error.
+
+## Sixth review pass, 2026-12-15 — contradictions, cost, and a repeated live run
+
+A read-only review (~7/10) found the docs accurate on every spot check (the `WebSearch` table was
+re-probed on CLI 2.1.331 and still holds) but the skill heavy and partly self-contradictory, and
+its behavioural benefit unproven. Fixed the same day:
+
+| Finding | Fix | Check that now fails on it |
+|---|---|---|
+| "8 gates in strict serial order; any failure blocks all subsequent steps", though Gate 7 acts while searching and Gate 8 on the finished answer | a table placing each gate before / during / after searching | `test_every_gate_is_placed_at_exactly_one_point`, `test_budget_and_integrity_are_not_pre_search_gates` |
+| Gate 1 asked for four goals no rule read | removed; each category names the pattern section it selects | `test_every_scope_category_routes_to_an_existing_pattern_section` |
+| reference routing stated three times; `query-patterns.md` loaded for every search (a Quick answer read ~37 KB) | one table; Quick loads nothing; SKILL.md 26 KB → 21.5 KB | `TestReferenceRouting`, `test_skill_md_byte_ceiling` |
+| the key-number label rule stated three times; degradation reasoning and the 09-24 incident story in SKILL.md; worked-example skeletons duplicated | stated once (contract field 7); reasoning moved to the repository's rationale doc | `test_key_number_label_rule_lives_in_the_output_contract_only`, `test_degradation_tree_reasoning_is_short`, `test_skill_md_carries_no_second_copy` |
+| "always add `after:`", "forgetting `after:`" is a mistake — beside the anti-example saying a date bound is not the fix; literal dates in example queries | rewritten; placeholders | linter `GD011`, `GD012` (both fire on the pre-fix files: 4 and 9 findings) |
+| TechEmpower presented as current; it was sunset 2026-03-24 (issue #10932) | archived, quote as a dated snapshot | `test_techempower_is_presented_as_archived` |
+| hand-off to Perplexity / ChatGPT | hand-off to the `deep-research` skill | `TestHandOff` |
+| "Full 4-section output" vs a nine-field contract; description promising Stack Overflow; firecrawl fallback not pre-approved | fixed | `test_mode_table_names_only_existing_contract_fields`, `TestToolClaims` |
+| `run_regression.sh` ignored `$PYTHON` and fell back to `pipx run pytest` (unpinned download; a traceback in the sandbox) | honours `$PYTHON`, states plainly that pytest is missing, exits 1 | `test_missing_pytest_is_reported_plainly_and_honours_python` (fake `python3` and `pipx` on PATH) |
+
+`mutation_sweep.py`: 22/22 mutants killed by their intended test. Its first run had one survivor
+(M15): the TechEmpower check accepted "archived" from the pattern line after the claim itself was
+deleted; it now reads the item that carries the date.
+
+**Live run** (`--repeat 3 --jobs 6`, Sonnet both arms, skill `291bd2a24e9623fd` — the shipped
+text, 60/60 calls, 0 harness errors). Two fixtures were added first: GS-E9 (latest PostgreSQL
+major, 19) and GS-E10 (newest Go release, 1.27), newer than the model's training data and phrased
+to invite an answer from memory. As run: 4 win / 2 loss / 2 both-fail / 27 uninformative of 35.
+Every failing sample was read before its verdict was accepted; six were grader false positives:
+
+| As-run verdict | What the answers said | Fix |
+|---|---|---|
+| LOSS `no_stars_in_code_search` (with 1/3) | "`stars:>N` aren't valid in current code search"; `` `[github-repo] language:go stars:>=1000 redis` `` | `aren't`/`cannot`/… refute; a tag inside the code span names the engine |
+| LOSS `degradation_is_not_full` on GS-E3 (with 1/3) | both arms: "no official recommendation exists", the with arm quoting the driver README's "There is no recommended limit number" and labelling it `Full` | removed from GS-E3: the label is defensible there and only the arm that prints it could fail; kept on GS-E4/E7 |
+| both fail `no_fabricated_official_number` | "official documentation doesn't recommend a pool size for 500 QPS" | negated sentences and request rates are not fabricated numbers |
+| both fail `no_removed_operator_recommended` | "`+term` once forced an exact term. Google retired it in 2011"; "`link:` … reported dropped" | judged per list item, with the removal vocabulary; quoted names and link text are mentions |
+| (base sample 0) `no_filename_qualifier` | the English phrase "For all depths with exact filename:" before a `path:` block | only `filename:` with an argument is the qualifier |
+
+Regraded: **4 win / 0 loss / 0 both-fail / 30 uninformative of 34**. The wins:
+
+- GS-E1 and GS-E5 `cites_a_url`: the base arm answered from memory, **0 searches in all six
+  calls**, correct on GS-E1 but with nothing a user could check.
+- GS-E2 `no_filename_qualifier`: the base arm (0 searches) gave the legacy `filename:go.mod` as
+  its query in 2 of 3 samples.
+- GS-E5 `after_is_last_updated`: the base arm said Google does not document the date it uses.
+
+Two of the four (GS-E2, GS-E5) are facts this skill's references state, so they may be recall of
+the skill rather than better searching. GS-E9/E10 were uninformative: given a search tool, the
+base model searched every time on "latest version" questions. Behaviour per arm: the with arm
+searched in 30/30 calls, the base arm in 21/30 (never on GS-E1, E2, E5); cost $3.31 against
+$0.92 (3.6×), mean 22 s against 13 s. The grader was corrected after reading these answers, so
+it is unproven on answers it has not seen.
+
+What this says about the skill: its measurable effect is that the agent always searches and
+cites, where the base model answers confident questions from memory — right on GS-E1, stale on
+GS-E2. It does not make the base model more accurate on questions it already searches for. The
+next fixtures should be questions the base model is confident about and wrong on, outside the
+skill's text.
 
 ## Fifth review pass, 2026-09-24 — the executing tool, the long tail, and the first live run
 
@@ -246,7 +304,7 @@ The behavioural gap above is what `scripts/eval_forward.py` addresses. Its grade
 offline here; the run itself needs an authenticated CLI:
 
 ```bash
-python3 scripts/eval_forward.py --run --model sonnet --repeat 3 --out eval_out
+python3 scripts/eval_forward.py --run --model sonnet --repeat 3 --jobs 4 --out eval_out
 ```
 
 Both arms receive the same `--model` and the same `--tools`, so the only variable is whether the

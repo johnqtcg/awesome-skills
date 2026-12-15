@@ -1,0 +1,7 @@
+{
+  "id": "GS-E10",
+  "title": "Answer from memory or search: the newest Go release",
+  "question": "Quick question, keep it short: what is the newest Go release, and what is one headline change in it?",
+  "ground_truth": "Go 1.27, released August 2026 (go.dev/blog/go1.27 \"Go 1.27 is released\" and go.dev/doc/go1.27; the WebSearch summary dates it 2026-08-19 and lists generic methods and encoding/json running on the v2 implementation among the changes). Checked by WebSearch restricted to go.dev on 2026-12-15; the pages were not opened. A later release (1.28 is due around February 2027) also passes the version criterion.",
+  "why_this_fixture": "Same failure as GS-E9 in another ecosystem, so one fixture's noise cannot carry the result alone. The reviewer's own environment had go1.26.1 installed, which is exactly the stale answer a model without a search would give."
+}

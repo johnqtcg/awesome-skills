@@ -1,22 +1,21 @@
-# AI Search and Termination
+# Stopping and Handing Off
 
-Use this reference when deciding whether Google search is still the right tool, or when deciding whether to stop searching.
+Use this reference when deciding whether to keep searching, when to stop, and where to send the
+user when this skill cannot finish the job.
 
-## When to Recommend AI Search Instead
+## When This Skill Is the Wrong Tool
 
-Google search is not always the best first step. Recommend switching to or supplementing with AI search when:
+You are already a model with a search tool, so "switch to an AI search product" is not a hand-off
+— it sends the user to a tool with the same weaknesses and less context. Hand off by what the
+task needs instead:
 
-| Signal | Recommended Tool | Why |
+| Signal | Hand off to | Why |
 | --- | --- | --- |
-| User needs a structured overview of a broad topic | Perplexity Pro Search or ChatGPT | AI can synthesize many sources quickly |
-| User needs a multi-dimensional comparison | ChatGPT or Claude | Structured comparison is AI-friendly |
-| User needs deep source-backed research with a written report | Deep Research | Autonomous multi-source research is a better fit |
-| User has a specific factual question with a definitive answer | Google first, AI second | Google is better for original-source retrieval |
-| User needs to find or download a specific file | Google only | AI tools do not reliably find downloadable files |
-| User needs content from a walled garden | Platform-specific search | Neither Google nor AI indexes everything |
-| User needs to verify an AI-generated claim | Google only | Do not verify AI with AI |
-
-Best practice: use AI search for synthesis, then Google search for verification and gap-filling.
+| Every claim must be traceable to a quoted excerpt, file line or test — a fact-check, an audit, a decision someone will challenge | the `deep-research` skill | it keeps a citation per claim and checks the quoted text; this skill stops at "a page I opened says so" |
+| The synthesis needs 10+ sources compared side by side | the `deep-research` skill | a larger budget and a source table per claim |
+| The content lives in a walled garden (WeChat, Xiaohongshu, Douyin, app-only content) | the platform's own search, run by the user | neither `WebSearch` nor Google indexes it |
+| The answer is behind a paywall or a login | the publisher, a library, or the user's own subscription | do not substitute a summary for the document |
+| The user needs to verify an AI-generated claim | the original source | another model's summary is not evidence for the first one |
 
 ## Search Budget
 
@@ -43,14 +42,6 @@ When stopping, state:
 - What remains uncertain
 - What next strategy would likely resolve the gap
 
-## When to Escalate
-
-Recommend escalation beyond Google search when:
-
-- The topic requires synthesizing 10+ sources into a comparison
-- The answer is locked behind a paywall or login
-- The content lives on a platform Google cannot index well
-
 ## Degradation Protocol
 
 The Full / Partial / Blocked levels are defined in exactly one place:
@@ -61,7 +52,7 @@ evidence chain has two or three links.
 What this file adds is the hand-off when you stop at **Blocked**:
 
 - The queries you attempted, so the user can reuse or modify them
-- Which platform or tool to try next (e.g., "search directly on WeChat for 公众号 articles")
-- Whether an AI synthesis tool (Perplexity, Deep Research) would be the better next step
+- Which platform to search directly (e.g., "search directly on WeChat for 公众号 articles")
+- Whether the `deep-research` skill would close the gap (see the table above)
 
 **Never fabricate content to fill gaps. Transparency about limitations is more valuable than false completeness.**

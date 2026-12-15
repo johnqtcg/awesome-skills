@@ -43,7 +43,7 @@ Patterns:
 
 Tactics:
 
-- Add dates early for unstable topics
+- For unstable topics, add a date bound to the reusable query early to trim stale pages, and still date each claim from the page it came from
 - Search both the entity name and the exact product, event, or policy name
 - Cross-check official statements against at least one reputable independent source
 
@@ -223,7 +223,7 @@ Tactics:
 
 - NEVER rely on blog posts or social media for medical claims — use official health bodies (NIH, WHO, NHC)
 - For drug information, go to the regulatory body's approved label, not a pharmacy website
-- Medical information changes frequently — always add `after:` for treatment recommendations
+- Treatment recommendations change — take the date from the guideline's own publication or review date. An `after:` bound in the reusable query trims pages nobody has updated; it does not date the recommendation
 - Separate clinical evidence from patient experiences
 
 ## Finance and Business

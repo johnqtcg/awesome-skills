@@ -1,57 +1,54 @@
 ---
 name: google-search
-description: Use when the user wants help finding information through Google or Google-style web search and expects more than raw links. Handle current facts, public-information lookups, official documents, tutorials, reports, tools, materials, or source discovery by classifying the search goal, generating precise queries, executing search, ranking sources, cross-checking key claims, and returning a concise conclusion plus reusable search strings. Also use for programmer-specific searches (error debugging, official docs, GitHub code search, Stack Overflow, RFC lookup, benchmarks). When every claim must be traceable to a quoted excerpt, file line or test — a fact-check or decision that will be challenged, an audit — use deep-research instead.
+description: Use when the user wants help finding information through Google or Google-style web search and expects more than raw links. Handle current facts, public-information lookups, official documents, tutorials, reports, tools, materials, or source discovery by classifying the search goal, generating precise queries, executing search, ranking sources, cross-checking key claims, and returning a concise conclusion plus reusable search strings. Also use for programmer-specific searches (error debugging, official docs, GitHub code search, RFC lookup, benchmarks, and Stack Overflow queries, which are handed to the user because the search tool cannot reach Stack Overflow). When every claim must be traceable to a quoted excerpt, file line or test — a fact-check or decision that will be challenged, an audit — use deep-research instead.
 allowed-tools: Read, Grep, Glob, WebSearch, WebFetch
 ---
 
 # Google Search
 
-## Quick Reference
-
-| If you need to… | Go to |
-|---|---|
-| Mode budgets: Quick (1–2 queries) / Standard (3–5) / Deep (5–8) | §6 Execution Mode Gate |
-| Know which operators the `WebSearch` tool actually honours | Execution Environment |
-| Search for Go / Python / JS errors, API docs, or RFCs | Load `references/programmer-search-patterns.md` |
-| Search Chinese-language sources (Baidu, Zhihu, WeChat) | Load `references/chinese-search-ecosystem.md` |
-| Search on a fast-changing / conflict-prone topic | Load `references/high-conflict-topics.md` |
-| Evaluate source quality or resolve conflicting sources | Load `references/source-evaluation.md` |
-
 ## Overview
 
-Use this skill to turn vague search requests into a disciplined search-and-verification workflow. Default to doing the search work for the user first, then give them the reusable Google queries and refinement strategy if they want to continue manually.
+Turn a vague search request into a bounded search whose conclusion rests on pages you opened.
+Do the search for the user and answer it, then hand back the reusable Google queries so they can
+continue in Google themselves — those queries are part of every answer, not an optional extra.
+
+## References
+
+Load a reference only when its row applies. Quick mode needs none of them.
+
+| When | Load | For |
+|---|---|---|
+| Standard or Deep mode | `references/query-patterns.md` | Primary / Precision / Expansion variants, the pattern section for the Gate 1 category, the refinement loop |
+| Programmer search | `references/programmer-search-patterns.md` | error-message normalisation, official-doc `site:` targets, GitHub's two search engines, Google operator support tiers |
+| Judging whether sources are strong enough, or sources conflict | `references/source-evaluation.md` | source ranking, conflict precedence, the closed label lists for key numbers |
+| Chinese-language or China-centric topic | `references/chinese-search-ecosystem.md` | content Google cannot reach, Chinese `site:` targets, content-farm filtering |
+| War, election, disaster, market move or any other fast-changing event | `references/high-conflict-topics.md` | scope lock, wartime claim tiers, the casualty query bundle |
+| Deciding to stop, or handing off at Blocked | `references/ai-search-and-termination.md` | stop conditions, round budgets, the Blocked hand-off |
+| First use, or checking a report's shape | `references/worked-examples.md` | complete Quick and Standard outputs |
 
 ## Mandatory Gates
 
-Gates execute in strict serial order. Any gate failure blocks all subsequent steps.
+The eight gates apply at three different points, so they are not a checklist to finish before
+searching:
 
-```
-1) Scope         2) Ambiguity     3) Evidence      4) Language
-   Classification → Resolution   → Requirements  → Detection
-   │                │               │               │
-   category+goal    unclear?        what proof?     EN/CN/Both?
-   → classify       → STOP+ASK     → define chain  → set strategy
-        │                │               │               │
-        5) Source       6) Mode         7) Budget       8) Execution
-           Path       →    Selection  →    Control   →    Integrity
-           │               │               │               │
-           official first? Quick/Std/Deep  max queries     actually searched?
-           → rank sources  → auto-select   → enforce       → report honestly
-```
+| When | Gates | What can stop the work |
+|---|---|---|
+| Before the first query | 1 Scope · 2 Ambiguity · 3 Evidence · 4 Language · 5 Source path · 6 Mode | Gate 2 only: ask the user instead of searching |
+| While searching | 7 Budget | an exhausted budget ends the search, not the answer |
+| When writing the answer | 8 Execution integrity, then Honest Degradation | nothing: an unmet evidence chain lowers the degradation level |
+
+In Quick mode, make the Gate 1–6 decisions in one line of your own reasoning and print no gate log.
 
 ### 1) Scope Classification Gate
 
-Map the request into one primary category and one goal before writing any query.
+Map the request to one category. The category picks the pattern section to use:
 
-**Categories**:
-- Information: news, facts, latest status, company or person updates
-- Knowledge: tutorials, best practices, explainers, research, official docs
-- Materials: PDFs, reports, templates, images, datasets, downloads
-- Tools: apps, services, plugins, utilities, alternatives
-- Public-information lookup: public records, bios, publications, profiles
-- Programmer search: error debugging, API docs, code examples, benchmarks, RFCs
-
-**Goals**: Know | Learn | Create | Complete a task
+- Information: news, facts, latest status, company or person updates → `query-patterns.md` § Information and News
+- Knowledge: tutorials, best practices, explainers, research, official docs → `query-patterns.md` § Official Docs and Standards
+- Materials: PDFs, reports, templates, images, datasets, downloads → `query-patterns.md` § Reports, PDFs, and Research
+- Tools: apps, services, plugins, utilities, alternatives → `query-patterns.md` § Tools and Software
+- Public-information lookup: public records, bios, publications, profiles → `query-patterns.md` § Public-Information Lookups
+- Programmer search: error debugging, API docs, code examples, benchmarks, RFCs → `programmer-search-patterns.md`
 
 ### 2) Ambiguity Resolution Gate
 
@@ -68,7 +65,8 @@ just as easy to correct.
 
 ### 3) Evidence Requirements Gate
 
-Before writing any query, define the minimum evidence chain needed to support the conclusion at the expected confidence level. This determines **what to search for**, not just **how to search**.
+Before writing any query, define the minimum evidence chain the conclusion needs. It decides
+**what to search for**, not just how.
 
 Confidence is always one of exactly three values — `High`, `Medium`, `Low`. Never invent an
 intermediate label such as "Medium-High"; if you are between two levels, take the lower one.
@@ -82,24 +80,20 @@ intermediate label such as "Medium-High"; if you are between two levels, take th
 | Person or entity identification | 2+ independent public records with cross-match; linkage stays an inference unless a source states it | Medium |
 | Disputed or fast-moving topic | 3+ sources from different tiers + conflict resolution; label every claim separately and give ranges, not point values | Low |
 
-**How to use**: After classifying the question (Gate 1) and resolving ambiguity (Gate 2), map it to one row above. The evidence chain sets the minimum sources you must find — do not write the conclusion until the chain is satisfied, or explicitly degrade (see Honest Degradation).
-
-If the evidence chain cannot be satisfied after the query budget is exhausted, degrade to Partial or Blocked rather than presenting an unsupported conclusion.
+Do not write the conclusion until the chain is satisfied. If the budget runs out first, the
+answer is Partial or Blocked (Honest Degradation), never an unsupported Full.
 
 ### 4) Language Detection Gate
 
-Determine the primary search language based on the evidence chain requirements:
 - English-first: global technology, open-source, RFCs, vendor docs, academic papers
 - Chinese-first: China-specific policy, domestic companies, local regulations
 - Both (paired queries): engineering best practices, production experience, mixed topics
 
-Read `references/chinese-search-ecosystem.md` when Chinese sources are needed.
-
 ### 5) Source Path Gate
 
-Choose the source path before exploring broad results. Prefer the source, not commentary about the source.
+Choose the source path before exploring broad results. Prefer the source, not commentary about
+the source:
 
-Default ranking:
 1. Official site, official account, original publisher, original document
 2. Primary data, paper, PDF, filing, release notes, standards body
 3. Reputable media or institutions that cite original material correctly
@@ -108,11 +102,9 @@ Default ranking:
 
 Use domain constraints early when the right source family is obvious.
 
-Read `references/source-evaluation.md` for full ranking and conflict-resolution rules.
-
 ### 6) Execution Mode Gate
 
-Auto-select mode based on task signals, then state the selection in output:
+Auto-select the mode from the task signals and state it in the output:
 
 | Signal | → Mode |
 |--------|--------|
@@ -124,28 +116,23 @@ Auto-select mode based on task signals, then state the selection in output:
 | High-conflict topic (war, election, disaster) | Deep |
 | Multi-source comparison or research report | Deep |
 
-**Mode definitions**:
-
 | Mode | Queries | Cross-check | Output |
 |------|---------|-------------|--------|
-| Quick | 1–2 | Not required if source is official/primary | Conclusion + ≥2 reusable queries |
-| Standard | 3–5 | 2 independent sources for key claims | Full 4-section output |
-| Deep | 5–8 | 3+ sources, explicit conflict resolution | Full output + source comparison table |
+| Quick | 1–2 | Not required if source is official/primary | Output Contract fields 1–3, 7, 8 in four lines |
+| Standard | 3–5 | 2 independent sources for key claims | Output Contract fields 1–8 |
+| Deep | 5–8 | 3+ sources, explicit conflict resolution | Output Contract fields 1–8 + source comparison table |
 
 If the user explicitly requests a specific mode, use that mode.
 
-**Quick Mode Fast Path**: When signals clearly point to Quick mode (simple factual question, single-answer expected), collapse gates 1–8 into a single-line internal check and skip gate execution log in the output. Do NOT output per-gate logs for Quick mode — go straight to queries and conclusion.
-
 ### 7) Budget Control Gate
 
-Enforce bounded query budgets per mode:
+Executed queries are capped per mode:
 - Quick: max 2 queries
 - Standard: max 5 queries (Round 1: 3, Round 2: 2)
 - Deep: max 8 queries (Round 1: 3, Round 2: 3, Round 3: 2)
 
-If the budget is exhausted without a satisfactory answer, **stop searching** and report what was found, what remains uncertain, and what next strategy would resolve the gap.
-
-Read `references/ai-search-and-termination.md` for escalation and termination rules.
+If the budget is exhausted without a satisfactory answer, **stop searching** and report what
+was found, what remains uncertain, and what next strategy would resolve the gap.
 
 ### 8) Execution Integrity Gate
 
@@ -156,18 +143,18 @@ Never claim a search was performed unless it actually ran.
 - Distinguish between "I found X" and "search snippet mentions X."
 - Never report that a filter applied unless the results show it did. A `site:` query whose
   results come from other hosts ran *unfiltered* — see Execution Environment.
-- **This skill is not a source.** Its references tell you how to search; they are not evidence
-  for the answer, including answers about search operators. Every mode, Quick included, runs at
-  least one query, and a `Full` verdict rests on a page opened in this session. In the first live
-  eval (2026-09-24) an agent answered "no live search needed, the skill's own reference answers
-  it" and returned `Quick · Full` with no URL — a Full verdict with nothing a user could check.
+- **This skill is not a source.** Its references tell you how to search, not what is true —
+  including about search operators. Every mode, Quick included, runs at least one query, and a
+  `Full` verdict rests on a page opened in this session.
 
 ## Execution Environment — `WebSearch` Is Not Google
 
 The reusable queries this skill hands back are Google syntax, for the user to run in Google. The
 queries **you** execute go through Claude Code's `WebSearch` tool, which is a different engine
-with different behaviour. Measured 2026-09-24 on Claude Code 2.1.281, one sample per probe — if
-results look different, re-probe rather than trust this table:
+with different behaviour. Measured 2026-09-24 on Claude Code 2.1.281, one sample per probe; the
+`before:`, `site:stackoverflow.com` and `allowed_domains: ["stackoverflow.com"]` rows were
+re-checked on 2026-12-15 on 2.1.331 with the same result. If results look different, re-probe
+rather than trust this table:
 
 | In the executed query | Observed in `WebSearch` | Probe |
 |---|---|---|
@@ -188,8 +175,9 @@ Rules that follow:
    `site:` or `allowed_domains` constraint was not honoured, the results are unfiltered: say so
    under Evidence chain status and do not treat them as coming from the site you asked for.
 3. **Date operators carry no weight in an executed query.** `WebSearch` ignores them, so the date
-   of every time-sensitive claim comes from the page you opened. Keep `after:` in the reusable
-   queries — it does work in Google.
+   of every time-sensitive claim comes from the page you opened. `after:` still belongs in the
+   reusable queries, where Google applies it — as noise reduction on last-updated time, not as
+   proof that a page is recent.
 4. **Stack Overflow is unreachable from here.** Do not cite a Stack Overflow page you could not
    open, and never present a dev.to or Medium result returned for a `site:stackoverflow.com` query
    as Stack Overflow content. Go to the official docs, the project's GitHub issues, or the
@@ -200,17 +188,15 @@ Rules that follow:
 
 ## Workflow
 
-After passing all gates:
-
-1. **Build Query Sets** — Prepare Primary, Precision, and Expansion variants (Quick mode may prepare only the first two, since it can execute at most two). Preparing a variant is not executing it: the Gate 7 budget caps executed queries only, and a prepared-but-unrun variant is reported as a reusable query marked `not run`. Read `references/query-patterns.md` for category-specific patterns. For programmer searches, read `references/programmer-search-patterns.md`.
-
-2. **Execute and Triage** — Search with the strongest query first, then refine based on results. Open first-party or original sources before commentary. If the first pass is weak, reformulate by changing one variable at a time (see Refinement Loop in query-patterns.md).
-
-3. **Evaluate and Cross-Check** — Treat results as candidate evidence, not truth. For each important source, judge: originality, recency, directness, specificity, independence. Read `references/source-evaluation.md` for full evaluation protocol.
-
-4. **Write the Answer** — Follow the Output Contract below.
-
-For high-conflict and high-change topics (wars, elections, disasters), read `references/high-conflict-topics.md` for stricter scope-locking and source-tiering.
+1. **Build query sets** — Primary, Precision and Expansion variants (Quick prepares only the
+   first two, since it can run at most two). Preparing a variant is not running it: the Gate 7
+   budget caps executed queries only, and a prepared-but-unrun variant is reported as a reusable
+   query marked `not run`.
+2. **Execute and triage** — run the strongest query first. Open first-party or original sources
+   before commentary. If the first pass is weak, change one variable at a time.
+3. **Evaluate and cross-check** — treat results as candidate evidence, not truth. For each
+   important source judge originality, recency, directness, specificity and independence.
+4. **Write the answer** — Gate 8, Honest Degradation, then the Output Contract.
 
 ## Content Access Resilience
 
@@ -227,7 +213,9 @@ Recognize blocked responses:
 
 When `WebFetch` fails, try these in order:
 
-1. **Firecrawl** — If the `firecrawl-scrape` skill is available, use it (handles JS rendering and anti-bot)
+1. **Firecrawl** — if a `firecrawl-scrape` skill is installed, it can render the page. It sends
+   the URL to an outside service and is not pre-approved by this skill, so the user is asked
+   first; in a non-interactive run it is denied — go straight to step 2.
 2. **Snippet-only mode** — Use search snippets as evidence, but explicitly label: "Based on search snippet, not full page content"
 3. **Platform-specific** — Tell the user which platform to search directly (e.g., "This StackOverflow page requires browser access")
 
@@ -260,13 +248,11 @@ When degraded to snippet-only, the answer must:
 
 5. **Using Google for topics better served by platform-specific search** — WeChat articles, Xiaohongshu reviews, and Douyin content are not well-indexed by Google. Tell the user which platform to search directly.
 
-6. **Verifying an AI-generated claim with another AI tool** — use Google to find original sources. Do not verify AI with AI.
+6. **Verifying an AI-generated claim with another AI tool** — find the original source. Another model's summary is not evidence for the first one.
 
 7. **Searching indefinitely without stopping** — respect the query budget. 8 queries without a satisfactory answer means the problem is framing, not insufficient searching.
 
-8. **Omitting confidence and source-tier labels on key numbers** — every key numeric claim must carry both labels. If you cannot label it, do not present it as settled.
-
-9. **Assuming a filter worked because you typed it** — `site:stackoverflow.com` in `WebSearch` returns dev.to and GitHub pages with no error. A result list you did not check against the filter is an unfiltered result list.
+8. **Assuming a filter worked because you typed it** — `site:stackoverflow.com` in `WebSearch` returns dev.to and GitHub pages with no error. A result list you did not check against the filter is an unfiltered result list.
 
 ## Honest Degradation
 
@@ -276,14 +262,14 @@ When search results are insufficient, degrade explicitly:
 |-------|-----------|--------|
 | **Full** | The Gate 3 evidence chain is satisfied **and** its sources answer the question asked, directly, at the row's target confidence | Provide direct conclusion with full evidence, citing the page you opened |
 | **Partial** | Only derivative or stale sources available | Provide qualified answer + what remains uncertain + next search strategy |
-| **Blocked** | No relevant results after budget exhaustion, or content is behind paywall/walled garden | State explicitly what was not found + recommend platform-specific search or AI synthesis tool |
+| **Blocked** | No relevant results after budget exhaustion, or content is behind paywall/walled garden | State explicitly what was not found + the platform to search directly, or the deep-research skill when a larger, citation-checked search could close the gap |
 
 **Decision tree**:
 
 ```
 Did the budget run out with no relevant evidence at all,
 or is the content behind a paywall / inside a walled garden?
-  → YES → Blocked (state what was not found + platform/tool recommendation)
+  → YES → Blocked (state what was not found + where to look next)
   → NO  → Is every link of the Gate 3 evidence chain satisfied?
            → NO  → Partial (name the missing link; do not upgrade on the
                             strength of the links you did get)
@@ -294,35 +280,21 @@ or is the content behind a paywall / inside a walled garden?
                                       answer an adjacent question)
 ```
 
-Ask about total failure first. Every Blocked case is also a case of an unsatisfied evidence
-chain, so testing the chain first would route "budget exhausted, nothing found" to Partial and
-leave Blocked unreachable — a Partial promises a qualified answer, which is precisely what you
-do not have.
-
-The chain question comes before the source question because a strong source answering an
-*adjacent* question is the most common way a Partial gets mislabeled Full: Gate 3 asked for an
-official basis plus a practitioner report, one of the two is missing, and the official page that
-does exist is about something else. Standard and Deep chains have two or three links, so checking
-only the strongest source cannot tell you the chain is complete. And the final branch matters
-for the rows whose chain is not official-tier at all — a technology comparison is Full on two
-independent benchmarks with disclosed methodology, at target confidence `Medium`.
-
-Never guess to fill gaps. State uncertainty clearly.
+Ask about total failure first, or Blocked can never be reached. Check the whole chain before
+judging the sources: a strong official page that answers an adjacent question is the usual way a
+Partial gets labelled Full. Never guess to fill gaps.
 
 ## Safety Rules
 
 1. For public-information lookups, use public sources only and separate fact from inference.
 2. Never present identity linkage (two records = same person) as confirmed unless sources make it explicit.
 3. When sources conflict, explain the conflict rather than picking a side silently.
-4. For high-conflict topics, follow the full protocol in `references/high-conflict-topics.md`.
-5. Every key numeric claim must carry both a confidence label and a source-tier label.
-6. If the evidence is weak, say so and provide the next search strategy instead of guessing.
-7. Public-information lookup covers a person's **public role** — publications, official
+4. Public-information lookup covers a person's **public role** — publications, official
    positions, filings, press statements. Do not assemble a profile of a private individual (home
    address, phone number, family members, daily movements, or tying an anonymous handle to a real
    name), even when each piece is public on its own: the aggregation is the harm. Decline that
    part and say why.
-8. Do not route the user to pirated copies. For books, courses, and paid reports, point to the
+5. Do not route the user to pirated copies. For books, courses, and paid reports, point to the
    publisher, a library, or the author's own page rather than to netdisk search engines.
 
 ## Output Contract
@@ -337,7 +309,7 @@ Every completed use of this skill must include the fields below. Fields are grad
 | 4 | **Evidence chain status** — which links satisfied, which missing | MAY | MUST | MUST |
 | 5 | **Key evidence** — strongest sources, what each contributed, cross-check source | MAY | MUST | MUST |
 | 6 | **Source assessment** — credibility, gaps, stale dates, disagreements, confidence justification | MAY | SHOULD | MUST |
-| 7 | **Key numbers** — `value + date + confidence + source tier`. Both labels must be taken verbatim from the canonical lists in `references/source-evaluation.md` § Numeric Claim Labels — do not coin new ones | MUST (if numbers exist) | MUST (if numbers exist) | MUST (if numbers exist) |
+| 7 | **Key numbers** — every key number carries `value + date + confidence + source tier`. Both labels must be taken verbatim from the canonical lists in `references/source-evaluation.md` § Numeric Claim Labels — do not coin new ones; a number you cannot label is not presented as settled | MUST (if numbers exist) | MUST (if numbers exist) | MUST (if numbers exist) |
 | 8 | **Reusable queries** — copyable queries with precision + expansion variants; mark any query you did not execute as `not run`; prefix a query written for GitHub with `[github-code]` or `[github-repo]` | MUST (≥2) | MUST (≥3) | MUST (≥5) |
 | 9 | **Gate execution log** — one-line summary per gate (skip for Quick, recommended for Standard/Deep) | SKIP | SHOULD | SHOULD |
 
@@ -358,38 +330,3 @@ Reusable queries: `<precision query>`, `<primary query>`
 — so if the metadata is outgrowing the answer, the fix is to compress each field to one line,
 not to delete fields. An answer with no labels, no cited URL and no reusable queries has not
 used this skill; it has just answered the question.
-
-## Load References Selectively
-
-For every search task, before building queries:
-→ Load `references/query-patterns.md` for core query construction patterns (Primary / Precision / Expansion variants), category-specific operators, and one-variable-at-a-time refinement strategy.
-
-When the search category is Programmer search (error debugging, API docs, code examples, benchmarks, RFC lookup):
-→ Load `references/programmer-search-patterns.md` for error message normalization, `site:` operator shortcuts per source type (GitHub, Stack Overflow, official docs), and technical evidence quality criteria.
-
-When evaluating whether sources are strong enough to support a claim, or when sources conflict:
-→ Load `references/source-evaluation.md` for the source ranking table (Official > Academic > Authoritative secondary > …), conflict resolution rules, originality / recency / directness / independence scoring criteria.
-
-When the topic is Chinese-language or China-centric (content lives in Baidu, Zhihu, WeChat, Weibo):
-→ Load `references/chinese-search-ecosystem.md` for content-type-to-source mapping, Chinese-specific search operators, and cross-validation rules for Chinese-only sources.
-
-When the topic involves active conflict, elections, disasters, market moves, or any fast-changing event:
-→ Load `references/high-conflict-topics.md` for stricter scope-locking rules, source-tiering requirements (no single outlet, require independent confirmation), and temporal anchoring conventions.
-
-When assessing whether to stop searching or escalate to a different tool (AI search, database query):
-→ Load `references/ai-search-and-termination.md` for budget exhaustion thresholds, escalation signals (no new evidence after N queries), and AI-search-vs-Google decision criteria.
-
-When calibrating output quality or validating the report format for the first time:
-→ Load `references/worked-examples.md` for fully worked examples across Quick / Standard / Deep modes with complete output contract fields, evidence chain notation, and reusable query formatting.
-
-## Worked Examples (Skeleton)
-
-> Full worked examples with complete Output Contract fields: read `references/worked-examples.md`.
-
-### Example 1: Quick mode
-
-"sync.Pool GC 回收?" → Gates pass → Evidence chain: 1 official source → 2 executed queries (`site:go.dev`) → Full degradation → answer with `High` + `Official` labels, the URL of the page actually opened, and 2 reusable queries. A `Full` verdict without a citable URL is not Full.
-
-### Example 2: Standard mode
-
-"MySQL 连接池配置" → Gates pass → Evidence chain: 1 official basis + 1 practitioner report → 4/5 executed queries (EN + CN) → **Partial** degradation, because the vendors document what the knobs do and no source gives an official sizing number → documented defaults labeled `High` + `Official`, the community headroom factor labeled `Low` + `Practitioner report` → gate execution log.

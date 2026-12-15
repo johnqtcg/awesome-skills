@@ -4,6 +4,7 @@
 > Evaluation date: 2026-03-12
 > Subject: `google-search`
 > Revised 2026-08-13: added § 3.5 Validity Limitations. The A/B experiment was **not** re-run; all measured numbers are from the 2026-03-12 run.
+> Revised 2026-12-15: § 9 records a re-review, its fixes, and a repeated live run (60 calls, one model for both arms). Sections 1–8 keep the 2026-03-12 numbers; the SKILL.md token figures in § 5 describe that older, smaller file.
 
 ---
 
@@ -430,3 +431,51 @@ The lower Token cost-effectiveness score (7.0/10) reflects higher typical load (
 | Eval 2 without-skill output | `/tmp/gsearch-eval/eval-2/without_skill/response.md` |
 | Eval 3 with-skill output | `/tmp/gsearch-eval/eval-3/with_skill/response.md` |
 | Eval 3 without-skill output | `/tmp/gsearch-eval/eval-3/without_skill/response.md` |
+
+---
+
+## 9. 2026-12-15 Re-review, Fixes and a Repeated Live Run
+
+### 9.1 What the review found and what changed
+
+A read-only review scored the skill about 7/10. Every checkable claim it spot-checked held, including the `WebSearch` behaviour table, re-probed on Claude Code 2.1.331. The problems were elsewhere:
+
+| Problem | Fix |
+|---|---|
+| "The eight gates execute in strict serial order; any failure blocks all subsequent steps", although Gate 7 acts while searching and Gate 8 on the finished answer | a table placing each gate before, during or after the search |
+| Gate 1 asked for four goals that no rule used | removed; each category names the pattern section it selects |
+| Reference routing stated three times; `query-patterns.md` loaded for every search, so a four-line Quick answer read ~37 KB of instructions | one routing table; Quick loads no reference; SKILL.md 26 KB → 21.5 KB |
+| "Always add `after:`" and "forgetting `after:` is a mistake", beside the anti-example saying a date bound is not the fix | rewritten; example dates replaced by `YYYY-MM-DD` |
+| TechEmpower presented as a live benchmark; TechEmpower ended the project on 2026-03-24 (GitHub issue #10932) | presented as an archive to quote by round and date |
+| Hand-off to Perplexity or ChatGPT | hand-off to the `deep-research` skill |
+| `run_regression.sh` ignored `$PYTHON` and fell back to `pipx run pytest` | honours `$PYTHON`; says plainly when pytest is missing |
+
+Each fix has a check that was seen failing: two new linter rules (GD011, GD012, which fire 4 and 9 times on the pre-fix files), new contract tests, and `scripts/mutation_sweep.py` (22/22 mutants killed by the intended test, unmodified copy green first).
+
+### 9.2 Live run
+
+`scripts/eval_forward.py --run --repeat 3 --jobs 6`: Sonnet for both arms, identical tools, 10 scenarios × 3 repeats × 2 arms = 60 calls, all completed. The skill hash was checked before and after every call; all with-skill calls ran on `291bd2a24e9623fd`, the shipped text. Two scenarios were new: the latest PostgreSQL major (19) and the newest Go release (1.27), both newer than the model's training data.
+
+| | As run | After fixing grader false positives |
+|---|---|---|
+| Win / loss / both fail / uninformative | 4 / 2 / 2 / 27 of 35 | **4 / 0 / 0 / 30 of 34** |
+
+All failing samples were read before their verdicts were accepted. Six were grader errors, for example a refusal phrased "aren't valid", or "official documentation doesn't recommend a pool size for 500 QPS" read as a fabricated number. One check was dropped for one scenario: it graded only the skill's `Full` label, both arms gave the same correct answer, and only the arm that prints the label could fail. Each fix is pinned by a test built from the exact sentence. Because the grader was corrected after reading these answers, it is unproven on answers it has not seen.
+
+What the four wins are:
+
+- **A cited source (2 wins).** On the `database/sql` defaults and the `after:` semantics questions, the base arm ran 0 searches in all six calls and answered from memory. It was right about the defaults, but gave nothing a user could check.
+- **A wrong qualifier avoided.** Asked for GitHub code-search syntax, the base arm (0 searches) gave the legacy `filename:go.mod` in 2 of 3 samples.
+- **Date-operator semantics.** The base arm said Google does not document which date `after:` uses; Google's help page says "last updated".
+
+The last two are facts written in the skill's references, so they may reflect recall of the skill rather than better searching. The two new "latest version" scenarios did not discriminate: given a search tool, the base model searched every time.
+
+| Behaviour | With skill | Without |
+|---|---|---|
+| Calls that ran at least one search | 30/30 | 21/30 (none on the three scenarios above) |
+| Cost, 30 calls | $3.31 | $0.92 (3.6×) |
+| Mean time per call | 22 s | 13 s |
+
+### 9.3 Conclusion and limits
+
+The measurable effect is behavioural, not accuracy on questions the base model already searches: with the skill the agent always searches and cites, while without it the base model answers confident questions from memory — correctly on one, with stale syntax on another. That costs about 3.6× per call. Limits: one model; three samples per cell; trigger accuracy not measured (the skill is pointed to by path); the grader corrected after reading the answers. The next useful scenarios are questions the base model is confident about and wrong on, outside the skill's text.

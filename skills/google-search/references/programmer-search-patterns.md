@@ -183,34 +183,42 @@ For technical selection, performance data must be recent and sourced.
 
 ### Patterns
 
-- `benchmark <technology A> vs <technology B> after:YYYY-MM-DD` — recent comparison
-- `"TechEmpower" <framework> benchmark` — the most widely cited cross-framework benchmark
+- `benchmark <technology A> vs <technology B> after:YYYY-MM-DD` — comparisons someone has updated recently
+- `"TechEmpower" <framework> benchmark` — the TechEmpower Framework Benchmarks, archived in 2026 (see Tactics)
 - `<technology> benchmark filetype:pdf` — benchmark reports
 - `<technology> 性能对比 实测 after:YYYY-MM-DD` — Chinese real-world benchmarks
 
 ### Examples
 
-- `benchmark Go HTTP framework 2025 after:2025-01-01`
-- `Redis vs Memcached benchmark after:2024-01-01`
-- `"TechEmpower" Go framework benchmark`
-- `Kafka RocketMQ 性能对比 实测 after:2024-01-01`
+- `benchmark Go HTTP framework after:YYYY-MM-DD`
+- `Redis vs Memcached benchmark methodology`
+- `"TechEmpower" Go framework benchmark round`
+- `Kafka RocketMQ 性能对比 实测 after:YYYY-MM-DD`
+
+Replace `YYYY-MM-DD` with a date when you hand the query over; a date written into a reference
+goes stale like any other.
 
 ### Tactics
 
-1. Always add `after:` — benchmark results from 2020 are irrelevant for 2026 decisions
+1. Date each benchmark from the page: its run date, versions and hardware. An `after:` bound in
+   the reusable query drops pages nobody has updated in years, but it filters on last-updated
+   time, so it says nothing about when the benchmark was run
 2. Prefer benchmarks that disclose hardware specs, methodology, and version numbers
 3. Cross-check with at least one independent benchmark source
-4. TechEmpower is the most widely cited HTTP throughput comparison, not a neutral one: entries are
-   written by each framework's own contributors and tuned for the test. Name the round and test
-   type (plaintext, JSON, fortunes) you are quoting, and treat a plaintext lead as saying little
-   about an application that talks to a database
+4. TechEmpower was the most widely cited HTTP throughput comparison, and it was never a neutral
+   one: entries were written by each framework's own contributors and tuned for the test.
+   TechEmpower ended the project on 2026-03-24 (GitHub issue TechEmpower/FrameworkBenchmarks
+   #10932) and archived the repository, so published rounds stay readable and no new round will
+   come. Quote it as a dated snapshot — name the round, its date and the test type (plaintext,
+   JSON, fortunes) — treat a plaintext lead as saying little about an application that talks to a
+   database, and look elsewhere for anything newer than its last round
 
 ## Common Mistakes in Programmer Search
 
 1. **Searching error messages without exact quotes** — `context deadline exceeded gRPC` returns noise; `"context deadline exceeded" gRPC` returns targeted discussions.
 2. **Not constraining to official docs** when the answer is in stdlib — always try `site:go.dev` or `site:pkg.go.dev` before community sources.
 3. **Using the full error text** when only the distinctive substring matters — strip variable names, paths, and timestamps before searching.
-4. **Forgetting `after:`** for fast-moving libraries — a 2020 gRPC answer may be obsolete; add `after:2024-01-01` for current behavior.
+4. **Trusting an old answer about a fast-moving library** — a 2020 gRPC answer may be obsolete. Check the version and the date on the page itself. An `after:` bound in the reusable query drops pages nobody has updated, but it cannot show that an answer describes current behaviour.
 5. **Searching GitHub issues without `site:github.com/<org>/<repo>`** — broad `site:github.com` returns too many unrelated repos.
 
 ## Quick-Reference: Google Search Syntax
@@ -232,12 +240,12 @@ Tier C as expendable.
 | `-keyword` | Exclude results with keyword | `苹果 -水果 -食谱` |
 | `-site:` | Exclude a domain | `Go教程 -site:csdn.net` |
 | `filetype:` | Restrict to file format | `Go最佳实践 filetype:pdf` |
-| `before:YYYY-MM-DD` | Document last updated before date | `before:2026-01-01` |
-| `after:YYYY-MM-DD` | Document last updated after date | `Go 1.24 after:2025-01-01` |
+| `before:YYYY-MM-DD` | Document last updated before date | `<topic> before:YYYY-MM-DD` |
+| `after:YYYY-MM-DD` | Document last updated after date | `Go release notes after:YYYY-MM-DD` |
 
 **`before:` / `after:` filter on when the document was last updated, not when the event
-happened.** A 2019 tutorial re-published today passes `after:2026-01-01`; a correct 2024 spec
-page that has not been touched since fails it. Use them to cut stale pages out of a noisy
+happened.** A 2019 tutorial re-published today passes an `after:` bound set to the first of this
+year; a correct 2024 spec page that has not been touched since fails it. Use them to cut stale pages out of a noisy
 result set — never as proof that a claim is current. To date the *claim*, read the date printed
 on the page itself. Both `2026-01-01` and `2026/01/01` are accepted, as is a bare year.
 
@@ -273,8 +281,8 @@ quoted phrase plus `site:` rather than assuming the filter applied.
 
 ### Combination Examples
 
-- Official docs on time-limited topic: `Go context 最佳实践 site:go.dev after:2024-01-01`
+- Official docs on time-limited topic: `Go context 最佳实践 site:go.dev after:YYYY-MM-DD`
 - Exclude noise, target community: `Redis集群 踩坑 site:zhihu.com -广告 -培训`
 - Error in specific project: `"connection reset by peer" site:github.com/redis/go-redis` — the
   repository moved from the `go-redis` org to `redis`; a stale prefix silently misses its issues
-- Multiple frameworks comparison: `(Gin OR Echo OR Fiber) benchmark Go after:2025-01-01`
+- Multiple frameworks comparison: `(Gin OR Echo OR Fiber) benchmark Go after:YYYY-MM-DD`

@@ -84,20 +84,15 @@ The first gate in `google-search` is Scope Classification. It requires the reque
 - Materials,
 - Tools,
 - Public-information lookup,
-- Programmer search,
+- Programmer search.
 
-and one primary goal:
-
-- Know,
-- Learn,
-- Create,
-- Complete a task.
+Each category names the pattern section it selects (`query-patterns.md` § Tools and Software, and so on), so the classification is consumed rather than logged. Until 2026-12-15 the gate also asked for one of four goals (Know / Learn / Create / Complete a task); no rule downstream read the goal, so it was removed.
 
 This is critical because different search categories require different query patterns, source rankings, and evidence standards. "Latest company update" needs recency and official statements. "Go error debugging" needs exact error strings plus GitHub and Stack Overflow. "Framework comparison" needs benchmarks with disclosed methodology. If the classification is wrong at the start, the rest of the search can be directionally wrong even if the queries look competent.
 
 ### 4.2 The Ambiguity Gate Is a Hard Stop
 
-The skill explicitly says **STOP and ASK** when category, goal, entity, or time scope is ambiguous.
+The skill says **STOP and ASK** only when the possible readings would send the search to different sources — an ambiguous entity, or a request that maps to categories with disjoint sources. Anything else (an unstated time scope, "know" versus "learn") becomes a stated assumption in the first line of the answer, because a question costs the user a round trip and an assumption costs one sentence.
 
 This is a strong design choice because one of the biggest wastes in search is not failure to find results, but searching the wrong thing efficiently. Examples include:
 
@@ -212,6 +207,12 @@ This is a very high-value design choice. In many search tasks, the highest-quali
 
 The Deep-mode evaluation for Gin / Echo / Fiber is a good example: with-skill explicitly marks named-company production cases and certain benchmark interpretations as `Partial`; without-skill can still write a strong comparison, but does not elevate those gaps into an explicit delivery-level state.
 
+The decision tree asks its questions in a fixed order, and the order is the design (this reasoning lived in SKILL.md until 2026-12-15; SKILL.md now keeps only the rule):
+
+- **Total failure first.** Every Blocked case is also a case of an unsatisfied evidence chain, so testing the chain first would route "budget exhausted, nothing found" to Partial and leave Blocked unreachable — and a Partial promises a qualified answer, which is exactly what does not exist.
+- **The chain before the sources.** A strong source answering an *adjacent* question is the most common way a Partial gets mislabelled Full: Gate 3 asked for an official basis plus a practitioner report, one of the two is missing, and the official page that does exist is about something else. Standard and Deep chains have two or three links, so judging only the strongest source cannot show the chain is complete.
+- **The final branch** matters for rows whose chain is not official-tier at all: a technology comparison is Full on two independent benchmarks with disclosed methodology, at target confidence `Medium`.
+
 ### 4.10 It Requires Dual Labels for Key Numbers
 
 `google-search` requires each key number to carry both:
@@ -247,12 +248,14 @@ Reusable queries are what make the result operational rather than disposable. Th
 
 The references in `google-search` are clearly layered:
 
-- `query-patterns.md` is foundational,
+- `query-patterns.md` loads for Standard and Deep (until 2026-12-15 it loaded "for every search task", so a four-line Quick answer read about 37 KB of instructions; Quick now loads no reference),
 - `programmer-search-patterns.md` loads only for programmer search,
 - `source-evaluation.md` loads for source assessment or conflict handling,
 - `ai-search-and-termination.md` loads when deciding whether to stop or escalate,
 - `high-conflict-topics.md` loads only for high-conflict topics,
 - `chinese-search-ecosystem.md` loads only for Chinese or China-centric tasks.
+
+The routing is stated once, in the References table at the top of SKILL.md. It used to be stated three times — that table, a "Read `references/...`" line in most gates, and a "Load References Selectively" list at the end — and the copies had started to disagree about what loads when.
 
 This shows that the skill is deliberate about token-cost control. Not every search needs war-reporting rules or Chinese ecosystem guidance, but when the scenario requires them, those rules become important. This "core rules always present, heavy context only on demand" structure is a key part of the skill's scalability.
 
@@ -321,6 +324,18 @@ So the delta measured "skill plus a search tool" against "model priors" — for 
 The fix is one shared tool grant passed to both arms, with the prompt as the only difference, asserted by a test that fails if any branch varies the command by arm. Three smaller corrections came with it: a run with zero wins now exits INCONCLUSIVE rather than success (no losses is not evidence of benefit), repeats are aggregated by majority instead of trusting one sample of a stochastic model, and call order is shuffled so run-time drift cannot land on one arm systematically.
 
 The first result of the corrected harness is worth recording, because it is not flattering. On a plain factual lookup and on the `before:`/`after:` semantics question, the control arm — same model, same tools, no skill — produced the correct answer with citations, in one case almost the same wording the skill teaches. Criteria of that kind come back **uninformative**, and uninformative is the honest verdict: with search capability held constant, this skill adds nothing measurable to a factual lookup that a capable model can already perform. Its value has to be sought where the discipline actually bites — refusing to answer when no source exists, refusing to summarise a page it never opened, and labelling what a number rests on. Building a fixture set that makes the skill win would have been easy and worthless.
+
+### 4.20 Gates Are Placed in Time, Not Run as One Serial Checklist
+
+SKILL.md used to say the eight gates "execute in strict serial order; any gate failure blocks all subsequent steps", followed by a Workflow that began "after passing all gates". Two of the gates cannot pass before searching starts: Gate 7 caps queries *while* searching and Gate 8 checks the finished answer. Gates 4–6 have no failure state at all, and Quick mode collapsed the whole sequence into one line anyway. A rule that cannot be followed as written teaches the model to treat the rest of the section loosely too.
+
+The replacement is a table that places each gate at the point where it acts — before the first query (1–6), while searching (7), when writing the answer (8, then Honest Degradation) — and says what can stop the work at each point: only Gate 2, by asking; an exhausted budget ends the search, not the answer; an unmet chain lowers the degradation level. A contract test parses the table and requires every gate to appear exactly once, and neither 7 nor 8 before the first query.
+
+### 4.21 Measure Where the Base Model Can Fail
+
+4.19 warned that building fixtures to make the skill win would be easy and worthless. The opposite failure is a fixture set the base model already passes everywhere: the 2026-09-24 run came back 25 of 28 criterion-arms uninformative, which measures the skill's cost and nothing else. The 2026-12-15 round added two fixtures chosen by a failure mode the skill claims to prevent — answering a "what is the latest version" question from memory, which Gate 8 forbids ("every mode runs at least one query") — with ground truth outside the skill's text (PostgreSQL 19 and Go 1.27, both newer than the model's training data). The arms still get the same tools, so the fixture can only show a difference if the base model, given a search tool, still answers from memory or hedges toward the stale version.
+
+The harness now also records, per call, whether the arm searched at all and what it cost, and refuses to grade a run whose skill text changed mid-run. Those numbers belong next to the criteria: a skill whose only measurable effect is a higher bill is a regression, and saying so is the result.
 
 ## 5. Problems This Design Solves
 
