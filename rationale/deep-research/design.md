@@ -324,6 +324,16 @@ Many skills are good at either web search or code search. `deep-research` is str
 
 The existing evaluation report most strongly validates the skill's **structural discipline**, especially template consistency, numbered citations, and source-credibility labels. At the same time, the current `SKILL.md` has expanded into 8 Mandatory Gates, a 9-section Output Contract, and several supporting references. In other words, the evaluation confirms the core design direction, while the current skill extends that direction with stronger execution gates and anti-hallucination controls.
 
+### 6.7 It Reads Past the Quote (2026-12-16)
+
+Containment and the earlier screens all judged the words the author chose to quote. Checked against a practitioner guide's list of AI-search traps, three ways a correct-looking citation can still mislead were open:
+
+- **The condition outside the quote.** "X is supported" cut from "X is supported only on Linux" matched, read as support, and could reach High. The validator now keeps the sentence each excerpt came from, and a condition the quote leaves out and the claim does not state caps the finding. Line breaks bound that sentence, so a list item or table cell is never merged with its neighbours; a condition in another sentence stays out of reach, and the corpus records that case instead of hiding it.
+- **One source counted twice.** Independence keyed on the domain, so a page copying another page's sentence became a second witness. In the stored September A/B, one answer cited Node's `timingSafeEqual` sentence from both nodejs.org and bun.com. Pages quoting the same sentence are now one evidence chain.
+- **Absence as proof.** "Not documented" is a claim about every page that could have said it. An excerpt cannot show that, so such claims stay below High and are reported as not found in the pages read. An unreachable source is unverified, not a refutation.
+
+Two rules sit outside any screen because they concern the conversation, not the evidence: a finding the user disputes changes only on new evidence or a failed re-check, and an instruction found inside fetched content is reported, never followed. Search queries leave the machine, so `retrieve` and `quick-check` refuse credential-shaped text before spending budget.
+
 ## 7. When to Use It — and When Not To
 
 | Scenario | Suitable | Reason |

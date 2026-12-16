@@ -50,6 +50,7 @@ from deep_research_lib.planning import (  # noqa: E402
 from deep_research_lib.authority import classify as classify_authority  # noqa: E402
 from deep_research_lib.claim_support import (  # noqa: E402
     claim_text,
+    normalize_quote,
     review_claim_support,
     summarize_claim_support,
     support_reasons,
@@ -63,6 +64,7 @@ from deep_research_lib.session import (  # noqa: E402
 )
 from deep_research_lib.web import (  # noqa: E402
     PublicWebResponse,
+    outbound_query_problem,
     UnsafeWebTargetError,
     WebTargetUnresolvedError,
     fetch_public_url,
@@ -995,27 +997,51 @@ def load_code_evidence(path: Optional[Path]) -> Dict[str, Any]:
     return payload if isinstance(payload, dict) else {}
 
 
-# Typographic variants that a page renders one way and an author types another.
-# Folding these is not a loosening of the check: the word sequence still has to
-# match exactly. Before this, a page rendering "LOW," with curly quotes rejected
-# the same sentence typed with straight ones, and a live A/B measured 8 correct
-# excerpts lost this way across 67 citations.
-_TYPOGRAPHIC_FOLDS = {
-    "\u2018": "'", "\u2019": "'", "\u201a": "'", "\u201b": "'",
-    "\u201c": '"', "\u201d": '"', "\u201e": '"', "\u201f": '"',
-    "\u2032": "'", "\u2033": '"', "\u00ab": '"', "\u00bb": '"',
-    "\u2010": "-", "\u2011": "-", "\u2012": "-", "\u2013": "-",
-    "\u2014": "-", "\u2015": "-", "\u2212": "-",
-    "\u00a0": " ", "\u2007": " ", "\u202f": " ", "\u2009": " ",
-    "\u200b": "", "\ufeff": "", "\u00ad": "",
-    "\u2026": "...", "`": "",
-}
-_TYPOGRAPHIC_TABLE = str.maketrans(_TYPOGRAPHIC_FOLDS)
-
-
 def _normalized_excerpt(text: str) -> str:
-    folded = str(text or "").translate(_TYPOGRAPHIC_TABLE)
-    return " ".join(folded.split()).casefold()
+    """Typographic folding plus whitespace and case; see `normalize_quote`."""
+    return normalize_quote(text)
+
+
+# The context screen reads at most this much of a sentence on each side of the
+# excerpt; a table or code block extracted without punctuation would otherwise
+# hand it a whole page as one "sentence".
+SENTENCE_CONTEXT_CHARS = 300
+_SENTENCE_END_RE = re.compile(r"[.!?](?=\s|$)|[。！？]")
+
+
+def _source_sentence(excerpt: str, content: str) -> str:
+    """The sentence of `content` that holds `excerpt`, normalized like the match.
+
+    Lines are hard boundaries: extraction puts list items, table cells and
+    headings on lines of their own, and a sentence run across them would hand
+    the context screen words the page never stated as one statement.
+    """
+    quote = normalize_quote(excerpt)
+    lines = [line for line in (normalize_quote(raw) for raw in str(content or "").splitlines()) if line]
+    whole = " ".join(lines)
+    at = whole.find(quote) if quote else -1
+    if at < 0:
+        return ""
+    stop = at + len(quote)
+    line_start, offset = 0, 0
+    line_end = len(whole)
+    for line in lines:
+        if offset <= at:
+            line_start = offset
+        if offset + len(line) >= stop:
+            line_end = offset + len(line)
+            break
+        offset += len(line) + 1
+    start = line_start
+    for match in _SENTENCE_END_RE.finditer(whole, line_start, at):
+        start = match.end()
+    end = line_end
+    match = _SENTENCE_END_RE.search(whole, max(at, stop - 1), line_end)
+    if match:
+        end = match.end()
+    start = max(start, at - SENTENCE_CONTEXT_CHARS)
+    end = min(end, stop + SENTENCE_CONTEXT_CHARS)
+    return whole[start:end].strip()
 
 
 def _is_pinned_commit(value: Any) -> bool:
@@ -1149,6 +1175,7 @@ def _validate_evidence_refs(
                     "url": url,
                     "final_url": effective_url,
                     "excerpt": excerpt,
+                    "sentence": _source_sentence(excerpt, content.content),
                     "domain": effective_domain,
                     "source_type": source_type,
                     "source_tier": source_tier,
@@ -1196,6 +1223,55 @@ def _validate_evidence_refs(
         )
 
     return verified, issues, list(dict.fromkeys(independence))
+
+
+# Two pages are one evidence chain when they quote the same sentence. Below this
+# many words a shared phrase can be coincidence; equal excerpts always join.
+MIN_SHARED_TEXT_WORDS = 8
+
+
+def _independence_keys(verified: Sequence[Dict[str, Any]]) -> Tuple[List[str], int]:
+    """One key per evidence chain, and how many sites were folded into another.
+
+    Web units join when they share a registrable domain or quote the same
+    sentence. Counting sites alone let a copy count as a second witness: Bun's
+    documentation reproduces Node's `timingSafeEqual` sentence word for word,
+    and one answer in the 2026-09-08 live run cited both pages for it.
+    """
+    parent = list(range(len(verified)))
+
+    def root(i: int) -> int:
+        while parent[i] != i:
+            parent[i] = parent[parent[i]]
+            i = parent[i]
+        return i
+
+    def same_text(a: str, b: str) -> bool:
+        x = normalize_quote(a).strip(" .;:")
+        y = normalize_quote(b).strip(" .;:")
+        if not x or not y:
+            return False
+        if x == y:
+            return True
+        short, long = sorted((x, y), key=len)
+        return len(short.split()) >= MIN_SHARED_TEXT_WORDS and short in long
+
+    web = [i for i, item in enumerate(verified) if item.get("kind") == "web"]
+    for pos, a in enumerate(web):
+        for b in web[pos + 1:]:
+            if verified[a].get("domain") == verified[b].get("domain") or same_text(
+                str(verified[a].get("excerpt", "")), str(verified[b].get("excerpt", ""))
+            ):
+                parent[root(b)] = root(a)
+    keys = [
+        f"web:{verified[root(i)].get('domain')}"
+        if item.get("kind") == "web"
+        else f"{item.get('kind')}:{item.get('id')}"
+        for i, item in enumerate(verified)
+    ]
+    sites = {verified[i].get("domain") for i in web}
+    chains = {root(i) for i in web}
+    return list(dict.fromkeys(keys)), len(sites) - len(chains)
 
 
 def _effective_confidence(
@@ -1487,14 +1563,17 @@ def assess_finding(
             )
         )
     verified = semantically_bound
-    independence = [
-        (
-            f"web:{item.get('domain')}"
-            if item.get("kind") == "web"
-            else f"{item.get('kind')}:{item.get('id')}"
+    independence, shared_text = _independence_keys(verified)
+    if shared_text:
+        issues.append(
+            _issue(
+                "same_text_counted_once",
+                f"finding #{finding_index}: {shared_text} cited page(s) quote the same "
+                "sentence as a page from another site; they count as one evidence chain",
+                severity="warning",
+                finding=finding_index,
+            )
         )
-        for item in verified
-    ]
     support = review_claim_support(finding, verified)
     support_notes = support_reasons(support)
     if not support["publishable"]:
@@ -2548,6 +2627,11 @@ def cmd_reserve_budget(args: argparse.Namespace) -> int:
 
 
 def cmd_retrieve(args: argparse.Namespace) -> int:
+    for query in args.query:
+        problem = outbound_query_problem(query)
+        if problem:
+            print(problem, file=sys.stderr)
+            return 2
     try:
         session = _load_budget_session(args)
         assert_network_reachable([DDG_LITE_ENDPOINT])
@@ -2886,6 +2970,12 @@ def cmd_quick_check(args: argparse.Namespace) -> int:
     `report --live-web`. Every gate still runs: the session ledger, the safe
     transport, excerpt matching and claim support are unchanged.
     """
+    if not args.url:
+        # Without --url the request itself becomes the search query.
+        problem = outbound_query_problem(args.request)
+        if problem:
+            print(problem, file=sys.stderr)
+            return 2
     workdir = Path(args.workdir)
     workdir.mkdir(parents=True, exist_ok=True)
     session_path = workdir / "session.json"

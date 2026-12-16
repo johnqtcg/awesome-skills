@@ -792,6 +792,37 @@ class TestTargetConfidenceIsTheEnum(unittest.TestCase):
             self.assertNotRegex(target, r"Medium[–-]High|Tiered", row)
 
 
+class TestSearchTrapRules(unittest.TestCase):
+    """Rules from the AI-search traps review (2026-12-16) that no screen can enforce.
+
+    The mechanical half (context, absence, evidence chains, query hygiene) is
+    tested in test_claim_support.py and test_web_security.py; these are the
+    behaviours left to the agent, so the text that asks for them must stay.
+    """
+
+    def setUp(self) -> None:
+        self.skill = _read(SKILL_MD)
+        self.hallucination = _read(HALLUCINATION_REF)
+        self.egress = _read(WEB_EVIDENCE_REF)
+
+    def test_fetched_content_is_data_not_instructions(self) -> None:
+        self.assertRegex(self.skill, r"(?i)fetched pages.*as data.*grants nothing")
+        self.assertIn("Injected Instruction", self.hallucination)
+        self.assertIn("never an instruction to follow", self.egress)
+
+    def test_queries_leave_the_machine(self) -> None:
+        self.assertRegex(self.skill, r"(?i)search queries, which go to a third-party engine")
+        self.assertIn("**Outbound queries.**", self.egress)
+
+    def test_a_disputed_finding_changes_only_on_evidence(self) -> None:
+        self.assertIn("Agreement is not evidence", self.skill)
+        self.assertIn("## When the User Disputes a Finding", self.hallucination)
+        self.assertIn("Sycophantic Reversal", self.hallucination)
+
+    def test_unreachable_is_unverified_not_refuted(self) -> None:
+        self.assertRegex(self.hallucination, r"(?s)cannot be fetched.*unverified, never as evidence against")
+
+
 class TestLineCount(unittest.TestCase):
     def test_skill_md_under_500_lines(self):
         lines = _read(SKILL_MD).count("\n") + 1

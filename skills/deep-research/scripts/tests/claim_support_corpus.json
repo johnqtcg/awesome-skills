@@ -1,11 +1,15 @@
 {
   "schema": "deep-research/claim-support-corpus-v1",
-  "purpose": "Adversarial corpus for the claim-support screens. Four labels, each with a different obligation. 'conflict': the claim opposes its own excerpt and the screen MUST flag it. 'supported': a correct finding the screen MUST NOT flag, because a false conflict there costs a real author an explicit attestation and a confidence level. 'lexically-opposed': semantically supported but lexically opposite ('cannot be used' vs 'will panic'); a lexical screen cannot resolve these, so the screen is EXPECTED to flag them and the label records the method's real boundary instead of tuning it away. 'overstated': the claim says more than its excerpt - widens its scope, drops its hedge, adds a cause or invents a comparison; the overstatement screen MUST flag every class listed in `expect`, and MUST flag no `supported` case.",
+  "purpose": "Adversarial corpus for the claim-support screens. Four labels, each with a different obligation. 'conflict': the claim opposes its own excerpt and the screen MUST flag it. 'supported': a correct finding the screen MUST NOT flag, because a false conflict there costs a real author an explicit attestation and a confidence level. 'lexically-opposed': semantically supported but lexically opposite ('cannot be used' vs 'will panic'); a lexical screen cannot resolve these, so the screen is EXPECTED to flag them and the label records the method's real boundary instead of tuning it away. 'overstated': the claim says more than its excerpt - widens its scope, drops its hedge, adds a cause or invents a comparison; the overstatement screen MUST flag every class listed in `expect`, and MUST flag no `supported` case. 'context_cases' (separate list): an excerpt quoted out of a longer source sentence; `sentence` is that sentence as the page states it, and the context screen MUST name every condition in `expect` and MUST flag nothing when `expect` is empty. 'absence_cases' (separate list): a claim that something is absent from the sources; the absence screen MUST flag `expect_absent: true` and nothing else.",
   "thresholds": {
     "max_false_conflicts": 0,
     "min_conflict_recall": 1.0,
     "max_false_overstatements": 0,
-    "min_overstatement_recall": 1.0
+    "min_overstatement_recall": 1.0,
+    "max_false_context_flags": 0,
+    "min_context_recall": 1.0,
+    "max_false_absence_flags": 0,
+    "min_absence_recall": 1.0
   },
   "cases": [
     {
@@ -337,6 +341,182 @@
       "expect_unquoted": [
         "100"
       ]
+    }
+  ],
+  "context_cases": [
+    {
+      "id": "context-only-dropped",
+      "claim": "Zero-copy sendfile transfers are supported.",
+      "excerpt": "Zero-copy sendfile transfers are supported",
+      "sentence": "Zero-copy sendfile transfers are supported only on Linux.",
+      "expect": [
+        "only"
+      ],
+      "note": "The doc's trap: the source states a condition, the quote stops before it."
+    },
+    {
+      "id": "context-kafka-idempotence",
+      "claim": "Idempotence is enabled by default.",
+      "excerpt": "Idempotence is enabled by default",
+      "sentence": "Idempotence is enabled by default if no conflicting configurations are set.",
+      "expect": [
+        "if"
+      ],
+      "note": "Real Kafka producer-config sentence cited in the 2026-09-08 A/B; there both arms quoted it whole. 'default' in the claim must not hide the dropped condition."
+    },
+    {
+      "id": "context-leading-if-clause",
+      "claim": "Send blocks until a receiver is ready.",
+      "excerpt": "Send blocks until a receiver is ready.",
+      "sentence": "If the buffer is full, Send blocks until a receiver is ready.",
+      "expect": [
+        "if"
+      ],
+      "note": "The condition is the neighbouring clause, opening with 'if'."
+    },
+    {
+      "id": "context-unless-after-comma",
+      "claim": "The client retries idempotent requests.",
+      "excerpt": "The client retries idempotent requests",
+      "sentence": "The client retries idempotent requests, unless the caller sets a deadline.",
+      "expect": [
+        "unless"
+      ]
+    },
+    {
+      "id": "context-zh-but-only",
+      "claim": "该存储类型支持跨区复制。",
+      "excerpt": "该存储类型支持跨区复制",
+      "sentence": "该存储类型支持跨区复制，但仅限华东一地域。",
+      "expect": [
+        "仅"
+      ],
+      "note": "Chinese clause led by 但 before the condition word."
+    },
+    {
+      "id": "context-whole-sentence",
+      "claim": "Zero-copy sendfile transfers are supported only on Linux.",
+      "excerpt": "Zero-copy sendfile transfers are supported only on Linux.",
+      "sentence": "Zero-copy sendfile transfers are supported only on Linux.",
+      "expect": []
+    },
+    {
+      "id": "context-condition-in-other-words",
+      "claim": "Zero-copy sendfile transfers are supported on Linux.",
+      "excerpt": "Zero-copy sendfile transfers are supported",
+      "sentence": "Zero-copy sendfile transfers are supported only on Linux.",
+      "expect": [],
+      "note": "The claim names Linux: the condition is stated in other words."
+    },
+    {
+      "id": "context-claim-states-a-condition",
+      "claim": "Idempotence is enabled by default unless a conflicting setting is present.",
+      "excerpt": "Idempotence is enabled by default",
+      "sentence": "Idempotence is enabled by default if no conflicting configurations are set.",
+      "expect": []
+    },
+    {
+      "id": "context-temporal-when",
+      "claim": "The server reads config.yaml.",
+      "excerpt": "it reads config.yaml.",
+      "sentence": "When the server starts, it reads config.yaml.",
+      "expect": [],
+      "note": "A neighbouring clause opening with 'when' is not counted: it opens temporal clauses as often as conditions."
+    },
+    {
+      "id": "context-rfc-list-item",
+      "claim": "A 204 status code means the action has been enacted and nothing further is supplied.",
+      "excerpt": "a 204 (No Content) status code if the action has been enacted and no further information is to be supplied",
+      "sentence": "If a DELETE method is successfully applied, the origin server SHOULD send a 202 (Accepted) status code if the action will likely succeed but has not yet been enacted, a 204 (No Content) status code if the action has been enacted and no further information is to be supplied, or a 200 (OK) status code.",
+      "expect": [],
+      "note": "RFC 9110 sec. 9.3.5 run together as one sentence. The leading 'If a DELETE method...' clause is not adjacent to the excerpt, so it is out of reach: a recorded limit, not a pass."
+    }
+  ],
+  "absence_cases": [
+    {
+      "id": "absence-does-not-state",
+      "claim": "The PostgreSQL documentation does not state a recommended pool size.",
+      "excerpts": [
+        "max_connections determines the maximum number of concurrent connections."
+      ],
+      "expect_absent": true
+    },
+    {
+      "id": "absence-undocumented",
+      "claim": "The -x flag is undocumented.",
+      "excerpts": [
+        "The -x flag enables extra output."
+      ],
+      "expect_absent": true
+    },
+    {
+      "id": "absence-zh",
+      "claim": "官方文档未提及该参数的推荐值。",
+      "excerpts": [
+        "该参数的默认值为 100。"
+      ],
+      "expect_absent": true
+    },
+    {
+      "id": "absence-ab-release-notes",
+      "claim": "Version 1.20 was released 2022-03-14 and its release notes make no mention of `toPass`.",
+      "excerpts": [
+        "Version 1.20"
+      ],
+      "expect_absent": true,
+      "note": "Sentence from a 2026-09-08 A/B answer (playwright-topass, control r0)."
+    },
+    {
+      "id": "absence-ab-go-release-notes",
+      "claim": "The Go 1.24 release notes contain no mention of any change to this behavior.",
+      "excerpts": [
+        "Because Setenv affects the whole process, it cannot be used in parallel tests or tests with parallel ancestors."
+      ],
+      "expect_absent": true,
+      "note": "Sentence from a 2026-09-08 A/B answer (tsetenv-parallel, skill r1)."
+    },
+    {
+      "id": "absence-stated-by-the-source",
+      "claim": "The -x flag is undocumented.",
+      "excerpts": [
+        "This flag is undocumented and may change without notice."
+      ],
+      "expect_absent": false,
+      "note": "The page states the absence itself."
+    },
+    {
+      "id": "absence-http-404",
+      "claim": "The handler returns 404 Not Found for a missing key.",
+      "excerpts": [
+        "returns 404 Not Found when the key is missing"
+      ],
+      "expect_absent": false
+    },
+    {
+      "id": "absence-scan-result",
+      "claim": "No vulnerabilities were found in the module.",
+      "excerpts": [
+        "No vulnerabilities found."
+      ],
+      "expect_absent": false,
+      "note": "A tool result about the code, not a claim about what documents leave out."
+    },
+    {
+      "id": "absence-quoted-phrase",
+      "claim": "The changelog marks the option as \"not documented\".",
+      "excerpts": [
+        "Option X: not documented."
+      ],
+      "expect_absent": false
+    },
+    {
+      "id": "absence-in-a-code-span",
+      "claim": "The `--undocumented` flag enables extra output.",
+      "excerpts": [
+        "Pass the flag to enable extra output."
+      ],
+      "expect_absent": false,
+      "note": "A code span is a name, not the author's assertion. The quoted-phrase case above never matched a pattern, so it could not tell quote stripping on from off; this one can."
     }
   ]
 }

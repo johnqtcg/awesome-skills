@@ -321,5 +321,94 @@ class TestNetworkAvailability(unittest.TestCase):
         self.assertTrue(any("zero results" in e for e in errors), errors)
 
 
+class TestOutboundQueryHygiene(unittest.TestCase):
+    """A search query leaves the machine; a pasted error line can carry a secret.
+
+    The credential samples are assembled at run time so this file never holds
+    a string a secret scanner reads as a live token.
+    """
+
+    SHAPES = {
+        "URL with a password": "dial tcp: postgres://app:" + "s3cretpw" + "@db.internal:5432 refused",
+        "private key": "-----BEGIN " + "RSA PRIVATE KEY-----",
+        "AWS access key ID": "InvalidClientTokenId " + "AKIA" + "ABCDEFGHIJKLMNOP",
+        "GitHub token": "bad credentials " + "ghp_" + "a1B2" * 9,
+        "Slack token": "invalid_auth " + "xoxb-" + "1234567890-abcdef",
+        "bearer token": "401 Authorization: Bearer " + "abcDEF123456" * 2,
+        "JWT": "token expired " + "eyJ" + "hbGciOiJIUzI1" + "." + "eyJzdWIiOiIxMjM0" + "." + "SflKxwRJSMeKKF2QT4",
+        "secret assignment": "startup failed DB_PASSWORD=" + "hunter2hunter2",
+    }
+
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.session = self.root / "plan.json"
+        deep_research.initialize_session(
+            self.session,
+            deep_research.plan_research("query hygiene", explicit_mode="quick"),
+        )
+
+    def _run(self, *argv: str):
+        args = deep_research.build_parser().parse_args(list(argv))
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err), contextlib.redirect_stdout(io.StringIO()):
+            rc = int(args.func(args))
+        return rc, err.getvalue()
+
+    def test_each_credential_shape_is_named(self) -> None:
+        for label, query in self.SHAPES.items():
+            with self.subTest(label=label):
+                problem = web.outbound_query_problem(query)
+                self.assertIsNotNone(problem)
+                self.assertIn(label, problem)
+
+    def test_ordinary_queries_about_credentials_pass(self) -> None:
+        for query in (
+            "password hashing bcrypt cost factor",
+            "DB_PASSWORD environment variable docker compose",
+            "postgres connection string format user password host",
+            "RFC 6750 bearer token usage",
+            "api_key rotation best practice",
+            "nginx 404 not found location block",
+            "golang context deadline exceeded grpc",
+        ):
+            with self.subTest(query=query):
+                self.assertIsNone(web.outbound_query_problem(query))
+
+    def test_retrieve_refuses_before_reserving_or_sending(self) -> None:
+        with patch.object(deep_research, "assert_network_reachable", lambda urls: None), \
+                patch.object(deep_research, "fetch_duckduckgo_lite") as search:
+            rc, err = self._run("retrieve", "--session", str(self.session),
+                                "--query", "go grpc keepalive",
+                                "--query", self.SHAPES["URL with a password"],
+                                "--output", str(self.root / "results.json"))
+        self.assertEqual(2, rc)
+        self.assertIn("third-party engine", err)
+        search.assert_not_called()
+        self.assertEqual(0, json.loads(self.session.read_text())["usage"]["retrieval_calls"])
+        self.assertFalse((self.root / "results.json").exists())
+
+    def test_quick_check_refuses_before_writing_a_session(self) -> None:
+        workdir = self.root / "qc"
+        with patch.object(deep_research, "fetch_duckduckgo_lite") as search:
+            rc, err = self._run("quick-check", "--request", self.SHAPES["secret assignment"],
+                                "--claim", "x", "--workdir", str(workdir))
+        self.assertEqual(2, rc)
+        self.assertIn("third-party engine", err)
+        search.assert_not_called()
+        self.assertFalse((workdir / "session.json").exists())
+
+    def test_quick_check_with_explicit_urls_sends_no_query(self) -> None:
+        """With --url the request is never searched, so it is not screened."""
+        with patch.object(deep_research, "split_resolvable",
+                          side_effect=deep_research.NetworkUnavailableError("no dns")):
+            rc, err = self._run("quick-check", "--request", self.SHAPES["secret assignment"],
+                                "--claim", "x", "--url", "https://go.dev/doc/",
+                                "--workdir", str(self.root / "qc2"))
+        self.assertEqual(2, rc)
+        self.assertNotIn("third-party engine", err)
+
+
 if __name__ == "__main__":
     unittest.main()

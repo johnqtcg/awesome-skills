@@ -11,10 +11,12 @@ This module supplies the second verdict. It is deliberately split in two:
    is not decidable here, so the author declares it and the declaration is
    recorded, required for High, and auditable. A missing declaration is
    `unreviewed`, never an implicit pass.
-2. Three mechanical screens that can only *remove* support, never grant it:
-   polarity divergence, numeric drift, and overstatement (the claim is stronger
-   than any cited excerpt). They are high-precision screens, not proofs; a
-   screen that cannot decide returns "no signal" rather than a guess.
+2. Mechanical screens that can only *remove* support, never grant it:
+   polarity divergence, numeric drift, overstatement (the claim is stronger
+   than any cited excerpt), a condition the source sentence attaches outside
+   the quoted words, and an absence claim no excerpt can show. They are
+   high-precision screens, not proofs; a screen that cannot decide returns
+   "no signal" rather than a guess.
 """
 
 from __future__ import annotations
@@ -362,6 +364,140 @@ def overstatement(claim: str, excerpts: Sequence[str]) -> List[str]:
     return found
 
 
+# --- Quote normalization -------------------------------------------------------
+# Typographic variants that a page renders one way and an author types another.
+# Folding these is not a loosening of the check: the word sequence still has to
+# match exactly. Before this, a page rendering "LOW," with curly quotes rejected
+# the same sentence typed with straight ones, and a live A/B measured 8 correct
+# excerpts lost this way across 67 citations. The validator's excerpt match and
+# the context screen below both use this one copy.
+TYPOGRAPHIC_FOLDS = {
+    "‘": "'", "’": "'", "‚": "'", "‛": "'",
+    "“": '"', "”": '"', "„": '"', "‟": '"',
+    "′": "'", "″": '"', "«": '"', "»": '"',
+    "‐": "-", "‑": "-", "‒": "-", "–": "-",
+    "—": "-", "―": "-", "−": "-",
+    " ": " ", " ": " ", " ": " ", " ": " ",
+    "​": "", "﻿": "", "­": "",
+    "…": "...", "`": "",
+}
+_TYPOGRAPHIC_TABLE = str.maketrans(TYPOGRAPHIC_FOLDS)
+
+
+def normalize_quote(text: str) -> str:
+    folded = str(text or "").translate(_TYPOGRAPHIC_TABLE)
+    return " ".join(folded.split()).casefold()
+
+
+# --- Context the excerpt leaves out --------------------------------------------
+# Every screen above reads only the words the author chose to quote. Quoting the
+# front of a sentence drops the condition at its end — "X is supported" out of
+# "X is supported only on Linux" — and the screens then compare the claim with
+# a fragment that never mentions the condition. The validator records the
+# sentence each Web excerpt came from (`sentence` on the verified item); this
+# screen reads the part of that sentence the excerpt left out. It looks at two
+# places only: the rest of the excerpt's own clause, and the clause right next
+# to it when that clause opens with a condition word. A condition in another
+# sentence, another list item or a table header is out of its reach.
+CONDITION_TERMS = (
+    QUALIFIER_TERMS[0] | {"if", "when", "provided"},
+    QUALIFIER_TERMS[1] + ("如果", "前提是", "仅当", "只要"),
+)
+# "when" opens temporal clauses as often as conditions, so a neighbouring clause
+# counts only when it opens with one of these.
+CONDITION_OPENERS = (
+    frozenset({"if", "unless", "except", "only", "provided"}),
+    ("如果", "除非", "仅", "只有", "前提是", "只要"),
+)
+_ZH_CLAUSE_LEADS = ("但是", "但", "不过", "并且", "而且", "而", "且")
+
+
+def _opens_with_condition(clause: str) -> Optional[str]:
+    stripped = clause.strip()
+    tokens = _tokens(stripped)
+    if tokens and tokens[0] in CONDITION_OPENERS[0]:
+        return tokens[0]
+    for lead in _ZH_CLAUSE_LEADS:
+        if stripped.startswith(lead):
+            stripped = stripped[len(lead):].lstrip()
+            break
+    return next((term for term in CONDITION_OPENERS[1] if stripped.startswith(term)), None)
+
+
+def condition_outside_excerpt(claim: str, evidence: Sequence[Tuple[str, str]]) -> List[str]:
+    """Return each condition word the source sentence attaches to an excerpt,
+    outside the quoted words, that the claim does not carry.
+
+    `evidence` holds `(excerpt, sentence)` pairs. A claim that states any
+    qualifier or condition of its own is left to the qualifier screen, and a
+    condition whose own content words appear in the claim counts as stated in
+    other words. Unlike the qualifier screen, "default" in the claim does not
+    count: "enabled by default" out of "enabled by default if no conflicting
+    configurations are set" is the case this screen exists for.
+    """
+    own = _assertion(claim)
+    if not own.strip():
+        return []
+    if _word_terms(own, CONDITION_TERMS):
+        return []
+    claim_stems = _content_stems(own)
+    found: List[str] = []
+    for excerpt, sentence in evidence:
+        quote = normalize_quote(excerpt)
+        whole = normalize_quote(sentence)
+        at = whole.find(quote) if quote else -1
+        if at < 0 or whole.strip(" .;:!?。") == quote.strip(" .;:!?。"):
+            continue
+        before = _CLAUSE_RE.split(whole[:at])
+        after = _CLAUSE_RE.split(whole[at + len(quote):])
+        pieces = [(before[-1] + " " + after[0], _word_terms(before[-1] + " " + after[0], CONDITION_TERMS))]
+        neighbours = [p for p in before[:-1] if p.strip()][-1:] + [p for p in after[1:] if p.strip()][:1]
+        for clause in neighbours:
+            opener = _opens_with_condition(clause)
+            if opener:
+                pieces.append((clause, {opener}))
+        quote_stems = _content_stems(quote)
+        for text, terms in pieces:
+            if not terms:
+                continue
+            added = _content_stems(text) - quote_stems
+            if added & claim_stems:
+                continue
+            found.extend(sorted(terms))
+    return list(dict.fromkeys(found))
+
+
+# --- Absence -------------------------------------------------------------------
+# "X is not documented" or "no source says X" is a claim about every page that
+# could have said X, not about the page cited. An excerpt shows what a page
+# says; it cannot show what no page says. Unless a cited excerpt itself states
+# the absence, such a claim is capped below High and belongs in the report as
+# "not found in the pages read".
+ABSENCE_RE = re.compile(
+    r"\bundocumented\b"
+    r"|\bnowhere\b"
+    r"|\b(?:is|are|was|were|be|been)\s+not\s+(?:documented|mentioned|specified|stated|described|listed|found)\b"
+    r"|\b(?:isn't|aren't|wasn't|weren't)\s+(?:documented|mentioned|specified|stated|described|listed|found)\b"
+    r"|\b(?:does|do|did)\s*(?:not|n't)\s+(?:mention|document|specify|state|say|list|describe)\b"
+    r"|\bno\s+(?:official\s+|public\s+)?(?:documentation|mention|evidence|source|record)s?\b"
+    r"|\bnone of the (?:docs|documents|documentation|sources|pages)\b"
+)
+ABSENCE_ZH = ("未提及", "没有提到", "没有提及", "未找到", "找不到", "没有文档", "未记载",
+              "没有记载", "未说明", "没有说明", "无证据", "没有证据", "并未提到")
+
+
+def absence_claim(claim: str, excerpts: Sequence[str]) -> List[str]:
+    """Return the absence phrases the claim asserts that no cited excerpt states."""
+    own = normalize_quote(_assertion(claim))
+    hits = _pattern_terms(own, ABSENCE_RE, ABSENCE_ZH)
+    if not hits:
+        return []
+    joined = " \n".join(normalize_quote(e) for e in excerpts)
+    if _pattern_terms(joined, ABSENCE_RE, ABSENCE_ZH):
+        return []
+    return sorted(hits)
+
+
 def claim_text(finding: Dict[str, Any]) -> str:
     """Return the claim sentence a finding asserts, across its schema variants."""
     parts = [
@@ -440,6 +576,15 @@ def review_claim_support(
     # Prose only: a claim built on code is corroborated structurally, and a code
     # excerpt shares no hedges or connectives with the sentence about it.
     overstated = overstatement(claim, web_excerpts)
+    outside = condition_outside_excerpt(
+        claim,
+        [
+            (str(item.get("excerpt", "")), str(item.get("sentence", "")))
+            for item in verified_evidence
+            if item.get("kind") == "web" and str(item.get("sentence", "")).strip()
+        ],
+    )
+    absent = absence_claim(claim, web_excerpts) if web_excerpts else []
 
     # A Web excerpt only counts toward support when it is substantive *and*
     # lexically about the claim. Without this, containment alone carried the
@@ -475,6 +620,8 @@ def review_claim_support(
         "polarity_conflicts": list(dict.fromkeys(conflicts)),
         "unquoted_numbers": drift,
         "overstatement": overstated,
+        "condition_outside_excerpt": outside,
+        "absence": absent,
         "excerpts_reviewed": len(excerpts),
         "web_excerpts_reviewed": len(web_excerpts),
         "thin_web_excerpts": len(web_excerpts) - len(substantive),
@@ -499,7 +646,7 @@ def review_claim_support(
         state = "qualified"
     elif drift:
         state = "qualified"
-    elif overstated:
+    elif overstated or outside or absent:
         state = "qualified"
     elif web_excerpts and not anchored:
         # Every cited Web excerpt is either too thin to support anything or
@@ -551,23 +698,38 @@ def support_reasons(review: Dict[str, Any]) -> List[str]:
             "prove the excerpt supports the claim"
         )
     elif state == "qualified":
+        outside = screens.get("condition_outside_excerpt", [])
+        absent = screens.get("absence", [])
         if drift:
             reasons.append(
                 "claim asserts numbers no cited excerpt contains: " + ", ".join(drift)
             )
-        elif overstated:
+        if overstated:
             reasons.append(
                 "claim says more than any cited excerpt ("
                 + ", ".join(overstated)
                 + "); quote the sentence that carries that strength, or weaken "
                 "the claim to what the excerpt says"
             )
-        elif review.get("stance") in {"partial", "context-only"}:
+        if outside:
+            reasons.append(
+                "the source sentence attaches a condition the excerpt leaves out ("
+                + ", ".join(outside)
+                + "); quote the whole sentence, or state the condition in the claim"
+            )
+        if absent:
+            reasons.append(
+                "claim asserts an absence (" + ", ".join(absent) + "); excerpt matching "
+                "shows what a page says, never what it leaves out, so this cannot reach "
+                "High — keep it scoped to the pages actually read and name them, or "
+                "cite a source that states the absence itself"
+            )
+        if not reasons and review.get("stance") in {"partial", "context-only"}:
             reasons.append(
                 f"author review recorded stance={review.get('stance')}, which is "
                 "weaker than full support"
             )
-        else:
+        elif not reasons:
             thin = screens.get("thin_web_excerpts", 0)
             detail = (
                 f"{thin} Web excerpt(s) carry fewer than "

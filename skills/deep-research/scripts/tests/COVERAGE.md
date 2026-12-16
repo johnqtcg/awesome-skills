@@ -139,7 +139,7 @@ executed end to end.
 
 | Metric | Count |
 |---|---:|
-| Total tests | 439 |
+| Total tests | 461 |
 | Golden fixtures | 16 |
 | Claim-support corpus cases | 44 |
 | Behavioral fixtures executed through code | 8 |
@@ -257,6 +257,29 @@ the unmodified copy (163 tests) was green first.
 - DDG Lite still sometimes serves a bot challenge (it did for `quick-check` in the same run), and it is reported as such.
 
 **Inside the sandbox:** both commands exit 2 with the no-DNS explanation, and every budget line stays at 0.
+
+## Guards Added After the 2026-12-16 AI-Search Traps Review
+
+Checked against chapter 5 of a search-practice guide (hallucination, citations
+that do not support their claim, sycophancy, cross-validation, prompt
+injection). Each gap was confirmed in code first; the two marked *real* were
+also found in the stored 2026-09-08 A/B citations. Mutation check: 21 mutants,
+each applied once on a temp copy, 21 killed by the test named for it, the
+unmodified copy green on all 16 targets first. Two mutants survived the first
+draft — the absence test passed through the relevance floor, and a quoted-phrase
+case never matched a pattern — and both tests were rebuilt.
+
+| Guard | Defect it pins |
+|---|---|
+| `ContextOutsideExcerptCorpus` (5) + 10 `context_cases` | Every screen read only the quoted words, so "X is supported" cut from "X is supported only on Linux" was `attested` and High-eligible. The validator now records the source sentence (`_source_sentence`: line breaks are boundaries, 300 characters each side at most) and a condition outside the quote caps the finding. *Real*: 16 of 55 verified A/B excerpts were not whole sentences, among them the RFC 9110 DELETE list item without its "If a DELETE method is successfully applied" lead — a case this screen cannot reach, recorded as `context-rfc-list-item` |
+| `AbsenceScreenCorpus` (3) + 10 `absence_cases` | "X is not documented" could reach High on a page that merely did not mention X. On the 192 A/B answer sentences the screen fired 5 times, all real absence claims |
+| `SourceSentenceAndEvidenceChains` (5) | One sentence copied onto two sites counted as two independent units. *Real*: one A/B answer cited Node's `timingSafeEqual` sentence from both nodejs.org and bun.com. Units quoting the same sentence (equal, or one containing the other at 8+ words) are now one chain, with a `same_text_counted_once` warning |
+| `TestOutboundQueryHygiene` (5) | `retrieve` and `quick-check` sent any query text to DuckDuckGo, including a pasted log line's password or token. Credential shapes are refused before budget is reserved; ordinary questions about credentials pass |
+| `TestSearchTrapRules` (4) | No rule covered instructions inside fetched content, query leakage, an unreachable source read as refutation, or a finding withdrawn because the user pushed back |
+
+Not measured: the context screen's false-positive rate on real page text. The
+47 pages behind the A/B citations could not be refetched from the sandbox, so
+the screen is tuned on the corpus and the excerpt-only measurement above.
 
 ## Adding Coverage
 

@@ -5,6 +5,7 @@
 > Framework: [skill-creator](https://github.com/anthropics/skills/tree/main/skills/skill-creator), three dimensions per [`bestpractice/评估篇.md`](../bestpractice/评估篇.md) §10
 > Scale: 60 nested `claude -p` runs (trigger) + 4 scenarios × 2 arms (task) = 68 real runs
 > Raw evidence: [`outputexample/deep-research/ab-2026-09-08/three-dimension/`](../outputexample/deep-research/ab-2026-09-08/three-dimension/)
+> Revised 2026-12-16: § 8 records checks added after a review against an AI-search traps guide. Every score and measurement in §§ 1–7 is from 2026-09-08 and was not re-run.
 
 ---
 
@@ -233,3 +234,19 @@ open eval_review.html            # skill-creator eval viewer: outputs + benchmar
 | 2026-09-08 (earlier the same day) | 9 fixtures × 2 arms × 2 reps, 36 runs | 6.26/10 | Injected `SKILL.md` into the system prompt, which **bypasses triggering entirely** — the dimension that turns out to dominate. It also forced both arms into a fixed `url ||| excerpt` output shape, which told the baseline what to produce and inflated the measured token gap to 6.8× against this evaluation's 1.77×. Its citation-fidelity work and the three truncation defects it exposed remain valid, and its data is retained as `results-before-fix.json` / `results.json`. |
 
 All three evaluations agree on the shape of the result: **this skill's value is auditability discipline, not research ability.** This one adds the finding that the discipline is usually never invoked.
+
+## 8. 2026-12-16 changes — not re-measured
+
+A review against an AI-search traps guide (hallucination, citations that do not support their claim, sycophancy, cross-validation, prompt injection) found six gaps. Each was confirmed in the code; two also appear in this evaluation's own stored A/B citations.
+
+| Gap | Change |
+|---|---|
+| The screens read only the quoted words, so a quote cut before "only on Linux" could reach High | The validator records each excerpt's source sentence; a condition outside the quote that the claim does not state caps the finding |
+| Independence keyed on the domain; one answer cited the same Node sentence from nodejs.org and bun.com as two sources | Pages quoting the same sentence are one evidence chain |
+| "X is not documented" could reach High on a page that merely did not mention X | Absence claims stay below High; an unreachable source is unverified, not a refutation |
+| Search queries could carry a pasted password or token to DuckDuckGo | `retrieve` and `quick-check` refuse credential shapes before reserving budget |
+| No rule for instructions inside fetched content, or for a finding the user disputes | Content is data; a disputed finding changes only on new evidence or a failed re-check |
+
+What was measured: 16 of the 55 verified A/B excerpts were not whole sentences; the absence screen fired on 5 of 192 A/B answer sentences, all real absence claims; 21 of 21 mutants were killed by the test named for each; the suite went from 439 to 461 tests.
+
+What was not: no live A/B was re-run, so nothing here changes the scores above, and trigger recall is still the 50% measured on 2026-09-24. The context screen's false-positive rate on real page text is unmeasured: refetching the 47 cited pages was refused in the sandbox, so it was tuned on the corpus and on excerpts alone.

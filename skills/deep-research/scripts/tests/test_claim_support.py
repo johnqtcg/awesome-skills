@@ -682,6 +682,207 @@ class RelevanceFloorOnWebExcerpts(unittest.TestCase):
         )
 
 
+def _supporting(claim: str) -> dict:
+    return {
+        "title": claim,
+        "support_review": {
+            "stance": "supports",
+            "rationale": "the cited excerpt states this claim directly",
+            "reviewed_by": "author",
+        },
+    }
+
+
+class ContextOutsideExcerptCorpus(unittest.TestCase):
+    """A real link, real text, and the source's condition left out of the quote.
+
+    Before this screen every check read only the words the author chose to
+    quote, so "X is supported" cut from "X is supported only on Linux" was
+    attested and High-eligible.
+    """
+
+    CASES = CORPUS["context_cases"]
+
+    def _flagged(self, case) -> list:
+        return claim_support.condition_outside_excerpt(
+            case["claim"], [(case["excerpt"], case["sentence"])])
+
+    def test_every_excerpt_is_really_in_its_sentence(self) -> None:
+        for case in self.CASES:
+            with self.subTest(case=case["id"]):
+                self.assertIn(claim_support.normalize_quote(case["excerpt"]),
+                              claim_support.normalize_quote(case["sentence"]))
+
+    def test_dropped_conditions_are_named(self) -> None:
+        positive = [c for c in self.CASES if c["expect"]]
+        self.assertGreaterEqual(len(positive), 4)
+        missed = [(c["id"], c["expect"], self._flagged(c))
+                  for c in positive if not set(c["expect"]) <= set(self._flagged(c))]
+        recall = (len(positive) - len(missed)) / len(positive)
+        self.assertGreaterEqual(recall, THRESHOLDS["min_context_recall"], missed)
+
+    def test_carried_or_absent_conditions_are_not_flagged(self) -> None:
+        negative = [c for c in self.CASES if not c["expect"]]
+        self.assertGreaterEqual(len(negative), 4)
+        flagged = [(c["id"], self._flagged(c)) for c in negative if self._flagged(c)]
+        self.assertLessEqual(len(flagged), THRESHOLDS["max_false_context_flags"], flagged)
+
+    def test_each_place_the_screen_reads_is_load_bearing(self) -> None:
+        """The excerpt's own clause and the neighbouring clause are separate
+        detectors; emptying either must lose a corpus case."""
+        for attr, empty in (("CONDITION_TERMS", (frozenset(), ())),
+                            ("CONDITION_OPENERS", (frozenset(), ()))):
+            with self.subTest(attr=attr):
+                saved = getattr(claim_support, attr)
+                setattr(claim_support, attr, empty)
+                try:
+                    lost = [c["id"] for c in self.CASES if c["expect"] and not self._flagged(c)]
+                finally:
+                    setattr(claim_support, attr, saved)
+                self.assertTrue(lost, f"emptying {attr} unflags nothing")
+
+    def test_the_verdict_names_the_fix(self) -> None:
+        case = next(c for c in self.CASES if c["id"] == "context-only-dropped")
+        item = {"kind": "web", "excerpt": case["excerpt"], "sentence": case["sentence"]}
+        review = claim_support.review_claim_support(_supporting(case["claim"]), [item])
+        self.assertEqual("qualified", review["state"])
+        self.assertFalse(review["high_eligible"])
+        self.assertEqual(["only"], review["screens"]["condition_outside_excerpt"])
+        self.assertIn("quote the whole sentence", " ".join(claim_support.support_reasons(review)))
+        whole = dict(item, excerpt=case["sentence"])
+        self.assertEqual("attested", claim_support.review_claim_support(
+            _supporting(case["sentence"]), [whole])["state"])
+
+
+class AbsenceScreenCorpus(unittest.TestCase):
+    """An excerpt shows what a page says, never what no page says."""
+
+    CASES = CORPUS["absence_cases"]
+
+    def test_absence_claims_are_flagged_and_nothing_else(self) -> None:
+        missed = [c["id"] for c in self.CASES
+                  if c["expect_absent"] and not claim_support.absence_claim(c["claim"], c["excerpts"])]
+        false = [c["id"] for c in self.CASES
+                 if not c["expect_absent"] and claim_support.absence_claim(c["claim"], c["excerpts"])]
+        positives = sum(1 for c in self.CASES if c["expect_absent"])
+        self.assertGreaterEqual((positives - len(missed)) / positives,
+                                THRESHOLDS["min_absence_recall"], missed)
+        self.assertLessEqual(len(false), THRESHOLDS["max_false_absence_flags"], false)
+
+    def test_an_attested_absence_claim_stays_below_high(self) -> None:
+        # The excerpt shares the claim's phrase and the claim carries no
+        # negator, so neither the relevance floor nor the polarity screen can
+        # cap it: only the absence screen does. An unrelated excerpt made this
+        # test pass with the absence screen switched off.
+        claim = "Partition count guidance for small topics is undocumented."
+        excerpt = "Partition count guidance for small topics depends on consumer parallelism."
+        review = claim_support.review_claim_support(
+            _supporting(claim), [{"kind": "web", "excerpt": excerpt}])
+        self.assertEqual("lexical", review["screens"]["corroboration"])
+        self.assertEqual([], review["screens"]["polarity_conflicts"])
+        self.assertEqual(["undocumented"], review["screens"]["absence"])
+        self.assertEqual("qualified", review["state"])
+        self.assertTrue(review["publishable"])
+        self.assertIn("claim asserts an absence", " ".join(claim_support.support_reasons(review)))
+        stated = claim_support.review_claim_support(_supporting(excerpt), [{"kind": "web", "excerpt": excerpt}])
+        self.assertEqual("attested", stated["state"])
+
+    def test_a_negated_absence_claim_is_already_held_by_polarity(self) -> None:
+        """"does not mention X" next to an excerpt about X trips the polarity
+        screen first; the absence screen adds its reason, not a second cap."""
+        review = claim_support.review_claim_support(
+            _supporting("The Kafka documentation does not mention a partition count for small topics."),
+            [{"kind": "web", "excerpt": "The partition count for small topics determines consumer parallelism."}])
+        self.assertTrue(review["screens"]["polarity_conflicts"])
+        self.assertEqual(["does not mention"], review["screens"]["absence"])
+        self.assertFalse(review["high_eligible"])
+
+
+class SourceSentenceAndEvidenceChains(unittest.TestCase):
+    """The validator half: where the sentence comes from, and how sources count."""
+
+    GOV = "https://www.nist.gov/policy"
+    BLOG = "https://blog.example.com/retention"
+
+    def _bundle(self, finding: dict, pages: dict) -> dict:
+        results, contents = [], []
+        for url, text in pages.items():
+            host = url.split("/")[2]
+            results.append(deep_research.SearchResult(
+                query="q", title=host, url=url, normalized_url=url, domain=host,
+                source_type="government" if "nist" in host else "blog"))
+            contents.append(deep_research.ContentResult(
+                url=url, final_url=url, title=host, content=text,
+                word_count=len(text.split()), error="", http_status=200,
+                fetched_at="2026-12-16T00:00:00+00:00",
+                capture_method="validator-live-fetch", live_verified=True))
+        return deep_research.validate_research_bundle(
+            research_kind="web", results=results, contents=contents,
+            code_evidence={}, findings={"findings": [finding]})
+
+    def test_sentence_stops_at_line_and_sentence_boundaries(self) -> None:
+        page = ("Producer defaults\n"
+                "- acks=all if idempotence is enabled\n"
+                "- retries=2147483647\n"
+                "Retries apply to transient errors. They stop at the delivery timeout.")
+        self.assertEqual("- acks=all if idempotence is enabled",
+                         deep_research._source_sentence("acks=all", page))
+        self.assertEqual("retries apply to transient errors.",
+                         deep_research._source_sentence("Retries apply", page))
+        self.assertEqual("retries apply to transient errors. they stop at the delivery timeout.",
+                         deep_research._source_sentence("errors. They stop", page))
+
+    def test_sentence_is_bounded_on_unpunctuated_text(self) -> None:
+        page = " ".join(["cell"] * 2000) + " needle " + " ".join(["cell"] * 2000)
+        sentence = deep_research._source_sentence("needle", page)
+        self.assertLessEqual(len(sentence),
+                             len("needle") + 2 * deep_research.SENTENCE_CONTEXT_CHARS)
+
+    def test_fragment_quote_cannot_reach_high_through_the_validator(self) -> None:
+        page = "Request logs are retained for 30 days only when auditing is enabled."
+        fragment = {
+            **_supporting("Request logs are retained for 30 days."),
+            "claim_type": "single_fact", "confidence": "high",
+            "evidence": [{"kind": "web", "url": self.GOV,
+                          "excerpt": "Request logs are retained for 30 days"}],
+        }
+        summary = self._bundle(fragment, {self.GOV: page})
+        row = summary["findings"][0]
+        self.assertEqual("medium", row["effective_confidence"])
+        self.assertTrue(row["usable"])
+        self.assertIn("leaves out", " ".join(row["downgrade_reasons"]))
+        whole = {**_supporting(page), "claim_type": "single_fact", "confidence": "high",
+                 "evidence": [{"kind": "web", "url": self.GOV, "excerpt": page}]}
+        self.assertEqual("high", self._bundle(whole, {self.GOV: page})["findings"][0]["effective_confidence"])
+
+    def test_same_sentence_on_two_sites_is_one_evidence_chain(self) -> None:
+        sentence = "Federal agencies must retain request logs for at least 30 days."
+        finding = {**_supporting(sentence), "claim_type": "analysis", "confidence": "high",
+                   "evidence": [{"kind": "web", "url": self.GOV, "excerpt": sentence},
+                                {"kind": "web", "url": self.BLOG, "excerpt": sentence}]}
+        summary = self._bundle(finding, {self.GOV: sentence, self.BLOG: "Quoted: " + sentence})
+        self.assertEqual("medium", summary["findings"][0]["effective_confidence"])
+        self.assertIn("same_text_counted_once", {i["code"] for i in summary["issues"]})
+        # Positive control: an independently worded second source still counts.
+        own = "Our audit found agencies retain request logs for at least 30 days."
+        finding["evidence"][1]["excerpt"] = own
+        summary = self._bundle(finding, {self.GOV: sentence, self.BLOG: own})
+        self.assertEqual("high", summary["findings"][0]["effective_confidence"])
+        self.assertNotIn("same_text_counted_once", {i["code"] for i in summary["issues"]})
+
+    def test_chain_keys(self) -> None:
+        keys = deep_research._independence_keys
+        long_a = "An error is thrown if `a` and `b` have different byte lengths."
+        long_b = "An error is thrown if a and b have different byte lengths"
+        self.assertEqual(1, len(keys([{"kind": "web", "domain": "nodejs.org", "excerpt": long_a},
+                                      {"kind": "web", "domain": "bun.com", "excerpt": long_b}])[0]))
+        self.assertEqual(1, len(keys([{"kind": "web", "domain": "a.org", "excerpt": "x " + long_a + " y"},
+                                      {"kind": "web", "domain": "b.org", "excerpt": long_a}])[0]))
+        self.assertEqual(2, len(keys([{"kind": "web", "domain": "a.org", "excerpt": "enabled by default here"},
+                                      {"kind": "web", "domain": "b.org", "excerpt": "enabled by default"}])[0]))
+        self.assertEqual((["web:a.org"], 0), keys([{"kind": "web", "domain": "a.org", "excerpt": "one"},
+                                                  {"kind": "web", "domain": "a.org", "excerpt": "two"}]))
+
 
 if __name__ == "__main__":
     unittest.main()

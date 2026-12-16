@@ -5,15 +5,47 @@ from __future__ import annotations
 import http.client
 import io
 import ipaddress
+import re
 import socket
 import ssl
 import urllib.error
 import urllib.parse
 from dataclasses import dataclass
-from typing import Dict, Mapping, Tuple
+from typing import Dict, Mapping, Optional, Tuple
 
 REDIRECT_STATUSES = {301, 302, 303, 307, 308}
 DEFAULT_MAX_REDIRECTS = 5
+
+# A search query leaves this machine for a third-party engine, and an error
+# message pasted in whole carries whatever the log line held. These shapes are
+# credentials in any context; an internal hostname or a customer name is not
+# detectable this way and stays the author's responsibility. No leading `\b`
+# on the assignment form: `DB_PASSWORD=` has no word boundary before
+# `PASSWORD`.
+_CREDENTIAL_SHAPES = (
+    ("URL with a password", re.compile(r"[a-z][a-z0-9+.-]*://[^/\s:@]+:[^/\s@]+@", re.I)),
+    ("private key", re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----")),
+    ("AWS access key ID", re.compile(r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b")),
+    ("GitHub token", re.compile(r"\b(?:gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{22,})")),
+    ("Slack token", re.compile(r"\bxox[abposr]-[A-Za-z0-9-]{10,}")),
+    ("bearer token", re.compile(r"\bbearer\s+[A-Za-z0-9._~+/=-]{20,}", re.I)),
+    ("JWT", re.compile(r"\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}")),
+    ("secret assignment", re.compile(
+        r"(?:password|passwd|secret|api[_-]?key|access[_-]?token|auth[_-]?token)\s*[=:]\S{6,}",
+        re.I,
+    )),
+)
+
+
+def outbound_query_problem(query: str) -> Optional[str]:
+    """Name the credential a search query would send to the engine, if any."""
+    for label, pattern in _CREDENTIAL_SHAPES:
+        if pattern.search(str(query or "")):
+            return (
+                f"query contains a {label}; search queries are sent to a third-party "
+                "engine — remove it and search the stable part of the message"
+            )
+    return None
 
 
 class UnsafeWebTargetError(ValueError):
