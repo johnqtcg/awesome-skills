@@ -2,7 +2,7 @@
 name: create-pr
 description: Create evidence-backed pull requests to the GitHub main branch with strict preflight, quality, and security gates. Use when users ask to create/submit/open/update a PR to main (including private repos), decide draft vs ready state, and provide reviewer-ready context for team review.
 disable-model-invocation: true
-allowed-tools: Read, Grep, Glob, Bash(git rev-parse*), Bash(git status*), Bash(git remote -v), Bash(git remote get-url*), Bash(git fetch*), Bash(git merge-base*), Bash(git diff*), Bash(git log*), Bash(git show*), Bash(git rev-list*), Bash(git ls-remote*), Bash(git config --get*), Bash(gh auth status*), Bash(gh repo view*), Bash(gh pr view*), Bash(gh pr list*), Bash(make test), Bash(make lint), Bash(make build), Bash(go test*), Bash(go build*), Bash(go vet*), Bash(golangci-lint*), Bash(gosec*), Bash(govulncheck*), Bash(pytest*), Bash(npm test), Bash(npm run test), Bash(npm run lint), Bash(npm run build), Bash(cargo test*), Bash(cargo build*), Bash(cargo clippy*)
+allowed-tools: Read, Grep, Glob, Bash(git rev-parse*), Bash(git status*), Bash(git remote -v), Bash(git remote get-url*), Bash(git fetch origin main), Bash(git merge-base*), Bash(git diff*), Bash(git log*), Bash(git show*), Bash(git rev-list*), Bash(git ls-remote --heads origin main), Bash(git config --get*), Bash(gh auth status*), Bash(gh repo view*), Bash(gh pr view*), Bash(gh pr list*), Bash(make test), Bash(make lint), Bash(make build), Bash(go test*), Bash(go build*), Bash(go vet*), Bash(golangci-lint*), Bash(gosec*), Bash(govulncheck*), Bash(pytest*), Bash(npm test), Bash(npm run test), Bash(npm run lint), Bash(npm run build), Bash(cargo test*), Bash(cargo build*), Bash(cargo clippy*)
 ---
 
 # Create PR
@@ -13,7 +13,7 @@ Create a high-quality PR to `main` that is easy to review, safe to merge, and ex
 
 The bundled `scripts/create_pr.py` is the **preferred execution path** for Gates A–H: when Python 3 is available, run the gates through it (`references/bundled-script-guide.md`) instead of hand-executing the prose commands below. The prose workflow — this file plus `references/quality-evidence-rules.md`, which carries Gate D's per-tool detail — serves two roles: the **specification** the script must implement, and the **fallback** for environments without Python. If the two ever disagree, the prose specification wins and the script is the side to fix. Shared constants (size thresholds, confidence levels, gate statuses, secret-scan semantics) are consistency-tested in `scripts/tests/test_skill_contract.py` — update both sides together.
 
-The script distinguishes `blocks_publish` from `blocks_ready`. Repository identity/auth failures, publishing from `main`, unsafe branch state, incomplete diff/security evidence, high-confidence secret findings, and invalid PR titles are hard publication blockers: stop before `git push`. Quality, documentation, narrative, or compatibility gaps — and a branch that is behind `main` — may still publish a draft, but never a ready PR.
+The script distinguishes `blocks_publish` from `blocks_ready`. Repository identity/auth failures, publishing from `main`, unsafe branch state, incomplete diff/security evidence, high-confidence secret findings, and invalid PR titles are hard publication blockers: stop before `git push`. Quality, documentation, narrative, compatibility, or commit-hygiene gaps (commit subjects, body line length, `git diff --check`) — and a branch that is behind `main` or was not scanned for conflict markers — may still publish a draft, but never a ready PR. A hard blocker is kept for what a draft cannot undo.
 
 ## Quick Reference
 
@@ -21,12 +21,12 @@ The script distinguishes `blocks_publish` from `blocks_ready`. Repository identi
 |------|------|---------------|----------|
 | 1 | — | Scope the change | — |
 | 2 | **A** | GitHub auth, remote, base branch, branch protection | Yes |
-| 3 | **B** | Not on `main`, branch naming, no conflicts, synced with `origin/main` | Yes (behind `main`: draft only) |
+| 3 | **B** | Not on `main`, branch naming, no conflicts, synced with `origin/main` | Yes (behind `main` or scan disabled: draft only) |
 | 4 | **C** | High-risk areas, change size (≤400 / 401-800 / >800 lines) | Warn |
-| 5 | **D** | Tests, lint, build — graded per dimension | Yes |
+| 5 | **D** | Tests, lint, build — graded per dimension | Ready only (draft allowed) |
 | 6 | **E** | Secret scan over the whole pushed range, gosec, govulncheck | Yes (high-confidence) |
-| 7 | **F** | Docs/changelog, backward compatibility, breaking changes | Yes |
-| 8 | **G** | Conventional Commits (commits + PR title), scope confirmation, self-review | Yes |
+| 7 | **F** | Docs/changelog, backward compatibility, breaking changes | Ready only (draft allowed) |
+| 8 | **G** | Conventional Commits (commits + PR title), scope confirmation, self-review | PR title: Yes; commit hygiene: ready only (draft allowed) |
 | 9 | — | Compose PR title/body | — |
 | 10 | — | If no hard blocker: `git push -u` + `gh pr create` | — |
 | 11 | **H** | Assert base/head, title/body render, open state, draft/ready state | Yes |
@@ -46,7 +46,8 @@ The script distinguishes `blocks_publish` from `blocks_ready`. Repository identi
 - **Verify every write target, not just the read target.** `git push origin` uses `remote.origin.pushurl` when set, git keeps it independent of the fetch URL, and a remote may have more than one — a single push then writes to all of them. Every one must resolve to the repository `gh` reports.
 - **Secret evidence covers every commit being pushed**, not only the net diff. A credential added in one commit and deleted in a later commit still reaches the remote.
 - **A missing check is an uncovered risk, never a pass.** Test, lint, and build are graded separately; "every discovered command succeeded" is not evidence that all three ran.
-- **The publishing step is never auto-approved.** `allowed-tools` covers evidence gathering only — read-only `git`/`gh` queries and the Gate D/E tools **in their check forms**: `make test`, not `make*`, which would also approve `make release`; `npm run lint`, not `npm*`, which would approve `npm publish`. It approves no file writes either. `git push`, `gh pr create`, `gh pr edit`, and `gh api` are deliberately absent, so the outward-facing write always reaches the user as a permission prompt. **`scripts/create_pr.py` is absent for the same reason**: with `--create-pr` it runs `git push` and `gh pr edit` itself, and an `allowed-tools` pattern is a prefix match that cannot require `--dry-run`, so auto-approving the script would auto-approve the publish it performs. Run the script explicitly; approve the prompt once you have read the gate report.
+- **No publishing command is auto-approved.** `allowed-tools` covers evidence gathering — `git`/`gh` queries and the Gate D/E tools **in their check forms**: `make test`, not `make*`, which would also approve `make release`; `npm run lint`, not `npm*`, which would approve `npm publish`. `git push`, `gh pr create`, `gh pr edit`, `gh api`, and `scripts/create_pr.py` match no pattern, so each reaches the user as a permission prompt. The script is excluded because with `--create-pr` it runs `git push` and `gh pr edit` itself, and a pattern cannot require `--dry-run`. `git fetch` and `git ls-remote` are approved only in their exact Gate A/B forms, because `--upload-pack=<program>` makes either run a program locally.
+- **`allowed-tools` is not a sandbox.** A pattern fixes the command, not its flags, and the check tools run repository code by design. Approved forms that still write or execute: `git diff --output=<file>` (also `git log` / `git show`) writes a file, and `go test -exec <program>` / `go vet -vettool=<program>` run a program. Read the gate report before approving the publish prompt.
 
 ## PR Granularity Guidelines
 
@@ -123,6 +124,7 @@ If branch protection query fails (404/403), record in Uncovered Risk List and co
   - `git diff --name-only -z --diff-filter=ACMR origin/main...HEAD | xargs -0 -r git grep --no-color -naE '^(<<<<<<<|>>>>>>>)( |$)' --`
   - This reads every file the branch changes, whatever its extension or size. `-a` matters: `-I` would skip a file marked `-diff` in `.gitattributes` (a lockfile, say), which git treats as binary although a merge writes markers into it. `--no-color` keeps `color.ui=always` from wrapping paths in escapes. A lone `=======` is not checked because Markdown and reStructuredText use it as a heading underline, and a real conflict always carries the `<<<<<<<` / `>>>>>>>` pair. Keep `-r`: with no changed file, GNU `xargs` would otherwise run `git grep` once over the whole tree.
   - `.create-pr.yaml` `conflict_scan.scan_changed_files_only: false` widens the scan to every tracked file (plain `git grep --no-color -naE …`); `conflict_scan.exclude_paths` (default `^vendor/`, `^third_party/`) drops matching paths.
+  - A disabled scan (`conflict_scan.enabled: false` or `--no-conflict-scan`) is not a pass: Gate B is `SUPPRESSED`, an uncovered risk is recorded, and the PR stays draft.
 - Sync with latest main:
   - `git fetch origin main`
   - `git merge-base --is-ancestor origin/main HEAD` to verify branch includes latest main (exit 1 = behind; any other non-zero exit = the comparison failed).
@@ -131,7 +133,7 @@ If branch protection query fails (404/403), record in Uncovered Risk List and co
 
 Publication blockers (no push, no PR):
 
-- Current branch is `main`.
+- Current branch is `main` or the base branch. `main` is refused by name, so a non-default `--base` cannot turn the push into a direct push to `main`.
 - Requested head does not match the checked-out branch.
 - Working tree is not clean (uncommitted changes).
 - Unresolved merge entries or conflict markers detected.
@@ -152,6 +154,7 @@ Summarize changed files and flag high-risk areas:
 - **≤ 400 lines**: normal.
 - **401–800 lines**: warn the user that review quality may suffer; suggest splitting if feasible.
 - **> 800 lines**: strong warning; recommend splitting into smaller PRs unless the change is inherently atomic (e.g. auto-generated code, large migration).
+- The warning goes into Gate C's evidence line, which is what the report and the PR body show.
 
 Use:
 
@@ -226,7 +229,7 @@ The canonical script scans added lines in all changed text diffs by default, inc
 
 **Enumerate paths with git, parse patches only for text.** Path lists come from `--name-only -z --diff-filter=ACMR` (NUL-separated, with `-c core.quotePath=false`); the patch body is read only to collect added *lines*. Deriving paths from `+++` headers loses every file whose patch has no header — binary blobs (`Binary files ... differ`), empty new files, and pure renames — which is exactly how a `.p12` or `id_rsa` slips through. `core.quotePath=false` matters for the same reason: git's default renders a non-ASCII path as an escaped display form (`"\351\205\215.go"`) that never matches the path parsed from the patch, so the file drops out of the content scan entirely. If the commit range cannot be enumerated or exceeds the script's commit cap, the secret evidence is incomplete — fail closed as a hard publication blocker; do not report a pass. A finding that exists only inside the history is reported with its commit, and remediation is a history rewrite (`git rebase -i` / filter-repo), not another deletion commit.
 
-Triage matches with the same exemptions the bundled script applies: environment/config **references** (`os.Getenv(...)`, `process.env.*`, `${VAR}`) are not leaks; placeholder values (`example`, `dummy`, `changeme`, `redacted`) are not leaks; patterns listed in `.create-pr.yaml` `secret_scan.allow_patterns` are exempt. **Allow patterns and placeholder checks apply to the matched credential itself — the token or the assigned value — never to the whole line.** A real token is not exempt because the words `example` or `sample` appear elsewhere on the same line; path-level exemptions belong in `secret_scan.exclude_paths`. Structural high-signal matches (AWS key ID, private-key header, GitHub PAT, Slack token) are exempt only when the allow pattern matches the token text itself. Any surviving high-confidence filename or content match is a hard publication blocker: do not push it, even as a draft.
+Triage matches with the same exemptions the bundled script applies: environment/config **references** (`os.Getenv(...)`, `process.env.*`, `${VAR}`) are not leaks; placeholder values (`example`, `dummy`, `changeme`, `redacted`) are not leaks; patterns listed in `.create-pr.yaml` `secret_scan.allow_patterns` are exempt. **Allow patterns and placeholder checks apply to the matched credential itself — the token or the assigned value — never to the whole line, and never to a path.** A real token is not exempt because the words `example` or `sample` appear elsewhere on the same line, and `examples/client.p12` is still a sensitive filename. Only `secret_scan.exclude_paths` exempts a path, for the filename check and the content scan alike. Structural high-signal matches (AWS key ID, private-key header, GitHub PAT, Slack token) are exempt only when the allow pattern matches the token text itself. Any surviving high-confidence filename or content match is a hard publication blocker: do not push it, even as a draft.
 
 The built-in scan is a high-signal heuristic, not a complete secret-scanning engine. If the repository provides a dedicated scanner such as Gitleaks or secretlint, run it as a project security check and record the command/result.
 
@@ -247,6 +250,8 @@ The built-in scan is a high-signal heuristic, not a complete secret-scanning eng
   - Footer (when present): `BREAKING CHANGE:`, `Closes #`, `Refs:`.
 - **PR title** must also follow Conventional Commits format. Under Squash-and-merge, GitHub pre-fills the PR title for a 2+-commit PR and the single commit's own subject for a 1-commit PR — so both are release-quality artifacts and both are validated.
 - Validate the effective PR title, including a user-supplied `--title`; never validate only commit subjects.
+- **Only an invalid effective PR title blocks publication.** Commit-subject errors, body lines over 72 characters, and `git diff --check` findings fail Gate G as ready blockers: the PR may open as a draft. A Markdown hard line break (two trailing spaces) and a long URL in a commit body are ordinary causes, and blocking the push over them left no way to open even a draft. A check that cannot run (`git diff --check` exiting other than 0 or 2) still blocks publication.
+- **Merge commits are skipped** (`git log --no-merges`): git writes their subject (`Merge remote-tracking branch 'origin/main' into …`), and merging `main` is one of the two remedies Gate B gives for a branch that is behind. Without `--title`, the default PR title is the newest non-merge commit subject.
 - Warn when the branch does not match `<type>/<short-description>`.
 - Do not amend existing commits unless user explicitly asks.
 - If no commit exists, create one before PR creation.
@@ -314,11 +319,14 @@ git merge-base --is-ancestor origin/main HEAD  # fails if behind
 git diff --name-status origin/main...HEAD
 go test ./...
 golangci-lint run
+# Gate E: run the secret-scan block from the Gate E section; any match stops here, before push
 
-# Push + PR (optional: --issue, --reviewer, --label)
+# Push + PR (optional: --issue, --reviewer, --label). gh opens a ready PR unless --draft
+# is passed: keep --draft unless the Draft vs Ready Decision says ready.
+body_file="$(mktemp "${TMPDIR:-/tmp}/pr_body.XXXXXX")"   # write the body from references/pr-body-template.md into it
 git push -u origin HEAD
-gh pr create --base main --head "$(git rev-parse --abbrev-ref HEAD)" \
-  --title "<type(scope): subject>" --body-file /tmp/pr_body.md
+gh pr create --base main --head "$(git rev-parse --abbrev-ref HEAD)" --draft \
+  --title "<type(scope): subject>" --body-file "$body_file"
 gh pr edit <pr-number> --add-reviewer <user1>,<user2> --add-label <label>
 gh pr view --json number,url,state,isDraft,baseRefName,headRefName,title,body
 ```

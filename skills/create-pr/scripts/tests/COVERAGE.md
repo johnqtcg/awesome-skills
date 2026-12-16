@@ -6,11 +6,11 @@ number that drifts from reality fails the suite instead of quietly misreporting.
 
 | Module | Tests |
 | --- | ---: |
-| `scripts/tests/test_create_pr.py` | 93 |
-| `scripts/tests/test_integration_repo.py` | 50 |
-| `scripts/tests/test_skill_contract.py` | 66 |
+| `scripts/tests/test_create_pr.py` | 98 |
+| `scripts/tests/test_integration_repo.py` | 61 |
+| `scripts/tests/test_skill_contract.py` | 72 |
 | `scripts/tests/test_golden_scenarios.py` | 17 |
-| **Total** | **226** |
+| **Total** | **248** |
 
 ## Script Unit Tests (`test_create_pr.py`)
 
@@ -36,7 +36,8 @@ number that drifts from reality fails the suite instead of quietly misreporting.
 - **conflict-marker detection by `git grep`**: every tracked text file whatever its extension or size (`.rs`, `Dockerfile`, `.kt`, a file over 1 MiB, a non-ASCII name), while inline markers, heading underlines, indented and eight-character markers, and a binary with a marker mid-line are ignored and a failed scan is reported; the holes found in the first `git grep` version are pinned: a `-diff` lockfile (skipped by `-I`), a Latin-1 byte on a marker line (crashed the decode), a lone CR, a path with a leading space, `color.ui=always` (zero hits parsed), and git reporting a match the parser cannot read (now a failed scan, never a pass);
 - low-risk versus ready-blocking suppressions;
 - tailored PR body rendering and mandatory breaking-change migration narrative;
-- existing-PR updates, hard-blocker/query-failure no-push behavior, and Gate H metadata/body assertion failures.
+- existing-PR updates, hard-blocker/query-failure no-push behavior, and Gate H metadata/body assertion failures;
+- **2026-12-16 review**: a fork PR with the same branch name is never edited (alone, and listed before the user's own PR); the default body path is a fresh `mkstemp` file under `$TMPDIR`; config switches must be real booleans (`create_pr: "false"`, `secret_scan.enabled: "no"`, …) and `docs_status` / `compat_status` must take the CLI's values (`non-breaking` refused, YAML `no` → `no`).
 
 ## Repository Integration Tests (`test_integration_repo.py`)
 
@@ -56,6 +57,8 @@ Real local Git repositories with a bare `origin`:
 - **a clean multi-commit branch records how much history the gate read** (`push range scan: N commit(s)`);
 - user-supplied invalid PR titles;
 - explicit commit-scope/full-diff self-review confirmation and 72-character commit-body enforcement;
+- **publication tiers** (`PublicationTieringTests`, 2026-12-16): a long commit-body line, a Markdown hard line break (`git diff --check`), and a non-conventional commit subject fail Gate G as ready blockers only; merging `origin/main` into the branch stays PASS with the default title taken from the non-merge commit; an invalid PR title and an unrunnable `git diff --check` still block publication; `main` is refused as head with `--base develop`; a disabled conflict scan is `SUPPRESSED` with an uncovered risk; `examples/…/client.p12`, `resampled-data/.env.production`, and `dummy-service/id_ed25519` are flagged by filename while `exclude_paths` still exempts a path;
+- **the default body path end to end** (`DefaultBodyPathTests`): the script, run without `--pr-body-out`, prints its report and writes the body under `$TMPDIR`; Gate C's size warning appears in the evidence line;
 - **credentials Gate E let through until 2026-12-04** (`SecretScanCoverageTests`, each reproduced on a real repository before the fix): all seven armored private-key headers in a plain `.txt` (RSA, EC, DSA, OPENSSH, ENCRYPTED, PKCS#8, PGP — only PKCS#8 was caught), a Google API key and a fine-grained `github_pat_` token, a branch whose own `.create-pr.json` disables, allow-lists or path-excludes the scan (FAIL plus a `NOTE:` naming the ignored change), and a token in a commit message. The pass side is pinned too: a public certificate and public key, an allow pattern already merged on `origin/main`, an explicit `--config`, and a commit message that merely says `password: reset_flow…`.
 
 ## Contract and Prose/Script Consistency Tests (`test_skill_contract.py`)
@@ -71,7 +74,8 @@ Real local Git repositories with a bare `origin`:
 - PR body/checklist/config/merge-guide contracts; conflict-marker command correctness in both directions (markers match, a lone `=======` heading underline does not);
 - **the Gate B conflict-marker command in SKILL.md and the script are run on one real repository** and must report the same eight lines in `.rs`, `.c`, and `Dockerfile` files and a `-diff` lockfile, nothing in a heading underline or an inline marker, and nothing in a file already on `main` that the branch does not touch;
 - **Gate D's specification is split on purpose**: SKILL.md must state the three conditions and name `references/quality-evidence-rules.md`, and must not regrow the per-tool tables; every run-mode, precedence, and zero-test rule is checked against the union of the two; the documented check shell is the script's `CHECK_SHELL`;
-- this coverage document's own counts.
+- this coverage document's own counts;
+- **2026-12-16 review** (`ReviewFixContractTests`, plus the allowed-tools tests): the Quick Reference blocker column matches the publication tiers; the Command Playbook passes `--draft` after the Gate E step and uses no fixed `/tmp` path; the example config sets no repo-wide `docs_status` / `compat_status` and loads under strict validation (PyYAML); `git fetch` / `git ls-remote` with `--upload-pack` are not approved, and the approved forms that still write or execute (`git diff --output`, `go test -exec`, `go vet -vettool`) are pinned and named in SKILL.md.
 
 ## Golden Scenario Tests (`test_golden_scenarios.py`)
 

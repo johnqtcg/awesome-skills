@@ -1143,7 +1143,32 @@ class ProseScriptConsistencyTests(unittest.TestCase):
         "make deploy",
         "make test release",
         "make build deploy",
+        # `--upload-pack=<program>` runs that program locally against a local-path
+        # remote (reproduced 2026-12-04 and 2026-12-16), so fetch and ls-remote are
+        # approved only in their exact Gate A/B forms.
+        "git fetch --upload-pack=x origin main",
+        "git fetch origin main --upload-pack=x",
+        "git ls-remote --upload-pack=x --heads origin main",
     )
+
+    #: Approved forms that still write or execute. A pattern cannot exclude a flag, so
+    #: these are pinned as data: each must stay approved AND be named in SKILL.md, so
+    #: narrowing or widening the surface shows up here instead of in a stale sentence.
+    APPROVED_SIDE_EFFECT_FORMS = (
+        ("git diff --output=report.txt origin/main...HEAD", "git diff --output"),
+        ("go test -exec /tmp/x ./...", "go test -exec"),
+        ("go vet -vettool=/tmp/x ./...", "go vet -vettool"),
+    )
+
+    def test_approved_side_effect_forms_are_named_in_skill_md(self) -> None:
+        patterns = self._allowed_bash_patterns()
+        for cmd, named in self.APPROVED_SIDE_EFFECT_FORMS:
+            with self.subTest(cmd=cmd):
+                self.assertTrue(
+                    any(fnmatch.fnmatch(cmd, pat) for pat in patterns),
+                    f"{cmd!r} is no longer approved; update APPROVED_SIDE_EFFECT_FORMS and SKILL.md",
+                )
+                self.assertIn(named, self.skill_text, f"SKILL.md must name the side effect of {named!r}")
 
     def _frontmatter_fields(self) -> dict:
         """Parse the top-level `key: value` pairs. No PyYAML dependency."""
@@ -1209,6 +1234,89 @@ class ProseScriptConsistencyTests(unittest.TestCase):
                 f"allowed-tools auto-approves {cmd!r} via {covering!r}; the "
                 f"publishing step must stay behind a permission prompt",
             )
+
+
+class ReviewFixContractTests(unittest.TestCase):
+    """2026-12-16 review: doc statements bound to what the script and gh actually do."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        import importlib.util
+
+        spec = importlib.util.spec_from_file_location("create_pr_review_fix", SCRIPT)
+        module = importlib.util.module_from_spec(spec)
+        assert spec and spec.loader
+        sys.modules[spec.name] = module
+        spec.loader.exec_module(module)
+        cls.mod = module
+        cls.skill_text = SKILL_MD.read_text()
+
+    def quick_reference_rows(self) -> dict:
+        rows = {}
+        for line in self.skill_text.splitlines():
+            m = re.match(r"^\|\s*\d+\s*\|\s*\*\*([A-H])\*\*\s*\|.*\|\s*([^|]+?)\s*\|$", line)
+            if m:
+                rows[m.group(1)] = m.group(2)
+        return rows
+
+    def test_quick_reference_blocker_column_matches_the_publication_tiers(self) -> None:
+        rows = self.quick_reference_rows()
+        self.assertEqual(set("ABCDEFGH"), set(rows), rows)
+        for gate in ("D", "F"):
+            self.assertTrue(rows[gate].startswith("Ready only"), f"Gate {gate}: {rows[gate]!r}")
+        self.assertIn("PR title: Yes", rows["G"])
+        self.assertIn("ready only", rows["G"])
+
+    def playbook_block(self) -> str:
+        section = self.skill_text.split("## Command Playbook", 1)[1].split("\n## ", 1)[0]
+        return re.search(r"```bash\n(.*?)```", section, re.S).group(1)
+
+    def test_playbook_opens_a_draft_after_the_secret_scan(self) -> None:
+        block = self.playbook_block()
+        joined = block.replace("\\\n", " ")
+        create = next(line for line in joined.splitlines() if line.startswith("gh pr create"))
+        self.assertIn("--draft", create, "gh opens a ready PR unless --draft is passed")
+        self.assertLess(block.index("Gate E"), block.index("git push"), "the secret scan comes before the push")
+        self.assertNotIn("/tmp/", block, "a fixed /tmp path fails under a $TMPDIR-only sandbox")
+
+    def test_example_config_asserts_no_per_change_status(self) -> None:
+        active = [
+            line for line in CONFIG_EXAMPLE.read_text().splitlines()
+            if re.match(r"^\s*(docs_status|compat_status)\s*:", line)
+        ]
+        self.assertEqual([], active, "a repo-wide compat_status declares every PR assessed")
+
+    @unittest.skipUnless(
+        __import__("importlib").util.find_spec("yaml"),
+        "PyYAML not installed (declared in requirements.txt; CI runs this)",
+    )
+    def test_example_config_loads_under_strict_validation(self) -> None:
+        from argparse import Namespace
+
+        args = Namespace(
+            repo=".", config=str(CONFIG_EXAMPLE), no_config=False, base="", head="", title=None,
+            issue=None, reviewers=None, labels=None, create_pr=False, dry_run=False, pr_body_out="",
+            json_out="", docs_status=None, compat_status=None, check_cmd=[], test_cmd=[], lint_cmd=[],
+            build_cmd=[], quality_na=[], timeout=None, quality=None, security_tools=None,
+            branch_protection=None, secret_scan=None, conflict_scan=None, update_existing_pr=None,
+            problem=None, approach=None, risk=None, rollback=None, monitoring=None,
+            migration_notes=None, confirm_self_review=False,
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            settings = self.mod.resolve_settings(args, Path(tmp), "fix/x")
+        self.assertEqual("unknown", settings.compat_status)
+        self.assertEqual("na", settings.docs_status)
+        self.assertFalse(settings.create_pr)
+
+    def test_skill_md_states_the_review_fix_rules(self) -> None:
+        for phrase in (
+            "Only `secret_scan.exclude_paths` exempts a path",
+            "Only an invalid effective PR title blocks publication.",
+            "Merge commits are skipped",
+            "A disabled scan (`conflict_scan.enabled: false` or `--no-conflict-scan`) is not a pass",
+            "`main` is refused by name",
+        ):
+            self.assertIn(phrase, self.skill_text)
 
 
 if __name__ == "__main__":

@@ -1,8 +1,12 @@
 base: main
 reviewers: "alice,bob"
 labels: ""  # comma-separated GitHub labels to apply (e.g., "bug,priority/high")
-docs_status: yes
-compat_status: compatible
+# docs_status and compat_status describe ONE change: pass --docs-status and
+# --compat-status per run. Set here, they would declare every future PR documented
+# and non-breaking without anyone assessing it. Defaults: na / unknown (Gate F stays
+# SUPPRESSED until compatibility is assessed). Values: yes|no|na, compatible|breaking|unknown.
+# docs_status: na
+# compat_status: unknown
 timeout: 1200  # seconds, per command
 create_pr: false
 dry_run: false
@@ -64,7 +68,8 @@ secret_scan:
   # Empty lists are the secure defaults: scan all added text lines and paths.
   include_extensions: []
   exclude_paths: []
-  # Matched against the credential value / token itself, never the whole added line:
+  # Matched against the credential value / token itself, never the whole added line or a
+  # file path (examples/client.p12 is still a sensitive filename):
   # a real token is not exempt because the word "example" appears in a comment next
   # to it. To exempt whole files (fixtures, testdata), use exclude_paths.
   allow_patterns:

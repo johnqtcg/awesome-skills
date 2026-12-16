@@ -12,6 +12,7 @@ import shlex
 import shutil
 import subprocess
 import sys
+import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from typing import Any, Dict, List, Optional, Sequence, Tuple
@@ -346,6 +347,36 @@ def as_list(value: Any, default: Optional[List[str]] = None) -> List[str]:
     return default[:] if default else []
 
 
+DOCS_STATUS_CHOICES = ("yes", "no", "na")
+COMPAT_STATUS_CHOICES = ("compatible", "breaking", "unknown")
+
+
+def config_bool(section: Dict[str, Any], key: str, default: bool, where: str) -> bool:
+    """A config switch must be a real boolean.
+
+    ``bool("false")`` is True: a quoted ``create_pr: "false"`` turned a report-only
+    run into one that pushes. A wrong type fails the load instead of being guessed.
+    """
+    value = section.get(key, default)
+    if isinstance(value, bool):
+        return value
+    raise ValueError(f"{where}{key} must be true or false, got {value!r}")
+
+
+def config_choice(value: Any, key: str, choices: Sequence[str]) -> str:
+    """Validate a config value against the same choices the CLI flag accepts.
+
+    YAML 1.1 reads an unquoted ``yes`` / ``no`` as a boolean; for the yes/no/na field
+    that is mapped back. Without this, ``docs_status: no`` became ``"False"`` and the
+    docs check never fired, and ``compat_status: non-breaking`` passed Gate F.
+    """
+    if isinstance(value, bool) and "yes" in choices and "no" in choices:
+        value = "yes" if value else "no"
+    if isinstance(value, str) and value in choices:
+        return value
+    raise ValueError(f"{key} must be one of {', '.join(choices)}, got {value!r}")
+
+
 def compile_regexes(patterns: Sequence[str]) -> List[re.Pattern[str]]:
     result: List[re.Pattern[str]] = []
     for pattern in patterns:
@@ -449,15 +480,23 @@ def resolve_settings(args: argparse.Namespace, repo: Path, branch: str) -> Setti
     title = args.title if args.title is not None else ""
     issue = args.issue if args.issue is not None else ""
 
-    docs_status = args.docs_status if args.docs_status is not None else str(config.get("docs_status", "na"))
-    compat_status = args.compat_status if args.compat_status is not None else str(config.get("compat_status", "unknown"))
+    docs_status = (
+        args.docs_status
+        if args.docs_status is not None
+        else config_choice(config.get("docs_status", "na"), "docs_status", DOCS_STATUS_CHOICES)
+    )
+    compat_status = (
+        args.compat_status
+        if args.compat_status is not None
+        else config_choice(config.get("compat_status", "unknown"), "compat_status", COMPAT_STATUS_CHOICES)
+    )
 
     timeout = args.timeout if args.timeout is not None else int(config.get("timeout", 1200))
 
     check_cmd = args.check_cmd if args.check_cmd else as_list(config.get("check_cmd"), default=[])
 
     quality_cfg = config.get("quality", {}) or {}
-    quality_enabled = quality_cfg.get("enabled", True)
+    quality_enabled = config_bool(quality_cfg, "enabled", True, "quality.")
     if args.quality is not None:
         quality_enabled = args.quality
 
@@ -476,25 +515,29 @@ def resolve_settings(args: argparse.Namespace, repo: Path, branch: str) -> Setti
         if str(x).strip()
     ]
 
-    security_enabled = config.get("security_tools", {}).get("enabled", True)
+    security_enabled = config_bool(config.get("security_tools", {}) or {}, "enabled", True, "security_tools.")
     if args.security_tools is not None:
         security_enabled = args.security_tools
 
-    branch_protection_cfg = config.get("branch_protection", {})
-    branch_protection_enabled = bool(branch_protection_cfg.get("enabled", True))
+    branch_protection_cfg = config.get("branch_protection", {}) or {}
+    branch_protection_enabled = config_bool(branch_protection_cfg, "enabled", True, "branch_protection.")
     if args.branch_protection is not None:
         branch_protection_enabled = args.branch_protection
-    branch_protection_require_pr_reviews = bool(branch_protection_cfg.get("require_pr_reviews", True))
-    branch_protection_require_status_checks = bool(branch_protection_cfg.get("require_status_checks", True))
+    branch_protection_require_pr_reviews = config_bool(
+        branch_protection_cfg, "require_pr_reviews", True, "branch_protection."
+    )
+    branch_protection_require_status_checks = config_bool(
+        branch_protection_cfg, "require_status_checks", True, "branch_protection."
+    )
     branch_protection_required_checks = as_list(branch_protection_cfg.get("required_checks"), default=[])
 
-    create_pr = bool(config.get("create_pr", False))
+    create_pr = config_bool(config, "create_pr", False, "")
     if args.create_pr:
         create_pr = True
 
-    dry_run = bool(config.get("dry_run", False)) or bool(args.dry_run)
+    dry_run = config_bool(config, "dry_run", False, "") or bool(args.dry_run)
 
-    update_existing_pr = bool(config.get("update_existing_pr", True))
+    update_existing_pr = config_bool(config, "update_existing_pr", True, "")
     if args.update_existing_pr is not None:
         update_existing_pr = args.update_existing_pr
 
@@ -508,7 +551,7 @@ def resolve_settings(args: argparse.Namespace, repo: Path, branch: str) -> Setti
         )
         if secret_policy_note:
             secret_cfg = deep_merge(DEFAULT_CONFIG["secret_scan"], base_raw)
-    secret_scan_enabled = bool(secret_cfg.get("enabled", True))
+    secret_scan_enabled = config_bool(secret_cfg, "enabled", True, "secret_scan.")
     if args.secret_scan is not None:
         secret_scan_enabled = args.secret_scan
 
@@ -516,14 +559,16 @@ def resolve_settings(args: argparse.Namespace, repo: Path, branch: str) -> Setti
     secret_exclude_regex = compile_regexes(as_list(secret_cfg.get("exclude_paths"), []))
     secret_allow_regex = compile_regexes(as_list(secret_cfg.get("allow_patterns"), DEFAULT_SECRET_ALLOW_PATTERNS))
 
-    conflict_cfg = config.get("conflict_scan", {})
-    conflict_scan_enabled = bool(conflict_cfg.get("enabled", True))
+    conflict_cfg = config.get("conflict_scan", {}) or {}
+    conflict_scan_enabled = config_bool(conflict_cfg, "enabled", True, "conflict_scan.")
     if args.conflict_scan is not None:
         conflict_scan_enabled = args.conflict_scan
 
     conflict_include = as_list(conflict_cfg.get("include_extensions"), [])
     conflict_exclude_regex = compile_regexes(as_list(conflict_cfg.get("exclude_paths"), []))
-    conflict_scan_changed_files_only = bool(conflict_cfg.get("scan_changed_files_only", True))
+    conflict_scan_changed_files_only = config_bool(
+        conflict_cfg, "scan_changed_files_only", True, "conflict_scan."
+    )
 
     pr_body_out = Path(args.pr_body_out).expanduser().resolve() if args.pr_body_out else None
     json_out = Path(args.json_out).expanduser().resolve() if args.json_out else None
@@ -604,12 +649,19 @@ def filter_files(
 
 def scan_sensitive_filenames(
     files: Sequence[Path],
-    allow_regex: Sequence[re.Pattern[str]],
+    exclude_regex: Sequence[re.Pattern[str]],
 ) -> List[str]:
+    """Flag key/credential filenames; only ``secret_scan.exclude_paths`` exempts a path.
+
+    Allow patterns describe credential *values*. Matched against a path they exempted
+    whole directories: the default ``example|sample|dummy`` let ``examples/client.p12``
+    and ``resampled-data/.env.production`` through, and a binary keystore has no added
+    line for the content scan to catch.
+    """
     findings: List[str] = []
     for path in files:
         normalized = str(path).replace("\\", "/")
-        if match_any(allow_regex, normalized):
+        if match_any(exclude_regex, normalized):
             continue
         if SENSITIVE_FILENAME_RE.search(normalized):
             findings.append(f"{normalized} [sensitive_filename]")
@@ -1214,8 +1266,10 @@ def gate_b_branch_sync(ctx: Context, settings: Settings) -> GateResult:
             f"requested head {ctx.branch!r} does not match checked-out branch {actual_branch.stdout.strip()!r}"
         )
 
-    if ctx.branch == ctx.base:
-        blockers.append(f"head branch is {ctx.base}")
+    # "main" is checked by name as well: with --base develop, comparing against the base
+    # alone let a run on main reach `git push -u origin HEAD`, a direct push to main.
+    if ctx.branch in {ctx.base, "main"}:
+        blockers.append(f"head branch is {ctx.branch}")
     elif not BRANCH_NAME_RE.fullmatch(ctx.branch):
         details.append(
             "warning: branch name does not match <type>/<short-description>; "
@@ -1252,6 +1306,16 @@ def gate_b_branch_sync(ctx: Context, settings: Settings) -> GateResult:
 
     if settings.conflict_scan_enabled:
         blockers.extend(scan_branch_conflict_markers(ctx, settings, details))
+    else:
+        details.append("conflict-marker scan disabled by configuration or --no-conflict-scan")
+        add_uncovered(
+            ctx,
+            "conflict markers",
+            "conflict_scan is disabled",
+            "leftover merge markers can reach the PR unreported",
+            "re-enable conflict_scan, or run the Gate B git grep by hand",
+            "change author",
+        )
 
     if blockers or ready_blockers:
         return GateResult(
@@ -1262,6 +1326,8 @@ def gate_b_branch_sync(ctx: Context, settings: Settings) -> GateResult:
             blocks_ready=True,
             blocks_publish=bool(blockers),
         )
+    if not settings.conflict_scan_enabled:
+        return GateResult("Gate B", SUPPRESSED, "conflict-marker scan disabled", details, blocks_ready=True)
     return GateResult("Gate B", PASS, "branch hygiene and sync passed", details)
 
 
@@ -1341,12 +1407,15 @@ def gate_c_change_risk(ctx: Context, settings: Settings) -> GateResult:
                         "Review quality may suffer; consider splitting."
                     )
                 break
+    if ctx.high_risk_areas:
+        evidence = "high-risk areas touched: " + ", ".join(ctx.high_risk_areas)
+    else:
+        evidence = "no high-risk path heuristics triggered"
+    # The evidence line is what the report and the PR body print; details are not shown.
     if size_warning:
         details.append(f"size: {size_warning}")
-
-    if ctx.high_risk_areas:
-        return GateResult("Gate C", PASS, "high-risk areas touched: " + ", ".join(ctx.high_risk_areas), details)
-    return GateResult("Gate C", PASS, "no high-risk path heuristics triggered", details)
+        evidence += f"; {size_warning}"
+    return GateResult("Gate C", PASS, evidence, details)
 
 
 def detect_affected_go_modules(repo: Path, changed_files: Sequence[Path]) -> List[Path]:
@@ -2279,7 +2348,7 @@ def gate_e_security(ctx: Context, settings: Settings) -> GateResult:
         )
         path_objs = [Path(x) for x in all_paths]
 
-        filename_findings = scan_sensitive_filenames(path_objs, settings.secret_allow_regex)
+        filename_findings = scan_sensitive_filenames(path_objs, settings.secret_exclude_regex)
         if filename_findings:
             blockers.append(f"sensitive filename scan matched {len(filename_findings)} file(s)")
             details.extend(filename_findings[:10])
@@ -2510,14 +2579,24 @@ def gate_g_commit_hygiene(ctx: Context, settings: Settings) -> GateResult:
     if ahead <= 0:
         blockers.append(f"no commits ahead of origin/{ctx.base}")
 
-    r = run_cmd(["git", "log", "--format=%s", f"origin/{ctx.base}..HEAD"], ctx.repo, settings.timeout)
+    # Only the effective PR title blocks publication. Commit hygiene keeps the PR in
+    # draft: a draft carries no risk the author cannot fix by amending, and blocking
+    # the push over a 73-character body line or a Markdown hard line break (trailing
+    # spaces, which `git diff --check` reports) left no way to open even a draft.
+    ready_blockers: List[str] = []
+
+    # Merge commits are skipped: git writes their subject ("Merge remote-tracking branch
+    # ..."), and the documented remedy for a branch behind main is to rebase or merge.
+    r = run_cmd(
+        ["git", "log", "--no-merges", "--format=%s", f"origin/{ctx.base}..HEAD"], ctx.repo, settings.timeout
+    )
     details.append(f"{r.cmd}: rc={r.rc} ({short_output(r, limit=260)})")
     if r.rc == 0:
         subjects = [x.strip() for x in r.stdout.splitlines() if x.strip()]
         for subject in subjects:
             errors = conventional_title_errors(subject)
             if errors:
-                blockers.append(f"invalid commit subject: {subject}")
+                ready_blockers.append(f"invalid commit subject: {subject}")
                 details.append(f"commit subject errors ({subject}): {', '.join(errors)}")
     else:
         subjects = []
@@ -2531,7 +2610,7 @@ def gate_g_commit_hygiene(ctx: Context, settings: Settings) -> GateResult:
         details.append(f"PR title errors ({effective_title or '(empty)'}): {', '.join(title_errors)}")
 
     messages = run_cmd(
-        ["git", "log", "--format=%H%x1f%B%x1e", f"origin/{ctx.base}..HEAD"],
+        ["git", "log", "--no-merges", "--format=%H%x1f%B%x1e", f"origin/{ctx.base}..HEAD"],
         ctx.repo,
         settings.timeout,
     )
@@ -2545,7 +2624,7 @@ def gate_g_commit_hygiene(ctx: Context, settings: Settings) -> GateResult:
                 if len(line) > 72:
                     long_lines.append(f"{sha[:12]}:{line_no} is {len(line)} characters")
         if long_lines:
-            blockers.append(f"commit body line(s) exceed 72 characters: {len(long_lines)}")
+            ready_blockers.append(f"commit body line(s) exceed 72 characters: {len(long_lines)}")
             details.extend(long_lines[:10])
 
     self_review = run_cmd(
@@ -2554,8 +2633,12 @@ def gate_g_commit_hygiene(ctx: Context, settings: Settings) -> GateResult:
         settings.timeout,
     )
     details.append(f"{self_review.cmd}: rc={self_review.rc} ({short_output(self_review, limit=260)})")
-    if self_review.rc != 0:
-        blockers.append("self-review diff check found whitespace/errors")
+    # Exit 2 means problems found; any other non-zero exit means the check did not run
+    # (128 for a bad revision; measured on git 2.51.0).
+    if self_review.rc == 2:
+        ready_blockers.append("self-review diff check found whitespace/errors")
+    elif self_review.rc != 0:
+        blockers.append("cannot run git diff --check")
 
     scope = run_cmd(
         ["git", "diff", "--name-status", f"origin/{ctx.base}...HEAD"],
@@ -2572,14 +2655,14 @@ def gate_g_commit_hygiene(ctx: Context, settings: Settings) -> GateResult:
             "rename with git branch -m if practical"
         )
 
-    if blockers:
+    if blockers or ready_blockers:
         return GateResult(
             "Gate G",
             FAIL,
-            "; ".join(blockers),
+            "; ".join(blockers + ready_blockers),
             details,
             blocks_ready=True,
-            blocks_publish=True,
+            blocks_publish=bool(blockers),
         )
 
     if not settings.confirm_self_review:
@@ -2754,9 +2837,9 @@ def find_existing_pr(ctx: Context, settings: Settings) -> Tuple[Optional[Dict[st
             "--head",
             ctx.branch,
             "--json",
-            "number,url,isDraft,title",
+            "number,url,isDraft,title,isCrossRepository",
             "--limit",
-            "1",
+            "100",
         ],
         ctx.repo,
         timeout=settings.timeout,
@@ -2769,11 +2852,18 @@ def find_existing_pr(ctx: Context, settings: Settings) -> Tuple[Optional[Dict[st
     except json.JSONDecodeError:
         return None, CommandResult(result.cmd, 3, result.stdout, "invalid JSON from gh pr list")
 
-    if not isinstance(payload, list) or not payload:
-        return None, result
-    if not isinstance(payload[0], dict):
+    if not isinstance(payload, list):
         return None, CommandResult(result.cmd, 3, result.stdout, "unexpected gh payload shape")
-    return payload[0], result
+    if not all(isinstance(entry, dict) for entry in payload):
+        return None, CommandResult(result.cmd, 3, result.stdout, "unexpected gh payload shape")
+    # `--head` filters by branch name only and takes no owner ("<owner>:<branch>" syntax
+    # not supported, per `gh pr list --help`, gh 2.100.0), so a fork PR whose branch
+    # has the same name is listed too; editing it would rewrite someone else's PR.
+    # This script pushes to origin, so only a same-repository PR can be ours.
+    for entry in payload:
+        if entry.get("isCrossRepository") is False:
+            return entry, result
+    return None, result
 
 
 def gate_h_create_or_update_pr(
@@ -3023,8 +3113,8 @@ def parse_args() -> argparse.Namespace:
         help="confirm all commits are relevant and the full diff was semantically self-reviewed",
     )
 
-    parser.add_argument("--docs-status", choices=["yes", "no", "na"], default=None)
-    parser.add_argument("--compat-status", choices=["compatible", "breaking", "unknown"], default=None)
+    parser.add_argument("--docs-status", choices=DOCS_STATUS_CHOICES, default=None)
+    parser.add_argument("--compat-status", choices=COMPAT_STATUS_CHOICES, default=None)
     parser.add_argument("--check-cmd", action="append", default=[], help="quality command; repeatable")
     parser.add_argument("--test-cmd", action="append", default=[], help="command that provides TEST evidence; repeatable")
     parser.add_argument("--lint-cmd", action="append", default=[], help="command that provides LINT evidence; repeatable")
@@ -3069,6 +3159,20 @@ def parse_args() -> argparse.Namespace:
     parser.set_defaults(update_existing_pr=None)
 
     return parser.parse_args()
+
+
+def default_body_path(branch: str) -> Path:
+    """A fresh file in the user's temp directory for the generated PR body.
+
+    The old default, a fixed ``/tmp/pr_body_<branch>.md``, raised PermissionError
+    under Claude Code's sandbox (writes allowed only below ``$TMPDIR``) after every
+    gate had already run, so the report was never printed. ``mkstemp`` honours
+    ``$TMPDIR`` and does not reuse a predictable name in a shared directory.
+    """
+    safe = re.sub(r"[^A-Za-z0-9._-]+", "_", branch)
+    fd, name = tempfile.mkstemp(prefix=f"pr_body_{safe}_", suffix=".md")
+    os.close(fd)
+    return Path(name)
 
 
 def run_pre_publish_gates(ctx: Context, settings: Settings) -> List[GateResult]:
@@ -3117,7 +3221,7 @@ def main() -> int:
     confidence = determine_confidence(gates)
     pr_mode = determine_pr_mode(gates)
 
-    body_path = settings.pr_body_out or Path(f"/tmp/pr_body_{settings.branch.replace('/', '_')}.md")
+    body_path = settings.pr_body_out or default_body_path(settings.branch)
     body = build_body(settings, ctx, gates, confidence)
     body_path.write_text(body)
 

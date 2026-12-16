@@ -12,6 +12,8 @@
 - [ ] Base branch protection is validated (`gh api repos/{owner}/{repo}/branches/main/protection`)
 - [ ] No unresolved merge conflicts/conflict markers — every changed file is scanned whatever its extension or size, including files marked `-diff` (`git grep --no-color -naE`), not a fixed extension list
 - [ ] A branch behind `origin/main` is opened as a draft at most; a failed fetch or `merge-base` comparison blocks publication
+- [ ] A disabled conflict scan is recorded as an uncovered risk and keeps the PR draft — never reported as a pass
+- [ ] `main` is refused as the head branch whatever the base is
 - [ ] `.create-pr.yaml/.json` exists or CLI overrides are explicitly provided
 
 ## Scope and Risk Checklist
@@ -54,7 +56,7 @@
 - [ ] The secret-scan policy in effect comes from `origin/main` or an explicit `--config`, never from a config file the branch itself changed
 - [ ] File paths are enumerated with `--name-only -z --diff-filter=ACMR` and `-c core.quotePath=false`, not parsed from `+++` headers — binary patches, empty new files, and pure renames have no header, and non-ASCII paths arrive escaped
 - [ ] Incomplete range evidence (rev-list failure, commit cap exceeded) fails closed as a publication blocker
-- [ ] Allow patterns and placeholder checks are matched against the credential value/token itself, never against the whole added line
+- [ ] Allow patterns and placeholder checks are matched against the credential value/token itself, never against the whole added line or a path; only `secret_scan.exclude_paths` exempts a path
 - [ ] A finding that exists only in history is remediated by rewriting history, not by adding a deletion commit
 - [ ] `gosec` executed or explicitly unavailable
 - [ ] `govulncheck` executed or explicitly unavailable
@@ -64,8 +66,9 @@
 ## PR Publication Checklist
 
 - [ ] No `blocks_publish` result exists before running `git push -u origin HEAD`
-- [ ] Effective PR title and all commit subjects pass Conventional Commit, length, period, and imperative checks
-- [ ] Commit bodies have no line over 72 characters
+- [ ] Effective PR title passes Conventional Commit, length, period, and imperative checks (an invalid title blocks publication)
+- [ ] Non-merge commit subjects pass the same checks and commit bodies have no line over 72 characters (a failure keeps the PR draft; merge commits are skipped)
+- [ ] An existing PR is updated only when it comes from this repository, never a fork PR with the same branch name
 - [ ] Full diff and commit relevance were reviewed before using `--confirm-self-review`
 - [ ] Branch pushed (`git push -u origin HEAD`)
 - [ ] PR created or updated with `base=main`

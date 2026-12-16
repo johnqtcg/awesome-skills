@@ -827,6 +827,8 @@ build:
             any("very large" in d for d in c.details),
             f"expected strong size warning in details: {c.details}",
         )
+        # Details are not printed; the report and the PR body show the evidence line.
+        self.assertIn("very large", c.evidence)
 
     # --- conflict markers committed to the branch → Gate B blocker ---
 
@@ -1129,6 +1131,193 @@ class SecretScanCoverageTests(unittest.TestCase):
                              "secret: rotated_in_vault_quarterly_by_the_platform_team")
         e = self.gate_e("feature/msg-ok")
         self.assertEqual(create_pr.PASS, e.status, e.details)
+
+
+class PublicationTieringTests(unittest.TestCase):
+    """2026-12-16 review: what blocks publication and what only blocks ready.
+
+    A hard publication blocker is kept for what a draft cannot undo: a secret, a wrong
+    repository, `main` as the head. Commit hygiene and a disabled scan keep the PR a
+    draft. Each case was reproduced on a real repository before the fix.
+    """
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.repo = build_repo(Path(self._tmp.name))
+
+    def commit_branch(self, branch: str, files: dict, *messages: str) -> None:
+        git(self.repo, "checkout", "main")
+        git(self.repo, "checkout", "-b", branch)
+        for name, content in files.items():
+            target = self.repo / name
+            target.parent.mkdir(parents=True, exist_ok=True)
+            if isinstance(content, bytes):
+                target.write_bytes(content)
+            else:
+                target.write_text(content)
+        git(self.repo, "add", "-A")
+        args = ["commit"]
+        for message in messages:
+            args += ["-m", message]
+        git(self.repo, *args)
+
+    def run_gate(self, gate, branch: str, **overrides):
+        settings = create_pr.resolve_settings(make_args(**overrides), self.repo, branch)
+        ctx = create_pr.Context(repo=self.repo, base=settings.base, branch=branch)
+        return ctx, gate(ctx, settings)
+
+    def assert_ready_blocker_only(self, result) -> None:
+        self.assertEqual(create_pr.FAIL, result.status, result.details)
+        self.assertTrue(result.blocks_ready)
+        self.assertFalse(result.blocks_publish, result.evidence)
+        self.assertTrue(create_pr.can_publish([result]))
+        self.assertEqual("draft", create_pr.determine_pr_mode([result]))
+
+    # --- Gate G: only the effective PR title blocks publication ---
+
+    def test_long_commit_body_line_blocks_ready_not_publication(self) -> None:
+        self.commit_branch(
+            "docs/long-url", {"page.md": "text\n"},
+            "docs: add page", "Refs: https://example.com/" + "a" * 70,
+        )
+        _, g = self.run_gate(create_pr.gate_g_commit_hygiene, "docs/long-url", confirm_self_review=True)
+        self.assert_ready_blocker_only(g)
+        self.assertIn("72", g.evidence)
+
+    def test_markdown_hard_line_break_blocks_ready_not_publication(self) -> None:
+        self.commit_branch("docs/guide", {"guide.md": "First line  \nSecond line\n"}, "docs: add guide")
+        _, g = self.run_gate(create_pr.gate_g_commit_hygiene, "docs/guide", confirm_self_review=True)
+        self.assert_ready_blocker_only(g)
+        self.assertIn("diff check", g.evidence)
+
+    def test_non_conventional_commit_subject_blocks_ready_not_publication(self) -> None:
+        self.commit_branch("fix/wip", {"wip.go": "package main\n"}, "wip stuff")
+        _, g = self.run_gate(
+            create_pr.gate_g_commit_hygiene, "fix/wip",
+            title="fix: handle empty input", confirm_self_review=True,
+        )
+        self.assert_ready_blocker_only(g)
+        self.assertIn("invalid commit subject: wip stuff", g.evidence)
+
+    def test_merging_main_into_the_branch_keeps_it_publishable(self) -> None:
+        """SKILL.md's remedy for a branch behind main is "rebase or merge"."""
+        self.commit_branch("fix/merge-sync", {"fix.go": "package main\n\nfunc Fix() {}\n"}, "fix: handle empty input")
+        git(self.repo, "checkout", "main")
+        (self.repo / "other.go").write_text("package main\n\nfunc Other() {}\n")
+        git(self.repo, "add", "-A")
+        git(self.repo, "commit", "-m", "feat: add other helper")
+        git(self.repo, "push", "origin", "main")
+        git(self.repo, "checkout", "fix/merge-sync")
+        git(self.repo, "merge", "--no-ff", "--no-edit", "origin/main")
+        self.assertIn("Merge remote-tracking branch", git(self.repo, "log", "--format=%s", "origin/main..HEAD"))
+
+        ctx, g = self.run_gate(create_pr.gate_g_commit_hygiene, "fix/merge-sync", confirm_self_review=True)
+        self.assertEqual(create_pr.PASS, g.status, g.details)
+        self.assertEqual("fix: handle empty input", ctx.pr_title, "the default title skips the merge commit")
+
+    def test_invalid_pr_title_still_blocks_publication(self) -> None:
+        self.commit_branch("fix/title", {"t.go": "package main\n"}, "fix: add title check")
+        _, g = self.run_gate(
+            create_pr.gate_g_commit_hygiene, "fix/title", title="random title", confirm_self_review=True
+        )
+        self.assertTrue(g.blocks_publish)
+        self.assertIn("PR title is invalid", g.evidence)
+
+    def test_an_unrunnable_diff_check_still_blocks_publication(self) -> None:
+        self.commit_branch("fix/check", {"c.go": "package main\n"}, "fix: add check")
+        real_run = create_pr.run_cmd
+
+        def failing_check(cmd, cwd, timeout=1200):
+            if list(cmd[:3]) == ["git", "diff", "--check"]:
+                return create_pr.CommandResult(" ".join(cmd), 128, "", "fatal: bad revision")
+            return real_run(cmd, cwd, timeout)
+
+        with mock.patch.object(create_pr, "run_cmd", side_effect=failing_check):
+            _, g = self.run_gate(create_pr.gate_g_commit_hygiene, "fix/check", confirm_self_review=True)
+        self.assertTrue(g.blocks_publish)
+        self.assertIn("cannot run git diff --check", g.evidence)
+
+    # --- Gate B ---
+
+    def test_main_is_refused_as_head_whatever_the_base(self) -> None:
+        git(self.repo, "push", "origin", "main:develop")
+        _, b = self.run_gate(create_pr.gate_b_branch_sync, "main", base="develop")
+        self.assertTrue(b.blocks_publish)
+        self.assertEqual("head branch is main", b.evidence, b.details)
+
+    def test_disabled_conflict_scan_is_suppressed_not_passed(self) -> None:
+        markers = "<<<<<<< HEAD\nours\n=======\ntheirs\n>>>>>>> other\n"
+        self.commit_branch("fix/no-scan", {"lock.txt": markers}, "fix: add lock file")
+        ctx, b = self.run_gate(create_pr.gate_b_branch_sync, "fix/no-scan", conflict_scan=False)
+        self.assertEqual(create_pr.SUPPRESSED, b.status, b.details)
+        self.assertTrue(b.blocks_ready)
+        self.assertFalse(b.blocks_publish)
+        self.assertIn("conflict markers", [risk["area"] for risk in ctx.uncovered_risks])
+
+    # --- Gate E: allow patterns never exempt a path ---
+
+    SENSITIVE_UNDER_EXAMPLE_PATHS = (
+        ("examples/deploy/client.p12", bytes(range(256)) * 4),
+        ("resampled-data/.env.production", b"DATABASE_URL=postgres://app:Xk9pQ2vR7m@db.internal:5432/app\n"),
+        ("dummy-service/id_ed25519", bytes(range(256))),
+    )
+
+    def test_sensitive_filenames_under_example_like_paths_are_flagged(self) -> None:
+        for index, (path, data) in enumerate(self.SENSITIVE_UNDER_EXAMPLE_PATHS):
+            with self.subTest(path=path):
+                branch = f"fix/sensitive-{index}"
+                self.commit_branch(branch, {path: data}, "fix: add file")
+                _, e = self.run_gate(create_pr.gate_e_security, branch)
+                self.assertTrue(e.blocks_publish, e.details)
+                self.assertIn(f"{path} [sensitive_filename]", e.details)
+
+    def test_exclude_paths_is_the_way_to_exempt_a_path(self) -> None:
+        path, data = self.SENSITIVE_UNDER_EXAMPLE_PATHS[0]
+        self.commit_branch("fix/excluded", {path: data}, "fix: add fixture keystore")
+        config = Path(self._tmp.name) / "explicit.json"
+        config.write_text(json.dumps({"secret_scan": {"exclude_paths": ["^examples/"]}}))
+        _, e = self.run_gate(
+            create_pr.gate_e_security, "fix/excluded", config=str(config), no_config=False
+        )
+        self.assertEqual(create_pr.PASS, e.status, e.details)
+
+
+class DefaultBodyPathTests(unittest.TestCase):
+    """The old fixed `/tmp/pr_body_<branch>.md` crashed under a sandbox that allows
+    writes only below `$TMPDIR`, after every gate had run, so no report was printed."""
+
+    def test_report_is_printed_and_body_lands_under_tmpdir(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            repo = build_repo(root)
+            git(repo, "checkout", "-b", "fix/body-path")
+            (repo / "fix.go").write_text("package main\n\nfunc Fix() {}\n")
+            git(repo, "add", "-A")
+            git(repo, "commit", "-m", "fix: add helper")
+            private_tmp = root / "private-tmp"
+            private_tmp.mkdir()
+            fake_bin = root / "bin"
+            fake_bin.mkdir()
+            fake_gh = fake_bin / "gh"
+            fake_gh.write_text("#!/bin/sh\necho 'gh disabled in this test' >&2\nexit 1\n")
+            fake_gh.chmod(0o755)
+            env = dict(os.environ, TMPDIR=str(private_tmp), PATH=f"{fake_bin}{os.pathsep}{os.environ['PATH']}")
+
+            proc = subprocess.run(
+                [sys.executable, str(SCRIPT_PATH), "--repo", str(repo), "--no-config"],
+                capture_output=True,
+                text=True,
+                env=env,
+                timeout=300,
+            )
+
+            self.assertIn("Gate Results:", proc.stdout, proc.stderr)
+            match = re.search(r"^- pr_body: (.+)$", proc.stdout, re.MULTILINE)
+            self.assertIsNotNone(match, proc.stdout)
+            body_path = Path(match.group(1).strip())
+            self.assertEqual(private_tmp.resolve(), body_path.resolve().parent)
+            self.assertIn("Problem", body_path.read_text())
 
 
 if __name__ == "__main__":

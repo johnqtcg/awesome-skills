@@ -1,5 +1,6 @@
 import json
 import os
+import re
 import tempfile
 import unittest
 from argparse import Namespace
@@ -1577,7 +1578,15 @@ index 111..222 100644
                 if key[:3] == ("git", "push", "-u"):
                     return create_pr.CommandResult("git push", 0, "", "")
                 if key[:3] == ("gh", "pr", "list"):
-                    payload = [{"number": 12, "url": "https://example/pr/12", "isDraft": False, "title": "old"}]
+                    payload = [
+                        {
+                            "number": 12,
+                            "url": "https://example/pr/12",
+                            "isDraft": False,
+                            "title": "old",
+                            "isCrossRepository": False,
+                        }
+                    ]
                     return create_pr.CommandResult("gh pr list", 0, json.dumps(payload), "")
                 if key[:3] == ("gh", "pr", "edit"):
                     return create_pr.CommandResult("gh pr edit", 0, "", "")
@@ -1808,6 +1817,106 @@ index 111..222 100644
             self.assertIn("Disable the quota guard flag", body)
             self.assertNotIn("Uses the `create-pr` gated workflow", body)
             self.assertNotIn("revert PR commit set and redeploy", body)
+
+    # --- 2026-12-16 review ---
+
+    def run_gate_h_with_listed_prs(self, listed):
+        """Run Gate H's update path against a `gh pr list` result; return the commands run."""
+        calls = []
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            ctx = create_pr.Context(repo=repo, base="main", branch="fix/typo")
+            ctx.pr_title = "fix: correct typo"
+            settings = create_pr.resolve_settings(
+                self.make_args(create_pr=True, title="fix: correct typo"), repo, "fix/typo"
+            )
+            body_path = repo / "body.md"
+            body_path.write_text("body\n")
+
+            def fake_run(cmd, cwd, timeout=1200):
+                key = tuple(cmd)
+                calls.append(key)
+                if key[:3] == ("git", "push", "-u"):
+                    return create_pr.CommandResult("git push", 0, "", "")
+                if key[:3] == ("gh", "pr", "list"):
+                    return create_pr.CommandResult("gh pr list", 0, json.dumps(listed), "")
+                if key[:3] == ("gh", "pr", "create"):
+                    return create_pr.CommandResult("gh pr create", 0, "https://github.com/o/r/pull/13\n", "")
+                if key[:3] in {("gh", "pr", "edit"), ("gh", "pr", "ready")}:
+                    return create_pr.CommandResult(" ".join(key[:3]), 0, "", "")
+                if key[:3] == ("gh", "pr", "view"):
+                    meta = {
+                        "number": 13,
+                        "url": "https://github.com/o/r/pull/13",
+                        "state": "OPEN",
+                        "isDraft": False,
+                        "baseRefName": "main",
+                        "headRefName": "fix/typo",
+                        "title": "fix: correct typo",
+                        "body": "body\n",
+                    }
+                    return create_pr.CommandResult("gh pr view", 0, json.dumps(meta), "")
+                return create_pr.CommandResult("unknown", 1, "", "unexpected command")
+
+            with patch.object(create_pr, "run_cmd", side_effect=fake_run):
+                result = create_pr.gate_h_create_or_update_pr(
+                    settings, ctx, body_path, pr_mode="ready", pre_publish_gates=[]
+                )
+        return result, calls
+
+    FORK_PR = {"number": 99, "url": "https://github.com/o/r/pull/99", "isDraft": True,
+               "title": "fix: a stranger's typo fix", "isCrossRepository": True}
+    OWN_PR = {"number": 12, "url": "https://github.com/o/r/pull/12", "isDraft": False,
+              "title": "old", "isCrossRepository": False}
+
+    def test_a_fork_pr_with_the_same_branch_name_is_never_edited(self):
+        result, calls = self.run_gate_h_with_listed_prs([self.FORK_PR])
+        self.assertEqual(create_pr.PASS, result.status, result.details)
+        self.assertTrue(any(c[:3] == ("gh", "pr", "create") for c in calls), calls)
+        self.assertFalse([c for c in calls if "99" in c], "the fork PR must not be touched")
+
+    def test_the_own_pr_is_found_behind_a_fork_pr(self):
+        result, calls = self.run_gate_h_with_listed_prs([self.FORK_PR, self.OWN_PR])
+        self.assertTrue(any(c[:4] == ("gh", "pr", "edit", "12") for c in calls), calls)
+        self.assertFalse([c for c in calls if "99" in c], "the fork PR must not be touched")
+        self.assertFalse(any(c[:3] == ("gh", "pr", "create") for c in calls))
+
+    def test_default_body_path_is_a_fresh_file_under_tmpdir(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            # gettempdir() caches its answer in tempfile.tempdir; clear it so TMPDIR is read.
+            with patch.dict(os.environ, {"TMPDIR": tmp}), patch.object(tempfile, "tempdir", None):
+                first = create_pr.default_body_path("feat/x y")
+                second = create_pr.default_body_path("feat/x y")
+            self.assertEqual(Path(tmp).resolve(), first.parent.resolve())
+            self.assertNotEqual(first, second, "a predictable name in a shared directory can be pre-created")
+            self.assertTrue(first.name.startswith("pr_body_feat_x_y_"), first.name)
+
+    def settings_from_config(self, payload):
+        with tempfile.TemporaryDirectory() as tmp:
+            config = Path(tmp) / "create-pr.json"
+            config.write_text(json.dumps(payload))
+            return create_pr.resolve_settings(self.make_args(config=str(config)), Path(tmp), "fix/x")
+
+    def test_config_switches_must_be_real_booleans(self):
+        for payload, key in (
+            ({"create_pr": "false"}, "create_pr"),
+            ({"dry_run": "true"}, "dry_run"),
+            ({"secret_scan": {"enabled": "no"}}, "secret_scan.enabled"),
+            ({"conflict_scan": {"enabled": 0}}, "conflict_scan.enabled"),
+        ):
+            with self.subTest(payload=payload):
+                with self.assertRaisesRegex(ValueError, f"{re.escape(key)} must be true or false"):
+                    self.settings_from_config(payload)
+
+    def test_config_status_values_use_the_cli_choices(self):
+        for payload in ({"compat_status": "non-breaking"}, {"compat_status": True}, {"docs_status": "maybe"}):
+            with self.subTest(payload=payload):
+                with self.assertRaisesRegex(ValueError, "must be one of"):
+                    self.settings_from_config(payload)
+        # YAML 1.1 reads an unquoted yes/no as a boolean.
+        self.assertEqual("no", self.settings_from_config({"docs_status": False}).docs_status)
+        self.assertEqual("yes", self.settings_from_config({"docs_status": True}).docs_status)
+        self.assertEqual("compatible", self.settings_from_config({"compat_status": "compatible"}).compat_status)
 
 
 if __name__ == "__main__":
