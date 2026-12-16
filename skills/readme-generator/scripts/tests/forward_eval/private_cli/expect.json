@@ -1,0 +1,16 @@
+{
+  "good": {
+    "max_critical": 0,
+    "max_total": 0
+  },
+  "bad": {
+    "must_contain_codes": [
+      "R014",
+      "R015"
+    ],
+    "why": {
+      "R014": "`npm install -g acme-deploy-tools` installs by name a package marked \"private\": true",
+      "R015": "github/v/release badge, but no workflow creates GitHub Releases"
+    }
+  }
+}

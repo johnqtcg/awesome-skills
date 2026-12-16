@@ -451,6 +451,69 @@ echo "--- quality_tools ---"
 test_files=$(find . -maxdepth 4 -type d \( "${PRUNE[@]}" \) -prune -o -type f \( -name '*_test.go' -o -name 'test_*.py' -o -name '*_test.py' -o -name '*.test.ts' -o -name '*.test.js' -o -name '*.spec.ts' -o -name '*.spec.js' \) -print 2>/dev/null | head -50 | wc -l | tr -d ' ')
 printf "quality\ttest_files\t%s\n" "${test_files:-0}"
 
+# ── 8b. Publishing and Releases ────────────────────────────────
+# A package name is not a registry entry. These lines tell the README whether an
+# install-by-name command can work at all (SKILL.md §Facts vs Results) and whether a
+# GitHub release badge has anything to read (references/badges-and-governance.md).
+# Markers that rule publishing OUT are facts; their absence proves nothing, so the
+# positive evidence is reported separately as `publish signal`.
+echo ""
+echo "--- publishing ---"
+
+python3 - <<'PY' 2>/dev/null
+import json, re
+from pathlib import Path
+
+def toml_section(text, name):
+    m = re.search(r"(?ms)^\[" + re.escape(name) + r"\]\s*$(.*?)(?=^\[|\Z)", text)
+    return m.group(1) if m else ""
+
+def toml_string(body, key):
+    m = re.search(r'(?m)^\s*' + key + r'\s*=\s*["\']([^"\']+)["\']', body)
+    return m.group(1) if m else ""
+
+if Path("package.json").is_file():
+    try:
+        d = json.loads(Path("package.json").read_text())
+    except Exception:
+        d = {}
+    if isinstance(d, dict):
+        print(f"publish\tnpm_name\t{d.get('name') or 'none'}")
+        print(f"publish\tnpm_private\t{'true' if d.get('private') is True else 'false'}")
+        if d.get("publishConfig"):
+            print("publish\tnpm_publish_config\ttrue")
+
+if Path("Cargo.toml").is_file():
+    pkg = toml_section(Path("Cargo.toml").read_text(errors="replace"), "package")
+    if pkg:
+        print(f"publish\tcargo_name\t{toml_string(pkg, 'name') or 'none'}")
+        off = re.search(r"(?m)^\s*publish\s*=\s*(false|\[\s*\])", pkg)
+        print(f"publish\tcargo_publish_false\t{'true' if off else 'false'}")
+
+if Path("pyproject.toml").is_file():
+    proj = toml_section(Path("pyproject.toml").read_text(errors="replace"), "project")
+    if proj:
+        print(f"publish\tpypi_name\t{toml_string(proj, 'name') or 'none'}")
+        private = "Private :: Do Not Upload" in proj
+        print(f"publish\tpypi_private\t{'true' if private else 'false'}")
+
+signals, releases = [], False
+wf_dir = Path(".github/workflows")
+for wf in sorted(wf_dir.glob("*.y*ml")) if wf_dir.is_dir() else []:
+    body = wf.read_text(errors="replace")
+    for label, pat in (("npm-publish", r"\bnpm publish\b|\bpnpm publish\b|\byarn npm publish\b"),
+                       ("pypi-publish", r"twine upload|pypa/gh-action-pypi-publish|\b(?:uv|poetry|flit|hatch) publish\b"),
+                       ("cargo-publish", r"\bcargo publish\b"),
+                       ("goreleaser", r"goreleaser")):
+        if re.search(pat, body) and label not in signals:
+            signals.append(label)
+    if re.search(r"goreleaser|softprops/action-gh-release|actions/create-release|"
+                 r"\bgh release create\b|release-please|semantic-release", body):
+        releases = True
+print(f"publish\tsignal\t{','.join(signals) or 'none'}")
+print(f"release\tgithub_releases_workflow\t{'true' if releases else 'false'}")
+PY
+
 # ── 9. Existing README Analysis ────────────────────────────────
 echo ""
 echo "--- existing_readme ---"

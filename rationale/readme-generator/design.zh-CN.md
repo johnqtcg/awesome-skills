@@ -240,14 +240,27 @@ skill 明确要求：对于 CLI、generator、converter 这类项目，README �
 
 ### 4.12 Lightweight 模式 是必要设计 vs 简化版模板
 
-这个 skill 不是对所有仓库都强行使用完整 README 模板，而是定义了轻量模式的触发条件；当其中任意 2 条满足时，就会切换到轻量模式。例如：
+这个 skill 不是对所有仓库都强行使用完整 README 模板。轻量模式有四个触发条件：顶层功能目录少、没有部署/运维工作流、没有公开 API/SDK、读者只有内部贡献者。
 
-- 顶层功能目录少
-- 没有部署/运维工作流
-- 没有公开 API/SDK 面
-- 目标读者主要是内部贡献者
+探测脚本检查前三条，输出 `lightweight_eligible` 和具体的阻碍项，但从不自己切换模式。第四条是对读者的判断，任何探测都做不了，所以由受众门禁决定。早期版本靠机械推断切换模式，结果一个很小的公开 Go SDK（`go.mod` + `pkg/`，没有 CI、目录很少）被悄悄降级，丢掉了 Installation 和 API 两节。没有 CI 不代表没有用户。
 
-这层设计很重要，因为 README 也会“过度设计”。如果一个小项目硬塞进 Architecture、Deployment、API、Security、Release 一整套 section，读者读到的不是信息丰富，而是噪声。轻量模式让 skill 能在“完整”与“克制”之间做出结构化选择。
+这层设计很重要，因为 README 也会“过度设计”。如果一个小项目硬塞进 Architecture、Deployment、API、Security、Release 一整套 section，读者读到的不是信息丰富，而是噪声。在确认读者只有内部人员时，轻量模式让 skill 能有章法地选择克制。
+
+### 4.13 预先放行的只有技能自己的脚本，不包括仓库的代码
+
+`allowed-tools` 的作用是免确认放行，不是禁止。2026-12-15 之前，它预先放行了 `make*`、`gh api*` 和四个测试运行器。Makefile target、测试套件、npm script 都是目标仓库自己的代码，所以一个写 README 的技能可以不经确认就执行 `make deploy` 或 `gh api -X DELETE …`。另有两条授权在中间带 `*`。在 CLI 2.1.331 上实测：`Bash(bash*discover_readme_needs.sh*)` 不经询问就执行了 `bash -c 'touch OWNED' discover_readme_needs.sh`。
+
+现在的授权用 `${CLAUDE_SKILL_DIR}` 完整路径点名技能自己的两个脚本。同一次实测表明，在它们后面用 `;` 或 `&&` 接上的命令会被拒绝。执行仓库命令改为按需：用户要求才执行，每条命令都走正常的确认流程，并且不论名字是什么，部署、发布、推送、迁移、删除类的 target 一律不执行。README 写的是仓库定义了什么，而不是助手执行过什么，所以命令标为"未验证"是常态，不算缺口。
+
+### 4.14 包名不等于注册表里有这个包
+
+原来的命令证据规则只检查命令所需的工具链是否存在，从不问命令能不能成功。对一个标了 `"private": true` 的包（npm 拒绝发布这类包）写 `npm install -g <包名>`，linter 给出 Critical 3/3；language-snippets 表格还把"package.json 里有 `bin`"列为这条命令的依据。Cargo 的 `publish = false` 和 PyPI 的 `Private :: Do Not Upload` 分类也有同样的漏洞。
+
+现在分三种情况。标记为不可发布的包，绝不按名字安装，linter 会拦下（R014）。有发布信号的包（发布 workflow、`publishConfig`、注册表链接），可以按名字安装。其他情况写从源码安装，并向用户确认，因为"注册表里有没有"是仓库本身不记录的事实。Go 是例外：模块直接从仓库拉取，所以除非仓库是私有的，`go install …@latest` 都成立。同样的道理也修正了两条徽章规则：shields 的 `github/v/release` 读的是 GitHub Releases 而不是 tag（R015）；本地的 `cover` target 不会上传任何东西，所以不能作为覆盖率徽章的依据。
+
+### 4.15 真实评测要有基线组，而且看不到答案
+
+第一版真实评测只让加载技能的一组按技能执行，再用 linter 检查。它从没运行过，而且就算运行了也证明不了收益：没有基线组，并且把模型指向技能包内的 `SKILL.md`，离每道题的标准答案 README 只差一次搜索。`scripts/model_eval.py` 只把 `SKILL.md`、`references/` 和两个脚本装进全新的工作区，并用相同工具跑一组基线。它根据会话记录确认每一组是否真的加载了技能，并把问题分成两类：虚构类在两组之间比较；本技能自己的结构规则只统计遵守情况，因为只有一组被告知了这些规则。另有一个触发探测：用中英文发送普通请求，其中一部分应当加载技能，另一部分不应当。
 
 ## 5. 这个设计解决了哪些具体问题
 

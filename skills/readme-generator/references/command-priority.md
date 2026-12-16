@@ -34,7 +34,7 @@ Use commands from highest-priority source available.
 
 | Status | Where It Belongs | When to Use |
 |--------|------------------|-------------|
-| `Verified` | Assistant response only | Command was executed in current session and succeeded |
+| `Verified` | Assistant response only | The user asked for it to be run, it ran in this session through the normal permission prompt, and it succeeded (SKILL.md §Command Verifiability Gate — the skill pre-approves no repo command) |
 | `Not verified` | Assistant response **only** — never in the README, even on request | Command exists in Makefile/scripts but was not run |
 | `CI-only` | README or assistant response | Command is only meant to run in CI pipeline |
 

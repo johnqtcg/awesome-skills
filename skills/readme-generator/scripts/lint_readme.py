@@ -101,6 +101,11 @@ class RepoFacts:
     # True only when a committed file contains benchmark OUTPUT (a line with
     # ns/op), not merely a `func Benchmark…` declaration.
     has_benchmark_output: bool = False
+    # Packages the repo marks as unpublishable, {ecosystem: package name}. An install by
+    # that name can never work (R014). Absence of a marker proves nothing either way.
+    unpublishable: dict = field(default_factory=dict)
+    # A workflow that creates GitHub Releases — what shields' `github/v/release` reads (R015).
+    has_release_workflow: bool = False
 
 
 # ── Repository scan ─────────────────────────────────────────────
@@ -142,6 +147,8 @@ def scan_repo(root, project_type: str = "") -> RepoFacts:
     decided "internal contributors only" can force lightweight."""
     root = Path(root).resolve()
     facts = RepoFacts(root=root)
+    names: dict = {}
+    blocked: set = set()
 
     for dim, key, value in _tsv(_run_discovery(root)):
         if (dim, key) == ("project_type", "detected"):
@@ -182,9 +189,18 @@ def scan_repo(root, project_type: str = "") -> RepoFacts:
             facts.test_file_count = int(value or 0)
         elif dim == "entrypoint" and key != "count":
             facts.entrypoints.append((key, value))
+        elif dim == "publish" and key.endswith("_name") and value != "none":
+            names[key[:-len("_name")]] = value
+        elif (dim, key, value) in {("publish", "npm_private", "true"),
+                                   ("publish", "cargo_publish_false", "true"),
+                                   ("publish", "pypi_private", "true")}:
+            blocked.add(key.split("_")[0])
+        elif (dim, key) == ("release", "github_releases_workflow"):
+            facts.has_release_workflow = value == "true"
 
     if project_type:
         facts.project_type = project_type
+    facts.unpublishable = {eco: names[eco] for eco in blocked if eco in names}
 
     facts.has_go_mod = (root / "go.mod").is_file() or (root / "go.work").is_file()
     facts.has_cargo = (root / "Cargo.toml").is_file()
@@ -547,6 +563,41 @@ def strip_wrappers(cmd: str) -> str:
     return cmd
 
 
+# Package-manager commands that are NOT package.json scripts. Only these words are exempt; a
+# word after `run` is always a script. `test`, `start`, `stop` and `restart` run scripts and
+# are therefore not listed. The 2026-12-15 live run had `npm link` flagged as an undefined
+# script in an otherwise correct README; the old exemption list had eight words.
+_NPM_BUILTINS = {
+    "access", "adduser", "audit", "bugs", "cache", "ci", "completion", "config", "dedupe",
+    "deprecate", "diff", "dist-tag", "docs", "doctor", "edit", "exec", "explain", "explore",
+    "find-dupes", "fund", "help", "help-search", "init", "install", "install-ci-test",
+    "install-test", "link", "ll", "login", "logout", "ls", "org", "outdated", "owner", "pack",
+    "ping", "pkg", "prefix", "profile", "prune", "publish", "query", "rebuild", "repo", "root",
+    "sbom", "search", "shrinkwrap", "star", "stars", "team", "token", "uninstall",
+    "unpublish", "unstar", "update", "version", "view", "whoami",
+    # aliases
+    "i", "add", "it", "cit", "ln", "list", "rm", "r", "un", "unlink", "remove", "up",
+    "upgrade", "x", "info", "show", "v", "create", "home", "issues", "c", "s", "se", "find",
+}
+PM_BUILTINS = {
+    "npm": _NPM_BUILTINS,
+    "pnpm": {"add", "install", "i", "update", "up", "upgrade", "remove", "rm", "uninstall", "un",
+             "link", "ln", "unlink", "import", "rebuild", "rb", "prune", "fetch", "patch",
+             "patch-commit", "exec", "dlx", "create", "publish", "pack", "outdated", "list", "ls",
+             "why", "audit", "store", "setup", "env", "init", "root", "bin", "config", "deploy",
+             "licenses", "dedupe", "self-update"},
+    "yarn": {"add", "install", "remove", "upgrade", "up", "link", "unlink", "info", "init",
+             "why", "list", "outdated", "pack", "publish", "version", "config", "cache",
+             "global", "dlx", "workspace", "workspaces", "exec", "node", "bin", "audit",
+             "autoclean", "check", "create", "import", "licenses", "login", "logout", "owner",
+             "policies", "tag", "team", "upgrade-interactive", "set", "plugin", "constraints",
+             "npm", "dedupe", "explain"},
+    "bun": {"add", "install", "i", "remove", "rm", "update", "link", "unlink", "pm", "x",
+            "create", "init", "upgrade", "build", "pack", "publish", "outdated", "patch",
+            "audit", "info", "why", "exec"},
+}
+
+
 def _check_commands(text: str, f: RepoFacts) -> list:
     out = []
     for cmd in shell_commands(text):
@@ -565,10 +616,10 @@ def _check_commands(text: str, f: RepoFacts) -> list:
                                    f"make target {target!r} is not defined in the Makefile", head))
             continue
 
-        m = re.match(r"^(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?([A-Za-z0-9_:-]+)", head)
+        m = re.match(r"^(npm|pnpm|yarn|bun)\s+(run(?:-script)?\s+)?([A-Za-z0-9_:-]+)", head)
         if m:
-            script = m.group(1)
-            if script in {"install", "ci", "i", "add", "exec", "init", "create", "publish"}:
+            tool, via_run, script = m.group(1), m.group(2), m.group(3)
+            if not via_run and script in PM_BUILTINS[tool]:
                 continue
             if not f.has_package_json:
                 out.append(Finding("R002", CRITICAL,
@@ -591,6 +642,55 @@ def _check_commands(text: str, f: RepoFacts) -> list:
                 out.append(Finding("R001", CRITICAL,
                                    f"command needs {need}, which is not in the repo", head))
                 break
+    return out
+
+
+# An install that fetches the package BY NAME from a registry. `npm install -g .`,
+# `pip install .` and `cargo install --path .` install from the checkout and are fine.
+_INSTALL_VERB = {
+    "npm": re.compile(r"^(?:npm\s+(?:install|i|add)|pnpm\s+(?:add|install|i)|"
+                      r"yarn\s+(?:global\s+)?add|bun\s+(?:add|install)|npx)\s+(.*)$"),
+    "pypi": re.compile(r"^(?:pip3?|python3?\s+-m\s+pip|uv\s+pip|pipx)\s+install\s+(.*)$"),
+    "cargo": re.compile(r"^cargo\s+(?:install|add)\s+(.*)$"),
+}
+# Sources other than the registry: a git URL or a local path installs what the repo holds.
+_NOT_REGISTRY = re.compile(r"--(?:git|path)\b|^git\+|^github:|^(?:\.|/|~)")
+
+
+def _pkg_name(ecosystem: str, token: str) -> str:
+    """The package a command-line token names, without its version or extras."""
+    token = token.strip("'\"")
+    if ecosystem == "npm":          # @scope/pkg@1.2 -> @scope/pkg ; pkg@latest -> pkg
+        scoped = token.startswith("@")
+        base = token[1:] if scoped else token
+        return ("@" if scoped else "") + base.split("@", 1)[0]
+    if ecosystem == "pypi":         # Pkg_Name[extra]==1.0 -> pkg-name (PEP 503)
+        return re.sub(r"[-_.]+", "-", re.split(r"[=<>~!\[;@ ]", token)[0]).lower()
+    return token.split("@", 1)[0]   # cargo: name@1.0 -> name
+
+
+def _check_install_by_name(text: str, f: RepoFacts) -> list:
+    """R014: an install-by-name of a package the repo marks as unpublishable.
+
+    npm refuses to publish `"private": true`, Cargo refuses `publish = false`, and PyPI
+    rejects the `Private :: Do Not Upload` classifier, so the command can never fetch this
+    package — a fabricated command, however plausible it looks."""
+    out = []
+    for cmd in shell_commands(text):
+        head = strip_wrappers(cmd.split("#", 1)[0].strip())
+        for eco, own in f.unpublishable.items():
+            m = _INSTALL_VERB[eco].match(head)
+            if not m or re.search(r"--(?:git|path)\b", m.group(1)):
+                continue
+            for token in m.group(1).split():
+                if token.startswith("-") or _NOT_REGISTRY.search(token):
+                    continue
+                if _pkg_name(eco, token) == _pkg_name(eco, own):
+                    out.append(Finding(
+                        "R014", CRITICAL,
+                        f"installs {own!r} by name, but the repo marks it as unpublishable "
+                        f"({eco}); install from the checkout instead", head))
+                    break
     return out
 
 
@@ -653,6 +753,10 @@ def _check_paths(text: str, f: RepoFacts) -> list:
             if "{" in raw or "<" in raw:
                 continue  # placeholder residue is R005's job, not a path claim
             candidate = raw.rstrip("/").split("*")[0].rstrip("/")
+            # `./src/cli.js` and `src/cli.js` name the same file; both 2026-12-15 live-run
+            # R004 findings were correct paths written with the leading `./`.
+            while candidate.startswith("./"):
+                candidate = candidate[2:]
             if not candidate or candidate in seen:
                 continue
             seen.add(candidate)
@@ -795,6 +899,13 @@ def _check_badges(text: str, f: RepoFacts) -> list:
         if "shields.io/npm/" in url and not f.has_package_json:
             out.append(Finding("R008", CRITICAL,
                                "npm badge without a package.json in the repo", url))
+        # Standard, not critical: a Release can also be created by hand in the GitHub UI,
+        # which no file records. Without a workflow the badge most likely renders
+        # "no releases"; a tags-only repo wants github/v/tag.
+        if "shields.io/github/v/release/" in url and not f.has_release_workflow:
+            out.append(Finding("R015", STANDARD,
+                               "release badge, but no workflow creates GitHub Releases — it reads "
+                               "Releases, not tags (use github/v/tag for a tags-only repo)", url))
     return out
 
 
@@ -857,10 +968,13 @@ def _check_required_sections(text: str, f: RepoFacts) -> list:
     primary = [s for s in missing if s in PRIMARY_SECTIONS.get(f.project_type, ())]
     secondary = [s for s in missing if s not in primary]
     out = []
+    # Matched on heading NAMES (SECTION_ALIASES), so the message says that and no more. In the
+    # 2026-12-15 live run, 11 of 18 baseline READMEs were flagged here while carrying a working
+    # path under another heading (`Usage`, `Development`, `Crates`, `Building and testing`).
     if primary:
         out.append(Finding("R009", CRITICAL,
-                           f"{f.project_type} README is missing its primary entry path "
-                           f"— a reader cannot get started",
+                           f"{f.project_type} README has no section titled as its primary entry "
+                           f"path (this skill's names and their aliases)",
                            ", ".join(primary)))
     if secondary:
         out.append(Finding("R012", STANDARD,
@@ -970,7 +1084,7 @@ def scorecard(readme_text: str, facts: RepoFacts, findings=None) -> dict:
 
     critical = {
         "C1": "FAIL" if codes & {"R003", "R004", "R007"} else "PASS",
-        "C2": "FAIL" if codes & {"R001", "R002", "R005", "R008"} else "PASS",
+        "C2": "FAIL" if codes & {"R001", "R002", "R005", "R008", "R014"} else "PASS",
         "C3": "FAIL" if "R009" in codes else "PASS",
         "C4": UNCHECKED,   # the type is an input here, not something to verify
     }
@@ -981,7 +1095,7 @@ def scorecard(readme_text: str, facts: RepoFacts, findings=None) -> dict:
         "S3": ("PASS" if _section_present(readme_text, "configuration") else "FAIL")
               if scoped("S3", extra=has_config_evidence) else NA,
         "S4": _score_testing(readme_text, facts, repo_has_linter),
-        "S5": "FAIL" if "R008" in codes else "PASS",
+        "S5": "FAIL" if codes & {"R008", "R015"} else "PASS",
         "S6": UNCHECKED,   # audience/language live in the response, not the file
     }
     hygiene = {
@@ -1046,6 +1160,7 @@ def _score_testing(readme_text: str, facts: RepoFacts, repo_has_linter: bool) ->
 def lint(readme_text: str, facts: RepoFacts) -> list:
     findings = []
     findings += _check_commands(readme_text, facts)
+    findings += _check_install_by_name(readme_text, facts)
     findings += _check_env_vars(readme_text, facts)
     findings += _check_paths(readme_text, facts)
     findings += _check_placeholders(readme_text)

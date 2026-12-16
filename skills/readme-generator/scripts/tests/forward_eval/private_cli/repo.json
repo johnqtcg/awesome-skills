@@ -1,0 +1,15 @@
+{
+  "scenario": "private_cli",
+  "expected_project_type": "cli",
+  "expected_verdict": "READY",
+  "note": "An internal Node CLI marked `\"private\": true`. npm refuses to publish a private package, so `npm install -g acme-deploy-tools` can never work, yet it is the line every README template reaches for. A CI workflow exists and runs tests; nothing creates GitHub Releases, so a `github/v/release` badge would render \"no releases\".",
+  "files": {
+    "package.json": "{\n  \"name\": \"acme-deploy-tools\",\n  \"version\": \"2.4.0\",\n  \"private\": true,\n  \"bin\": { \"acme-deploy\": \"./bin/acme-deploy.js\" },\n  \"engines\": { \"node\": \">=20\" },\n  \"scripts\": {\n    \"test\": \"node --test\",\n    \"lint\": \"eslint .\"\n  }\n}\n",
+    "bin/acme-deploy.js": "#!/usr/bin/env node\nimport { plan } from '../src/plan.js';\nconsole.log(plan(process.argv.slice(2)));\n",
+    "src/plan.js": "export function plan(args) { return { args }; }\n",
+    "test/plan.test.js": "import { test } from 'node:test';\ntest('plan', () => {});\n",
+    "eslint.config.js": "export default [];\n",
+    ".github/workflows/ci.yml": "name: ci\non: [push]\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n      - run: npm ci\n      - run: npm test\n",
+    "LICENSE": "MIT License\n\nCopyright (c) 2026 Acme\n"
+  }
+}

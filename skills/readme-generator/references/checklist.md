@@ -34,7 +34,7 @@ Comprehensive three-phase checklist for generating and reviewing README document
 | 2 | Commands have prerequisite notes | Go version, tools, env vars | Assuming reader has all tools installed |
 | 3 | Unverified commands handled honestly | Verification status in assistant response only | Writing "✅ Verified" inside README body |
 | 4 | Unknown items marked explicitly | `Not found in repo` | Leaving section empty or guessing |
-| 5 | Optional sections gated by evidence | Omit or mark N/A | Adding Architecture section with no diagram/evidence |
+| 5 | Optional sections gated by evidence | Omit it and list it in `sections_omitted` (required sections keep their heading with `Not found in repo`) | Adding Architecture section with no diagram/evidence |
 | 6 | Badges use real URLs from CI/coverage config | No placeholder badge URLs | Using `https://codecov.io/gh/OWNER/REPO` without codecov config |
 | 7 | Chinese output preserves English technical terms | Package names, commands, paths stay English | Translating `goroutine` to 协程 in code blocks |
 | 8 | LICENSE referenced or missing-note added | Link to file or flag absence | Silently omitting license section |
@@ -125,9 +125,9 @@ Use this when reviewing whether README is stale after code changes:
 | Mistake | Fix | Evidence to Check |
 |---------|-----|-------------------|
 | Over-engineering with heavy sections | Use Lightweight Template Mode | < 5 top-level dirs |
-| Adding badges for internal repo | Skip badges or add private-repo note | `gh api repos/OWNER/REPO --jq '.private'` |
+| Adding badges for internal repo | Skip badges or add private-repo note | discovery's `repo private` line |
 | Formal Contributing section for 2-person team | Omit unless explicitly requested | Team size, no `CONTRIBUTING.md` |
-| Adding sections with no evidence | Mark as `N/A` or omit entirely | Evidence Completeness Gate results |
+| Adding sections with no evidence | Required → heading + `Not found in repo`; optional → omit (SKILL.md §Evidence Precedence) | Evidence Completeness Gate results |
 
 ## Degradation Patterns
 
@@ -170,4 +170,4 @@ When improving an existing README rather than generating from scratch:
 | 7 | Re-evaluate project type | Repo may have grown from CLI to service |
 | 8 | Check language consistency | Don't mix ZH/EN heading styles |
 | 9 | Add evidence mapping | Map each section to its source file |
-| 10 | Run 3-tier scorecard | `python3 scripts/lint_readme.py <repo> <readme>`; every applicable Critical item PASS, then settle C4/S6/H4 by hand |
+| 10 | Run 3-tier scorecard | `python3 -I ${CLAUDE_SKILL_DIR}/scripts/lint_readme.py <repo> <readme>`; every applicable Critical item PASS, then settle C4/S6/H4 by hand |

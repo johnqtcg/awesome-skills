@@ -1,7 +1,7 @@
 ---
 name: readme-generator
-description: Generate or refactor project README.md files using repository evidence. Use when the user asks to create/rewrite/standardize README, improve documentation structure, or produce maintainable README templates for different project types (service/library/CLI/monorepo).
-allowed-tools: Read, Write, Grep, Glob, Bash(git log*), Bash(git diff*), Bash(bash*discover_readme_needs.sh*), Bash(python3*lint_readme.py*), Bash(make*), Bash(gh api*), Bash(go build*), Bash(go test*), Bash(go vet*), Bash(pytest*), Bash(cargo test*), Bash(node --test*)
+description: Generate or refactor project README.md files using repository evidence (写 README、生成 README、重写/完善 README、项目说明文档). Use when the user asks to create/rewrite/standardize README, improve documentation structure, or produce maintainable README templates for different project types (service/library/CLI/monorepo).
+allowed-tools: Read, Write, Edit, Grep, Glob, Bash(bash ${CLAUDE_SKILL_DIR}/scripts/discover_readme_needs.sh), Bash(python3 -I ${CLAUDE_SKILL_DIR}/scripts/lint_readme.py *), Bash(python3 ${CLAUDE_SKILL_DIR}/scripts/lint_readme.py *)
 ---
 
 # README Generator
@@ -41,17 +41,14 @@ A manifest proves a **toolchain**; only an artifact proves a **result**.
   result the repo does not record. The linter enforces that split.
 - If a repo has a manifest but no test files, still show the toolchain command and add
   `No test files found in repo` — the command is real, the coverage claim would not be.
-
-## Quick Reference
-
-| When you need to… | Jump to |
-|---|---|
-| Generate from scratch | §Pre-Generation Gates → §Project Type Routing → §Generation Workflow |
-| Update an existing README | §Refactor Mode + `references/checklist.md` |
-| Chinese or bilingual output | §Chinese / Bilingual + `references/bilingual-guidelines.md` |
-| Monorepo / Lightweight | §Monorepo Rules + `references/monorepo-rules.md` · §Lightweight Template Mode |
-| Calibrate ToC, check quality | §README Navigation Rule · §README Quality Scorecard + `scripts/lint_readme.py` |
-| Evidence mapping, anti-patterns | §Evidence Mapping Output · §Anti-Examples (catalog in `references/anti-examples.md`) |
+- **A package name is not a registry entry.** `npm install -g x`, `pip install x` and
+  `cargo install x` need the package on a registry: use them when discovery reports a
+  `publish signal` or the repo links its registry page. Without one, write the from-source
+  install (`npm install -g .`, `pip install .`, `cargo install --path .`) and ask in the
+  response whether it is published. A package marked unpublishable — npm `"private": true`,
+  Cargo `publish = false`, classifier `Private :: Do Not Upload` — never gets a by-name
+  install (linter R014). Go fetches modules from the repository itself, so
+  `go install …@latest` stands unless discovery reports `repo private true`.
 
 ## Pre-Generation Gates (Mandatory)
 
@@ -83,10 +80,8 @@ share a type and share no commands.
 `lightweight_eligible` plus a named `lightweight_blocked_by` list (5+ dirs · CI present ·
 deployment surface · public distribution surface · unclassified). Promotion is *your* call
 at the Audience Gate, because the deciding trigger — audience is internal contributors only
-— is a judgement no probe can make. Inferring it was harmful: a minimal public Go SDK
-(`go.mod` + `pkg/`, no CI, few dirs) was silently downgraded and lost Installation and API.
-Absence of CI is not evidence of absence of users, and a `library` is a public surface by
-definition. When the Gate does establish an internal audience on an eligible repo, record it
+— is a judgement no probe can make. Absence of CI is not evidence of absence of users, and a
+`library` is a public surface by definition. When the Gate does establish an internal audience on an eligible repo, record it
 with `lint_readme.py --type=lightweight` and report `lightweight` in the Output Contract.
 
 > Routing logic lives in `scripts/discover_readme_needs.sh` — it reads Go, Node, Rust, and
@@ -96,11 +91,16 @@ with `lint_readme.py --type=lightweight` and report `lightweight` in the Output 
 
 ### 3) Evidence Completeness Gate
 
-Run discovery first and read its verdict — do not re-derive these by hand:
+Run discovery first, from the repository root, and read its verdict — do not re-derive these
+by hand:
 
 ```bash
-bash "<path-to-skill>/scripts/discover_readme_needs.sh"
+bash ${CLAUDE_SKILL_DIR}/scripts/discover_readme_needs.sh
 ```
+
+Keep this spelling and run it as a call of its own. It is pre-approved as written; a quoted or
+relative path, extra arguments, or a `cd …&&` / `; echo` around it is not, and is denied in a
+non-interactive run.
 
 Minimum evidence: at least one entrypoint (the script emits an inventory), a determined
 project type, a located command source. `verdict status DEGRADED` names which is missing.
@@ -122,12 +122,24 @@ user asks for a "verification table": produce it in the response and say why it 
 the file, because the label goes stale the moment it is committed. Inside the README, write
 evidence-backed install/run commands plus prerequisites.
 
+**Running the repository's own commands is opt-in.** Discovery and the linter read files; they
+execute nothing from the repo. A Makefile target, npm script or test suite *is* the repo's code,
+so this skill pre-approves none of them. Run one only when the user asked you to verify the
+commands, through the normal permission prompt, and never one that deploys, releases,
+publishes, pushes, migrates, or deletes (`deploy`, `release`, `publish`, `push`, `migrate`,
+`clean`, `reset`, `destroy` …), whatever its name suggests — read the recipe first. Without a
+run every command is `Not verified` in your response, which is the normal case: the README
+states what the repo defines, not what you executed.
+
 ## Badge Strategy
 
 Detection order, which is also render order:
 **CI status** → **Coverage** → **Language version** → **License** → **Release**.
 
-Only emit badges whose URL is derivable from repo evidence. For a private repo, skip the
+Only emit badges whose URL is derivable from repo evidence — and the evidence has to be the
+thing the badge service reads: a coverage badge needs a coverage service config (codecov /
+coveralls), not a local `cover` target; a `github/v/release` badge needs GitHub Releases (a
+release workflow), while a repo that only pushes tags gets `github/v/tag`. For a private repo, skip the
 external URLs and add:
 `Badge note: repository is private; external badge URLs may not render outside authorized viewers.`
 → URL templates and the community-file mapping: `references/badges-and-governance.md`.
@@ -245,7 +257,7 @@ an existing README.
 
 1. **Detect audience** — end users, contributors, operators, or mixed.
 2. **Detect language** — English, Chinese, or bilingual.
-3. **Run discovery** — `scripts/discover_readme_needs.sh`; read verdict and entrypoints.
+3. **Run discovery** — `bash ${CLAUDE_SKILL_DIR}/scripts/discover_readme_needs.sh` from the repo root; read verdict and entrypoints.
 4. **Collect evidence** — entrypoints, `Makefile`, manifests, workflows, config, existing docs.
 5. **Route** — template from `project_type effective`, commands from the manifest.
 6. **Choose command source** — apply Command Priority; resolve conflicts before drafting.
@@ -253,8 +265,10 @@ an existing README.
 8. **Draft sections** — from evidence, in homepage-first reader order.
 9. **Calibrate** — ToC, badges, end-to-end example, optional sections.
 10. **Polish** — remove process wording, duplicate headings, guessed config, filler.
-11. **Self-check** — `python3 "<path-to-skill>/scripts/lint_readme.py" <repo-dir> <readme-path>`;
-    fix every critical finding before returning.
+11. **Self-check** — `python3 -I ${CLAUDE_SKILL_DIR}/scripts/lint_readme.py <repo-dir> <readme-path>`
+    (add `--type=lightweight` when the Audience Gate chose it); fix every critical finding
+    before returning. Same spelling rule as discovery. If the call is denied anyway, check the
+    README against discovery's output by hand and say in the response that the linter did not run.
 12. **Return the output contract** — evidence mapping, scorecard, degraded flag, omissions.
 
 ## Refactor Mode (Existing README)
@@ -331,12 +345,9 @@ Standard Tier — **items that do not apply leave the denominator**:
 | S5 | Badges evidence-based | all | Only real URLs; private-repo fallback applied if needed |
 | S6 | Audience and language explicit | all — **needs a human** | Stated in working notes, or in README when it helps |
 
-Scoring is `passed / applicable`; the bar is two thirds of applicable, rounded up — the old
-`4/6` and `3/4` expressed so they survive items dropping out. (Why: a Library has no
-Structure section, must not invent Configuration, and cannot show a lint command for a repo
-with no linter — against a flat six-item list it lost three automatically and scored 3/6.)
-S4 judges what a target *runs*, not what it is named: `make check-types` running
-`tsc --noEmit` is not a test command.
+Scoring is `passed / applicable`; the bar is two thirds of applicable, rounded up, so the
+tier still means something when items drop out. S4 judges what a target *runs*, not what it
+is named: `make check-types` running `tsc --noEmit` is not a test command.
 
 Hygiene Tier — same `passed / applicable` rule; H4 needs a human and is excluded:
 
@@ -383,4 +394,4 @@ UNCHECKED items yourself.
 
 Run `scripts/discover_readme_needs.sh` first (workflow step 3) to collect repo facts
 deterministically, and `scripts/lint_readme.py` last (step 11) to check the draft against
-those same facts. Skill regression: `bash "<path-to-skill>/scripts/run_regression.sh"`.
+those same facts. Skill maintainers: `bash scripts/run_regression.sh` from the skill directory.

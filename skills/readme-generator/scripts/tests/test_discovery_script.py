@@ -60,6 +60,32 @@ class DiscoveryScriptBehavior(unittest.TestCase):
             "verdict section missing — consumers cannot trust partial output",
         )
 
+    def test_publishing_section_survives_malformed_manifests(self) -> None:
+        """The publishing probe parses package.json, Cargo.toml and pyproject.toml. A broken
+        manifest must cost that line, not the rest of the TSV or the verdict."""
+        (self.repo / "package.json").write_text("{ not json")
+        (self.repo / "Cargo.toml").write_text("[package\nname = ")
+        (self.repo / "pyproject.toml").write_text("[project]\nname = \"x\"\nclassifiers = [\n")
+        proc = run_script(self.repo)
+        self.assert_completes(proc)
+        self.assertIn("release\tgithub_releases_workflow\tfalse", proc.stdout)
+        self.assertIn("publish\tsignal\tnone", proc.stdout)
+
+    def test_publishing_markers_and_signals(self) -> None:
+        (self.repo / "package.json").write_text(
+            '{"name": "@acme/cli", "private": true, "bin": {"acme": "cli.js"}, "publishConfig": {"access": "public"}}')
+        (self.repo / "cli.js").write_text("console.log(1)\n")
+        wf = self.repo / ".github" / "workflows"
+        wf.mkdir(parents=True)
+        (wf / "release.yml").write_text("on: push\njobs:\n  r:\n    steps:\n      - run: npm publish\n"
+                                        "      - uses: softprops/action-gh-release@v2\n")
+        out = run_script(self.repo).stdout
+        self.assertIn("publish\tnpm_name\t@acme/cli", out)
+        self.assertIn("publish\tnpm_private\ttrue", out)
+        self.assertIn("publish\tnpm_publish_config\ttrue", out)
+        self.assertIn("publish\tsignal\tnpm-publish", out)
+        self.assertIn("release\tgithub_releases_workflow\ttrue", out)
+
     def test_empty_dir_degrades_gracefully(self) -> None:
         proc = run_script(self.repo)
         self.assert_completes(proc)

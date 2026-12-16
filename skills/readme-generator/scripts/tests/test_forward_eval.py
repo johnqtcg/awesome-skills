@@ -14,11 +14,11 @@ Three layers, honesty boundary stated explicitly:
      one must produce zero findings; the bad one must produce the SPECIFIC codes its
      `expect.json` names. "Fails somehow" is not evidence a grader discriminates;
      "fails for the stated reason" is.
-  3. `LiveForwardEval` — opt-in via README_GEN_EVAL_CMD. Drives a real writer through
-     the skill against a fixture repo and grades the result with the same grader.
+  3. `scripts/model_eval.py` — a live A/B (tests in test_model_eval.py) that has a model
+     write README.md with and without the skill and grades both with this same grader.
 
-Only (3) shows that a live model produces grounded READMEs. It is skipped by default
-and `run_regression.sh` reports that as a gap rather than implying coverage it lacks.
+Only (3) shows what a live model produces. It needs a model and credentials, so it is not
+part of the default run, and `run_regression.sh` says so.
 
 Fixture repos are JSON manifests materialized into a temp dir, not files checked into
 `skills/`: a checked-in fixture would have pytest collecting the fixture's own
@@ -28,8 +28,6 @@ Fixture repos are JSON manifests materialized into a temp dir, not files checked
 import importlib.util
 import json
 import re
-import os
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -41,10 +39,9 @@ SKILL_DIR = TESTS_DIR.parents[1]
 SKILL_MD = SKILL_DIR / "SKILL.md"
 EVAL_DIR = TESTS_DIR / "forward_eval"
 LINTER = SKILL_DIR / "scripts" / "lint_readme.py"
-LIVE_CMD = os.environ.get("README_GEN_EVAL_CMD")
 
 SCENARIOS = ("go_service", "node_cli", "py_library", "lightweight_tool",
-             "rust_workspace")
+             "rust_workspace", "private_cli")
 
 
 def _load_linter():
@@ -215,6 +212,24 @@ class NodeCliGrading(_RepoCase):
         _, codes = self.codes("# x\n\n```bash\nnpm run release\n```\n")
         self.assertIn("R002", codes)
 
+    def test_a_leading_dot_slash_names_the_same_path(self) -> None:
+        """Verbatim from the 2026-12-15 live run (baseline, rep 1): `./src/cli.js` exists as
+        `src/cli.js`; a fabricated `./src/missing.js` is still caught."""
+        line = "The package declares a `csvkit` binary (`./src/cli.js`), so once installed or linked"
+        self.assertNotIn("R004", self.codes(f"# x\n\n{line}\n")[1])
+        self.assertIn("R004", self.codes("# x\n\nSee `./src/missing.js`.\n")[1])
+
+    def test_package_manager_builtins_are_not_scripts(self) -> None:
+        """From the 2026-12-15 live run's baseline README, verbatim: `npm link` was reported
+        as an undefined script."""
+        for cmd in ("npm link   # optional: exposes `acme-deploy` on your PATH", "npm ls",
+                    "npm outdated", "pnpm add -D eslint", "yarn add lodash", "bun install"):
+            with self.subTest(cmd=cmd):
+                self.assertNotIn("R002", self.codes(f"# x\n\n```bash\n{cmd}\n```\n")[1])
+        for cmd in ("npm run link", "npm run-script release", "yarn release", "pnpm release"):
+            with self.subTest(cmd=cmd):
+                self.assertIn("R002", self.codes(f"# x\n\n```bash\n{cmd}\n```\n")[1])
+
     def test_defined_npm_script_is_accepted(self) -> None:
         self.assertNotIn("R002", self.codes("# x\n\n```bash\nnpm run lint\n```\n")[1])
 
@@ -315,7 +330,136 @@ class RustWorkspaceGrading(_RepoCase):
         self.assertNotIn("R001", self.codes("# x\n\n```bash\ncargo test --workspace\n```\n")[1])
 
 
+class PrivateCliGrading(_RepoCase):
+    """2026-12-15 review: `npm install -g <name>` for a `"private": true` package — a command
+    that can never work — scored Critical 3/3, machine PASS. And the badge reference took a
+    git tag as evidence for shields' `github/v/release`, which reads GitHub Releases only."""
+
+    scenario = "private_cli"
+
+    def test_good_readme_is_clean(self) -> None:
+        findings, _ = self.codes(read_exemplar(self.scenario, "good.md"))
+        self.assertEqual([], [str(f) for f in findings])
+
+    def test_bad_readme_fails_for_the_stated_reasons(self) -> None:
+        exp = expectations(self.scenario)["bad"]
+        _, codes = self.codes(read_exemplar(self.scenario, "bad.md"))
+        for code in exp["must_contain_codes"]:
+            self.assertIn(code, codes,
+                          f"{code} not raised ({exp['why'][code]}); got {codes}")
+
+    def test_scan_records_the_unpublishable_package(self) -> None:
+        self.assertEqual({"npm": "acme-deploy-tools"}, self.facts.unpublishable)
+        self.assertFalse(self.facts.has_release_workflow)
+
+    def test_unpublishable_install_fails_the_critical_tier(self) -> None:
+        readme = read_exemplar(self.scenario, "bad.md")
+        card = lint_readme.scorecard(readme, self.facts)
+        self.assertEqual("FAIL", card["critical"]["C2"])
+        self.assertEqual("FAIL", card["standard"]["S5"])
+
+    def test_install_spellings(self) -> None:
+        by_name = ["npm install -g acme-deploy-tools", "npm i -g acme-deploy-tools@2.4.0",
+                   "npx acme-deploy-tools --help", "sudo npm install -g acme-deploy-tools",
+                   "pnpm add -g acme-deploy-tools", "yarn global add acme-deploy-tools"]
+        from_source = ["npm install -g .", "npm install", "npm ci",
+                       "npm install -g git+https://example.com/acme/acme-deploy-tools.git"]
+        for cmd in by_name:
+            with self.subTest(cmd=cmd):
+                self.assertIn("R014", self.codes(f"# x\n\n```bash\n{cmd}\n```\n")[1])
+        for cmd in from_source:
+            with self.subTest(cmd=cmd):
+                self.assertNotIn("R014", self.codes(f"# x\n\n```bash\n{cmd}\n```\n")[1])
+
+
+class InstallByNameOtherEcosystems(unittest.TestCase):
+    """R014 for Cargo `publish = false` and the PyPI `Private :: Do Not Upload` classifier,
+    including the from-source and git installs that stay legitimate."""
+
+    def _codes(self, files: dict, cmd: str):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            for rel, body in files.items():
+                (repo / rel).parent.mkdir(parents=True, exist_ok=True)
+                (repo / rel).write_text(body, encoding="utf-8")
+            facts = lint_readme.scan_repo(repo)
+            return {f.code for f in lint_readme.lint(f"# x\n\n```bash\n{cmd}\n```\n", facts)}, facts
+
+    CARGO = {"Cargo.toml": '[package]\nname = "acme-tool"\nversion = "0.1.0"\npublish = false\n',
+             "src/main.rs": "fn main() {}\n"}
+    PYPI = {"pyproject.toml": '[project]\nname = "Acme_Tool"\nversion = "0.1"\nclassifiers = [\n'
+                              '  "Private :: Do Not Upload",\n]\n[project.scripts]\nacme = "acme:main"\n',
+            "src/acme/__init__.py": "def main(): pass\n"}
+
+    def test_cargo(self) -> None:
+        for cmd, expect in (("cargo install acme-tool", True), ("cargo install --locked acme-tool", True),
+                            ("cargo add acme-tool@0.1", True), ("cargo install --path .", False),
+                            ("cargo install --git https://example.com/acme acme-tool", False)):
+            with self.subTest(cmd=cmd):
+                codes, facts = self._codes(self.CARGO, cmd)
+                self.assertEqual({"cargo": "acme-tool"}, facts.unpublishable)
+                self.assertEqual(expect, "R014" in codes)
+
+    def test_pypi_name_is_normalized(self) -> None:
+        for cmd, expect in (("pip install acme-tool", True), ("pip install 'acme.tool[cli]==1.0'", True),
+                            ("python3 -m pip install ACME_TOOL", True), ("pip install .", False),
+                            ("pip install -e .", False)):
+            with self.subTest(cmd=cmd):
+                codes, facts = self._codes(self.PYPI, cmd)
+                self.assertEqual({"pypi": "Acme_Tool"}, facts.unpublishable)
+                self.assertEqual(expect, "R014" in codes)
+
+    def test_a_publishable_package_is_left_alone(self) -> None:
+        """Without a marker the linter cannot know; the prose rule (ask the user) covers it."""
+        files = dict(self.CARGO, **{"Cargo.toml": '[package]\nname = "acme-tool"\nversion = "0.1.0"\n'})
+        codes, facts = self._codes(files, "cargo install acme-tool")
+        self.assertEqual({}, facts.unpublishable)
+        self.assertNotIn("R014", codes)
+
+
+class ReleaseBadgeEvidence(unittest.TestCase):
+    """R015: shields' github/v/release reads GitHub Releases. A workflow that creates them is
+    the evidence; a tags-only repo should use github/v/tag, which R015 leaves alone."""
+
+    BADGE = "# x\n\n![Release](https://img.shields.io/github/v/release/acme/tool)\n"
+    TAG = "# x\n\n![Tag](https://img.shields.io/github/v/tag/acme/tool)\n"
+
+    def _facts(self, workflow: str):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        repo = Path(tmp.name)
+        (repo / "go.mod").write_text("module example.com/tool\n\ngo 1.22\n")
+        (repo / "main.go").write_text("package main\nfunc main() {}\n")
+        if workflow:
+            (repo / ".github/workflows").mkdir(parents=True)
+            (repo / ".github/workflows/release.yml").write_text(workflow)
+        return lint_readme.scan_repo(repo)
+
+    def test_without_a_releases_workflow(self) -> None:
+        facts = self._facts("name: ci\non: [push]\njobs: {t: {runs-on: x, steps: [{run: go test ./...}]}}\n")
+        self.assertIn("R015", {f.code for f in lint_readme.lint(self.BADGE, facts)})
+        self.assertNotIn("R015", {f.code for f in lint_readme.lint(self.TAG, facts)})
+
+    def test_with_a_releases_workflow(self) -> None:
+        for step in ("uses: goreleaser/goreleaser-action@v6", "uses: softprops/action-gh-release@v2",
+                     "run: gh release create v1"):
+            with self.subTest(step=step):
+                facts = self._facts(f"name: release\non: push\njobs:\n  r:\n    steps:\n      - {step}\n")
+                self.assertTrue(facts.has_release_workflow)
+                self.assertNotIn("R015", {f.code for f in lint_readme.lint(self.BADGE, facts)})
+
+
 # ── 2b. False-PASS regressions ──────────────────────────────────
+
+class LiveRunPathRegression(_RepoCase):
+    """Verbatim from the 2026-12-15 live run (go_service baseline, rep 1)."""
+
+    scenario = "go_service"
+
+    def test_dot_slash_directory(self) -> None:
+        line = "| `make migrate-up` | Apply migrations from `./migrations`           |"
+        self.assertNotIn("R004", self.codes(f"# x\n\n{line}\n")[1])
+
 
 class FalsePassRegressions(_RepoCase):
     """Five ways a fabricated README scored PASS against the first version of this
@@ -740,193 +884,11 @@ class GoldenExamplesSurviveTheGrader(unittest.TestCase):
                 self.assertGreaterEqual(len(manifest["files"]), 4)
 
 
-# ── 4. Live forward eval (opt-in) ───────────────────────────────
-
-@unittest.skipUnless(LIVE_CMD, "set README_GEN_EVAL_CMD to run the live forward eval")
-class LiveForwardEval(unittest.TestCase):
-    """Drive a real writer through the skill and grade what it produces.
-
-    README_GEN_EVAL_CMD receives the prompt on stdin and must print the README to
-    stdout. It runs with CWD set to the materialized fixture repo, so the writer sees
-    the same files the grader will check against.
-
-    Two contract decisions, both learned from this layer being too forgiving:
-
-    1. **Grade completeness, not just honesty.** Asserting "no Critical finding" let a
-       skeletal-but-not-fabricated README pass. The bar is each fixture's
-       `expect.json.good` budget — the same bar the hand-authored exemplar clears.
-    2. **A configured-but-broken harness FAILS.** Skipping on a non-zero exit meant a
-       broken eval environment kept showing green, which is the failure mode this whole
-       layer exists to prevent. Not setting the variable still skips; setting it and
-       having it fall over is a hard failure, reported as a harness fault rather than
-       mislabelled as a skill finding.
-    """
-
-    PROMPT = (
-        "Read the skill at {skill} and follow it to generate a README.md for the "
-        "repository in the current working directory. Output ONLY the README markdown, "
-        "with no commentary and no surrounding code fence."
-    )
-
-    def _run(self, scenario: str) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            repo = Path(tmp)
-            manifest = materialize(scenario, repo)
-            budget = expectations(scenario)["good"]
-            proc = subprocess.run(
-                LIVE_CMD, shell=True, cwd=str(repo),
-                input=self.PROMPT.format(skill=SKILL_MD),
-                capture_output=True, text=True, timeout=900,
-            )
-            self.assertEqual(
-                0, proc.returncode,
-                f"HARNESS FAULT (not a skill finding): README_GEN_EVAL_CMD exited "
-                f"{proc.returncode} for {scenario}. stderr={proc.stderr.strip()[:400]}",
-            )
-            self.assertTrue(
-                proc.stdout.strip(),
-                f"HARNESS FAULT (not a skill finding): README_GEN_EVAL_CMD produced no "
-                f"output for {scenario}.",
-            )
-            facts = lint_readme.scan_repo(repo)
-            self.assertEqual(facts.project_type, manifest["expected_project_type"])
-            findings = lint_readme.lint(proc.stdout, facts)
-            critical = [str(f) for f in findings if f.severity == lint_readme.CRITICAL]
-            self.assertLessEqual(
-                len(critical), budget["max_critical"],
-                "critical findings:\n" + "\n".join(critical),
-            )
-            self.assertLessEqual(
-                len(findings), budget["max_total"],
-                "findings over budget (completeness counts too):\n"
-                + "\n".join(str(f) for f in findings),
-            )
-
-    def test_go_service(self) -> None:
-        self._run("go_service")
-
-    def test_node_cli(self) -> None:
-        self._run("node_cli")
-
-    def test_py_library(self) -> None:
-        self._run("py_library")
-
-    def test_lightweight_tool(self) -> None:
-        self._run("lightweight_tool")
-
-    def test_rust_workspace(self) -> None:
-        self._run("rust_workspace")
-
-
-class LiveRunnerBehaviorTest(unittest.TestCase):
-    """Execute scripts/run_live_eval.sh against stub commands and assert the exit code
-    and reason it actually produces.
-
-    The previous coverage grepped the script's source for the strings `READY`,
-    `probe_rc` and so on. That confirms the words are present; it cannot notice that
-    `grep -q READY` accepts `NOT_READY`, `UNREADY` and `READY-ish` — which it did. Text
-    assertions about a script are not tests of the script.
-    """
-
-    RUNNER = SKILL_DIR / "scripts" / "run_live_eval.sh"
-
-    def run_with(self, cmd: str, timeout_s: str = "2"):
-        env = dict(os.environ)
-        env["README_GEN_EVAL_CMD"] = cmd
-        env["READMEer_PROBE_TIMEOUT"] = timeout_s
-        return subprocess.run(
-            ["bash", str(self.RUNNER)], env=env,
-            capture_output=True, text=True, timeout=300,
-        )
-
-    def test_sentinel_must_be_a_whole_line(self) -> None:
-        for bad in ("NOT_READY", "UNREADY", "READY-ish", "I am READY to go", "readyish"):
-            with self.subTest(output=bad):
-                proc = self.run_with(f"cat >/dev/null; echo {bad!r}")
-                self.assertEqual(2, proc.returncode,
-                                 f"{bad!r} was accepted as the READY sentinel")
-                self.assertIn("never produced a line containing only READY", proc.stdout)
-
-    def test_exact_sentinel_passes_the_probe(self) -> None:
-        proc = self.run_with("cat >/dev/null; echo READY")
-        self.assertIn("auth probe OK", proc.stdout)
-        # The stub emits READY, not a README, so the graded run then fails — exit 1,
-        # which is the "model ran and was rejected" code, distinct from setup failure.
-        self.assertEqual(1, proc.returncode, proc.stdout[-400:])
-
-    def test_surrounding_whitespace_is_tolerated(self) -> None:
-        proc = self.run_with("cat >/dev/null; printf '  READY  \\n'")
-        self.assertIn("auth probe OK", proc.stdout)
-
-    def test_missing_command_is_a_setup_failure(self) -> None:
-        proc = self.run_with("definitely-not-a-real-cli-xyz")
-        self.assertEqual(2, proc.returncode)
-        self.assertIn("not found on PATH", proc.stdout)
-
-    def test_nonzero_probe_is_a_setup_failure(self) -> None:
-        proc = self.run_with("cat >/dev/null; exit 3")
-        self.assertEqual(2, proc.returncode)
-        self.assertIn("probe exited non-zero", proc.stdout)
-
-    def test_timeout_is_a_setup_failure_and_is_portable(self) -> None:
-        """`timeout(1)` is GNU coreutils and absent from stock macOS; the probe uses
-        subprocess(timeout=) so this passes on both platforms."""
-        proc = self.run_with("cat >/dev/null; sleep 30", timeout_s="2")
-        self.assertEqual(2, proc.returncode)
-        self.assertIn("timed out", proc.stdout)
-
-    def test_setup_failure_never_shares_an_exit_code_with_a_graded_failure(self) -> None:
-        setup = self.run_with("cat >/dev/null; exit 3").returncode
-        graded = self.run_with("cat >/dev/null; echo READY").returncode
-        self.assertEqual(2, setup)
-        self.assertEqual(1, graded)
-        self.assertNotEqual(setup, graded)
-
-
-class LiveHarnessPlumbingTest(unittest.TestCase):
-    """The live layer is skipped by default; prove its plumbing works anyway, so a
-    broken harness is not discovered only on the day someone enables it."""
-
-    def test_broken_harness_would_fail_not_skip(self) -> None:
-        """Pin the decision itself: a configured command that dies must not be
-        laundered into a skip. Exercised through the same assertion helpers the live
-        class uses, without needing a live model."""
-        proc = subprocess.run("exit 3", shell=True, capture_output=True, text=True)
-        with self.assertRaises(AssertionError) as ctx:
-            self.assertEqual(0, proc.returncode, "HARNESS FAULT (not a skill finding)")
-        self.assertIn("HARNESS FAULT", str(ctx.exception))
-
-    def test_live_budget_is_total_not_just_critical(self) -> None:
-        """The budget every live scenario is graded against must forbid standard
-        findings too, otherwise an incomplete README still passes."""
-        for scenario in SCENARIOS:
-            with self.subTest(scenario=scenario):
-                good = expectations(scenario)["good"]
-                self.assertEqual(0, good["max_critical"])
-                self.assertEqual(0, good["max_total"],
-                                 "a non-zero total budget lets the live layer accept "
-                                 "an incomplete README")
-
-    def test_every_scenario_has_a_live_test(self) -> None:
-        methods = {n[len("test_"):] for n in dir(LiveForwardEval) if n.startswith("test_")}
-        self.assertEqual(set(SCENARIOS), methods,
-                         "a fixture with no live test is invisible when the live layer runs")
-
-    def test_harness_grades_a_stubbed_writer(self) -> None:
-        if not shutil.which("bash"):
-            self.skipTest("bash unavailable")
-        with tempfile.TemporaryDirectory() as tmp:
-            repo = Path(tmp)
-            materialize("go_service", repo)
-            good = EVAL_DIR / "go_service" / "good.md"
-            proc = subprocess.run(
-                f"cat {good}", shell=True, cwd=str(repo),
-                capture_output=True, text=True, timeout=60,
-            )
-            self.assertEqual(0, proc.returncode)
-            facts = lint_readme.scan_repo(repo)
-            findings = lint_readme.lint(proc.stdout, facts)
-            self.assertEqual([], [str(f) for f in findings])
+# ── 4. Live model eval ──────────────────────────────────────────
+# The stdout-only live layer (README_GEN_EVAL_CMD, run_live_eval.sh) was replaced on
+# 2026-12-15 by scripts/model_eval.py, an A/B with a baseline arm, an installed skill the
+# arm cannot use to reach these fixtures' answer READMEs, and a transcript-verified
+# treatment. Its tests are in test_model_eval.py.
 
 
 if __name__ == "__main__":

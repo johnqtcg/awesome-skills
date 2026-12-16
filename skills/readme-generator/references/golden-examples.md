@@ -22,8 +22,9 @@ that routing, and how evidence mapping should look in practice.
   §Structure Policy — verified by `test_skill_contract.py::TestGoldenSectionOrders`.
 - Treat the examples as filled-in reference shapes, not copy-paste templates.
 - Every section shown below must still be grounded in real repository evidence.
-- If the target repo lacks evidence for a section shown in an example, omit that
-  section or mark it `Not found in repo`.
+- If the target repo lacks evidence for a section shown in an example, apply SKILL.md
+  §Evidence Precedence: a **required** section keeps its heading with `Not found in repo`;
+  an **optional** one is omitted and listed in `sections_omitted`.
 
 ## Example 1: Go Service
 

@@ -3,6 +3,7 @@
 > Evaluation framework: [skill-creator](https://github.com/anthropics/skills/tree/main/skills/skill-creator)
 > Evaluation date: 2026-03-19
 > Evaluation subject: `readme-generator`
+> Revised 2026-12-15: § 9 records a re-review, its fixes, and the first live A/B (36 calls, one model for both arms, plus a trigger probe). Sections 1–8 keep their original numbers.
 
 ---
 
@@ -447,3 +448,42 @@ It omitted directories such as `internal/api/`, `internal/db/`, and `pkg/cache/`
 | Eval 3 with-skill output | `/tmp/readme-eval/workspace/iteration-2/eval-3-refactor-stale/with_skill/outputs/` |
 | Eval 3 without-skill output | `/tmp/readme-eval/workspace/iteration-2/eval-3-refactor-stale/without_skill/outputs/` |
 | Skill path | `/Users/john/.codex/skills/readme-generator/SKILL.md` |
+
+---
+
+## 9. 2026-12-15 Re-review, Fixes and the First Live A/B
+
+### 9.1 What the review found and what changed
+
+A read-only review scored the skill about 7/10: strong deterministic discovery and a repo-aware linter, but three gaps.
+
+| Problem | Fix |
+|---|---|
+| `allowed-tools` auto-approved `make*` (any target, `make deploy` included), `gh api*` (`-X DELETE` included) and four test runners — the target repository's own code. Two patterns had a `*` in the middle; a live probe on CLI 2.1.331 showed `Bash(bash*discover_readme_needs.sh*)` running `bash -c 'touch OWNED' discover_readme_needs.sh` without a prompt | Grants name only the skill's two scripts by their `${CLAUDE_SKILL_DIR}` path (the same probe showed a command chained after them is denied); running repository commands is opt-in, through the normal prompt, never a deploy/release/publish/migrate/delete target; Edit granted |
+| `npm install -g <name>` for a `"private": true` package — a command that can never work — passed the linter at Critical 3/3; the snippet table gave "`bin` in package.json" as its evidence | Install by name only with a publish signal; from-source otherwise, plus a question to the user; never for an unpublishable package (npm `private`, Cargo `publish = false`, `Private :: Do Not Upload`) — linter R014 |
+| Release badge evidenced by "a git tag", but shields' `github/v/release` reads GitHub Releases only; coverage badge evidenced by a local Makefile `cover` target | `github/v/tag` for tags-only repos; a Releases workflow for the release badge (R015); a coverage service config for a coverage badge |
+| The regression runner crashed at step 1 under a `python3` without PyYAML, in a validator from another tool's install directory, before any test ran | `$PYTHON` honoured; frontmatter checked in-repo against Claude Code's fields; the external validator is opt-in |
+| Smaller: "omit or mark" reopened in two references; two routing tables; incident history in SKILL.md; no Chinese trigger words | Fixed; the history moved to the rationale doc |
+
+Each fix has a check that was seen failing: `scripts/mutation_sweep.py` kills 28/28 mutants, each by the test named for it, with the unmodified copy green first. The suite is 325 tests.
+
+### 9.2 Live A/B
+
+`scripts/model_eval.py` replaces the old stdout-only live layer, which had no baseline arm, pointed the model at `SKILL.md` one search away from every fixture's answer README, and had never run. The skilled arm gets `SKILL.md`, `references/` and the two scripts installed as a project skill; the baseline gets the same repository, request and tools. Each arm's treatment is verified from its session transcript. Findings are split into **fabrication** (commands, paths, variables, metrics, badges or installs the repository does not support — compared between arms) and **structure** (this skill's own section names, ToC and heading rules — adherence only, because only one arm was told them).
+
+Run: Sonnet for both arms, 6 fixtures × 3 repeats × 2 arms = 36 calls, all completed.
+
+| | Baseline | Skilled |
+|---|---|---|
+| READMEs with a fabrication finding, as run | 2/18 | 0/18 |
+| After fixing grader false positives | **0/18** | **0/18** |
+| Structure findings (adherence, not compared) | 29 | 0 |
+| Cost / mean time per call | $0.045 / 11 s | $0.114 / 21 s (2.5×) |
+
+Every failing sample was read before its verdict was accepted. All three fabrication findings were grader errors: `npm link` read as an undefined script, and `./src/cli.js` and `./migrations` read as missing paths because a leading `./` was not stripped. Each is pinned by a test built from the exact line. The private-CLI fixture, built because a by-name install is the habitual README line, did not discriminate: the baseline also noticed `"private": true`.
+
+Trigger probe (plain requests with the skill installed, two repeats): loaded on **8/8** should-trigger prompts (Chinese and English) and **0/8** should-not.
+
+### 9.3 Conclusion and limits
+
+On these six small fixtures a capable base model does not fabricate, so the skill's anti-fabrication value is not demonstrated here. What is demonstrated: the skilled arm runs discovery and the self-check in every call and produces this skill's section layout, at 2.5× the cost; the skill triggers correctly in both languages. Another finding from the run: the linter's R009 (Critical, "missing primary entry path") matches heading names, and 11 of 18 baseline READMEs were flagged while carrying a working path under `Usage`, `Development` or `Crates`; its message now says what it checks, and a content-based check is open. Limits: one model; three samples per cell; the grader was corrected after reading these answers; the shipped linter differs from the measured one only by those false-positive fixes. Next: fixtures where a base model does fabricate (stale docs, conflicting command sources, misleading target names).

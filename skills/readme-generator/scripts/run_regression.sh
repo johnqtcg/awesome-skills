@@ -3,54 +3,60 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SKILL_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
-VALIDATOR="${SKILL_CREATOR_VALIDATOR:-$HOME/.codex/skills/.system/skill-creator/scripts/quick_validate.py}"
+# Point PYTHON at another interpreter if the default one lacks pytest:
+#   PYTHON=/usr/bin/python3 bash scripts/run_regression.sh
+PYTHON="${PYTHON:-python3}"
 
 echo "============================================"
 echo "  readme-generator skill regression suite"
+echo "  python: ${PYTHON}"
 echo "============================================"
 
 run_suite() {
   local label="$1" file="$2"
   echo ""
   echo "${label}"
-  if python3 -c "import pytest" >/dev/null 2>&1; then
-    python3 -m pytest "${SKILL_DIR}/scripts/tests/${file}" -v
+  if "${PYTHON}" -c "import pytest" >/dev/null 2>&1; then
+    "${PYTHON}" -m pytest "${SKILL_DIR}/scripts/tests/${file}" -v
   else
-    echo "  pytest not installed; falling back to unittest"
-    python3 "${SKILL_DIR}/scripts/tests/${file}"
+    echo "  pytest not installed for ${PYTHON}; running the same tests with unittest"
+    "${PYTHON}" "${SKILL_DIR}/scripts/tests/${file}"
   fi
 }
 
-echo ""
-echo "[1/5] Validate skill frontmatter"
-if [[ -f "${VALIDATOR}" ]]; then
-  python3 "${VALIDATOR}" "${SKILL_DIR}"
-else
-  echo "  validator not found at ${VALIDATOR}; skip quick_validate"
+# Frontmatter is checked by test_skill_contract.py::TestFrontmatterSchema against Claude Code's
+# documented fields. skill-creator's quick_validate.py checks the claude.ai upload subset instead;
+# run it only when asked, and never let "could not run" read as a verdict either way.
+if [[ -n "${SKILL_CREATOR_VALIDATOR:-}" ]]; then
+  echo ""
+  echo "[opt-in] skill-creator quick_validate (claude.ai upload subset)"
+  if ! out="$("${PYTHON}" "${SKILL_CREATOR_VALIDATOR}" "${SKILL_DIR}" 2>&1)"; then
+    if grep -qE 'ModuleNotFoundError|ImportError' <<<"${out}"; then
+      echo "  could not run (missing module) — skipped, NOT a pass:"
+    else
+      echo "  validator rejected the skill:"; echo "${out}" | sed 's/^/    /'; exit 1
+    fi
+  fi
+  echo "${out}" | sed 's/^/    /'
 fi
 
-run_suite "[2/5] Contract tests"                    test_skill_contract.py
-run_suite "[3/5] Golden scenario tests"             test_golden_scenarios.py
-run_suite "[4/5] Discovery script behavioral tests" test_discovery_script.py
-run_suite "[5/5] Forward evaluation"                test_forward_eval.py
+run_suite "[1/6] Contract tests"                    test_skill_contract.py
+run_suite "[2/6] Golden scenario tests"             test_golden_scenarios.py
+run_suite "[3/6] Discovery script behavioral tests" test_discovery_script.py
+run_suite "[4/6] Forward evaluation (grader)"       test_forward_eval.py
+run_suite "[5/6] Live A/B harness plumbing"         test_model_eval.py
+
+echo ""
+echo "[6/6] Mutation sweep: does each check added on 2026-12-15 fail when its rule is broken?"
+"${PYTHON}" "${SCRIPT_DIR}/mutation_sweep.py"
 
 echo ""
 echo "============================================"
 echo "  All regression checks passed"
 echo "============================================"
-
-# Coverage honesty. The forward-eval layer proves the GRADER separates a grounded
-# README from a fabricated one. It does not prove a live model produces grounded
-# READMEs — that requires README_GEN_EVAL_CMD. Say so out loud rather than letting a
-# green suite imply coverage it does not have.
-if [[ -z "${README_GEN_EVAL_CMD:-}" ]]; then
-  echo ""
-  echo "  GAP: live forward eval skipped (README_GEN_EVAL_CMD unset)."
-  echo "       Verified: the rules exist, routing is correct, the grader discriminates,"
-  echo "       and every golden example the skill ships survives that grader."
-  echo "       NOT verified: that a live model reliably produces a passing README."
-  echo ""
-  echo "       Run it with:  bash scripts/run_live_eval.sh"
-  echo "       It needs an AUTHENTICATED CLI. Unauthenticated it aborts with exit 2 and"
-  echo "       grades nothing, so a setup failure can never be read as a skill result."
-fi
+echo ""
+echo "  NOT part of this run: the live A/B (a model writes README.md with and without the"
+echo "  skill; both are graded by lint_readme.py). It needs an authenticated CLI, run outside"
+echo "  the tool sandbox:"
+echo "      python3 scripts/model_eval.py --repeat 3 --jobs 4"
+echo "      python3 scripts/model_eval.py --trigger --repeat 2"

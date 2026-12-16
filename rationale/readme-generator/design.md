@@ -240,14 +240,27 @@ This explains how the skill can be broad in scope without paying full token cost
 
 ### 4.12 Lightweight Mode Is Necessary vs. Optional Minimalism
 
-The skill does not force the full README template onto every repository. It switches into lightweight mode when any 2 of the lightweight trigger conditions are true, such as:
+The skill does not force the full README template onto every repository. Lightweight mode has four triggers: few top-level functional directories, no deployment or ops workflows, no public API or SDK surface, and internal contributors as the only audience.
 
-- few top-level functional directories,
-- no deployment or ops workflows,
-- no public API or SDK surface,
-- internal contributors as the primary audience.
+Discovery checks the first three and reports `lightweight_eligible` with a named list of what blocks it; it never switches mode on its own. The fourth trigger is a judgement about readers that no probe can make, so the Audience Gate decides it. An earlier version inferred the mode mechanically, and a minimal public Go SDK (`go.mod` + `pkg/`, no CI, few directories) was silently downgraded and lost its Installation and API sections. Absence of CI is not evidence of absence of users.
 
-This matters because README work can be overdesigned just as easily as it can be underdesigned. If a small repo is forced into Architecture, Deployment, API, Security, and Release sections it does not really need, the result is not richer documentation; it is noise. Lightweight mode gives the skill a structured way to choose restraint.
+This matters because README work can be overdesigned just as easily as it can be underdesigned. If a small repo is forced into Architecture, Deployment, API, Security, and Release sections it does not really need, the result is not richer documentation; it is noise. Lightweight mode gives the skill a structured way to choose restraint — when a person has said the audience is internal.
+
+### 4.13 The Skill Pre-Approves Its Own Scripts, Not the Repository's Code
+
+`allowed-tools` pre-approves commands; it forbids nothing. Until 2026-12-15 it pre-approved `make*`, `gh api*` and four test runners. A Makefile target, a test suite and an npm script are the target repository's own code, so a README generator could run `make deploy` or `gh api -X DELETE …` with no prompt. Two patterns also had a `*` in the middle, and a live probe on CLI 2.1.331 showed what that means: `Bash(bash*discover_readme_needs.sh*)` ran `bash -c 'touch OWNED' discover_readme_needs.sh` without asking.
+
+The grants now name the skill's two scripts by their full `${CLAUDE_SKILL_DIR}` path, and the same probe showed those holding: a command chained after them with `;` or `&&` was denied. Running the repository's commands is opt-in. The user has to ask, each command goes through the normal prompt, and no deploy, release, publish, push, migrate or delete target is run, whatever its name says. A README states what the repo defines, not what the assistant executed, so leaving commands "Not verified" is the normal case, not a gap.
+
+### 4.14 A Package Name Is Not a Registry Entry
+
+The evidence rule for commands checked that a command's toolchain exists; it never asked whether the command can succeed. `npm install -g <name>` for a package marked `"private": true` — which npm refuses to publish — passed the linter at Critical 3/3, and the language-snippets table listed "`bin` in package.json" as the evidence for it. The same gap held for Cargo `publish = false` and PyPI's `Private :: Do Not Upload` classifier.
+
+The rule now separates three cases. A package marked unpublishable never gets a by-name install, and the linter rejects one (R014). A package with a publish signal (a publishing workflow, `publishConfig`, a registry link) does. Anything else gets the from-source install, plus a question to the user, because "is it on the registry" is a fact the repository does not record. Go is the exception: modules are fetched from the repository itself, so `go install …@latest` stands unless the repository is private. The same reasoning fixed two badge rules. shields' `github/v/release` reads GitHub Releases, not tags (R015). A local `cover` target uploads nothing, so it earns no coverage badge.
+
+### 4.15 The Live Eval Compares Against a Baseline and Cannot See the Answers
+
+The first live layer drove one arm through the skill and checked it against the linter. It had never run, and even run it could not show a benefit: it had no baseline arm, and it pointed the model at `SKILL.md` inside the skill package, one search away from every fixture's answer README. `scripts/model_eval.py` installs only `SKILL.md`, `references/` and the two scripts into a fresh workspace and runs a baseline arm with the same tools. It verifies each arm's treatment from the session transcript, and it splits findings into fabrication (compared between arms) and this skill's own structure rules (adherence only, because only one arm was told them). A separate trigger probe sends plain requests in Chinese and English, some that should load the skill and some that should not.
 
 ## 5. Problems This Design Solves
 

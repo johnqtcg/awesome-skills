@@ -17,7 +17,7 @@ goes in the README — `scripts/lint_readme.py` reports fabricated ones as R001/
 
 | Placeholder | Command | Evidence |
 |---|---|---|
-| `{INSTALL_CMD}` | `go install {MODULE}/cmd/{BIN}@latest` | `go.mod` module path + a `main` package |
+| `{INSTALL_CMD}` | `go install {MODULE}/cmd/{BIN}@latest` | `go.mod` module path + a `main` package; from source (`go install ./cmd/{BIN}`) when discovery reports `repo private true` — Go fetches from the repository, there is no separate publish step |
 | `{LIB_INSTALL_CMD}` | `go get {MODULE}` | `go.mod` module path |
 | `{BUILD_CMD}` | `go build -o ./bin/{BIN} ./cmd/{BIN}` | `main` package location |
 | `{RUN_CMD}` | `go run ./cmd/{BIN}` | same |
@@ -30,8 +30,8 @@ goes in the README — `scripts/lint_readme.py` reports fabricated ones as R001/
 
 | Placeholder | Command | Evidence |
 |---|---|---|
-| `{INSTALL_CMD}` | `npm install -g {NAME}` | `bin` in `package.json` |
-| `{LIB_INSTALL_CMD}` | `npm install {NAME}` | `main`/`exports` in `package.json` |
+| `{INSTALL_CMD}` | `npm install -g {NAME}` | `bin` in `package.json`, no `"private": true`, and a publish signal; otherwise from source: `npm install -g .` |
+| `{LIB_INSTALL_CMD}` | `npm install {NAME}` | `main`/`exports`, no `"private": true`, and a publish signal |
 | `{BUILD_CMD}` | `npm run build` | a `build` script |
 | `{RUN_CMD}` | `npm start` or `node {ENTRY}` | a `start` script, or the `main` field |
 | `{TEST_CMD}` | `npm test` | a `test` script |
@@ -45,7 +45,7 @@ Use the package manager the lockfile names — `pnpm-lock.yaml` → `pnpm`, `yar
 
 | Placeholder | Command | Evidence |
 |---|---|---|
-| `{INSTALL_CMD}` | `pip install {NAME}` | a published `[project] name` |
+| `{INSTALL_CMD}` | `pip install {NAME}` | `[project] name`, no `Private :: Do Not Upload` classifier, and a publish signal; otherwise from source: `pip install .` |
 | `{DEV_INSTALL_CMD}` | `pip install -e .` | `pyproject.toml` with a build backend |
 | `{RUN_CMD}` | `{SCRIPT_NAME}` or `python -m {PKG}` | `[project.scripts]`, or `__main__.py` |
 | `{TEST_CMD}` | `pytest` | a test directory, or `pytest` in a dev dependency group |
@@ -59,14 +59,22 @@ If the repo commits `poetry.lock` or `uv.lock`, document that tool's commands
 
 | Placeholder | Command | Evidence |
 |---|---|---|
-| `{INSTALL_CMD}` | `cargo install {NAME}` | `[[bin]]` or `src/main.rs` |
-| `{LIB_INSTALL_CMD}` | `cargo add {NAME}` | `[lib]` or `src/lib.rs` |
+| `{INSTALL_CMD}` | `cargo install {NAME}` | `[[bin]]` or `src/main.rs`, no `publish = false`, and a publish signal; otherwise from source: `cargo install --path .` |
+| `{LIB_INSTALL_CMD}` | `cargo add {NAME}` | `[lib]` or `src/lib.rs`, no `publish = false`, and a publish signal |
 | `{BUILD_CMD}` | `cargo build --release` | `Cargo.toml` |
 | `{RUN_CMD}` | `cargo run` (add `-p {CRATE}` in a workspace) | `Cargo.toml` |
 | `{TEST_CMD}` | `cargo test` (add `--workspace` in a workspace) | `Cargo.toml` |
 | `{LINT_CMD}` | `cargo clippy` | clippy config, or CI invoking it |
 | `{VERSION_LINE}` | Rust `>= {N}` | `rust-version` in `Cargo.toml` |
 | API reference | `https://docs.rs/{NAME}` | published crate |
+
+**Install-by-name needs a registry entry** (SKILL.md §Facts vs Results). A *publish signal* is
+something in the repo that shows the package reaches a registry: a workflow running
+`npm publish` / `twine upload` / `pypa/gh-action-pypi-publish` / `cargo publish` / goreleaser,
+`publishConfig` in `package.json`, or an existing registry link or badge. Discovery reports the
+markers that rule publishing **out** (`publish npm_private`, `publish cargo_publish_false`,
+`publish pypi_private`) together with `publish signal`; a by-name install of a package marked
+unpublishable is rejected by the linter as R014.
 
 ## Makefile Overrides Everything Above
 

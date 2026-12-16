@@ -3,6 +3,7 @@
 > 评估框架: [skill-creator](https://github.com/anthropics/skills/tree/main/skills/skill-creator)
 > 评估日期: 2026-03-19
 > 评估对象: `readme-generator`
+> 2026-12-15 修订：第九节记录一次复评、对应修复，以及第一次真实模型 A/B 评测（36 次调用，两组同一模型，另加触发探测）。第一至八节保留原有数字。
 
 ---
 
@@ -445,3 +446,42 @@ cmd/server/     # server entry point
 | Eval 3 with-skill 输出 | `/tmp/readme-eval/workspace/iteration-2/eval-3-refactor-stale/with_skill/outputs/` |
 | Eval 3 without-skill 输出 | `/tmp/readme-eval/workspace/iteration-2/eval-3-refactor-stale/without_skill/outputs/` |
 | Skill 路径 | `/Users/john/.codex/skills/readme-generator/SKILL.md` |
+
+---
+
+## 九、2026-12-15 复评、修复与第一次真实模型 A/B 评测
+
+### 9.1 复评发现了什么、改了什么
+
+一次只读评审给这个 skill 打了约 7/10：确定性的仓库探测和能读仓库的 linter 做得扎实，但有三个缺口。
+
+| 问题 | 修复 |
+|---|---|
+| `allowed-tools` 自动放行 `make*`（任意 target，包括 `make deploy`）、`gh api*`（包括 `-X DELETE`）和四个测试运行器，也就是目标仓库自己的代码。两条授权中间带 `*`；在 CLI 2.1.331 上实测，`Bash(bash*discover_readme_needs.sh*)` 不经询问就执行了 `bash -c 'touch OWNED' discover_readme_needs.sh` | 授权只按 `${CLAUDE_SKILL_DIR}` 完整路径点名技能自己的两个脚本（同一次实测表明，接在后面的命令会被拒绝）；执行仓库命令改为用户要求才做，走正常确认流程，且不执行部署/发布/推送/迁移/删除类 target；补授权 Edit |
+| 对标了 `"private": true` 的包写 `npm install -g <包名>`（这条命令永远不可能成功），linter 给出 Critical 3/3；命令片段表把"package.json 里有 `bin`"当作它的依据 | 有发布信号才按名字安装；否则写从源码安装，并向用户确认；不可发布的包（npm `private`、Cargo `publish = false`、`Private :: Do Not Upload`）绝不按名字安装——linter R014 |
+| Release 徽章以"有 git tag"为依据，但 shields 的 `github/v/release` 只读 GitHub Releases；覆盖率徽章以本地 Makefile `cover` target 为依据 | 只有 tag 的仓库用 `github/v/tag`；release 徽章需要创建 Releases 的 workflow（R015）；覆盖率徽章需要覆盖率服务的配置 |
+| 回归脚本在没有 PyYAML 的 `python3` 下，第 1 步就在另一个工具安装目录里的校验脚本处崩溃，一个测试都没跑 | 读 `$PYTHON`；frontmatter 改由仓库内测试按 Claude Code 的字段检查；外部校验脚本改为可选 |
+| 小问题："省略还是标注"在两个参考文件里重新出现；两张加载表；SKILL.md 里的事故经过；description 没有中文触发词 | 已修复；事故经过移到设计说明文档 |
+
+每项修复都有一条亲眼见过失败的检查：`scripts/mutation_sweep.py` 的 28 个变异全部被各自对应的测试拦下，并且先确认未改动的副本是绿的。测试总数 325。
+
+### 9.2 真实模型 A/B 评测
+
+`scripts/model_eval.py` 取代了旧的真实评测：旧版只把 README 打印到 stdout，没有基线组，把模型指向技能包内的 `SKILL.md`（离每道题的标准答案 README 只差一次搜索），而且从没运行过。新版把 `SKILL.md`、`references/` 和两个脚本装成项目技能交给加载技能的一组；基线组拿到同样的仓库、请求和工具。每一组是否真的加载了技能，都根据会话记录确认。问题分成两类：**虚构类**（仓库不支持的命令、路径、变量、指标、徽章或安装方式），在两组之间比较；**结构类**（本技能自己的章节命名、目录和标题规则），只统计遵守情况，因为只有一组被告知了这些规则。
+
+运行：两组都用 Sonnet，6 个样例 × 3 次 × 2 组 = 36 次调用，全部完成。
+
+| | 基线 | 加载技能 |
+|---|---|---|
+| 有虚构类问题的 README（原始结果） | 2/18 | 0/18 |
+| 修正评分器误判之后 | **0/18** | **0/18** |
+| 结构类问题（只看遵守情况，不比较） | 29 | 0 |
+| 每次调用的费用 / 平均耗时 | 0.045 美元 / 11 秒 | 0.114 美元 / 21 秒（2.5 倍） |
+
+每个不通过的样本都先读了原文再接受判定。3 处虚构类问题全是评分器的错误：把 `npm link` 当成未定义的脚本；因为没有去掉开头的 `./`，把 `./src/cli.js` 和 `./migrations` 当成不存在的路径。每处都用原句写了测试。专门为"按名字安装"这个常见写法设计的私有 CLI 样例没有区分度：基线组也注意到了 `"private": true`。
+
+触发探测（装好技能后发送普通请求，重复两次）：应当触发的 8 次（中英文各半）全部加载了技能，不应触发的 8 次一次都没有加载。
+
+### 9.3 结论与局限
+
+在这六个小样例上，有能力的基线模型本来就不虚构，所以这里没能证明技能的防虚构价值。能证明的是：加载技能后每次都会运行探测和自检，产出本技能的章节结构，费用约为 2.5 倍；技能在中英文下都能正确触发。运行中还有一个发现：linter 的 R009（Critical，"缺少主要入口"）按标题名称匹配，18 份基线 README 中有 11 份被标记，但它们在 `Usage`、`Development`、`Crates` 等标题下其实有可用的上手路径。现在的提示信息改为如实说明检查的是什么，按内容判断的检查留作后续。局限：只用了一个模型；每格 3 个样本；评分器是读过这些回答之后修正的；发布的 linter 与评测时的版本只差这几处误判修正。下一步：设计基线模型确实会虚构的样例（文档过时、命令来源互相冲突、target 名称有误导性）。

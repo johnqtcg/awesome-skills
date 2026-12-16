@@ -12,8 +12,10 @@ Command-line CSV filter and transformer.
 
 ## Installation
 
+From a checkout of this repository:
+
 ```bash
-npm install -g csvkit
+npm install -g .
 ```
 
 Requires Node.js `>=20` (from the `engines` field in `package.json`).

@@ -16,7 +16,7 @@ DISCOVER_SCRIPT = SKILL_DIR / "scripts" / "discover_readme_needs.sh"
 LINT_SCRIPT = SKILL_DIR / "scripts" / "lint_readme.py"
 COVERAGE_DOC = Path(__file__).resolve().parent / "COVERAGE.md"
 TEST_MODULES = ("test_skill_contract.py", "test_golden_scenarios.py",
-                "test_discovery_script.py", "test_forward_eval.py")
+                "test_discovery_script.py", "test_forward_eval.py", "test_model_eval.py")
 
 
 def frontmatter(text: str) -> str:
@@ -714,22 +714,18 @@ class TestLintReadmeScript(unittest.TestCase):
         self.assertIn("lint_readme.py", workflow,
                       "the self-check step must be part of the workflow, not a footnote")
 
-    def test_live_eval_runner_exists_and_is_wired(self):
-        """The live layer is the one remaining evidence gap, so the path to closing it
-        must be a script someone can run, not a sentence in a doc."""
-        runner = SKILL_DIR / "scripts" / "run_live_eval.sh"
-        self.assertTrue(runner.exists(), "scripts/run_live_eval.sh missing")
-        import os
-        self.assertTrue(os.access(str(runner), os.X_OK), "runner not executable")
-        body = runner.read_text()
-        self.assertIn("README_GEN_EVAL_CMD", body)
-        self.assertIn("exit 2", body, "an auth failure must not share an exit code with "
-                                      "a graded failure")
+    def test_live_eval_harness_exists_and_is_wired(self):
+        """The live layer is the one evidence gap the offline suite cannot close, so the path
+        to closing it must be a script someone can run, named where the gap is reported."""
+        harness = SKILL_DIR / "scripts" / "model_eval.py"
+        self.assertTrue(harness.exists(), "scripts/model_eval.py missing")
+        body = harness.read_text()
+        self.assertIn('"baseline"', body, "a live eval without a baseline arm measures compliance only")
+        self.assertIn("return 2", body, "infrastructure failure must not share an exit code with a score")
         regression = (SKILL_DIR / "scripts" / "run_regression.sh").read_text()
-        self.assertIn("run_live_eval.sh", regression,
+        self.assertIn("model_eval.py", regression,
                       "the gap message must name the script that closes it")
-        coverage = COVERAGE_DOC.read_text()
-        self.assertIn("run_live_eval.sh", coverage)
+        self.assertIn("model_eval.py", COVERAGE_DOC.read_text())
 
     def test_no_fixed_scorecard_denominators_anywhere(self):
         """Cross-file guard. SKILL.md moved to `passed / applicable` but
@@ -760,23 +756,6 @@ class TestLintReadmeScript(unittest.TestCase):
         self.assertIn("PENDING_HUMAN_REVIEW", data,
                       "the refactor checklist must know a clean machine run is not a "
                       "finished PASS")
-
-    def test_live_probe_uses_no_gnu_only_binary(self):
-        """Behaviour is covered by test_forward_eval.py::LiveRunnerBehaviorTest, which
-        executes the runner. This one pins the portability decision that behaviour
-        cannot show on a single platform: no `timeout(1)`, which is GNU coreutils and
-        absent from stock macOS."""
-        body = (SKILL_DIR / "scripts" / "run_live_eval.sh").read_text()
-        self.assertNotRegex(body, r"(?m)^\s*(?:g)?timeout\s+\d",
-                            "timeout(1) is not portable; use subprocess(timeout=)")
-        self.assertIn("subprocess.run", body,
-                      "the probe should run through Python for a portable timeout")
-        self.assertIn("shell=True", body,
-                      "the probe must invoke the command the same way the test layer "
-                      "does, or it vouches for a different code path")
-        self.assertIn("[[:space:]]*READY[[:space:]]*$", body,
-                      "the sentinel must be a whole-line match; `grep -q READY` also "
-                      "accepts NOT_READY and UNREADY")
 
     def test_every_finding_code_is_documented_in_the_module(self):
         source = LINT_SCRIPT.read_text()
@@ -904,6 +883,215 @@ class TestGoldenSectionOrders(unittest.TestCase):
                     f"golden section order for {ptype!r} omits: {missing}",
                 )
 
+
+
+# ── 2026-12-15 review fixes ─────────────────────────────────────
+
+SNIPPETS_REF = SKILL_DIR / "references" / "language-snippets.md"
+BADGES_REF = SKILL_DIR / "references" / "badges-and-governance.md"
+SKILL_ROOT = "/repo/.claude/skills/readme-generator"
+
+
+def bash_grants() -> list:
+    line = re.search(r"^allowed-tools:\s*(.+)$", frontmatter(skill_text()), re.M).group(1)
+    return [g.replace("${CLAUDE_SKILL_DIR}", SKILL_ROOT)
+            for g in re.findall(r"Bash\(([^)]*)\)", line)]
+
+
+def approved(command: str) -> bool:
+    import fnmatch
+    return any(fnmatch.fnmatchcase(command, g) for g in bash_grants())
+
+
+class TestToolGrants(unittest.TestCase):
+    """`allowed-tools` pre-approves; it never forbids. The old list approved `make*` (any
+    target, `make deploy` included), `gh api*` (`-X DELETE` included), four test runners —
+    i.e. the target repository's own code — and two mid-`*` patterns. Measured 2026-12-15 on
+    CLI 2.1.331 under dontAsk: `Bash(bash*discover_readme_needs.sh*)` ran
+    `bash -c 'touch OWNED' discover_readme_needs.sh`, and `Bash(python3*lint_readme.py*)` ran
+    `python3 -c "open('OWNED','w')" lint_readme.py`."""
+
+    FORBIDDEN = [
+        "make test", "make deploy", "make release",
+        "gh api -X DELETE repos/acme/tool", "gh api repos/acme/tool",
+        "go test ./...", "go build ./...", "pytest", "cargo test", "node --test", "npm test",
+        "bash -c 'touch OWNED' discover_readme_needs.sh",
+        "python3 -c \"open('OWNED','w')\" lint_readme.py",
+        "bash scripts/discover_readme_needs.sh",          # the TARGET repo's file of that name
+        "python3 scripts/lint_readme.py . README.md",
+        "git log --output=/tmp/x",
+    ]
+
+    def test_no_repo_command_is_pre_approved(self):
+        for cmd in self.FORBIDDEN:
+            with self.subTest(cmd=cmd):
+                self.assertFalse(approved(cmd), f"{cmd!r} is auto-approved by {bash_grants()}")
+
+    def test_a_wildcard_only_ends_an_anchored_pattern(self):
+        for g in bash_grants():
+            with self.subTest(grant=g):
+                self.assertLessEqual(g.count("*"), 1, g)
+                if "*" in g:
+                    self.assertTrue(g.endswith(" *"), f"a `*` before the end swallows code: {g}")
+                self.assertTrue(g.startswith(("bash " + SKILL_ROOT, "python3 " + SKILL_ROOT,
+                                              "python3 -I " + SKILL_ROOT)), g)
+
+    def test_instructed_commands_match_their_grant_literally(self):
+        """Grant matching is on the command text: a quoted path, a relative path or an extra
+        interpreter flag is denied under dontAsk (writing-plans live run, 2026-12-15)."""
+        texts = [skill_text()] + [p.read_text() for p in (SKILL_DIR / "references").glob("*.md")]
+        found = []
+        for text in texts:
+            for cmd in re.findall(r"`((?:bash|python3)(?: -I)? \$\{CLAUDE_SKILL_DIR\}[^`]*)`", text):
+                found.append(cmd)
+            for block in re.findall(r"```bash\n(.*?)```", text, re.S):
+                found += [l.strip() for l in block.splitlines() if "${CLAUDE_SKILL_DIR}" in l]
+        self.assertGreaterEqual(len(found), 3, found)
+        for cmd in found:
+            concrete = (cmd.replace("${CLAUDE_SKILL_DIR}", SKILL_ROOT)
+                        .replace("<repo-dir>", ".").replace("<repo>", ".")
+                        .replace("<readme-path>", "README.md").replace("<readme>", "README.md"))
+            with self.subTest(cmd=cmd):
+                self.assertTrue(approved(concrete), f"{concrete!r} matches no grant {bash_grants()}")
+
+    def test_no_placeholder_or_relative_script_invocation(self):
+        texts = [skill_text()] + [p.read_text() for p in (SKILL_DIR / "references").glob("*.md")]
+        for text in texts:
+            self.assertNotIn("<path-to-skill>", text)
+            self.assertNotRegex(text, r"`python3 scripts/lint_readme\.py|`bash scripts/discover_readme_needs")
+
+    def test_refactor_mode_can_edit(self):
+        tools = re.search(r"^allowed-tools:\s*(.+)$", frontmatter(skill_text()), re.M).group(1)
+        self.assertIn("Edit", [t.strip() for t in tools.split(",")])
+
+    def test_running_repo_commands_is_opt_in(self):
+        gate = skill_text().split("### 5) Command Verifiability Gate")[1].split("\n## ")[0]
+        self.assertIn("pre-approves none", gate)
+        for word in ("deploy", "release", "publish", "migrate", "clean"):
+            self.assertIn(f"`{word}`", gate)
+        verified = next(l for l in COMMAND_REF.read_text().splitlines() if l.startswith("| `Verified`"))
+        self.assertIn("user asked", verified)
+
+
+class TestInstallAndBadgeEvidence(unittest.TestCase):
+    """Two evidence rules the review found wrong: an install-by-name for a package that can
+    never be on a registry (it passed the linter at Critical 3/3), and badge evidence the
+    badge service does not read."""
+
+    def test_install_rows_require_a_registry_entry(self):
+        rows = [l for l in SNIPPETS_REF.read_text().splitlines()
+                if re.match(r"\| `\{(?:LIB_)?INSTALL_CMD\}` \| `(?:npm|pip|cargo)", l)]
+        self.assertEqual(5, len(rows), rows)
+        for row in rows:
+            with self.subTest(row=row):
+                self.assertIn("publish signal", row)
+                self.assertRegex(row, r'"private": true|publish = false|Private :: Do Not Upload')
+
+    def test_skill_md_states_the_rule_and_its_check(self):
+        text = skill_text()
+        self.assertIn("A package name is not a registry entry", text)
+        self.assertIn("R014", text)
+
+    def test_release_badge_reads_releases_not_tags(self):
+        row = next(l for l in BADGES_REF.read_text().splitlines() if l.startswith("| 5 | Release"))
+        self.assertIn("GitHub Releases", row)
+        self.assertIn("github/v/tag", row)
+        self.assertNotRegex(row, r"\| a git tag or a release workflow \|")
+
+    def test_coverage_badge_needs_a_coverage_service(self):
+        row = next(l for l in BADGES_REF.read_text().splitlines() if l.startswith("| 2 | Coverage"))
+        if "Makefile" in row:
+            self.assertIn("earns no badge", row)
+
+
+class TestEvidencePrecedenceHasOneAnswer(unittest.TestCase):
+    """SKILL.md §Evidence Precedence settles "omit or mark?": required → `Not found in repo`,
+    optional → omit. golden-examples.md and checklist.md still said "omit or mark" (one with
+    `N/A`, which is not the skill's marker at all)."""
+
+    def test_no_reference_reopens_the_choice(self):
+        for path in (SKILL_DIR / "references").glob("*.md"):
+            text = path.read_text()
+            with self.subTest(ref=path.name):
+                self.assertNotRegex(text, r"(?i)\bomit\b[^.\n|]{0,40}\bor mark\b")
+                self.assertNotRegex(text, r"(?i)\bmark\b[^.\n|]{0,40}\bor omit\b")
+                self.assertNotRegex(text, r"Mark as `N/A`")
+
+
+class TestFrontmatterSchema(unittest.TestCase):
+    """The regression runner used to gate on skill-creator's quick_validate.py from a Codex
+    install path. That script checks the claude.ai upload subset (six keys), not Claude Code's
+    schema, and needs PyYAML — under a python3 without it the whole runner died at step 1 with
+    a traceback, before any test ran. The schema is checked here instead."""
+
+    CLAUDE_CODE_FIELDS = {
+        "name", "description", "when_to_use", "argument-hint", "arguments",
+        "disable-model-invocation", "user-invocable", "allowed-tools", "disallowed-tools",
+        "model", "effort", "context", "agent", "background", "hooks", "paths", "shell",
+        "license", "metadata",
+    }
+
+    def test_keys_are_documented_fields(self):
+        keys = set(re.findall(r"^([A-Za-z_-]+):", frontmatter(skill_text()), re.M))
+        self.assertLessEqual(keys, self.CLAUDE_CODE_FIELDS, keys - self.CLAUDE_CODE_FIELDS)
+        self.assertLessEqual({"name", "description"}, keys)
+
+    def test_name_matches_directory_and_is_kebab_case(self):
+        name = re.search(r"^name:\s*(\S+)", frontmatter(skill_text()), re.M).group(1)
+        self.assertEqual(SKILL_DIR.name, name)
+        self.assertRegex(name, r"^[a-z0-9]+(-[a-z0-9]+)*$")
+
+    def test_description_fits_the_listing_limit(self):
+        desc = re.search(r"^description:\s*(.+)$", frontmatter(skill_text()), re.M).group(1)
+        self.assertLessEqual(len(desc), 1024)
+
+
+class TestRegressionRunner(unittest.TestCase):
+    """run_regression.sh hard-coded `python3`; with the default interpreter lacking PyYAML
+    it died in an external validator before any test ran. It must use $PYTHON for every
+    step and must not depend on a validator outside this repository."""
+
+    RUNNER = SKILL_DIR / "scripts" / "run_regression.sh"
+
+    def test_every_step_uses_the_interpreter_it_is_given(self):
+        import os
+        import subprocess
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            log = Path(tmp) / "calls"
+            fake = Path(tmp) / "fake-python"
+            fake.write_text(f'#!/bin/sh\necho "$*" >> "{log}"\nexit 1\n')
+            fake.chmod(0o755)
+            # A runner that ignores $PYTHON would start the real suite, which contains this very
+            # test, and recurse until the timeout. A stub `python3` first on PATH makes that defect
+            # fail at once on the assertions below instead.
+            stray_dir = Path(tmp) / "bin"
+            stray_dir.mkdir()
+            stray_log = Path(tmp) / "stray-calls"
+            stray = stray_dir / "python3"
+            stray.write_text(f'#!/bin/sh\necho "$*" >> "{stray_log}"\nexit 1\n')
+            stray.chmod(0o755)
+            env = dict(os.environ, PYTHON=str(fake),
+                       PATH=f"{stray_dir}{os.pathsep}{os.environ['PATH']}")
+            env.pop("SKILL_CREATOR_VALIDATOR", None)
+            proc = subprocess.run(["bash", str(self.RUNNER)], env=env, capture_output=True,
+                                  text=True, timeout=120)
+            self.assertNotEqual(0, proc.returncode, "a failing interpreter must fail the run")
+            self.assertIn(f"python: {fake}", proc.stdout)
+            self.assertFalse(stray_log.exists(), "the runner called python3, not $PYTHON")
+            self.assertTrue(log.is_file(), "the runner never called $PYTHON")
+            self.assertIn("test_skill_contract.py", log.read_text())
+
+    def test_no_external_validator_by_default(self):
+        body = self.RUNNER.read_text()
+        self.assertNotIn(".codex/skills", body)
+
+
+class TestDescriptionTriggers(unittest.TestCase):
+    def test_description_names_the_task_in_chinese(self):
+        desc = re.search(r"^description:\s*(.+)$", frontmatter(skill_text()), re.M).group(1)
+        self.assertRegex(desc, r"[一-鿿]")
+        self.assertIn("README", desc)
 
 if __name__ == "__main__":
     unittest.main()

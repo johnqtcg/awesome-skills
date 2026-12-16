@@ -1,7 +1,8 @@
 # readme-generator Skill — Test Coverage Matrix
 
-**Total: 287 tests** — 115 contract + 43 golden-scenario + 42 discovery-behavioral +
-87 forward-eval. Five of the 87 are skipped unless `README_GEN_EVAL_CMD` is set.
+**Total: 325 tests** — 131 contract + 43 golden-scenario + 44 discovery-behavioral +
+84 forward-eval + 23 model-eval. None is skipped: the live model run is a separate script
+(`scripts/model_eval.py`), and its plumbing is tested against a fake `claude`.
 
 These numbers are pinned by `test_skill_contract.py::TestCoverageDocIsCurrent`, which
 counts the live suite and fails when this file drifts. The previous version of this
@@ -15,7 +16,9 @@ a stale coverage doc reads as coverage, so it is now machine-checked.
 | Contract (`test_skill_contract.py`) | The skill documents a rule, references resolve, templates satisfy their own matrix | That a model follows any of it |
 | Golden scenarios (`test_golden_scenarios.py`) | Fixture metadata is self-consistent and the concepts it names exist in the skill | Anything about produced output |
 | Discovery behavior (`test_discovery_script.py`) | The router classifies 20+ real repo shapes correctly and never dies mid-probe | — (this layer runs real code against real fixtures) |
-| Forward eval (`test_forward_eval.py`) | The grader distinguishes a grounded README from a fabricated one, for stated reasons | That a **live model** produces grounded READMEs — that needs layer 4c, opt-in |
+| Forward eval (`test_forward_eval.py`) | The grader distinguishes a grounded README from a fabricated one, for stated reasons | That a **live model** produces grounded READMEs — that needs `scripts/model_eval.py` |
+| Model-eval plumbing (`test_model_eval.py`) | The live A/B stages the skill without the answer READMEs, verifies each arm's treatment from its transcript, refuses to score errors, and splits fabrication from this skill's structure rules | Anything about a real model — that is the live run (§6) |
+| Mutation sweep (`scripts/mutation_sweep.py`) | Each check added on 2026-12-15 fails when its rule is broken (28/28, each by its named test) | Checks older than that round |
 
 Layers 3 and 4 execute code against materialized repositories. Layers 1 and 2 are
 document-structure checks; they are cheap and catch drift, but they are not evidence of
@@ -30,7 +33,7 @@ meta-language the skill forbids, and citing a `testdata/` path the example repo 
 a missing Documentation Maintenance section that Template B had gained but the golden
 example had not.
 
-## 1. Contract Tests (`test_skill_contract.py`) — 115
+## 1. Contract Tests (`test_skill_contract.py`) — 131
 
 | # | Class | Tests | Covers |
 |---|-------|-------|--------|
@@ -55,9 +58,15 @@ example had not.
 | 19 | TestDegradationPatterns | 5 | Section, 4 levels, degraded in skill, depth, evidence column |
 | 20 | TestCrossCuttingIntegrity | 5 | SKILL.md ≤ 600 and ≤ 400 lines, refs exist, no orphaned reference, total content ≥ 1500 |
 | 21 | TestTemplateRequiredSections | 5 | Each template satisfies its type's matrix; no foreign sections; License fallback present; no verification language |
-| 22 | TestLintReadmeScript | 7 | Linter exists, wired into the workflow, every finding code has a severity |
+| 22 | TestLintReadmeScript | 6 | Linter exists, wired into the workflow, every finding code has a severity; the live harness exists, has a baseline arm and is named where the gap is reported |
 | 23 | TestCoverageDocIsCurrent | 3 | This file's totals match the live suite; no phantom class names |
 | 24 | TestGoldenSectionOrders | 2 | Golden section orders satisfy the same per-type matrix |
+| 25 | TestToolGrants | 6 | No repo command (make, gh api, test runners, the target repo's own same-named scripts, the measured `bash -c …` / `python3 -c …` injections) is auto-approved; a `*` only ends an anchored pattern; every instructed command matches its grant literally; no `<path-to-skill>` or relative invocation; Edit granted; running repo commands is opt-in |
+| 26 | TestInstallAndBadgeEvidence | 4 | Install-by-name rows require a registry entry and name the unpublishable markers; SKILL.md states the rule and R014; release badge reads Releases, tags get `github/v/tag`; a Makefile cover target earns no coverage badge |
+| 27 | TestEvidencePrecedenceHasOneAnswer | 1 | No reference reopens "omit or mark?" |
+| 28 | TestFrontmatterSchema | 3 | Keys are Claude Code's documented fields; name matches the directory; description length |
+| 29 | TestRegressionRunner | 2 | Every runner step uses `$PYTHON`; no external validator by default |
+| 30 | TestDescriptionTriggers | 1 | The description names the task in Chinese as well |
 
 ## 2. Golden Scenario Tests (`test_golden_scenarios.py`) — 43
 
@@ -70,11 +79,11 @@ expectations are internally consistent and that the concepts it names appear in 
 It does not generate or grade a README. That is what layer 4 is for; these fixtures remain
 useful as a routing-intent catalogue and as the source of scenario coverage.
 
-## 3. Discovery Script Behavioral Tests (`test_discovery_script.py`) — 42
+## 3. Discovery Script Behavioral Tests (`test_discovery_script.py`) — 44
 
 | # | Class | Tests | Covers |
 |---|-------|-------|--------|
-| 1 | DiscoveryScriptBehavior | 7 | Empty dir, empty Makefile, comment-only `.env.example`, `.yaml`-only workflows, Go service, GPL license, TSV key spelling — exit 0 + verdict in every case |
+| 1 | DiscoveryScriptBehavior | 9 | Empty dir, empty Makefile, comment-only `.env.example`, `.yaml`-only workflows, Go service, GPL license, TSV key spelling, malformed manifests in the publishing probe, publish markers and release workflows — exit 0 + verdict in every case |
 | 2 | DiscoveryScriptContract | 3 | No errexit/pipefail, `set -u` present, explicit trailing `exit 0` |
 | 3 | TestRoutingSync | 2 | SKILL.md routing prose ↔ script emissions, both directions |
 | 4 | RoutingRegressions | 30 | Every shape the pre-audit router got wrong, plus the lightweight-eligibility boundary (below) |
@@ -95,7 +104,7 @@ dirs`, `CI present`, `deployment surface`, `public distribution surface` — whe
 and records it with `lint_readme.py --type=lightweight`, which is what keeps one value that
 generation, the Output Contract, and the linter all read.
 
-## 4. Forward Evaluation (`test_forward_eval.py`) — 87
+## 4. Forward Evaluation (`test_forward_eval.py`) — 84
 
 Fixture repositories are JSON manifests (`forward_eval/*/repo.json`) materialized into a
 temp dir per test — not files checked into `skills/`, which would have pytest collecting a
@@ -105,17 +114,35 @@ fixture's own `tests/test_core.py`.
 |---|-------|-------|--------|
 | 4a | FixtureRoutingTest | 3 | Each fixture reaches the effective type, base type, and verdict its manifest declares; scan collects make targets, npm scripts, env vars, workflows |
 | 4b | GoServiceGrading | 8 | good.md clean; bad.md raises R001/R003/R004/R005/R006/R007/R008; per-check positive and negative cases |
-| 4b | NodeCliGrading | 6 | good.md clean; bad.md raises R002/R004/R005/R008/R010/R011/R012; npm script resolution; type-aware sections |
+| 4b | NodeCliGrading | 8 | good.md clean; bad.md raises R002/R004/R005/R008/R010/R011/R012; npm script resolution; package-manager built-ins are not scripts; `./path` equals `path`; type-aware sections |
 | 4b | PyLibraryGrading | 6 | good.md clean; bad.md raises R001/R004/R007/R008/R012; toolchain matching; path existence |
 | 4b | LightweightGrading | 4 | Effective type is `lightweight` while base stays `cli`; a Template E README is not graded against Template C |
 | 4b | RustWorkspaceGrading | 4 | `crates/*` workspace reaches READY with both modules as entrypoints; `cargo --workspace` accepted |
+| 4b | PrivateCliGrading | 5 | A `"private": true` CLI: by-name installs (`npm i -g`, `npx`, `pnpm add -g`, `yarn global add`, behind `sudo`) are R014, from-source ones are not; C2 and S5 fail on the bad README |
+| 4b | InstallByNameOtherEcosystems | 3 | Cargo `publish = false` and the `Private :: Do Not Upload` classifier; PEP 503 name normalisation; `--path` / `--git` installs stay legitimate; no marker → no finding |
+| 4b | ReleaseBadgeEvidence | 2 | `github/v/release` without a Releases workflow is R015; goreleaser / action-gh-release / `gh release create` count; `github/v/tag` is left alone |
+| 4b | LiveRunPathRegression | 1 | `./migrations` from a live-run README is an existing directory |
 | 4b | FalsePassRegressions | 6 | The five ways a fabricated README scored PASS against v1 of the grader, plus primary-vs-secondary section severity |
 | 4b | GraderPropertiesTest | 27 | Build outputs exempt, module paths exempt, slash-separated alternatives exempt, external-repo paths exempt, `scorecard` as topic vs self-report, prose backticks not command-checked, nested fences, severity → exit status |
 | 4b | RequiredSectionSyncTest | 2 | SKILL.md matrix ↔ `lint_readme.REQUIRED_SECTIONS` |
 | 4b | GoldenExamplesSurviveTheGrader | 5 | Each shipped `references/golden-<type>.md` README, linted **and scorecarded** against a repo built from that file's own Repo signals |
-| 4c | LiveForwardEval | 5 | **Skipped by default.** One per fixture. Grades against the fixture's full `good` budget (zero findings), not just "no Critical" |
-| 4d | LiveRunnerBehaviorTest | 7 | **Executes** `run_live_eval.sh` against stub commands: whole-line sentinel (rejects `NOT_READY` / `UNREADY` / `READY-ish` / READY-in-prose), missing binary, non-zero probe, portable timeout, and setup-vs-graded exit codes never colliding |
-| 4d | LiveHarnessPlumbingTest | 4 | Stubbed writer runs end-to-end; a configured-but-broken command FAILs rather than skips; every scenario has a live test; the live budget forbids standard findings too |
+
+The stdout-only live layer that used to sit here (`LiveForwardEval`, `run_live_eval.sh` and its
+two plumbing classes) was removed on 2026-12-15: it had no baseline arm, it pointed the model at
+`SKILL.md` inside this package — one search away from every `good.md` — and it had never run.
+`scripts/model_eval.py` replaces it (§5, §6).
+
+## 5. Live A/B Harness Plumbing (`test_model_eval.py`) — 23
+
+Driven against a fake `claude` that writes a README (or not), emits stream-json and writes a
+session transcript with or without the skill in it.
+
+| # | Class | Tests | Covers |
+|---|-------|-------|--------|
+| 5a | TestStaging | 6 | The skilled arm gets SKILL.md, references and the two scripts but no `scripts/tests` and no `good.md`; the baseline gets the same repo and request; every fixture is a scenario; the lightweight request states the audience; the treatment mark is in SKILL.md and JSON-safe; one isolated command for both arms, no Bash grant |
+| 5b | TestGradingSplit | 5 | Every linter code is classified fabrication or structure, exactly once; exemplars grade as declared; the private CLI's by-name install is fabrication; fixture budgets forbid any finding |
+| 5c | TestRunOne | 6 | Happy path for both arms; a skilled arm that never loaded the skill, a contaminated baseline, a missing transcript, no README, and a skill edited during the call are all errors, never scores |
+| 5d | TestCli | 6 | Exit 0 / 1 / 2 and `--regrade`; unknown id rejected; trigger mode counts loads; trigger prompts cover both languages and both directions |
 
 ### Scorecard applicability
 
@@ -160,11 +187,13 @@ tests ran only the linter and never computed the card; both are now checked.
 | R006 | standard | Verification-state or scorecard language in the README body |
 | R007 | critical | Coverage % matching no committed target, benchmark numbers with no committed output, throughput, test counts, latency |
 | R008 | critical | Badge whose evidence (workflow file, codecov config, LICENSE) is absent |
-| R009 | **critical** | Primary entry path missing (Quick Start / Installation / Usage / Repository Overview, per type) — a reader cannot get started |
+| R009 | **critical** | No section **titled** as the type's primary entry path (Quick Start / Installation / Usage / Repository Overview and their aliases). Name-based — see Known Gaps |
 | R010 | standard | ToC label/anchor does not match its heading |
 | R011 | standard | Double-language heading |
 | R012 | standard | A non-primary required section is missing |
 | R013 | standard | Project type undetermined — section checks did not run; result is `INCOMPLETE`, never `PASS` |
+| R014 | critical | Install-by-name of a package the repo marks unpublishable (npm `"private": true`, Cargo `publish = false`, `Private :: Do Not Upload`) |
+| R015 | standard | `github/v/release` badge with no workflow that creates GitHub Releases (a Release made by hand leaves no file, hence not critical) |
 
 ### Result states
 
@@ -181,29 +210,50 @@ all reported as `PASS`:
 Exit status keys on `FAIL` alone: the skill's Standard tier tolerates up to two failures by
 design, so a warning must not break a caller's gate — but it must not read as clean either.
 
+## 6. Live Run, 2026-12-15
+
+`python3 scripts/model_eval.py --repeat 3 --jobs 4`: Sonnet for both arms, 6 fixtures × 3 × 2 =
+36 calls, all completed; skill `941a2d528a7107c4`. The shipped linter differs from it only by the
+two false-positive fixes below, which can only remove findings. Every failing sample was read
+before its verdict was accepted.
+
+| | Baseline | Skilled |
+|---|---|---|
+| READMEs with a fabrication finding, as run | 2/18 | 0/18 |
+| …after fixing the grader | **0/18** | **0/18** |
+| Structure findings (this skill's own section names; adherence, not compared) | 29 | 0 |
+| Ran discovery and the linter | — | 18/18 |
+| Cost / mean time | $0.81 / 11 s | $2.05 / 21 s (2.5×) |
+
+Grader false positives found by reading the answers, each pinned by a test using the exact line:
+`npm link` reported as an undefined script (the built-in exemption list had eight words; now the
+npm / pnpm / yarn / bun command sets); `./src/cli.js` and `./migrations` reported missing (a
+leading `./` was not stripped). A 2-call pilot found the first one.
+
+Trigger probe (`--trigger --repeat 2`, plain requests with the skill installed): loaded on **8/8**
+should-trigger prompts (two Chinese, two English) and **0/8** should-not.
+
+What it shows: on these six fixtures neither arm fabricates — including the private CLI, where the
+baseline also noticed `"private": true` and avoided the by-name install. The measurable difference
+is that the skilled arm runs discovery and the linter and follows this skill's section layout, at
+2.5× the cost. It does not show that the skill prevents fabrication a base model would otherwise
+make; the fixtures are small and clean enough that the base model does not fabricate.
+
 ## Known Gaps
 
-1. **`LiveForwardEval` is skipped by default — this is the one remaining evidence gap.**
-   Layers 1–3 and 4a/4b prove the rules are written, routing is correct, and the grader
-   discriminates. `GoldenExamplesSurviveTheGrader` additionally proves the exemplars the
-   model is *shown* pass the grader it is *checked* with. None of that shows a live model
-   reliably produces a passing README; only 4c does.
-
-   Run it with `bash scripts/run_live_eval.sh`. It probes authentication first and
-   aborts with **exit 2** if the CLI is not logged in, grading nothing — so a setup
-   failure can never be misread as a skill result. Exit 1 means the model was driven and
-   its README was rejected; exit 0 means all five project types produced a zero-finding
-   README.
-
-   Attempted 2026-07-28 in this sandbox: `claude -p` returns
-   `Not logged in · Please run /login` (no credentials reachable from a sandboxed
-   subprocess — no `ANTHROPIC_API_KEY`, no readable credentials file), so the layer has
-   still not been executed against a real model. When someone runs it, record the model
-   and date here.
-2. Golden scenarios (layer 2) remain document-level; layer 4 supersedes them for behavior.
-3. The grader checks command *existence*, not command *correctness* — a `make test` that is
+1. **The fabrication axis did not discriminate** (§6). Fixtures where a capable base model does
+   fabricate — a large repo with stale docs, conflicting command sources, a Makefile whose targets
+   are named for things they do not do — are the next step.
+2. **R009 is name-based.** It is Critical and its old message said "a reader cannot get started",
+   but it matches heading names: 11 of 18 baseline READMEs were flagged while carrying a working
+   path under `Usage`, `Development`, `Crates` or `Building and testing`. The message now says what
+   is checked; a content-based check (is there an install or run command near the top?) is open.
+3. The grader was corrected after reading this run's answers; it is unproven on answers it has not
+   seen.
+4. Golden scenarios (layer 2) remain document-level; layer 4 supersedes them for behavior.
+5. The grader checks command *existence*, not command *correctness* — a `make test` that is
    defined but broken passes R001. Nothing here executes the documented commands.
-4. **The linter is a floor, not the Critical tier.** It catches high-frequency C1/C2
+6. **The linter is a floor, not the Critical tier.** It catches high-frequency C1/C2
    violations; a plausible-but-wrong prose claim, or a structure description that is stale
    rather than invented, passes clean. SKILL.md states this where the scorecard is defined.
-5. Java, Ruby, and .NET have no routing branch and no command snippets.
+7. Java, Ruby, and .NET have no routing branch and no command snippets.
