@@ -8,11 +8,11 @@
 
 一个围绕高质量 **Claude Code Skill** 方法论、设计说明、评审、验证与工作流落地构建的开源项目。
 
-- **51** 个可安装 Claude Code Skill：覆盖 Go、测试、安全、CI/CD、数据库、缓存、基础设施、调研、文档、规划，以及多智能体评审 / 分析
+- **53** 个可安装 Claude Code Skill：覆盖 Go、测试、安全、CI/CD、数据库、缓存、基础设施、调研、文档、规划，以及多智能体评审 / 分析
 - 其中 **16** 个为多智能体组件：9 件套的 Go 评审系统（`go-review-lead` + 8 个纵向评审）和 7 件套的美股分析系统（`stock-analysis-lead` + 6 个纵向评审）
 - **24** 个 skill 配有成对的设计说明（中英双语）→ **48** 份文档；**14** 个具备完整五层交付（rationale + skill + evaluation + 真实产出示例）
 - **64** 份量化评审报告（中英双语），含可追溯指标
-- **376** 个 golden JSON 场景 + **93** 个 Python 测试文件，确定性回归保障
+- **511** 个 golden JSON 场景 + **185** 个 Python 测试文件，确定性回归保障
 - 测试 skills：`unit-test` · `tdd-workflow` · `api-integration-test` · `e2e-test` · `fuzzing-test`
 - 交付管线：`go-makefile-writer` → `git-commit` → `create-pr` → `go-ci-workflow` → `go-code-reviewer` → `security-review`
 
@@ -30,7 +30,7 @@ npx skills add johnqtcg/awesome-skills --skill <skill-名称> -g
 # 安装多个 skill
 npx skills add johnqtcg/awesome-skills --skill go-review-lead systematic-debugging unit-test -g
 
-# 一键安装全部 51 个 skill
+# 一键安装全部 53 个 skill
 npx skills add johnqtcg/awesome-skills --all -g
 ```
 
@@ -42,7 +42,7 @@ npx skills find
 
 安装范围说明：
 
-- 仓库总计提供 **51** 个可安装 skill。
+- 仓库总计提供 **53** 个可安装 skill。
 - 其中 **24** 个配有成对的设计说明 + 量化评审报告；这 24 个里有 **14** 个还附带真实产出示例（完整五层交付：rationale + skill + evaluation + output example）。
 - 另有 **16** 个为多智能体编排组件——9 件套的 Go 评审系统（`go-review-lead` + 8 个纵向评审）和 7 件套的美股分析系统（`stock-analysis-lead` + 6 个纵向评审）；它们可安装、可回归测试。
 
@@ -132,7 +132,7 @@ npx skills find
 
 - `go-code-reviewer`：微妙场景信噪比提升 +36 个百分点，开发者时间 ROI 达 347x
 - `unit-test`：Assertion 通过率提升 +38.4 个百分点
-- `google-search`：Assertion 通过率提升 +74.1 个百分点
+- `google-search`：Assertion 通过率提升 +74.1 个百分点（按 skill 自身定义的输出契约评分）；2026-12-15 两组使用同一模型重测（60 次调用）：4 胜、0 负、30 组无差异，单次调用成本约为 3.6 倍
 
 这比“这些 skill 看起来很好用”强得多，因为它给出了可追溯的数字、评估过程和迭代依据。
 
@@ -140,8 +140,8 @@ npx skills find
 
 这个项目没有把“让一个 LLM 去评价另一个 LLM”当成主要守护手段，而是优先采用确定性验证：
 
-- `376` 个 golden JSON 场景
-- `93` 个 Python 测试文件
+- `511` 个 golden JSON 场景
+- `185` 个 Python 测试文件
 - 合约测试守护门禁、输出契约和结构规则
 - 黄金场景测试守护真实任务覆盖
 
@@ -289,7 +289,7 @@ CI 触发
 
 ### 测试与验证
 
-这一类 skill 负责把“代码写出来”推进到“代码被验证过”。它们覆盖单元测试、TDD、集成测试、E2E、模糊测试和复杂故障排查。
+这一类 skill 负责把“代码写出来”推进到“代码被验证过”。它们覆盖单元测试、TDD、集成测试、E2E、模糊测试、复杂故障排查，以及对一次 Go 改动是否已经验证给出最终结论。
 
 | Skill 名称                          | 功能用途                           | 主要亮点 / 优势 |
 |-----------------------------------|--------------------------------| --- |
@@ -303,6 +303,7 @@ CI 触发
 | `systematic-debugging`            | 对 bug、异常行为和失败场景做系统化排查          | 明确要求先找根因再修复，避免拍脑袋试错式修 bug |
 | `load-test`                       | 编写 k6/vegeta/wrk 负载测试脚本、定义 SLO、建模压测场景并分析结果 | 强制场景驱动设计（不只看 QPS）、统计正确性（p95/p99 而非均值）和瓶颈归因 |
 | `go-dependency-audit`             | 审查 Go 模块依赖的 CVE、许可证合规和供应链风险 | 用 govulncheck 做可达性 CVE 检测、检查许可证兼容性、标记 go.sum 完整性问题 |
+| `go-verify-lead`                  | 在宣布完成、提交或开 PR 之前，判定一次 Go 改动是否已经验证 | 按 diff 分派需要的测试 skill；结论由脚本根据每项检查记录下的输出计算，agent 不能自己写“通过”；新测试必须能抓住用 `go test -overlay` 注入的缺陷；评审照常运行，但只作参考 |
 
 
 完整的示例可参考: https://github.com/johnqtcg/issue2md (.github/workflows/ci.yml)
@@ -310,7 +311,7 @@ CI 触发
 
 ### 数据库、缓存与基础设施
 
-这一类 skill 覆盖多种数据库的生产安全迁移、缓存策略设计和监控告警配置。
+这一类 skill 覆盖多种数据库的生产安全迁移、OceanBase 表设计、缓存策略设计、监控告警配置，以及基于日志的故障排查。
 
 | Skill 名称 | 功能用途 | 主要亮点 / 优势 |
 |---|---|---|
@@ -318,8 +319,10 @@ CI 触发
 | `mysql-migration` | 审查或生成 MySQL 迁移脚本 | 覆盖 ALGORITHM={INSTANT,INPLACE,COPY} 选择、gh-ost 大表操作、online DDL 版本门控（5.7 vs 8.0+）和 utf8mb4 边界陷阱 |
 | `mongo-migration` | 审查或生成 MongoDB 迁移脚本 | 强制 `_id`-range 分批更新、write concern 显式设置、validator `moderate→strict` 渐进，以及字段类型迁移新字段模式 |
 | `oracle-migration` | 审查或生成 Oracle DDL 迁移脚本 | 覆盖 DDL_LOCK_TIMEOUT、NOVALIDATE 约束模式、DBMS_REDEFINITION 在线表重定义和分区 DDL 安全规范 |
+| `oceanbase-table-design` | 按给定负载设计或审查 OceanBase 表和 schema | 写任何 DDL 之前先确认版本、社区版/企业版和 MySQL/Oracle 兼容模式；依次确定分区键、主键、物理共置、索引、热点和存储格式，并把硬性约束与仍需验证的阈值分开 |
 | `redis-cache-strategy` | 设计或审查 Redis 缓存层 | 解决 stampede（singleflight）、穿透（null-value caching）、雪崩（TTL jitter）、热点 key（L1 + sharding），以及金融数据 write-behind 禁用守则 |
 | `monitoring-alerting` | 设计 Prometheus 告警规则、Grafana 仪表盘和 SLI/SLO 定义 | 强制告警可操作性、SLO 错误预算燃耗告警、告警抑制规则和 Cardinality 纪律 |
+| `log-analyzer` | 基于日志排查故障：错误激增、时间线、按 request_id/trace_id 串联调用链 | 支持纯文本、JSON（slog/zap）、syslog、journald、容器和 Kubernetes 日志；引用日志前先脱敏 token、凭据和个人数据；不把最早出现的报错当成根因；需要写复盘时交给 `incident-postmortem` |
 
 ### 搜索、调研与报告
 
@@ -358,6 +361,22 @@ CI 触发
 | Skill 名称 | 功能用途 | 主要亮点 / 优势 |
 | --- | --- | --- |
 | `constructive-thinking` | 在输出前把混乱信息压缩成"领导可读"的结构 | 强制 `框架 → 命题 → 节点 → 倾向 + 理由`（Frame → Crux → Nodes → Tilt + Reasoning）的形态，让汇报、技术方案或 one-pager 能在 3–5 分钟读完，而不是平铺一堆事实 |
+
+### Go 代码评审（多智能体系统）
+
+`go-review-lead` 对一次 Go 改动做分诊，把纵向评审 skill 作为子智能体并行派发，再把结果合并成一份报告；编排器本身从不评审代码。它把单智能体 `go-code-reviewer` 的工作拆给 8 个专项评审并行完成。评审深度随改动而定：Lite（改动不超过 3 个文件且没有高风险信号）只运行质量和逻辑两个评审；Standard 通过四阶段分诊（import、改动行、文件路径、改动范围）选出其余评审，并用 grep 检查是否漏派；Strict（涉及安全或鉴权代码、并发、API 契约、schema 或导出签名变更、超过 15 个 Go 文件，或用户要求）执行完整分诊，且不收窄任何评审的范围。多个评审报告的同一问题会合并，并取其中最高的严重级别。
+
+| Skill 名称 | 角色 | 评审内容 |
+| --- | --- | --- |
+| `go-review-lead` | 编排器 | 选择评审深度、分诊 diff、并行派发评审、去重并按严重级别排序 |
+| `go-quality-review` | 始终派发 | 函数长度、嵌套深度、命名、可变全局变量、接口设计和现代 Go 写法；运行 golangci-lint |
+| `go-logic-review` | 始终派发 | 边界条件、off-by-one、状态转换、数据流和返回值契约 |
+| `go-security-review` | 按需派发 | OWASP Top 10、注入、认证/授权、加密、密钥、SSRF 和输入校验 |
+| `go-concurrency-review` | 按需派发 | 数据竞争、死锁、goroutine 泄漏、mutex 误用和 context 传递 |
+| `go-error-review` | 按需派发 | 忽略或未包装的错误、panic 误用、nil 安全、SQL/HTTP 资源生命周期和事务 |
+| `go-performance-review` | 按需派发 | 预分配、字符串拼接、N+1 查询、连接池、`sync.Pool`、锁范围和 HTTP transport |
+| `go-test-review` | 按需派发 | 表驱动测试、`t.Helper`、断言完整性、边界用例、基准测试和模糊测试 |
+| `go-observability-review` | 按需派发 | 结构化日志、trace 上下文传递、Prometheus 基数、span 生命周期和日志中的敏感字段 |
 
 ### 美股投资分析（多智能体系统）
 

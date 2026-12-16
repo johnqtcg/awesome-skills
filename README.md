@@ -8,11 +8,11 @@
 
 A curated system for **AI skill engineering** — not just a prompt collection. Built for Claude Code and applicable to any AI coding assistant, this project covers the full loop from reusable skill methodology to skill-specific design rationale to quantitative evaluation and real software engineering workflow integration.
 
-- **51** installable Claude Code skills spanning Go, testing, security, CI/CD, database, cache, infrastructure, research, docs, planning, and multi-agent review/analysis
+- **53** installable Claude Code skills spanning Go, testing, security, CI/CD, database, cache, infrastructure, research, docs, planning, and multi-agent review/analysis
 - **16** of those are multi-agent components: a 9-part Go review system (`go-review-lead` + 8 vertical reviewers) and a 7-part US-equity analysis system (`stock-analysis-lead` + 6 vertical reviewers)
 - **24** skills ship paired design rationale (EN + ZH) → **48** rationale docs; **14** have complete five-layer coverage (rationale + skill + evaluation + real output example)
 - **64** paired evaluation reports (EN + ZH) with quantitative metrics
-- **376** golden test fixtures + **93** Python test files for deterministic regression
+- **511** golden test fixtures + **185** Python test files for deterministic regression
 - Testing skills: `unit-test` · `tdd-workflow` · `api-integration-test` · `e2e-test` · `fuzzing-test`
 - Delivery pipeline: `go-makefile-writer` → `git-commit` → `create-pr` → `go-ci-workflow` → `go-code-reviewer` → `security-review`
 
@@ -30,7 +30,7 @@ npx skills add johnqtcg/awesome-skills --skill <skill-name> -g
 # Install a curated set
 npx skills add johnqtcg/awesome-skills --skill go-review-lead systematic-debugging unit-test -g
 
-# Install all 51 skills at once
+# Install all 53 skills at once
 npx skills add johnqtcg/awesome-skills --all -g
 ```
 
@@ -42,7 +42,7 @@ npx skills find
 
 Install scope note:
 
-- The repository exposes **51** installable skills in total.
+- The repository exposes **53** installable skills in total.
 - **24** ship paired design rationale + evaluation reports; **14** of those also include real output examples (complete five-layer coverage: rationale + skill + evaluation + output example).
 - **16** are multi-agent orchestration components — a 9-part Go review system (`go-review-lead` + 8 vertical reviewers) and a 7-part US-equity analysis system (`stock-analysis-lead` + 6 vertical reviewers). They are installable and regression-tested.
 
@@ -127,7 +127,7 @@ The value of that framework is visible in the paired review reports under [evalu
 
 - `go-code-reviewer`: +36 percentage points in subtle-scenario signal-to-noise, with 347x developer-time ROI
 - `unit-test`: +38.4 percentage points in assertion pass rate
-- `google-search`: +74.1 percentage points in assertion pass rate
+- `google-search`: +74.1 percentage points in assertion pass rate, scored against the skill's own output contract; a 2026-12-15 re-run with one model for both arms (60 calls) found 4 wins, 0 losses and 30 ties, at about 3.6× the cost per call
 
 That is much stronger than saying “these skills seem useful,” because it gives readers traceable numbers, evaluation process, and iteration evidence.
 
@@ -135,8 +135,8 @@ That is much stronger than saying “these skills seem useful,” because it giv
 
 This project does not rely on “use one LLM to judge another LLM” as its primary guardrail. Instead, it uses deterministic regression assets:
 
-- `376` golden JSON fixtures
-- `93` Python test files
+- `511` golden JSON fixtures
+- `185` Python test files
 - contract tests for required gates, outputs, and structure
 - golden-scenario tests for real task coverage
 
@@ -284,7 +284,7 @@ The key skills in that pipeline are:
 
 ### Testing and Validation
 
-These skills move code from “written” to “verified.” Together they cover unit tests, TDD, integration tests, E2E tests, fuzzing, and complex debugging.
+These skills move code from “written” to “verified.” Together they cover unit tests, TDD, integration tests, E2E tests, fuzzing, complex debugging, and a final verdict on whether a Go change is verified.
 
 | Skill Name                        | Purpose | Main strengths / advantages |
 |-----------------------------------| --- | --- |
@@ -298,12 +298,13 @@ These skills move code from “written” to “verified.” Together they cover
 | `systematic-debugging`            | Investigate bugs, failures, and unexpected behavior systematically | Requires root-cause analysis before fixes, avoiding guess-driven debugging |
 | `load-test`                       | Write k6/vegeta/wrk load test scripts, define SLOs, model spike/soak/stress scenarios, and interpret results | Enforces scenario-driven design (not just raw QPS), statistical correctness (p95/p99 not averages), and bottleneck attribution |
 | `go-dependency-audit`             | Audit Go module dependencies for CVEs, license compliance, and supply-chain risks | Runs govulncheck for reachability-based CVE detection, checks license compatibility, and flags go.sum integrity issues |
+| `go-verify-lead`                  | Decide whether a Go change is verified before it is called done, committed or opened as a PR | Routes the diff to the test skills it needs; a script computes the verdict from the recorded output of each check, so the agent never writes "passed" itself; new tests must catch a defect injected with `go test -overlay`; reviews run but stay advisory |
 
 For a full example, see: https://github.com/johnqtcg/issue2md (`.github/workflows/ci.yml`)
 
 ### Database, Cache & Infrastructure
 
-These skills cover production-safe schema migrations across multiple databases, caching strategy design, monitoring and alerting setup.
+These skills cover production-safe schema migrations across multiple databases, OceanBase table design, caching strategy design, monitoring and alerting setup, and investigating incidents from logs.
 
 | Skill Name | Purpose | Main strengths / advantages |
 |---|---|---|
@@ -311,8 +312,10 @@ These skills cover production-safe schema migrations across multiple databases, 
 | `mysql-migration` | Review or generate MySQL schema migrations | Covers ALGORITHM={INSTANT,INPLACE,COPY} selection, gh-ost integration for large tables, online DDL version gating (5.7 vs 8.0+), and utf8mb4 boundary traps |
 | `mongo-migration` | Review or generate MongoDB schema migrations | Enforces `_id`-range batched updates, write concern, validator `moderate→strict` progression, and the new-field pattern for type migrations |
 | `oracle-migration` | Review or generate Oracle DDL migrations | Covers DDL_LOCK_TIMEOUT, NOVALIDATE constraint pattern, DBMS_REDEFINITION for online table rewrites, and partition DDL safety |
+| `oceanbase-table-design` | Design or review OceanBase tables and schemas for a described workload | Asks for the version, edition and MySQL/Oracle compatibility mode before writing any DDL; works through partition key, primary key, co-location, indexes, hotspots and storage format, and keeps hard constraints apart from thresholds still to be verified |
 | `redis-cache-strategy` | Design or review Redis caching layers | Addresses stampede (singleflight), penetration (null-value caching), avalanche (TTL jitter), hot key mitigation (L1 + sharding), and write-behind guardrails for financial data |
 | `monitoring-alerting` | Design Prometheus alerting rules, Grafana dashboards, and SLI/SLO definitions | Enforces alert actionability, SLO error budget burn-rate alerting, inhibition rules, and cardinality discipline |
+| `log-analyzer` | Investigate incidents from logs: error spikes, timelines, request/trace ID correlation | Handles plain-text, JSON (slog/zap), syslog, journald, container and Kubernetes logs; redacts tokens, credentials and personal data before quoting any line, does not take the first error as the root cause, and hands off to `incident-postmortem` for the write-up |
 
 ### Search, Research, and Reports
 
@@ -351,6 +354,22 @@ This skill turns scattered facts and intuition into a structure an audience can 
 | Skill Name | Purpose | Main strengths / advantages |
 | --- | --- | --- |
 | `constructive-thinking` | Compress chaotic information into a leader-ready structure before output | Forces a `Frame → Crux → Nodes → Tilt + Reasoning` shape so a briefing, technical proposal, or one-pager fits in 3–5 minutes of reading instead of a flat fact dump |
+
+### Go Code Review (multi-agent system)
+
+`go-review-lead` triages a Go change, dispatches vertical review skills as parallel agents, and merges their findings into one report; the lead never reviews code itself. It splits the work of the single-agent `go-code-reviewer` across eight focused reviewers. Review depth follows the change: Lite (at most 3 changed files and no high-risk signal) runs only the quality and logic reviewers; Standard picks the others through a four-phase triage (imports, changed lines, file paths, change scope) backed by a grep check for missed dispatches; Strict (security or auth code, concurrency, API contract, schema or exported-signature changes, more than 15 Go files, or on request) runs the full triage without narrowing any reviewer's scope. The same issue reported by several reviewers is merged at its highest severity.
+
+| Skill Name | Role | What it reviews |
+| --- | --- | --- |
+| `go-review-lead` | Orchestrator | Selects the depth, triages the diff, dispatches reviewers in parallel, deduplicates and ranks findings |
+| `go-quality-review` | Always dispatched | Function length, nesting, naming, mutable globals, interface design and modern Go idioms; runs golangci-lint |
+| `go-logic-review` | Always dispatched | Boundary conditions, off-by-one errors, state transitions, data flow and return-value contracts |
+| `go-security-review` | On trigger | OWASP Top 10, injection, auth/authz, crypto, secrets, SSRF and input validation |
+| `go-concurrency-review` | On trigger | Races, deadlocks, goroutine leaks, mutex misuse and context propagation |
+| `go-error-review` | On trigger | Ignored or unwrapped errors, panic misuse, nil safety, SQL/HTTP resource lifecycle and transactions |
+| `go-performance-review` | On trigger | Pre-allocation, string building, N+1 queries, connection pools, `sync.Pool`, lock scope and HTTP transport |
+| `go-test-review` | On trigger | Table-driven tests, `t.Helper`, assertion completeness, boundary cases, benchmarks and fuzz tests |
+| `go-observability-review` | On trigger | Structured logging, trace context propagation, Prometheus cardinality, span lifecycle and sensitive log fields |
 
 ### US Equity Analysis (multi-agent system)
 
