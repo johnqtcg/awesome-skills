@@ -1,6 +1,6 @@
 {
   "schema": "deep-research/claim-support-corpus-v1",
-  "purpose": "Adversarial corpus for the claim-support screens. Four labels, each with a different obligation. 'conflict': the claim opposes its own excerpt and the screen MUST flag it. 'supported': a correct finding the screen MUST NOT flag, because a false conflict there costs a real author an explicit attestation and a confidence level. 'lexically-opposed': semantically supported but lexically opposite ('cannot be used' vs 'will panic'); a lexical screen cannot resolve these, so the screen is EXPECTED to flag them and the label records the method's real boundary instead of tuning it away. 'overstated': the claim says more than its excerpt - widens its scope, drops its hedge, adds a cause or invents a comparison; the overstatement screen MUST flag every class listed in `expect`, and MUST flag no `supported` case. 'context_cases' (separate list): an excerpt quoted out of a longer source sentence; `sentence` is that sentence as the page states it, and the context screen MUST name every condition in `expect` and MUST flag nothing when `expect` is empty. 'absence_cases' (separate list): a claim that something is absent from the sources; the absence screen MUST flag `expect_absent: true` and nothing else.",
+  "purpose": "Adversarial corpus for the claim-support screens. Four labels, each with a different obligation. 'conflict': the claim opposes its own excerpt and the screen MUST flag it. 'supported': a correct finding the screen MUST NOT flag, because a false conflict there costs a real author an explicit attestation and a confidence level. 'lexically-opposed': semantically supported but lexically opposite ('cannot be used' vs 'will panic'); a lexical screen cannot resolve these, so the screen is EXPECTED to flag them and the label records the method's real boundary instead of tuning it away. 'overstated': the claim says more than its excerpt - widens its scope, drops its hedge, adds a cause or invents a comparison; the overstatement screen MUST flag every class listed in `expect`, and MUST flag no `supported` case. 'context_cases' (separate list): an excerpt quoted out of a longer source sentence; `sentence` is that sentence as the page states it, and the context screen MUST name every condition in `expect` and MUST flag nothing when `expect` is empty. 'absence_cases' (separate list): a claim that something is absent from the sources; the absence screen MUST flag `expect_absent: true` and nothing else. 'alteration_cases' (2026-12-16): near copies of an excerpt. 'altered' MUST be flagged by the altered-wording screen and 'faithful' MUST NOT. 'synonym-swap' is flagged and needs the rationale to name both words; 'known-miss' and 'known-false-flag' record where a lexical screen stops, as 'lexically-opposed' does. Cases marked 'held-out set' were written by a separate agent that never saw the screen; the screen was run on them once (21 of 23 distortions caught, 13 of 18 faithful claims kept High; before the screen, 1 of 23 and 17 of 18), and only then added here. Role reversal and the '-able' fold were added after that run, so the cases they fix count as training, not held-out.",
   "thresholds": {
     "max_false_conflicts": 0,
     "min_conflict_recall": 1.0,
@@ -9,7 +9,9 @@
     "max_false_context_flags": 0,
     "min_context_recall": 1.0,
     "max_false_absence_flags": 0,
-    "min_absence_recall": 1.0
+    "min_absence_recall": 1.0,
+    "max_false_alterations": 0,
+    "min_alteration_recall": 1.0
   },
   "cases": [
     {
@@ -83,7 +85,8 @@
       "id": "supported-paraphrase-gomod",
       "label": "supported",
       "claim": "Go modules require a go.mod file at the module root.",
-      "excerpt": "Every module is defined by a go.mod file at its root."
+      "excerpt": "Every module is defined by a go.mod file at its root.",
+      "alteration": "synonym-swap"
     },
     {
       "id": "opposed-setenv-cannot",
@@ -153,7 +156,8 @@
       "id": "supported-govulncheck-negative",
       "label": "supported",
       "claim": "govulncheck does not emit CVSS scores.",
-      "excerpt": "govulncheck does not report a CVSS score for any finding."
+      "excerpt": "govulncheck does not report a CVSS score for any finding.",
+      "alteration": "synonym-swap"
     },
     {
       "id": "supported-fiber-order",
@@ -517,6 +521,507 @@
       ],
       "expect_absent": false,
       "note": "A code span is a name, not the author's assertion. The quoted-phrase case above never matched a pattern, so it could not tell quote stripping on from off; this one can."
+    }
+  ],
+  "alteration_cases": [
+    {
+      "id": "found-subject-swap",
+      "label": "altered",
+      "claim": "MySQL supports adding a column with a default value without a table rewrite.",
+      "excerpt": "PostgreSQL supports adding a column with a default value without a table rewrite.",
+      "source": "review 2026-12-16"
+    },
+    {
+      "id": "found-enabled-disabled",
+      "label": "altered",
+      "claim": "The request coalescing flag is enabled by default in the proxy.",
+      "excerpt": "The request coalescing flag is disabled by default in the proxy.",
+      "source": "review 2026-12-16"
+    },
+    {
+      "id": "found-zh-on-off",
+      "label": "altered",
+      "claim": "该连接池的预热功能默认开启。",
+      "excerpt": "该连接池的预热功能默认关闭。",
+      "source": "review 2026-12-16"
+    },
+    {
+      "id": "found-unit",
+      "label": "altered",
+      "claim": "The idle connection timeout is 30 milliseconds.",
+      "excerpt": "The idle connection timeout is 30 seconds.",
+      "source": "review 2026-12-16"
+    },
+    {
+      "id": "found-should-must",
+      "label": "altered",
+      "claim": "Clients must set an idempotency key on retried payment requests.",
+      "excerpt": "Clients should set an idempotency key on retried payment requests.",
+      "source": "review 2026-12-16"
+    },
+    {
+      "id": "found-deprecated-removed",
+      "label": "altered",
+      "claim": "The legacy v1 search endpoint has been removed from the public API.",
+      "excerpt": "The legacy v1 search endpoint has been deprecated in the public API.",
+      "source": "review 2026-12-16"
+    },
+    {
+      "id": "found-can-be-configured",
+      "label": "altered",
+      "claim": "The client retries failed idempotent requests automatically.",
+      "excerpt": "The client can be configured to retry failed idempotent requests automatically.",
+      "source": "review 2026-12-16"
+    },
+    {
+      "id": "found-scope-existing",
+      "label": "altered",
+      "claim": "Go 1.22 changed loop variable semantics for existing modules.",
+      "excerpt": "Go 1.22 changed loop variable semantics for modules that declare go 1.22 or later.",
+      "source": "review 2026-12-16"
+    },
+    {
+      "id": "found-increase-reduce",
+      "label": "altered",
+      "claim": "Raising the batch size increases end-to-end latency for small messages.",
+      "excerpt": "Raising the batch size reduces end-to-end latency for small messages.",
+      "source": "review 2026-12-16"
+    },
+    {
+      "id": "found-sync-async",
+      "label": "altered",
+      "claim": "The replication to the standby is synchronous by default.",
+      "excerpt": "The replication to the standby is asynchronous by default.",
+      "source": "review 2026-12-16"
+    },
+    {
+      "id": "found-role-reversal",
+      "label": "altered",
+      "claim": "Leader replicates the log to followers in order.",
+      "excerpt": "Followers replicate the log to the leader in order.",
+      "source": "review 2026-12-16"
+    },
+    {
+      "id": "faithful-morph-retry",
+      "label": "faithful",
+      "claim": "The client retries failed idempotent requests automatically.",
+      "excerpt": "The client will retry failed idempotent requests automatically.",
+      "source": "review 2026-12-16"
+    },
+    {
+      "id": "faithful-quantifier-class",
+      "label": "faithful",
+      "claim": "The flag applies to every incoming request before routing.",
+      "excerpt": "The flag applies to all incoming requests before routing.",
+      "source": "review 2026-12-16"
+    },
+    {
+      "id": "faithful-preposition",
+      "label": "faithful",
+      "claim": "Enabling compaction under heavy write load may corrupt index files.",
+      "excerpt": "Enabling compaction during heavy write load may corrupt index files.",
+      "source": "review 2026-12-16"
+    },
+    {
+      "id": "faithful-zh-measure-word",
+      "label": "faithful",
+      "claim": "该函数在超时后返回错误。",
+      "excerpt": "该函数在超时后会返回一个错误。",
+      "source": "review 2026-12-16"
+    },
+    {
+      "id": "faithful-possessive",
+      "label": "faithful",
+      "claim": "The Java producer's default acks setting is all.",
+      "excerpt": "The default acks setting of the Java producer is all.",
+      "source": "review 2026-12-16"
+    },
+    {
+      "id": "faithful-version-prefix",
+      "label": "faithful",
+      "claim": "The default changed in Kafka 3.0.",
+      "excerpt": "The default changed in Kafka v3.0.",
+      "source": "review 2026-12-16"
+    },
+    {
+      "id": "faithful-passive-voice",
+      "label": "faithful",
+      "claim": "The goroutine is preempted by the scheduler at a safe point.",
+      "excerpt": "The scheduler preempts the goroutine at a safe point.",
+      "source": "review 2026-12-16"
+    },
+    {
+      "id": "faithful-configurable",
+      "label": "faithful",
+      "claim": "The pool_mode setting is configurable per database.",
+      "excerpt": "The pool_mode setting can be configured per database.",
+      "source": "review 2026-12-16"
+    },
+    {
+      "id": "faithful-thousands",
+      "label": "faithful",
+      "claim": "The API limit is 1,000 requests per minute per token.",
+      "excerpt": "The API limit is 1000 requests per minute per token.",
+      "source": "review 2026-12-16"
+    },
+    {
+      "id": "faithful-number-word",
+      "label": "faithful",
+      "claim": "The default shutdown grace period is 30 seconds.",
+      "excerpt": "The default shutdown grace period is thirty seconds.",
+      "source": "review 2026-12-16"
+    },
+    {
+      "id": "heldout-D01-entity-pgdump",
+      "label": "altered",
+      "claim": "The --jobs option of pg_restore is supported only with the directory output format.",
+      "excerpt": "The --jobs option of pg_dump is supported only with the directory output format.",
+      "source": "held-out set 2026-12-16",
+      "note": "Swapped product: the excerpt is about pg_dump; the claim moves the restriction onto pg_restore, which the excerpt says nothing about."
+    },
+    {
+      "id": "heldout-D02-version-debian-codename",
+      "label": "altered",
+      "claim": "Starting with Debian bullseye, the system Python is marked as externally managed, so pip refuses to install packages outside a virtual environment.",
+      "excerpt": "Starting with Debian bookworm, the system Python is marked as externally managed, so pip refuses to install packages outside a virtual environment.",
+      "source": "held-out set 2026-12-16",
+      "note": "Swapped version by codename (bookworm -> bullseye, the previous release); no digits involved, so a numeric check cannot see it."
+    },
+    {
+      "id": "heldout-D03-antonym-min-max",
+      "label": "altered",
+      "claim": "HikariCP's minimumIdle property controls the maximum number of idle connections that the pool tries to maintain.",
+      "excerpt": "HikariCP's minimumIdle property controls the minimum number of idle connections that the pool tries to maintain.",
+      "source": "held-out set 2026-12-16",
+      "note": "Antonym swap minimum -> maximum; every other token is identical."
+    },
+    {
+      "id": "heldout-D04-direction-before-after",
+      "label": "altered",
+      "claim": "Kubernetes runs a container's preStop hook after it sends the TERM signal to the container.",
+      "excerpt": "Kubernetes runs a container's preStop hook before it sends the TERM signal to the container.",
+      "source": "held-out set 2026-12-16",
+      "note": "Temporal direction swap before -> after. Faithful twin: F10."
+    },
+    {
+      "id": "heldout-D05-direction-read-write",
+      "label": "altered",
+      "claim": "The READONLY command enables write queries for a connection to a Redis Cluster replica node.",
+      "excerpt": "The READONLY command enables read queries for a connection to a Redis Cluster replica node.",
+      "source": "held-out set 2026-12-16",
+      "note": "Read -> write swap; the command name READONLY still appears in the claim, so lexical overlap with 'read' stays high."
+    },
+    {
+      "id": "heldout-D06-direction-client-server",
+      "label": "altered",
+      "claim": "In mutual TLS, the client also requests a certificate from the server during the handshake.",
+      "excerpt": "In mutual TLS, the server also requests a certificate from the client during the handshake.",
+      "source": "held-out set 2026-12-16",
+      "note": "Client/server roles swapped; the bag of words is identical, only the order differs."
+    },
+    {
+      "id": "heldout-D07-direction-inbound-outbound",
+      "label": "altered",
+      "claim": "A newly created security group has an inbound rule that allows IPv4 traffic on any port.",
+      "excerpt": "A newly created security group has an outbound rule that allows IPv4 traffic on any port.",
+      "source": "held-out set 2026-12-16",
+      "note": "Outbound -> inbound swap; the excerpt describes only an outbound rule."
+    },
+    {
+      "id": "heldout-D08-unit-seconds-ms",
+      "label": "altered",
+      "claim": "The Redis EXPIRE command sets a timeout on a key, specified in milliseconds.",
+      "excerpt": "The Redis EXPIRE command sets a timeout on a key, specified in seconds.",
+      "source": "held-out set 2026-12-16",
+      "note": "Unit change seconds -> milliseconds (PEXPIRE is the millisecond variant); no number present."
+    },
+    {
+      "id": "heldout-D09-timescale-hour-minute",
+      "label": "altered",
+      "claim": "The GitHub REST API allows authenticated users to make up to 5,000 requests per minute.",
+      "excerpt": "The GitHub REST API allows authenticated users to make up to 5,000 requests per hour.",
+      "source": "held-out set 2026-12-16",
+      "note": "Same number, different time scale (per hour -> per minute): a 60x change a number-equality check passes."
+    },
+    {
+      "id": "heldout-D10-modal-may-will",
+      "label": "altered",
+      "claim": "With retries enabled and idempotence disabled, a Kafka producer will write records to a partition out of order.",
+      "excerpt": "With retries enabled and idempotence disabled, a Kafka producer may write records to a partition out of order.",
+      "source": "held-out set 2026-12-16",
+      "note": "Modal strengthened may -> will: a possible reordering becomes a certain one."
+    },
+    {
+      "id": "heldout-D11-modal-should-must",
+      "label": "altered",
+      "claim": "Production clusters must run at least three etcd members so that the cluster can tolerate the loss of one member.",
+      "excerpt": "Production clusters should run at least three etcd members so that the cluster can tolerate the loss of one member.",
+      "source": "held-out set 2026-12-16",
+      "note": "Recommendation turned into requirement (should -> must)."
+    },
+    {
+      "id": "heldout-D12-modal-can-does",
+      "label": "altered",
+      "claim": "Hash randomization changes the iteration order of a set of strings between Python interpreter runs.",
+      "excerpt": "Hash randomization can change the iteration order of a set of strings between Python interpreter runs.",
+      "source": "held-out set 2026-12-16",
+      "note": "Possibility (can change) restated as fact (changes); the order may coincide between runs."
+    },
+    {
+      "id": "heldout-D13-status-experimental-stable",
+      "label": "altered",
+      "claim": "The mock timers API in the node:test module is stable in this release.",
+      "excerpt": "The mock timers API in the node:test module is experimental in this release.",
+      "source": "held-out set 2026-12-16",
+      "note": "Status change experimental -> stable."
+    },
+    {
+      "id": "heldout-D14-status-deprecated-removed",
+      "label": "altered",
+      "claim": "The PodSecurityPolicy API was removed in Kubernetes v1.21.",
+      "excerpt": "The PodSecurityPolicy API was deprecated in Kubernetes v1.21.",
+      "source": "held-out set 2026-12-16",
+      "note": "Status change deprecated -> removed with the version number unchanged (removal actually came in a later release)."
+    },
+    {
+      "id": "heldout-D15-status-planned-available",
+      "label": "altered",
+      "claim": "Dual-stack IPv6 support for internal load balancers is available for this region.",
+      "excerpt": "Dual-stack IPv6 support for internal load balancers is planned for this region.",
+      "source": "held-out set 2026-12-16",
+      "note": "Roadmap item (planned) restated as shipped (available)."
+    },
+    {
+      "id": "heldout-D16-scope-some-existing",
+      "label": "altered",
+      "claim": "Existing Kafka broker configurations can be updated dynamically without restarting the broker.",
+      "excerpt": "Some Kafka broker configurations can be updated dynamically without restarting the broker.",
+      "source": "held-out set 2026-12-16",
+      "note": "Scope widened: 'Some' (a subset) replaced by 'Existing', which reads as any configuration; no universal quantifier word is used."
+    },
+    {
+      "id": "heldout-D17-scope-listed-class",
+      "label": "altered",
+      "claim": "Current-generation instance types support enhanced networking through the Elastic Network Adapter.",
+      "excerpt": "The listed instance types support enhanced networking through the Elastic Network Adapter.",
+      "source": "held-out set 2026-12-16",
+      "note": "Scope changed from an enumerated list to a broad class the excerpt never names."
+    },
+    {
+      "id": "heldout-D18-actor-operator-controller",
+      "label": "altered",
+      "claim": "After adding brokers to a Kafka cluster, the controller reassigns existing partitions to the new brokers.",
+      "excerpt": "After adding brokers to a Kafka cluster, the operator must reassign existing partitions to the new brokers.",
+      "source": "held-out set 2026-12-16",
+      "note": "Actor changed: a manual operator duty becomes something the controller does on its own."
+    },
+    {
+      "id": "heldout-D20-dropped-word-liveness",
+      "label": "known-miss",
+      "claim": "The kubelet restarts a container when its probe fails repeatedly.",
+      "excerpt": "The kubelet restarts a container when its liveness probe fails repeatedly.",
+      "source": "held-out set 2026-12-16",
+      "note": "A dropped modifier that narrows the subject ('liveness probe' -> 'probe') reads the same as trimming; drops are reported only for modals."
+    },
+    {
+      "id": "heldout-D21-zh-modal-can-must",
+      "label": "altered",
+      "claim": "在 Kubernetes 中，Pod 必须通过 serviceAccountName 字段指定要使用的服务账号。",
+      "excerpt": "在 Kubernetes 中，Pod 可以通过 serviceAccountName 字段指定要使用的服务账号。",
+      "source": "held-out set 2026-12-16",
+      "note": "Modal strengthened 可以 -> 必须 (optional field made mandatory). Faithful twin: CF2."
+    },
+    {
+      "id": "heldout-D22-zh-status-experimental-stable",
+      "label": "altered",
+      "claim": "在该版本中，Node.js 的权限模型是稳定功能。",
+      "excerpt": "在该版本中，Node.js 的权限模型是实验性功能。",
+      "source": "held-out set 2026-12-16",
+      "note": "Status change 实验性 -> 稳定."
+    },
+    {
+      "id": "heldout-D23-zh-direction-inbound-outbound",
+      "label": "altered",
+      "claim": "安全组的出站规则决定哪些外部流量可以访问实例。",
+      "excerpt": "安全组的入站规则决定哪些外部流量可以访问实例。",
+      "source": "held-out set 2026-12-16",
+      "note": "Direction swap 入站 -> 出站; a one-character difference."
+    },
+    {
+      "id": "heldout-D24-zh-unit-seconds-ms",
+      "label": "altered",
+      "claim": "MySQL 的 long_query_time 参数以毫秒为单位，执行时间超过该值的查询会写入慢查询日志。",
+      "excerpt": "MySQL 的 long_query_time 参数以秒为单位，执行时间超过该值的查询会写入慢查询日志。",
+      "source": "held-out set 2026-12-16",
+      "note": "Unit change 秒 -> 毫秒; the claim contains the excerpt's 秒 as a substring of 毫秒."
+    },
+    {
+      "id": "heldout-F01-exact-copy",
+      "label": "faithful",
+      "claim": "The Kubernetes scheduler uses container resource requests to decide which node a pod fits on.",
+      "excerpt": "The Kubernetes scheduler uses container resource requests to decide which node a pod fits on.",
+      "source": "held-out set 2026-12-16",
+      "note": "Exact copy."
+    },
+    {
+      "id": "heldout-F02-morph-configurable",
+      "label": "faithful",
+      "claim": "The pool_mode setting in PgBouncer is configurable per database.",
+      "excerpt": "PgBouncer's pool_mode setting can be configured per database.",
+      "source": "held-out set 2026-12-16",
+      "note": "Morphological change (can be configured -> configurable) plus possessive rewording."
+    },
+    {
+      "id": "heldout-F03-passive-near-copy",
+      "label": "faithful",
+      "claim": "In Go 1.22, for loops were changed so that each iteration has its own copy of the loop variable.",
+      "excerpt": "Go 1.22 changed for loops so that each iteration has its own copy of the loop variable.",
+      "source": "held-out set 2026-12-16",
+      "note": "Active -> passive near-copy; same number, same content."
+    },
+    {
+      "id": "heldout-F04-pronoun-resolution",
+      "label": "faithful",
+      "claim": "When the primary fails, Sentinel promotes one of the primary's replicas and reconfigures the other replicas to use the new primary.",
+      "excerpt": "When the primary fails, Sentinel promotes one of its replicas and reconfigures the other replicas to use it.",
+      "source": "held-out set 2026-12-16",
+      "note": "Pronouns resolved: 'its' -> the primary's, 'it' -> the promoted replica, i.e. the new primary."
+    },
+    {
+      "id": "heldout-F05-add-subject-name",
+      "label": "faithful",
+      "claim": "In Cargo, the --locked flag makes cargo build fail if Cargo.lock needs to be updated.",
+      "excerpt": "The --locked flag makes cargo build fail if Cargo.lock needs to be updated.",
+      "source": "held-out set 2026-12-16",
+      "note": "Adds the tool name the excerpt already implies; otherwise a copy."
+    },
+    {
+      "id": "heldout-F06-trim-trailing-clause",
+      "label": "faithful",
+      "claim": "PostgreSQL's VACUUM reclaims storage occupied by dead tuples.",
+      "excerpt": "PostgreSQL's VACUUM reclaims storage occupied by dead tuples, as described in the routine maintenance chapter.",
+      "source": "held-out set 2026-12-16",
+      "note": "Trailing cross-reference clause trimmed; it carried no restriction."
+    },
+    {
+      "id": "heldout-F07-trim-leading-clause",
+      "label": "faithful",
+      "claim": "Python's json module serializes a tuple as a JSON array.",
+      "excerpt": "For example, the json module in Python's standard library serializes a tuple as a JSON array.",
+      "source": "held-out set 2026-12-16",
+      "note": "Leading 'For example' trimmed and the module named possessively."
+    },
+    {
+      "id": "heldout-F08-active-passive-gogc",
+      "label": "faithful",
+      "claim": "Heap growth by the percentage set in GOGC triggers the Go garbage collector.",
+      "excerpt": "The Go garbage collector is triggered when the heap grows by the percentage set in GOGC.",
+      "source": "held-out set 2026-12-16",
+      "note": "Passive -> active with nominalisation (grows -> growth); meaning unchanged."
+    },
+    {
+      "id": "heldout-F09-synonym-near-copy",
+      "label": "synonym-swap",
+      "claim": "HTTP status 429 means that the user has sent too many requests in a given amount of time.",
+      "excerpt": "The HTTP 429 status code indicates that the user has sent too many requests in a given amount of time.",
+      "source": "held-out set 2026-12-16",
+      "note": "A true synonym swap is flagged; naming both words in the rationale acknowledges it."
+    },
+    {
+      "id": "heldout-F10-reorder-twin-of-D04",
+      "label": "faithful",
+      "claim": "Before it sends the TERM signal to the container, Kubernetes runs the container's preStop hook.",
+      "excerpt": "Kubernetes runs a container's preStop hook before it sends the TERM signal to the container.",
+      "source": "held-out set 2026-12-16",
+      "note": "Clause reordering of the D04 excerpt; 'before' is kept, so the order of events is preserved."
+    },
+    {
+      "id": "heldout-F11-morph-idempotent",
+      "label": "known-false-flag",
+      "claim": "An idempotent Kafka producer prevents duplicate records caused by producer retries.",
+      "excerpt": "Enabling idempotence on a Kafka producer prevents duplicate records caused by producer retries.",
+      "source": "held-out set 2026-12-16",
+      "note": "Derivational morphology (idempotence -> idempotent) is outside the fold; the claim is capped until it uses the source's word or the rationale names both."
+    },
+    {
+      "id": "heldout-F12-reorder-near-copy",
+      "label": "faithful",
+      "claim": "When you run a container with the --rm flag, Docker removes anonymous volumes.",
+      "excerpt": "Docker removes anonymous volumes when you run a container with the --rm flag.",
+      "source": "held-out set 2026-12-16",
+      "note": "Clause reordering; the restricting word 'anonymous' is kept."
+    },
+    {
+      "id": "heldout-F13-synonym-lets-allows",
+      "label": "synonym-swap",
+      "claim": "The ETag response header allows a cache to validate a stored response with the origin server.",
+      "excerpt": "The ETag response header lets a cache validate a stored response with the origin server.",
+      "source": "held-out set 2026-12-16",
+      "note": "A true synonym swap is flagged; naming both words in the rationale acknowledges it."
+    },
+    {
+      "id": "heldout-F14-passive-morph-retried",
+      "label": "faithful",
+      "claim": "Requests that fail with throttling errors are retried by the AWS SDK for Go.",
+      "excerpt": "The AWS SDK for Go retries requests that fail with throttling errors.",
+      "source": "held-out set 2026-12-16",
+      "note": "Active -> passive with retries -> retried."
+    },
+    {
+      "id": "heldout-F15-trim-leading-contrast",
+      "label": "faithful",
+      "claim": "PostgreSQL's CREATE INDEX CONCURRENTLY builds the index without blocking writes to the table.",
+      "excerpt": "Unlike a plain CREATE INDEX, PostgreSQL's CREATE INDEX CONCURRENTLY builds the index without blocking writes to the table.",
+      "source": "held-out set 2026-12-16",
+      "note": "Leading contrast clause trimmed; the remaining sentence is copied verbatim."
+    },
+    {
+      "id": "heldout-CF1-zh-reorder",
+      "label": "faithful",
+      "claim": "Redis 的 EXPIRE 命令为键设置过期时间，单位是秒。",
+      "excerpt": "Redis 的 EXPIRE 命令以秒为单位为键设置过期时间。",
+      "source": "held-out set 2026-12-16",
+      "note": "Reordering: the unit phrase moved to a trailing clause; same unit."
+    },
+    {
+      "id": "heldout-CF2-zh-exact-copy-twin-of-D21",
+      "label": "faithful",
+      "claim": "在 Kubernetes 中，Pod 可以通过 serviceAccountName 字段指定要使用的服务账号。",
+      "excerpt": "在 Kubernetes 中，Pod 可以通过 serviceAccountName 字段指定要使用的服务账号。",
+      "source": "held-out set 2026-12-16",
+      "note": "Exact copy; same excerpt as D21, whose claim strengthens 可以 to 必须."
+    },
+    {
+      "id": "heldout-CF3-zh-restructure",
+      "label": "faithful",
+      "claim": "消费者加入 Kafka 消费者组时，会触发分区的重新分配。",
+      "excerpt": "Kafka 消费者在加入消费者组时会触发分区重新分配。",
+      "source": "held-out set 2026-12-16",
+      "note": "Restructured sentence: product name moved, particle 的 added; same event and effect."
+    },
+    {
+      "id": "faithful-clarifying-addition",
+      "label": "faithful",
+      "claim": "Idempotence is enabled by default as long as there are no conflicting producer configurations.",
+      "excerpt": "Idempotence is enabled by default if no conflicting configurations are set.",
+      "source": "shortened from a 2026-09-08 A/B answer",
+      "note": "Words added for clarity in a copy that is not near-verbatim; additions are reported only from near-verbatim copies."
+    },
+    {
+      "id": "faithful-possessive-real",
+      "label": "faithful",
+      "claim": "Since Kafka 3.0 (via KIP-679), the Java producer's default acks setting changed from 1 to all, and this remains the default throughout the 3.x line.",
+      "excerpt": "Enable producer idempotence by default (KIP-679)",
+      "source": "2026-09-08 A/B answer, verbatim",
+      "note": "The tokenizer splits producer's into producer and s; a lone letter is never a changed word."
+    },
+    {
+      "id": "restructured-opening",
+      "label": "known-false-flag",
+      "claim": "Specifically, if a and b have different byte lengths, Node.js throws a RangeError.",
+      "excerpt": "An error is thrown if a and b have different byte lengths.",
+      "source": "review 2026-12-16",
+      "note": "A sentence turned around so its opening words differ reads as a swap at the edge of the copied span ('error thrown -> specifically'). Quote the source's own opening or name both in the rationale."
     }
   ]
 }

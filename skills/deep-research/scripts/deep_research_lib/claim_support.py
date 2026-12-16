@@ -9,18 +9,20 @@ This module supplies the second verdict. It is deliberately split in two:
 
 1. An author attestation (`support_review` on the finding). Semantic entailment
    is not decidable here, so the author declares it and the declaration is
-   recorded, required for High, and auditable. A missing declaration is
-   `unreviewed`, never an implicit pass.
+   recorded, required for High, and auditable. A missing declaration, or a
+   `supports` with no reason of its own, is `unreviewed`, never an implicit pass.
 2. Mechanical screens that can only *remove* support, never grant it:
    polarity divergence, numeric drift, overstatement (the claim is stronger
    than any cited excerpt), a condition the source sentence attaches outside
-   the quoted words, and an absence claim no excerpt can show. They are
-   high-precision screens, not proofs; a screen that cannot decide returns
-   "no signal" rather than a guess.
+   the quoted words, an absence claim no excerpt can show, and a near copy of
+   an excerpt with a word changed. They are screens, not proofs; a screen that
+   cannot decide returns "no signal" rather than a guess, and the cases each
+   one gets wrong are recorded in `tests/claim_support_corpus.json`.
 """
 
 from __future__ import annotations
 
+import difflib
 import re
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
@@ -28,6 +30,12 @@ SUPPORT_SCHEMA = "deep-research/support-review-v1"
 VALID_STANCES = ("supports", "partial", "context-only", "contradicts")
 STANCES_ALLOWING_HIGH = ("supports",)
 MIN_OVERRIDE_RATIONALE = 20
+# `supports` is the one stance that unlocks High, so it is the one that has to
+# say why. Measured 2026-12-16: an empty rationale, or the template's own
+# "<why this excerpt entails the claim>", was `attested` — the default value of
+# the field was the passing value. Same floor as an override.
+MIN_SUPPORT_RATIONALE = MIN_OVERRIDE_RATIONALE
+_PLACEHOLDER_RE = re.compile(r"<[^<>]*>")
 
 # Standalone negators only. Bound prefixes ("non-", "un-") are excluded on
 # purpose and the tokenizer keeps hyphenated compounds whole, so
@@ -289,13 +297,59 @@ def polarity_conflict(claim: str, excerpt: str) -> Optional[str]:
     return None
 
 
+# "1,000" is one number, not "1" and "000"; "8080,9090" stays two.
+_THOUSANDS_RE = re.compile(r"(?<=\d),(?=\d{3}(?!\d))")
+_NUMBER_WORDS = {
+    word: value
+    for value, word in enumerate(
+        "zero one two three four five six seven eight nine ten eleven twelve "
+        "thirteen fourteen fifteen sixteen seventeen eighteen nineteen".split()
+    )
+}
+_TENS_WORDS = {
+    word: 10 * value
+    for value, word in enumerate("twenty thirty forty fifty sixty seventy eighty ninety".split(), start=2)
+}
+_SPELLED_RE = re.compile(
+    r"\b(?:(" + "|".join(_TENS_WORDS) + r")(?:[- ](" + "|".join(list(_NUMBER_WORDS)[1:10]) + r"))?"
+    r"|(" + "|".join(_NUMBER_WORDS) + r"))\b"
+)
+
+
 def numbers_in(text: str) -> List[str]:
     """Return normalized standalone numbers, ignoring version-style dotted runs."""
     out: List[str] = []
-    for raw in _NUMBER_RE.findall(str(text or "")):
+    for raw in _NUMBER_RE.findall(_THOUSANDS_RE.sub("", str(text or ""))):
         value = raw.rstrip("0").rstrip(".") if "." in raw else raw
         out.append(value or "0")
     return out
+
+
+def spelled_numbers(text: str) -> List[str]:
+    """Numbers an excerpt writes as words: "thirty seconds", "forty-one".
+
+    Read on the excerpt side only. A claim's "one of the options" is not the
+    figure 1, but a page's "thirty seconds" does back a claim's "30 seconds".
+    """
+    out: List[str] = []
+    for tens, unit, single in _SPELLED_RE.findall(str(text or "").lower()):
+        if single:
+            out.append(str(_NUMBER_WORDS[single]))
+        else:
+            out.append(str(_TENS_WORDS[tens] + (_NUMBER_WORDS[unit] if unit else 0)))
+    return out
+
+
+# The tokenizer joins "forty-one" into "fortyone".
+_SPELLED_KEYS = dict(
+    {word: str(value) for word, value in _NUMBER_WORDS.items()},
+    **{word: str(value) for word, value in _TENS_WORDS.items()},
+    **{
+        tens + unit: str(_TENS_WORDS[tens] + _NUMBER_WORDS[unit])
+        for tens in _TENS_WORDS
+        for unit in list(_NUMBER_WORDS)[1:10]
+    },
+)
 
 
 def numeric_drift(claim: str, excerpts: Sequence[str]) -> List[str]:
@@ -303,6 +357,7 @@ def numeric_drift(claim: str, excerpts: Sequence[str]) -> List[str]:
     quoted = set()
     for excerpt in excerpts:
         quoted.update(numbers_in(excerpt))
+        quoted.update(spelled_numbers(excerpt))
     return [n for n in dict.fromkeys(numbers_in(claim)) if n not in quoted]
 
 
@@ -498,6 +553,199 @@ def absence_claim(claim: str, excerpts: Sequence[str]) -> List[str]:
     return sorted(hits)
 
 
+# --- Altered wording -----------------------------------------------------------
+# The screens above each look for one kind of word: a negator, a number, a
+# universal, a hedge, a condition, an absence. A claim that copies its excerpt
+# and changes one other word passes all of them. Measured 2026-12-16 on ten
+# such pairs outside the corpus — a swapped product, enabled/disabled,
+# 开启/关闭, seconds/milliseconds, should/must, deprecated/removed, "can be
+# configured to retry"/"retries", increases/reduces, sync/async, a narrowed
+# scope — all ten were `attested`. Adding those words to lists would repeat the
+# pattern that let them through, so this screen keys on the shape instead: when
+# the claim is a near copy of an excerpt, it reports each content word the
+# claim swaps or adds inside the copied span, and each modal it drops from it.
+#
+# A lexical screen cannot tell a synonym from an antonym: "report" -> "emit" and
+# "disabled" -> "enabled" are the same edit. A swap therefore stands when the
+# author's rationale names both words — the point is that the author looked at
+# that word, which a writer who misread the source has not done. An added word
+# cannot be acknowledged that way, since a rationale restating the claim
+# already contains it; it needs the source's words or a source of its own.
+_ALTERATION_STOPWORDS = (ANCHOR_STOPWORDS - {"will", "can", "may", "must", "should"}) | {
+    # Prepositions read as function words here; before/after are not among them.
+    "during", "under", "within", "over", "into", "onto", "across", "through",
+    "between", "about", "via", "per", "upon", "among", "throughout", "toward",
+    "towards", "using",
+    # Auxiliaries: "does not retain" -> "permanently retains" is not a swap of "does".
+    "do", "does", "did", "has", "have", "had", "being",
+    # Pronouns and determiners: "a command, which" -> "CONCURRENTLY, which".
+    "which", "who", "whose", "where", "what", "there", "these", "those", "they",
+    "them", "their", "we", "you", "our", "your", "us", "he", "she", "his", "her",
+    "also",
+    # Negation belongs to the polarity screen, whatever form it takes.
+    "nothing", "none", "nobody", "nowhere", "neither", "nor",
+    "一", "个",
+}
+# Dropping words from a copied span is usually trimming. Dropping a modal of
+# possibility or advice is not: "can be configured to retry" -> "retries" turns
+# a possibility into a fact. "will retry" -> "retries" changes nothing.
+_MODALS = frozenset({"can", "could", "may", "might", "should"})
+MIN_NEAR_COPY_MATCHED = 2
+MIN_NEAR_COPY_SPAN = 3
+NEAR_COPY_RATIO = 0.6
+# A word added inside a copied span is usually clarification ("a test that also
+# calls t.Parallel", "conflicting producer configurations"): on the 124 A/B
+# answer sentences, five of the nine first flags were additions like these, at
+# copy ratios 0.6-0.8. An addition is reported only from a near-verbatim copy,
+# where an inserted word ("for existing modules") is the change.
+MIN_ADDITION_RATIO = 0.85
+# A change at the start or end of the copied span is a swap only when both
+# sides change there and briefly ("PostgreSQL" -> "MySQL", "seconds" ->
+# "milliseconds"). A longer difference at an edge is trimming one side and
+# framing the other ("Use X to ..." -> "In database/sql, X ...").
+MAX_EDGE_SWAP_TOKENS = 2
+_FOLD_SUFFIXES = ("ations", "ation", "ions", "ion", "ments", "ment", "ings", "ing",
+                  "able", "ible", "ied", "ies", "ers", "er", "ed", "es", "s", "ly")
+# "configurable" says "can be configured": the modal is inside the word.
+_MODAL_SUFFIXES = ("able", "ible")
+
+
+def _fold_word(word: str) -> str:
+    """A looser stem for comparing a near copy: retries/retry and
+    configured/configuration must not read as changed words."""
+    if re.fullmatch(r"v\d+", word):
+        return word[1:]
+    if word in _SPELLED_KEYS:
+        return _SPELLED_KEYS[word]
+    for suffix in _FOLD_SUFFIXES:
+        if word.endswith(suffix) and len(word) - len(suffix) >= 4:
+            word = word[: -len(suffix)]
+            break
+    while len(word) > 4 and word[-1] in "ey":
+        word = word[:-1]
+    return word
+
+
+def _alteration_tokens(text: str) -> List[Tuple[str, str]]:
+    return [
+        (word, _fold_word(word))
+        for word in _tokens(_THOUSANDS_RE.sub("", _truncate_for_screen(text)))
+        if word not in _ALTERATION_STOPWORDS
+        and word not in NEGATORS
+        # A lone letter is a possessive's "s" or a variable name in prose.
+        and not (len(word) == 1 and word.isascii() and word.isalpha())
+    ]
+
+
+def wording_changes(
+    claim: str, excerpts: Sequence[str], derived_numbers: bool = False
+) -> List[Tuple[Tuple[str, ...], Tuple[str, ...]]]:
+    """Return `(excerpt words, claim words)` for each change the claim makes to
+    an excerpt it otherwise copies. An empty side is a pure addition or a
+    dropped modal.
+
+    With `derived_numbers` the author has declared that figures in the claim
+    are computed from the excerpt, so a changed number is not reported.
+    """
+    claim_tokens = _alteration_tokens(_assertion(claim))
+    excerpts = [str(e) for e in excerpts if str(e).strip()]
+    if not claim_tokens or not excerpts:
+        return []
+    excerpt_tokens = [_alteration_tokens(e) for e in excerpts]
+    claim_keys = [key for _, key in claim_tokens]
+    in_claim = set(claim_keys)
+    if any(word.endswith(_MODAL_SUFFIXES) for word, _ in claim_tokens):
+        in_claim.add("can")
+    in_any_excerpt = {key for tokens in excerpt_tokens for _, key in tokens}
+
+    def keep(word: str) -> bool:
+        return not (derived_numbers and word.replace(".", "").isdigit())
+
+    found: List[Tuple[Tuple[str, ...], Tuple[str, ...]]] = []
+    for tokens in excerpt_tokens:
+        keys = [key for _, key in tokens]
+        matcher = difflib.SequenceMatcher(None, keys, claim_keys, autojunk=False)
+        blocks = [b for b in matcher.get_matching_blocks() if b.size]
+        matched = sum(b.size for b in blocks)
+        if matched < MIN_NEAR_COPY_MATCHED:
+            continue
+        e_lo, e_hi = blocks[0].a, blocks[-1].a + blocks[-1].size
+        c_lo, c_hi = blocks[0].b, blocks[-1].b + blocks[-1].size
+        span = max(e_hi - e_lo, c_hi - c_lo)
+        if span < MIN_NEAR_COPY_SPAN or matched < NEAR_COPY_RATIO * span:
+            continue
+        verbatim = matched >= MIN_ADDITION_RATIO * span
+        # Role reversal: "the server requests a certificate from the client"
+        # -> "the client requests ... from the server". Each word is on both
+        # sides, so the set comparison below sees nothing; the two replacements
+        # mirror each other.
+        swaps = [
+            (tuple(tokens[i1:i2]), tuple(claim_tokens[j1:j2]))
+            for tag, i1, i2, j1, j2 in matcher.get_opcodes()
+            if tag == "replace"
+        ]
+        swap_keys = {(tuple(k for _, k in a), tuple(k for _, k in b)) for a, b in swaps}
+        for a, b in swaps:
+            key = (tuple(k for _, k in a), tuple(k for _, k in b))
+            if key[0] != key[1] and (key[1], key[0]) in swap_keys and key[0] < key[1]:
+                found.append((tuple(w for w, _ in a), tuple(w for w, _ in b)))
+        for tag, i1, i2, j1, j2 in matcher.get_opcodes():
+            if tag == "equal":
+                continue
+            dropped = tuple(w for w, k in tokens[i1:i2] if k not in in_claim and keep(w))
+            added = tuple(w for w, k in claim_tokens[j1:j2] if k not in in_any_excerpt and keep(w))
+            if i2 <= e_lo or i1 >= e_hi:
+                if not (dropped and added) or max(len(dropped), len(added)) > MAX_EDGE_SWAP_TOKENS:
+                    continue
+            if not added:
+                dropped = tuple(w for w in dropped if w in _MODALS)
+            elif not dropped and not verbatim:
+                continue
+            if dropped or added:
+                found.append((dropped, added))
+    return list(dict.fromkeys(found))
+
+
+def change_is_acknowledged(change: Tuple[Tuple[str, ...], Tuple[str, ...]], rationale: str) -> bool:
+    """A swap the rationale names on both sides; never a bare addition or drop."""
+    dropped, added = change
+    if not (dropped and added):
+        return False
+    named = {_fold_word(word) for word in _tokens(rationale)}
+    return all(_fold_word(word) in named for word in dropped + added)
+
+
+def _join_words(words: Sequence[str]) -> str:
+    """Rejoin tokens for display; CJK characters were split one per token."""
+    out = ""
+    for word in words:
+        cjk = len(word) == 1 and "\u4e00" <= word <= "\u9fff"
+        if out and not (cjk and "\u4e00" <= out[-1] <= "\u9fff"):
+            out += " "
+        out += word
+    return out
+
+
+def format_change(change: Tuple[Tuple[str, ...], Tuple[str, ...]]) -> str:
+    dropped, added = change
+    if dropped and added:
+        return f"{_join_words(dropped)} -> {_join_words(added)}"
+    if added:
+        return "+" + _join_words(added)
+    return "-" + _join_words(dropped)
+
+
+def altered_wording(
+    claim: str, excerpts: Sequence[str], derived_numbers: bool = False, rationale: str = ""
+) -> List[str]:
+    """The wording changes the rationale does not account for, formatted."""
+    return [
+        format_change(change)
+        for change in wording_changes(claim, excerpts, derived_numbers)
+        if not change_is_acknowledged(change, rationale)
+    ]
+
+
 def claim_text(finding: Dict[str, Any]) -> str:
     """Return the claim sentence a finding asserts, across its schema variants."""
     parts = [
@@ -529,6 +777,13 @@ def read_attestation(finding: Any) -> Dict[str, Any]:
     }
 
 
+def rationale_is_reasoned(rationale: str) -> bool:
+    """Whether a rationale is the author's own words rather than a blank or a
+    template slot left unfilled."""
+    text = _PLACEHOLDER_RE.sub("", str(rationale or "")).strip()
+    return len(text) >= MIN_SUPPORT_RATIONALE
+
+
 def review_claim_support(
     finding: Any,
     verified_evidence: Sequence[Dict[str, Any]],
@@ -545,7 +800,8 @@ def review_claim_support(
       claim. The finding is not publishable.
     - ``disputed`` — a screen flagged a conflict the author explicitly
       overrode with a rationale. Publishable, capped below High.
-    - ``unreviewed`` — no attestation. Publishable, capped below High.
+    - ``unreviewed`` — no attestation, or ``supports`` without a reasoned
+      rationale. Publishable, capped below High.
     - ``qualified`` — attested as partial or context-only. Capped below High.
     - ``attested`` — attested as supporting and no screen objected. High-eligible.
     """
@@ -585,6 +841,9 @@ def review_claim_support(
         ],
     )
     absent = absence_claim(claim, web_excerpts) if web_excerpts else []
+    changes = wording_changes(claim, web_excerpts, derived_numbers=attestation["derived_numbers"])
+    altered = [format_change(c) for c in changes if not change_is_acknowledged(c, attestation["rationale"])]
+    acknowledged = [format_change(c) for c in changes if change_is_acknowledged(c, attestation["rationale"])]
 
     # A Web excerpt only counts toward support when it is substantive *and*
     # lexically about the claim. Without this, containment alone carried the
@@ -622,6 +881,8 @@ def review_claim_support(
         "overstatement": overstated,
         "condition_outside_excerpt": outside,
         "absence": absent,
+        "altered_wording": altered,
+        "acknowledged_wording_changes": acknowledged,
         "excerpts_reviewed": len(excerpts),
         "web_excerpts_reviewed": len(web_excerpts),
         "thin_web_excerpts": len(web_excerpts) - len(substantive),
@@ -642,11 +903,13 @@ def review_claim_support(
         )
     elif attestation["stance"] == "unreviewed":
         state = "unreviewed"
+    elif attestation["stance"] == "supports" and not rationale_is_reasoned(attestation["rationale"]):
+        state = "unreviewed"
     elif attestation["stance"] in {"partial", "context-only"}:
         state = "qualified"
     elif drift:
         state = "qualified"
-    elif overstated or outside or absent:
+    elif overstated or outside or absent or altered:
         state = "qualified"
     elif web_excerpts and not anchored:
         # Every cited Web excerpt is either too thin to support anything or
@@ -692,6 +955,12 @@ def support_reasons(review: Dict[str, Any]) -> List[str]:
             + ", ".join(conflicts)
             + "; author override recorded, so this claim cannot be High"
         )
+    elif state == "unreviewed" and review.get("stance") == "supports":
+        reasons.append(
+            "support_review says supports but gives no reason of its own (empty, "
+            f"a template placeholder, or under {MIN_SUPPORT_RATIONALE} characters); "
+            "say why this excerpt entails this claim"
+        )
     elif state == "unreviewed":
         reasons.append(
             "claim support was not reviewed; excerpt containment alone does not "
@@ -700,6 +969,15 @@ def support_reasons(review: Dict[str, Any]) -> List[str]:
     elif state == "qualified":
         outside = screens.get("condition_outside_excerpt", [])
         absent = screens.get("absence", [])
+        altered = screens.get("altered_wording", [])
+        if altered:
+            reasons.append(
+                "claim copies an excerpt but changes its words ("
+                + "; ".join(altered)
+                + "); use the source's words or cite a source for the new ones. For a "
+                "swap (`a -> b`) that means the same thing here, name both words in "
+                "the rationale and say why"
+            )
         if drift:
             reasons.append(
                 "claim asserts numbers no cited excerpt contains: " + ", ".join(drift)

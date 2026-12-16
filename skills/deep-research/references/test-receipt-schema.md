@@ -64,9 +64,12 @@ Use `schema: deep-research/host-test-receipt-v2`.
 Supported framework values are `go-test`, `pytest`, `unittest`, `cargo-test`,
 `npm-test`, `maven-surefire`, `gradle-test`, and `dotnet-test`.
 
-The skill directly pre-approves only Go, pytest, and unittest commands. Cargo,
-npm, Maven, Gradle, and .NET execution must use the host's normal authorization
-path before creating a receipt. Schema support is not command permission.
+The skill pre-approves no test command, for any framework: a test runs the
+repository's code, and a prefix rule cannot exclude flags — `go test*` also
+matches `go test -exec <any program>`, and `git log*` matches
+`git log --output=<any file>`. Every execution goes through the host's normal
+permission prompt, which is the review step. Schema support is not command
+permission.
 
 `tested_paths` must name committed files, not only a package or directory.
 `covers` must include the stable finding ID and every code evidence ID used by

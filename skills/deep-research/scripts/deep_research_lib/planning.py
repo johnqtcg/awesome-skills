@@ -62,6 +62,21 @@ CODEBASE_SIGNALS = (
     "项目中",
 )
 
+# "our migration script", "my handler", "我们的服务": an artifact the user owns
+# is local work, whatever the noun. The phrase list above only knew the words
+# repository, codebase and project, so "the docs and our migration script
+# disagree" routed to web (measured 2026-12-16).
+# Only nouns that name source: "our event bus migration" and "our payment
+# service" are as often a project or a system being chosen as code to read.
+LOCAL_ARTIFACT_RE = re.compile(
+    r"\b(?:our|my)\s+(?:[\w-]+\s+){0,2}"
+    r"(?:code|script|scripts|handler|handlers|middleware|config|configuration|"
+    r"config file|schema|tests?|test suite|implementation|function|functions|module|"
+    r"makefile|dockerfile|repo|commit|commits|pull request|retry logic)\b"
+    r"|我们的?(?:代码|脚本|配置|实现|函数|模块|测试|提交)"
+    r"|我的(?:代码|脚本|配置|实现|函数|提交)"
+)
+
 # A path-shaped token is stronger evidence of local work than any phrase list,
 # but it must not fire on an import path used as a topic. `crypto/tls` names a
 # package the user is asking *about*; `internal/auth/token.go` and
@@ -227,6 +242,8 @@ OPTION_LIST_RE = re.compile(
     r"\b[\w.+#-]+(?:,\s*[\w.+#-]+)+,?\s+(?:and|or)\s+[\w.+#-]+"
     r"|\bvs\.?\s+\S+\s+vs\b"
     r"|[\w.+#-]+(?:、[\w.+#-]+)+\s*(?:和|与|或)\s*[\w.+#-]+"
+    # Three items with no conjunction: "Seata、DTM、本地消息表", "Kafka, Pulsar, NATS".
+    r"|[\w.+#-]+(?:\s*[,，、]\s*[\w.+#-]+){2,}"
 )
 # An outside authority the local code is checked against: that makes the work
 # hybrid. `docs/...` is a repository path, not an outside source.
@@ -234,6 +251,28 @@ EXTERNAL_REFERENCE_RE = re.compile(
     r"\b(?:docs|documentation|spec|specification|rfc\s?\d+|upstream|"
     r"recommend(?:s|ed|ation)?|according to)\b(?!/)"
     r"|官方|文档|推荐|规范"
+)
+
+# "Should we enable TLS 1.0 fallback on the production gateway?" names neither
+# "security" nor "risk", yet it is the Deep row's production-impacting decision.
+# The class is a decision question about something live or security-bearing.
+DECISION_RE = re.compile(
+    r"\b(?:should (?:we|i)|do we (?:need|want) to|can we safely|is it (?:safe|okay|ok|wise) to|"
+    r"shall we|whether (?:we|to) (?:should|enable|disable|switch|migrate|upgrade|adopt|move))\b"
+    r"|要不要|是否应该|该不该|应不应该|能不能|可不可以|是否可以|值不值得|是否要"
+)
+LIVE_SYSTEM_RE = re.compile(
+    r"\b(?:production|prod|live traffic|customers?|payments?|tls|ssl|auth\w*|"
+    r"encryption|credentials?|secrets?|pii|cve-\d+)\b"
+    r"|生产|线上|客户|支付|鉴权|认证|加密|密钥|证书|用户数据"
+)
+# "Verify this claim: ...", "Check whether ...": a request that opens with the
+# act of checking is checking one thing. The phrase list below only knew
+# "verify that/whether/if", so "verify this claim" fell to Standard.
+VERIFY_START_RE = re.compile(
+    r"^\s*(?:please\s+|can you\s+|could you\s+)?"
+    r"(?:verify|fact[- ]?check|double[- ]?check|check|confirm)\b"
+    r"|^\s*(?:请|帮我|帮忙)?(?:核实|核对|确认|查证|求证|验证)"
 )
 
 QUESTION_STARTS = (
@@ -263,6 +302,9 @@ def classify_research_kind(request: str) -> Tuple[str, str]:
     phrase_hit = next(
         (signal for signal in CODEBASE_SIGNALS if signal in text), ""
     )
+    if not phrase_hit:
+        artifact = LOCAL_ARTIFACT_RE.search(text)
+        phrase_hit = artifact.group(0) if artifact else ""
     path_match = REPOSITORY_PATH_RE.search(text)
     has_external = any(signal in text for signal in EXTERNAL_SIGNALS) or bool(
         EXTERNAL_REFERENCE_RE.search(REPOSITORY_PATH_RE.sub(" ", text))
@@ -305,11 +347,16 @@ def select_research_mode(
     high_stakes = any(signal in text for signal in DECISION_STAKES_SIGNALS)
     production_risk = bool(PRODUCTION_RISK_RE.search(text))
     many_options = has_comparison and bool(OPTION_LIST_RE.search(text))
-    single_claim = any(signal in text for signal in VERIFY_SIGNALS)
+    single_claim = any(signal in text for signal in VERIFY_SIGNALS) or bool(
+        VERIFY_START_RE.search(text)
+    )
+    live_decision = bool(DECISION_RE.search(text)) and (
+        has_security or bool(LIVE_SYSTEM_RE.search(text))
+    )
 
     if explicit_deep or (has_comparison and provider_count >= 2):
         return "deep", "auto:high-complexity-or-risk"
-    if high_stakes or production_risk or many_options:
+    if high_stakes or production_risk or many_options or live_decision:
         return "deep", "auto:decision-stakes"
     # An explicit "quick check" outranks the bare security keyword. Matching
     # "security" anywhere sent "quickly confirm what the word security means"

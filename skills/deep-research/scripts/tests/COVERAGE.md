@@ -139,7 +139,7 @@ executed end to end.
 
 | Metric | Count |
 |---|---:|
-| Total tests | 461 |
+| Total tests | 482 |
 | Golden fixtures | 16 |
 | Claim-support corpus cases | 44 |
 | Behavioral fixtures executed through code | 8 |
@@ -280,6 +280,32 @@ case never matched a pattern — and both tests were rebuilt.
 Not measured: the context screen's false-positive rate on real page text. The
 47 pages behind the A/B citations could not be refetched from the sandbox, so
 the screen is tuned on the corpus and the excerpt-only measurement above.
+
+## Guards Added After the 2026-12-16 Re-review
+
+A read-only re-review measured each gap first. Lesson behind this round: the
+two earlier rounds fixed the examples a review named, and the next review found
+the same class again with different words. Each guard below therefore keys on
+a class, and the claim-support and routing changes were also run on a set
+written by a separate agent that never saw the code (41 claim pairs, 20
+requests), once, before anything was tuned on it. Mutation check: 30 mutants,
+each applied once to a fresh copy, all 30 killed by the test named for it, the
+unmodified copy green on all 16 targets first. Two guards that no realistic
+input could reach (a passive-voice exception and a quantifier class already
+covered by the stopword list) were deleted rather than tested.
+
+| Guard | Defect it pins |
+|---|---|
+| `SupportRationaleIsRequired` (3) + `TestDocumentedRationalesAreSlots` | `stance: supports` with an empty rationale, or the template's own placeholder, was `attested`; the documented examples were long enough to pass if copied |
+| `QuickCheckOneShotTests` (+2) | The quick-check skeleton pre-filled `stance: supports`; its printed `report` command used a bare script name and Python `repr` quoting, which bash rejects when a question holds both quote kinds |
+| `AlteredWordingCorpus` (9) + 65 `alteration_cases` | 10 of 10 one-word changes outside the corpus were `attested` (subject, antonym, unit, modal, status, scope, role). Held-out first run: 21 of 23 caught (1 before), 13 of 18 faithful kept High (17 before). Real A/B answers: 3 of 124 sentences flagged |
+| `NumberForms` (2) | "1,000" read as 1 and 000, and a page's "thirty" backed no claim's 30 |
+| `SourceSentenceAndEvidenceChains` (+1) | Chains compared the author's excerpts, so two halves of one copied sentence, or a copy with a word edited, counted as two independent units |
+| `TestExecutableModeStateMachine` (+5 routing rows), `PlanRoutingNotice` (2), `test_plan_example_passes_the_callers_choice` | Keyword routing matched the mode table on 9 of 14 review probes and 5 of 20 held-out requests; after class fixes 14 of 14 and 7 of 20, while a model applying the table matched 20 of 20 (agreement with labels also written from the table, not ground truth). SKILL.md now has the caller choose and pass both flags, and `plan` announces every keyword guess |
+| `TestNoGenericCommandPreapproval` (scope widened) | `test-receipt-schema.md` still said the skill pre-approves Go, pytest and unittest commands three months after that stopped; the guard read SKILL.md only |
+
+Not measured: the altered-wording screen on real page text beyond the stored
+A/B excerpts, for the same reason as the context screen above.
 
 ## Adding Coverage
 

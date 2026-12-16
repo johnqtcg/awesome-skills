@@ -29,7 +29,7 @@ catch it. An inventory nobody checks is a claim, not a record.
 | `scripts/deep_research_lib/web.py` | public-network-only HTTP(S), DNS/IP pinning, TLS hostname verification, redirect revalidation |
 | `scripts/run_regression.sh` | the regression entry point; fails on a missing dependency or any skip |
 | `scripts/tests/COVERAGE.md` | rule-to-behavior coverage matrix; its counts are derived and asserted |
-| `scripts/tests/claim_support_corpus.json` | adversarial claim-vs-excerpt corpus (conflict, supported, lexically-opposed, overstated) with recall and false-positive thresholds |
+| `scripts/tests/claim_support_corpus.json` | adversarial claim-vs-excerpt corpus (conflict, supported, lexically-opposed, overstated, context, absence, altered wording) with recall and false-positive thresholds and the recorded limits of each screen |
 | `scripts/tests/captured/ddg_lite_results_2026-12-10.html` | a real DuckDuckGo Lite result page (hidden form values redacted); its protocol-relative result links are what the old decoder dropped |
 | `scripts/tests/captured/ddg_lite_challenge_2026-12-10.html` | a real DuckDuckGo Lite bot-challenge page (hidden form value redacted) |
 | `scripts/tests/golden/behavior_confidence_high.json` | see file header |

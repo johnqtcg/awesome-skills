@@ -6,11 +6,13 @@ from __future__ import annotations
 import argparse
 import concurrent.futures
 import datetime as dt
+import difflib
 import hashlib
 import html
 import json
 import random
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -1228,6 +1230,10 @@ def _validate_evidence_refs(
 # Two pages are one evidence chain when they quote the same sentence. Below this
 # many words a shared phrase can be coincidence; equal excerpts always join.
 MIN_SHARED_TEXT_WORDS = 8
+# A copied sentence lightly edited ("compares" -> "checks") is still a copy.
+# Two independent authors rarely write the same eight-plus words in the same
+# order with one word changed.
+NEAR_SAME_TEXT_RATIO = 0.9
 
 
 def _independence_keys(verified: Sequence[Dict[str, Any]]) -> Tuple[List[str], int]:
@@ -1237,6 +1243,11 @@ def _independence_keys(verified: Sequence[Dict[str, Any]]) -> Tuple[List[str], i
     sentence. Counting sites alone let a copy count as a second witness: Bun's
     documentation reproduces Node's `timingSafeEqual` sentence word for word,
     and one answer in the 2026-09-08 live run cited both pages for it.
+
+    "The same sentence" is the validator's `sentence` — the page sentence each
+    excerpt was found in — not only the author's excerpt. Comparing excerpts
+    alone let two halves of one copied sentence, quoted one per site, count as
+    two chains (measured 2026-12-16), and so did a copy with one word edited.
     """
     parent = list(range(len(verified)))
 
@@ -1254,14 +1265,23 @@ def _independence_keys(verified: Sequence[Dict[str, Any]]) -> Tuple[List[str], i
         if x == y:
             return True
         short, long = sorted((x, y), key=len)
-        return len(short.split()) >= MIN_SHARED_TEXT_WORDS and short in long
+        if len(short.split()) < MIN_SHARED_TEXT_WORDS:
+            return False
+        if short in long:
+            return True
+        return difflib.SequenceMatcher(None, x.split(), y.split(), autojunk=False).ratio() >= NEAR_SAME_TEXT_RATIO
+
+    def one_chain(a: Dict[str, Any], b: Dict[str, Any]) -> bool:
+        if a.get("domain") == b.get("domain"):
+            return True
+        if same_text(str(a.get("excerpt", "")), str(b.get("excerpt", ""))):
+            return True
+        return same_text(str(a.get("sentence", "")), str(b.get("sentence", "")))
 
     web = [i for i, item in enumerate(verified) if item.get("kind") == "web"]
     for pos, a in enumerate(web):
         for b in web[pos + 1:]:
-            if verified[a].get("domain") == verified[b].get("domain") or same_text(
-                str(verified[a].get("excerpt", "")), str(verified[b].get("excerpt", ""))
-            ):
+            if one_chain(verified[a], verified[b]):
                 parent[root(b)] = root(a)
     keys = [
         f"web:{verified[root(i)].get('domain')}"
@@ -2593,14 +2613,25 @@ def cmd_plan(args: argparse.Namespace) -> int:
             print(str(exc), file=sys.stderr)
             return 2
     print(json.dumps(plan, indent=2, ensure_ascii=True))
-    if plan.get("classification_confidence") != "high":
-        # Keyword routing always returns an answer, so say when the answer came
-        # from a default rather than a matched signal. Silent determinism reads
-        # as accuracy it has not earned.
+    guessed = [
+        flag
+        for flag, basis in (
+            ("--research-kind", plan["research_kind_basis"]),
+            ("--mode", plan["mode_basis"]),
+        )
+        if basis != "user"
+    ]
+    if guessed:
+        # The caller is meant to choose both from SKILL.md's tables. Keyword
+        # routing always returns an answer, and measured 2026-12-16 it matched
+        # those tables on 7 of 20 held-out requests, so a guess is announced
+        # every time rather than only when it looks weak.
         print(
-            f"classification confidence is {plan['classification_confidence']} "
-            f"(kind: {plan['research_kind_basis']}, mode: {plan['mode_basis']}); "
-            "confirm the routing or rerun with --research-kind / --mode",
+            f"{' and '.join(guessed)} not given: guessed from keywords "
+            f"(kind: {plan['research_kind']} via {plan['research_kind_basis']}, "
+            f"mode: {plan['mode']} via {plan['mode_basis']}, "
+            f"confidence {plan['classification_confidence']}); choose them from "
+            "SKILL.md's scope rule and mode table and pass them explicitly",
             file=sys.stderr,
         )
     return 0
@@ -3091,8 +3122,10 @@ def cmd_quick_check(args: argparse.Namespace) -> int:
                     "claim_type": "single_fact",
                     "confidence": "high",
                     "analysis": args.claim or "<the narrow claim>",
+                    # Left as it is, this block reads as `unreviewed`: the
+                    # stance is not a valid value until the author picks one.
                     "support_review": {
-                        "stance": "supports",
+                        "stance": "<supports | partial | context-only | contradicts>",
                         "rationale": "<why this excerpt entails the claim>",
                         "reviewed_by": "author",
                     },
@@ -3118,14 +3151,27 @@ def cmd_quick_check(args: argparse.Namespace) -> int:
         f"quick-check session={session['session_id']} candidates={len(urls)} "
         f"extracted={ok} workdir={workdir}"
     )
+    # The path the script was invoked by, not its resolved target, so the
+    # command matches the skill's `allowed-tools` grant when the skill directory
+    # is a symlink; shell quoting, not Python repr, so a question with quotes,
+    # `$` or backticks reaches `report` intact.
+    report_argv = [
+        "python3", str(Path(__file__).absolute()), "report",
+        "--question", args.request,
+        "--research-kind", "web",
+        "--results", str(results_path),
+        "--content", str(content_path),
+        "--findings", str(workdir / "findings.json"),
+        "--session", str(session_path),
+        "--mode", "quick",
+        "--live-web",
+        "--validation-output", str(workdir / "validation.json"),
+        "--output", str(workdir / "report.md"),
+    ]
     print(
         "next: fill excerpt + support_review in "
         f"{template_path}, save as findings.json, then run:\n"
-        f"  python3 {Path(__file__).name} report --question {args.request!r} "
-        f"--research-kind web --results {results_path} --content {content_path} "
-        f"--findings {workdir / 'findings.json'} --session {session_path} "
-        f"--mode quick --live-web --validation-output {workdir / 'validation.json'} "
-        f"--output {workdir / 'report.md'}"
+        f"  {shlex.join(report_argv)}"
     )
     return 0 if ok else 2
 

@@ -170,7 +170,8 @@ class OverstatementScreenCorpus(unittest.TestCase):
         case = next(c for c in cases_labelled("overstated") if c["id"] == "overstated-causal-leap")
         evidence = {"kind": "web", "url": "https://example.org/p", "excerpt": case["excerpt"]}
         finding = {"title": case["claim"], "evidence": [evidence],
-                   "support_review": {"stance": "supports", "rationale": "states it",
+                   "support_review": {"stance": "supports",
+                                      "rationale": "the excerpt states the deployment and the outage",
                                       "reviewed_by": "author"}}
         review = claim_support.review_claim_support(finding, [evidence])
         self.assertEqual("qualified", review["state"])
@@ -381,7 +382,8 @@ class SupportVerdictStateMachine(unittest.TestCase):
         finding = {
             "title": "Shutdown deadline",
             "analysis": "The default shutdown deadline is 30 seconds.",
-            "support_review": {"stance": "supports", "rationale": "stated on the page"},
+            "support_review": {"stance": "supports",
+                               "rationale": "the page states the shutdown deadline"},
         }
         evidence = [
             {"kind": "web", "excerpt": "The server waits for connections to drain."}
@@ -882,6 +884,181 @@ class SourceSentenceAndEvidenceChains(unittest.TestCase):
                                       {"kind": "web", "domain": "b.org", "excerpt": "enabled by default"}])[0]))
         self.assertEqual((["web:a.org"], 0), keys([{"kind": "web", "domain": "a.org", "excerpt": "one"},
                                                   {"kind": "web", "domain": "a.org", "excerpt": "two"}]))
+
+    def test_chain_keys_read_the_source_sentence(self) -> None:
+        """Measured 2026-12-16: chains were keyed on the author's excerpts, so
+        two halves of one copied sentence, one quoted per site, were two
+        chains, and so was a copy with one word edited."""
+        keys = deep_research._independence_keys
+        sentence = ("The timingSafeEqual function compares the bytes of two buffers using "
+                    "a constant-time algorithm so that timing does not leak the contents.")
+        halves = [
+            {"kind": "web", "domain": "nodejs.org", "sentence": sentence,
+             "excerpt": "The timingSafeEqual function compares the bytes of two buffers"},
+            {"kind": "web", "domain": "bun.com", "sentence": sentence,
+             "excerpt": "using a constant-time algorithm so that timing does not leak the contents"},
+        ]
+        self.assertEqual((["web:nodejs.org"], 1), keys(halves))
+        edited = sentence.replace("compares", "checks")
+        relayed = [
+            {"kind": "web", "domain": "nodejs.org", "sentence": sentence, "excerpt": sentence},
+            {"kind": "web", "domain": "mirror.example", "sentence": edited, "excerpt": edited},
+        ]
+        self.assertEqual((["web:nodejs.org"], 1), keys(relayed))
+        independent = [
+            {"kind": "web", "domain": "nodejs.org",
+             "sentence": "timingSafeEqual compares two buffers in constant time.",
+             "excerpt": "timingSafeEqual compares two buffers in constant time."},
+            {"kind": "web", "domain": "owasp.org",
+             "sentence": "Use a constant-time comparison such as crypto.timingSafeEqual when checking secrets.",
+             "excerpt": "Use a constant-time comparison such as crypto.timingSafeEqual when checking secrets."},
+        ]
+        self.assertEqual(2, len(keys(independent)[0]))
+
+
+class SupportRationaleIsRequired(unittest.TestCase):
+    """`supports` is the stance that unlocks High, so it has to say why.
+
+    Measured 2026-12-16: an empty rationale and the quick-check template's own
+    placeholder were both `attested`.
+    """
+
+    EXCERPT = "PostgreSQL supports adding a column with a default value without a table rewrite."
+
+    def _state(self, rationale) -> dict:
+        block = {"stance": "supports", "reviewed_by": "author"}
+        if rationale is not None:
+            block["rationale"] = rationale
+        finding = {"title": self.EXCERPT, "support_review": block}
+        return claim_support.review_claim_support(finding, [{"kind": "web", "excerpt": self.EXCERPT}])
+
+    def test_supports_without_a_reason_is_unreviewed(self) -> None:
+        for rationale in (None, "", "   ", "<why this excerpt entails the claim>",
+                          "states it", "x" * (claim_support.MIN_SUPPORT_RATIONALE - 1),
+                          "<why> <entails>"):
+            with self.subTest(rationale=rationale):
+                review = self._state(rationale)
+                self.assertEqual("unreviewed", review["state"])
+                self.assertFalse(review["high_eligible"])
+                self.assertIn("gives no reason of its own",
+                              " ".join(claim_support.support_reasons(review)))
+
+    def test_a_reasoned_supports_is_attested(self) -> None:
+        review = self._state("the excerpt is this exact sentence")
+        self.assertEqual("attested", review["state"])
+        self.assertEqual("attested", self._state("x" * claim_support.MIN_SUPPORT_RATIONALE)["state"])
+
+    def test_weaker_stances_need_no_reason(self) -> None:
+        finding = {"title": self.EXCERPT, "support_review": {"stance": "partial"}}
+        review = claim_support.review_claim_support(finding, [{"kind": "web", "excerpt": self.EXCERPT}])
+        self.assertEqual("qualified", review["state"])
+
+
+def alteration_cases(label: str) -> list:
+    return [c for c in CORPUS["alteration_cases"] if c["label"] == label]
+
+
+class AlteredWordingCorpus(unittest.TestCase):
+    """A claim that copies its excerpt and changes one word passed every
+    other screen: measured 2026-12-16, 10 of 10 such pairs were `attested`,
+    and 22 of 23 on a set written by an agent that never saw the screens."""
+
+    def _flags(self, case) -> list:
+        return claim_support.altered_wording(case["claim"], [case["excerpt"]])
+
+    def test_altered_claims_are_flagged(self) -> None:
+        cases = alteration_cases("altered")
+        missed = [c["id"] for c in cases if not self._flags(c)]
+        recall = (len(cases) - len(missed)) / len(cases)
+        self.assertGreaterEqual(recall, THRESHOLDS["min_alteration_recall"], f"missed {missed}")
+
+    def test_faithful_near_copies_are_not_flagged(self) -> None:
+        faithful = alteration_cases("faithful") + [
+            c for c in CASES if c["label"] == "supported" and "alteration" not in c
+        ]
+        flagged = [(c["id"], self._flags(c)) for c in faithful if self._flags(c)]
+        self.assertLessEqual(len(flagged), THRESHOLDS["max_false_alterations"], flagged)
+
+    def test_recorded_limits_stay_recorded(self) -> None:
+        """If a label here stops matching the screen, the screen changed:
+        update the label and the reference doc together."""
+        for case in alteration_cases("known-miss"):
+            with self.subTest(case=case["id"]):
+                self.assertEqual([], self._flags(case))
+        flagged = (alteration_cases("synonym-swap") + alteration_cases("known-false-flag")
+                   + [c for c in CASES if c.get("alteration") == "synonym-swap"])
+        for case in flagged:
+            with self.subTest(case=case["id"]):
+                self.assertTrue(self._flags(case))
+
+    def test_a_swap_named_on_both_sides_is_acknowledged(self) -> None:
+        case = next(c for c in CASES if c["id"] == "supported-govulncheck-negative")
+        evidence = [{"kind": "web", "excerpt": case["excerpt"]}]
+
+        def state(rationale: str) -> str:
+            finding = {"title": case["claim"],
+                       "support_review": {"stance": "supports", "rationale": rationale}}
+            return claim_support.review_claim_support(finding, evidence)["state"]
+
+        self.assertEqual("qualified", state("the excerpt says govulncheck emits no CVSS"))
+        self.assertEqual("attested", state("'emit' restates the excerpt's 'report': same output"))
+
+    def test_an_addition_cannot_be_acknowledged(self) -> None:
+        case = next(c for c in alteration_cases("altered") if c["id"] == "found-scope-existing")
+        finding = {"title": case["claim"],
+                   "support_review": {"stance": "supports",
+                                      "rationale": "existing modules: the excerpt covers existing modules"}}
+        review = claim_support.review_claim_support(finding, [{"kind": "web", "excerpt": case["excerpt"]}])
+        self.assertEqual("qualified", review["state"])
+        self.assertIn("changes its words", " ".join(claim_support.support_reasons(review)))
+
+    def test_role_reversal_is_flagged_but_voice_change_is_not(self) -> None:
+        # The voice change is a positive control, not a guard: the matcher
+        # aligns its single-word roles without mirroring them.
+        excerpt = "In mutual TLS, the server also requests a certificate from the client during the handshake."
+        reversed_roles = "In mutual TLS, the client also requests a certificate from the server during the handshake."
+        self.assertTrue(claim_support.altered_wording(reversed_roles, [excerpt]))
+        self.assertEqual([], claim_support.altered_wording(
+            "The goroutine is preempted by the scheduler at a safe point.",
+            ["The scheduler preempts the goroutine at a safe point."]))
+
+    def test_dropping_a_modal_is_flagged_but_trimming_is_not(self) -> None:
+        self.assertEqual(["-can"], claim_support.altered_wording(
+            "The client retries failed idempotent requests automatically.",
+            ["The client can retry failed idempotent requests automatically."]))
+        self.assertEqual([], claim_support.altered_wording(
+            "CREATE INDEX CONCURRENTLY does not take an exclusive lock.",
+            ["CREATE INDEX CONCURRENTLY does not block writes and does not take an exclusive lock."]))
+
+    def test_derived_numbers_exempt_changed_figures(self) -> None:
+        claim = "p99 latency fell by 60 ms after the change."
+        excerpt = "p99 latency fell from 90 ms to 30 ms after the change."
+        self.assertTrue(claim_support.altered_wording(claim, [excerpt]))
+        self.assertEqual([], claim_support.altered_wording(claim, [excerpt], derived_numbers=True))
+
+    def test_screen_feeds_the_verdict(self) -> None:
+        case = next(c for c in alteration_cases("altered") if c["id"] == "found-enabled-disabled")
+        finding = {"title": case["claim"],
+                   "support_review": {"stance": "supports",
+                                      "rationale": "the excerpt states the default directly"}}
+        review = claim_support.review_claim_support(finding, [{"kind": "web", "excerpt": case["excerpt"]}])
+        self.assertEqual("qualified", review["state"])
+        self.assertEqual(["disabled -> enabled"], review["screens"]["altered_wording"])
+
+
+class NumberForms(unittest.TestCase):
+    """The numeric screen read "1,000" as 1 and 000, and a page's "thirty"
+    as no number at all, so faithful claims lost High."""
+
+    def test_thousands_separator_is_one_number(self) -> None:
+        self.assertEqual([], claim_support.numeric_drift("Limit: 1,000 requests.", ["Limit: 1000 requests."]))
+        self.assertEqual([], claim_support.numeric_drift("Limit: 1000 requests.", ["Limit: 1,000 requests."]))
+        self.assertEqual(["8080", "9090"], claim_support.numbers_in("ports 8080,9090"))
+
+    def test_excerpt_number_words_back_digits(self) -> None:
+        self.assertEqual([], claim_support.numeric_drift("Grace period: 30 seconds.", ["a grace period of thirty seconds"]))
+        self.assertEqual([], claim_support.numeric_drift("It took 41 seconds.", ["It took forty-one seconds."]))
+        self.assertEqual(["60"], claim_support.numeric_drift("Grace period: 60 seconds.", ["a grace period of thirty seconds"]))
 
 
 if __name__ == "__main__":

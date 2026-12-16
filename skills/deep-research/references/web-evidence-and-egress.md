@@ -45,6 +45,26 @@ Hashes make the result auditable; they are not a signature. A serialized copy
 of the same fields is not reusable as proof that a later process executed the
 fetch.
 
+Live verification reads the whole page: the 512 KB download cap and the
+15,000-character extraction cap apply to authoring fetches only. The excerpt
+match folds typographic variants (curly quotes, dashes, non-breaking spaces,
+backticks) on both sides, so neither a long page nor its rendering rejects a
+correct quote; the word sequence must still match exactly.
+
+## Budget Ledger
+
+The ledger `plan --output` creates is an operational, concurrency-safe
+constraint, not a tamper-proof audit log. It cannot account for tool calls that
+bypass both the bundled commands and `reserve-budget`. `plan` refuses to
+overwrite an existing ledger, but a second `plan` to a new path starts a fresh
+allowance: the ceiling is per ledger, not per question. Artifacts stamped with
+the first ledger's `session_id` are refused under the second, so nothing is
+double-counted, and the budget line in a report always describes the run that
+produced its evidence. If you restart, say so under Gaps & Limitations and
+report the ledger actually used. When a report is the deliverable, prefer one
+`report --live-web` over `validate --live-web` followed by `report --live-web`,
+which fetches every cited page twice.
+
 ## Public-Network-Only Policy
 
 Before any connection:

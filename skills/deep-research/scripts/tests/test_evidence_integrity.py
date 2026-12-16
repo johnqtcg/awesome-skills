@@ -250,6 +250,19 @@ class TestExecutableModeStateMachine(unittest.TestCase):
          "web", "standard", "several claims are not a single fact"),
         ("The MySQL 8.0 manual and the 5.7 manual disagree about the default of innodb_autoinc_lock_mode; which is right?",
          "web", "standard", "default research task"),
+        # Rows marked ** routed against the table in the 2026-12-16 review, one
+        # per class: an opening "verify", three options with no conjunction, a
+        # live-system decision, and an artifact the user owns.
+        ("verify this claim: SQLite allows concurrent writers in WAL mode", "web", "quick",
+         "single factual question **"),
+        ("调研一下主流的分布式事务方案（Seata、DTM、本地消息表），给出对比和推荐", "web", "deep",
+         "multi-vendor decision **"),
+        ("Should we enable TLS 1.0 fallback on the production payment gateway?", "web", "deep",
+         "production-impacting decision **"),
+        ("The PostgreSQL docs and our migration script disagree on the lock ALTER TABLE takes; which is right?",
+         "hybrid", "standard", "hybrid: external evidence is part of the question **"),
+        ("Compare Kafka, Pulsar and Redpanda for our event bus migration, with sources", "web", "deep",
+         "a project the user owns is not code to read"),
     )
 
     def test_routing_follows_the_skill_md_mode_table(self) -> None:

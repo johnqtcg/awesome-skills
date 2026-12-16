@@ -236,6 +236,34 @@ class SubcommandSmokeTests(unittest.TestCase):
         self.assertEqual(1, payload["reserved"])
 
 
+class PlanRoutingNotice(unittest.TestCase):
+    """The caller chooses kind and mode; a keyword guess is always announced."""
+
+    def _plan(self, *flags: str) -> str:
+        import contextlib
+        import io
+
+        with tempfile.TemporaryDirectory() as tmp:
+            args = deep_research.build_parser().parse_args(
+                ["plan", "--request", "Should we enable TLS 1.0 fallback in production?",
+                 "--output", str(Path(tmp) / "plan.json"), *flags]
+            )
+            err = io.StringIO()
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
+                self.assertEqual(0, int(args.func(args)))
+            return err.getvalue()
+
+    def test_explicit_choice_prints_no_notice(self) -> None:
+        self.assertEqual("", self._plan("--research-kind", "web", "--mode", "deep"))
+
+    def test_each_guessed_decision_is_named(self) -> None:
+        both = self._plan()
+        self.assertIn("--research-kind and --mode not given", both)
+        only_kind = self._plan("--mode", "deep")
+        self.assertIn("--research-kind not given", only_kind)
+        self.assertNotIn("--mode not given", only_kind)
+
+
 class QuickCheckOneShotTests(unittest.TestCase):
     """The Quick collection path must stay one command with every gate intact."""
 
@@ -244,7 +272,11 @@ class QuickCheckOneShotTests(unittest.TestCase):
         self.addCleanup(self._tmp.cleanup)
         self.workdir = Path(self._tmp.name) / "qc"
 
-    def _run(self, url: str = "https://go.dev/doc/database/manage-connections") -> int:
+    def _run(
+        self,
+        url: str = "https://go.dev/doc/database/manage-connections",
+        request: str = "What does SetMaxOpenConns do?",
+    ) -> int:
         captured = deep_research.ContentResult(
             url=url,
             final_url=url,
@@ -258,7 +290,7 @@ class QuickCheckOneShotTests(unittest.TestCase):
         parser = deep_research.build_parser()
         args = parser.parse_args([
             "quick-check",
-            "--request", "What does SetMaxOpenConns do?",
+            "--request", request,
             "--claim", "SetMaxOpenConns caps open connections.",
             "--url", url,
             "--workdir", str(self.workdir),
@@ -317,6 +349,52 @@ class QuickCheckOneShotTests(unittest.TestCase):
         self.assertEqual("report", parsed.cmd)
         self.assertTrue(parsed.live_web)
         self.assertTrue(parsed.session, "--live-web recipe must carry --session")
+
+    def test_printed_command_survives_a_question_with_shell_characters(self) -> None:
+        """The question used to be quoted with Python repr: with both quote
+        kinds bash saw an unterminated string, and with only an apostrophe repr
+        switched to double quotes, where `$` and backticks expand."""
+        import contextlib
+        import io
+        import shlex
+
+        question = """Is Go's "http.Client" `$GOPATH`-aware?"""
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            self.assertEqual(0, self._run(request=question))
+        printed = [
+            line.strip()
+            for line in buf.getvalue().splitlines()
+            if line.strip().startswith("python3 ")
+        ]
+        self.assertEqual(1, len(printed), buf.getvalue())
+        try:
+            argv = shlex.split(printed[0])
+        except ValueError as exc:
+            self.fail(f"printed command is not valid shell ({exc}): {printed[0]}")
+        script = Path(argv[1])
+        self.assertTrue(script.is_absolute(), argv[1])
+        self.assertTrue(script.is_file(), argv[1])
+        parsed = deep_research.build_parser().parse_args(argv[2:])
+        self.assertEqual(question, parsed.question)
+
+    def test_untouched_skeleton_is_not_an_attestation(self) -> None:
+        """The template used to pre-fill `stance: supports`, so leaving it as
+        written was the passing value."""
+        self._run()
+        template = json.loads(
+            (self.workdir / "findings.template.json").read_text(encoding="utf-8")
+        )
+        finding = template["findings"][0]
+        # Checked directly as well: with the placeholder rationale the verdict
+        # below is `unreviewed` even if the stance were `supports` again.
+        valid = sys.modules[deep_research.review_claim_support.__module__].VALID_STANCES
+        self.assertNotIn(finding["support_review"]["stance"], valid)
+        review = deep_research.review_claim_support(
+            finding,
+            [{"kind": "web", "excerpt": "SetMaxOpenConns sets the maximum number of open connections."}],
+        )
+        self.assertEqual("unreviewed", review["state"])
 
     def test_unsafe_target_is_rejected_before_any_fetch(self) -> None:
         parser = deep_research.build_parser()

@@ -179,9 +179,17 @@ class TestExecutionModes(unittest.TestCase):
     def test_user_override(self):
         self.assertRegex(
             self.text,
-            r"(?i)user\s+explicitly\s+requests",
-            "Should allow user to override auto-selected mode",
+            r"(?i)a mode the user names wins",
+            "Should let the user's named mode win",
         )
+
+    def test_plan_example_passes_the_callers_choice(self):
+        """Keyword routing matched the tables on 7 of 20 held-out requests
+        (2026-12-16); the caller chooses, so the example must pass both."""
+        block = re.search(r"```bash\n(python3 \S+ plan \\.*?)```", self.text, re.S)
+        self.assertIsNotNone(block, "SKILL.md must show a plan example")
+        self.assertIn("--research-kind", block.group(1))
+        self.assertIn("--mode", block.group(1))
 
     def test_budget_per_mode(self):
         self.assertIn("5–10", self.text)
@@ -720,6 +728,26 @@ class TestDescriptionTriggers(unittest.TestCase):
         self.assertLessEqual(len(self.desc), 1536)
 
 
+class TestDocumentedRationalesAreSlots(unittest.TestCase):
+    """A `support_review` example copied as written must not pass as a review:
+    until 2026-12-16 the examples read "why this excerpt entails this claim",
+    which is longer than the rationale floor."""
+
+    def test_every_example_rationale_is_a_placeholder(self):
+        sys.path.insert(0, str(SKILL_ROOT / "scripts"))
+        from deep_research_lib.claim_support import rationale_is_reasoned
+
+        found = 0
+        for doc in [SKILL_MD] + sorted((SKILL_ROOT / "references").glob("*.md")):
+            for block in re.findall(r'"support_review"\s*:\s*\{[^}]*\}', _read(doc)):
+                rationale = re.search(r'"rationale"\s*:\s*"([^"]*)"', block)
+                if rationale:
+                    found += 1
+                    with self.subTest(doc=doc.name, rationale=rationale.group(1)):
+                        self.assertFalse(rationale_is_reasoned(rationale.group(1)))
+        self.assertGreaterEqual(found, 3)
+
+
 class TestNoGenericCommandPreapproval(unittest.TestCase):
     """Allow-list the only safe shape: the bundled script. `Bash(go test*)` also
     matched `go test -exec <any program>` and `Bash(git log*)` matched
@@ -737,8 +765,12 @@ class TestNoGenericCommandPreapproval(unittest.TestCase):
                 f"pre-approved rule is not a bundled subcommand: Bash({rule})",
             )
 
-    def test_body_does_not_claim_test_commands_are_preapproved(self):
-        self.assertNotRegex(_read(SKILL_MD), r"pre-approves only Go")
+    def test_no_doc_claims_test_commands_are_preapproved(self):
+        """Scoped to SKILL.md alone, this guard missed the same sentence in
+        test-receipt-schema.md for three months after the rule changed."""
+        for doc in [SKILL_MD] + sorted((SKILL_ROOT / "references").glob("*.md")):
+            with self.subTest(doc=doc.name):
+                self.assertNotRegex(_read(doc), r"pre-approves only|directly pre-approves")
 
 
 class TestSandboxWritablePaths(unittest.TestCase):

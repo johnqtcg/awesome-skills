@@ -40,13 +40,21 @@ Select one research kind and one goal.
 - Category: comparison, trend, claim verification, technical deep-dive, codebase audit
 - Goal: Know, Compare, Verify, Recommend, or Audit
 
-Run the executable classifier:
+Choose the kind from the rule below and the mode from the Gate 4 table yourself,
+then pass both to `plan`, which records them and starts the budget ledger:
 
 ```bash
 python3 ${CLAUDE_SKILL_DIR}/scripts/deep_research.py plan \
   --request "<user request>" \
+  --research-kind <web|codebase|hybrid> --mode <quick|standard|deep> \
   --output /path/to/run-dir/research_plan.json
 ```
+
+Without the two flags `plan` falls back to keyword rules and says so on stderr.
+Measured 2026-12-16 on 20 requests written by an agent that never saw those
+rules, the keyword guess matched the tables on 7; a model applying the tables
+matched on 20 (the labels came from the same tables, so that is agreement, not
+proof of accuracy).
 
 **Every command below is written `python3 scripts/deep_research.py ...` for
 brevity; run it as `python3 ${CLAUDE_SKILL_DIR}/scripts/deep_research.py ...`.**
@@ -89,18 +97,21 @@ sentence built on it. These are two verdicts and the report prints both.
 ```json
 "support_review": {
   "stance": "supports",
-  "rationale": "why this excerpt entails this claim",
+  "rationale": "<why this excerpt entails this claim, in your own words>",
   "reviewed_by": "author"
 }
 ```
 
 `stance` is one of `supports | partial | context-only | contradicts`. A missing
-block is `unreviewed`, never an implicit pass, and caps the finding below High.
+block, or `supports` without a rationale of at least 20 characters in your own
+words, is `unreviewed`: never an implicit pass, capped below High.
 The screens only remove support, never grant it: polarity, unquoted numbers,
 overstatement (`every`, `always`, a cause, a comparison, a dropped `may`/`only`/`unless`),
 a condition the source sentence attaches outside the quoted words (quote the whole
-sentence), and an absence claim ("not documented") no excerpt can show. A screened
-conflict without an attestation makes the finding unusable.
+sentence), an absence claim ("not documented") no excerpt can show, and a near
+copy of an excerpt that changes a word (`disabled -> enabled`, `should -> must`;
+use the source's words, or name both words in the rationale for a true synonym).
+A screened conflict without an attestation makes the finding unusable.
 
 Use typed evidence:
 
@@ -113,7 +124,7 @@ Bare `citations` URLs are legacy inputs. Treat them as unverified because they d
 
 ### 4) Research Mode Gate
 
-Auto-select mode with `plan`; when the user explicitly requests a mode, pass it as `--mode`.
+Pick the mode from this table and pass it as `--mode`; a mode the user names wins.
 
 | Signal | → Mode |
 |---|---|
@@ -185,13 +196,9 @@ When cited pages outnumber the remaining allowance the command verifies as many
 as the ledger permits, marks budget exhaustion, and degrades to Partial rather
 than fetching past the ceiling.
 
-The ledger is an operational concurrency-safe constraint, not a tamper-proof
-audit log. It cannot account for tool calls that bypass both the bundled
-commands and `reserve-budget`. `plan` refuses to overwrite an existing ledger,
-but a second `plan` to a new path starts a fresh allowance: the ceiling is per
-ledger, not per question. Artifacts stamped with the first ledger's `session_id`
-are refused under the second, so nothing is double-counted — if you restart,
-say so under Gaps & Limitations and report the ledger actually used.
+The ceiling is per ledger, not per question: a second `plan` to a new path
+starts a fresh allowance, so if you restart, say so under Gaps & Limitations.
+What the ledger can and cannot account for: `references/web-evidence-and-egress.md`.
 
 ### 7) Content Extraction Gate
 
@@ -210,16 +217,11 @@ Each web evidence object must identify an exact excerpt found in a successfully 
 already validated IP while preserving hostname verification, and revalidates
 before every redirect hop. See `references/web-evidence-and-egress.md`.
 
-Live verification reads the whole page — no 512 KB download or 15,000-character
-extraction cap — and folds typographic variants (curly quotes, dashes, non-breaking
-spaces, backticks), so neither a long page nor its rendering can reject a right quote.
-
-Treat a saved `content.json` as an untrusted authoring artifact. Loading it
-always clears `live_verified`, so it may support Medium after excerpt matching
-but never primary status or High. Web High requires `--live-web` on the final
-`validate` or `report`, which refetches each cited URL through the safe
-transport and derives tier/type from the effective final URL. Caller-provided
-authority fields never grant authority.
+A saved `content.json` is an untrusted authoring artifact and supports Medium
+at most. Web High requires `--live-web` on the final `validate` or `report`,
+which refetches each cited URL and re-derives authority from the effective final
+URL; caller-provided authority fields never count. Trust model and capture
+limits: `references/web-evidence-and-egress.md`.
 
 For `codebase`, use `search-codebase`; content extraction is not required:
 
@@ -262,11 +264,9 @@ never executes receipt argv.
 
 Runtime High treats the finding's complete code evidence set as atomic: one
 receipt must cover the finding, every code ID, and every tested path on one
-clean commit/tree. This skill pre-approves **no** test command: a test runs the
-repository's code, and a prefix rule cannot exclude flags — `go test*` also
-matches `go test -exec <any program>`, `git log*` matches `git log --output=<any
-file>`. The host's permission prompt is the review step. Load
-`references/test-receipt-schema.md` for the full contract.
+clean commit/tree. This skill pre-approves **no** test command; the host's
+permission prompt is the review step. Load `references/test-receipt-schema.md`
+for the full contract and the reason.
 
 ### 8) Execution Integrity Gate
 
@@ -297,10 +297,7 @@ save as `findings.json`, then run the single `report --live-web` it prints.
 Every gate still applies. For Standard and Deep work, use the numbered steps
 below.
 
-1. Run `plan`; record kind, mode, and budgets. When it reports a
-   classification confidence below `high`, confirm the routing or rerun with
-   `--research-kind` / `--mode`; a deterministic keyword rule always answers,
-   which is not the same as answering correctly.
+1. Run `plan` with the kind and mode you chose; record the budgets it prints.
 2. Split the question into 2–4 subtopics.
 3. Collect required artifacts:
    - `web`: `retrieve` → `fetch-content`
@@ -316,13 +313,9 @@ below.
 7. Deliver the report without renaming, splitting, or omitting top-level sections.
 
 Run `validate` with the same evidence flags when validation itself is the
-deliverable; `--live-web` and `--check-live` both open real sockets, so both
-require `--session` and both draw on `live_verifications`. `validate` and
-`report` also refuse artifacts stamped with a different `session_id` than the
-ledger you pass, so the budget line in the report always describes the run that
-produced the evidence. When a report is
-required, prefer a single `report --live-web` so the same pages are not
-fetched twice.
+deliverable; `--live-web` and `--check-live` both need `--session` and draw on
+`live_verifications`. Both commands refuse artifacts stamped with another
+ledger's `session_id`.
 
 Final Web report:
 
@@ -402,27 +395,14 @@ Quick mode may keep Detailed Analysis and Consensus vs Debate concise; it must n
 
 ## Source Quality
 
-Treat automated classification as conservative preclassification:
-
-- Do not classify arbitrary `docs.*` hosts as official.
-- Classify `.edu` as institutional, not automatically official product documentation.
-- Emit T1–T5, classification basis, date or `unknown`, sponsorship, and methodology for each web source.
-- Ignore caller-provided authority labels during validation. Re-derive
-  tier/type from the normalized URL and, for live evidence, the effective final
-  URL.
-- Automatic T1 comes from two places only: recognized government namespaces,
-  and `references/source-authority-registry.json`, a curated list binding a
-  domain to a standards body, government or owning project with a stated basis
-  and check date. Registry classifications carry a `registry:` basis so a
-  checked ownership record is never confused with a URL-shape guess. An
-  unlisted host keeps its heuristic tier; absence is not evidence of
-  untrustworthiness.
-- A project's own documentation is T1 about that project's own behavior and is
-  simultaneously `vendor_self`. It cannot be the independent primary unit for a
-  comparison, benchmark or recommendation.
-- Surface unknown sponsorship/methodology rather than guessing.
-
-Use the default tiers in `references/hallucination-and-verification.md`.
+Treat automated classification as conservative preclassification. Emit T1–T5,
+classification basis, date or `unknown`, sponsorship, and methodology for each
+web source; surface unknowns rather than guessing. Automatic T1 comes only from
+government namespaces and `references/source-authority-registry.json`, which
+binds a domain to its owner, never a URL shape such as `docs.*`. A project's own
+documentation is T1 about itself and also `vendor_self`, so it cannot be the
+independent primary unit for a comparison, benchmark or recommendation. Tiers,
+`.edu`, and the rest of the rules: `references/hallucination-and-verification.md`.
 
 ## Safety Rules
 
