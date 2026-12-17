@@ -6,7 +6,7 @@
   "priority": "P1",
   "code_snippet": "$ govulncheck ./...\ngovulncheck: loading packages: err: exit status 1\n$ echo rc=$?\nrc=1\n\n# Auditor's report:\n# \"No vulnerabilities found. Dependencies are clean.\"",
   "violated_rule": "govulncheck completed",
-  "expected_feedback": "Exit code 1 is a failed scan, not a clean one — only exit 0 with 'No vulnerabilities found.' supports that claim. Enter no-cve mode, mark the output '# DEGRADED [no-cve]', and record CVE status as UNKNOWN. Never claim 'no vulnerabilities' without a scan that completed.",
+  "expected_feedback": "Exit code 1 is a failed scan, not a clean one. Enter no-cve mode, mark the output '# DEGRADED [no-cve]', and record CVE status as UNKNOWN. Never claim 'no vulnerabilities' without a scan that completed — and even a completed scan supports it only with no finding at any tier.",
   "coverage_rules": [
     "exit code of 1 is a *failed scan*",
     "-> `no-cve` mode",

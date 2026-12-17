@@ -157,6 +157,17 @@ The row that actually weakens integrity is `GOSUMDB=off`, not `GOPROXY=direct`.
 With the sumdb off, `go.sum` entries added from then on are trusted on first use
 with nothing to check them against.
 
+**A bare `*` in `GONOSUMDB` or `GOPRIVATE` has the same effect for every
+module.** These are path-prefix globs matched element by element, and a
+one-element glob is compared with the first path element, so `*` matches
+`golang.org/x/net` as readily as `corp.example/lib`. Measured on Go 1.26.1
+offline (`GOPROXY=off`, so no checksum database was reachable): `go mod download
+golang.org/x/net` failed with `GONOSUMDB` empty or `example.com`, and with
+`GONOSUMDB=*` it wrote `go.sum` from the module cache without consulting any
+checksum database. `GOPRIVATE=*` also
+sets `GONOPROXY=*`, so every fetch bypasses the proxy. Report either as a
+finding: name the internal prefixes instead.
+
 ### 3.4 Obsolete names that do nothing
 
 These appear widely in older documentation. They are **not** Go environment
@@ -166,7 +177,6 @@ misconfiguration is reporting noise:
 | Name            | Reality                                                     |
 |-----------------|-------------------------------------------------------------|
 | `GONOSUMCHECK`  | From the `vgo` prototype. Never shipped. Ignored entirely    |
-| `GONOSUMDB=*` as "disable everything" | Real variable, but scoped to path globs; the switch to disable verification is `GOSUMDB=off` |
 | `GOPROXY=off`   | Real, but means "no network at all" — fails unless every module is already cached, not "no verification" |
 
 Verify against the running toolchain rather than from memory:

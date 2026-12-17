@@ -25,8 +25,9 @@ run "[1/5] Fact linter (commands, flags, env vars, framing)" \
 run "[2/5] Linter mutation tests (every rule must kill its own defect)" \
   python3 -m pytest "${TEST_DIR}/test_doc_lint.py" -q
 
-run "[3/5] govulncheck recipe tests (jq extracted from the docs, executed)" \
-  python3 -m pytest "${TEST_DIR}/test_govulncheck_recipes.py" -q
+run "[3/5] Recipe and fact tests (doc commands executed; go-command facts pinned)" \
+  python3 -m pytest "${TEST_DIR}/test_govulncheck_recipes.py" \
+                    "${TEST_DIR}/test_go_module_facts.py" -q
 
 run "[4/5] Structure + golden scenario tests" \
   python3 -m pytest "${TEST_DIR}/test_skill_contract.py" \

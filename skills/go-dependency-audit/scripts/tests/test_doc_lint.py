@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import importlib.util
 import pathlib
+import re
 import sys
 
 import pytest
@@ -156,13 +157,32 @@ MUTATIONS: list[tuple[str, str, str, str]] = [
     (
         # The exact defect that shipped: -C after another flag, exit 2.
         "DA016", "multi-module.md",
-        'go -C "$dir" mod tidy -diff                      # gate 10 (Go 1.23+)',
+        'go mod tidy -C "$dir" -diff                      # gate 10 (Go 1.23+)',
         'go mod tidy -diff -C "$dir"                      # gate 10 (Go 1.23+)',
     ),
     (
         "DA016", "multi-module.md",
-        'go -C "$dir" list -mod=readonly -m all           # gate 4',
+        'go list -C "$dir" -mod=readonly -m all           # gate 4',
         'go list -mod=readonly -C "$dir" -m all           # gate 4',
+    ),
+    (
+        # The grant that shipped until 2026-12-17: its first `*` swallowed a
+        # whole `go list -e -mod=mod` command (DA008 fires too, on that attack).
+        "DA018", "SKILL.md",
+        "Bash(go list -C *)",
+        "Bash(go -C * list -mod=readonly*)",
+    ),
+    (
+        # Only DA018 sees this one: no forbidden command happens to fit it.
+        "DA018", "SKILL.md",
+        "Bash(go mod verify*)",
+        "Bash(go * verify*)",
+    ),
+    (
+        # A `*` glued to `-diff` admits `-diff=false`, a real tidy.
+        "DA008", "SKILL.md",
+        "Bash(go mod tidy -diff)",
+        "Bash(go mod tidy -diff*)",
     ),
     (
         "DA017", "SKILL.md",
@@ -336,11 +356,88 @@ class TestPinnedFactsAgainstLiveTools:
         """The narrowed claim must still hold for what actually matters."""
         patterns = lint.parse_allowed_tools(_doc("SKILL.md"))
         for cmd in ("go get golang.org/x/net@latest", "go mod tidy",
+                    "go mod tidy -diff=false", "go mod tidy -C ./worker",
                     "go env -w GOFLAGS=-mod=mod", "go list -mod=mod ./...",
                     "git checkout go.mod go.sum", "git restore go.mod",
                     "git reset --hard", "go work init"):
             hits = [p for p in patterns if lint._pattern_permits(p, cmd)]
             assert not hits, f"Bash({hits}) auto-approves {cmd!r}"
+
+    def test_module_writes_by_a_later_flag_are_pinned_as_known_approved(self):
+        """A later `-mod=mod` / `-json=false` turns an approved read into a write.
+
+        Each entry was measured to rewrite go.mod (Go 1.26.1). An anchored grant
+        cannot exclude a flag that follows it, so the honest claim is that these
+        ARE approved and that the gate 2/11 snapshot detects them. Asserting
+        that they are approved makes a change in the surface visible.
+        """
+        patterns = lint.parse_allowed_tools(_doc("SKILL.md"))
+        for cmd in lint.MODULE_WRITES_BY_A_LATER_FLAG:
+            hits = [p for p in patterns if lint._pattern_permits(p, cmd)]
+            assert hits, (
+                f"{cmd!r} is no longer auto-approved — if that was deliberate, "
+                f"move it out of MODULE_WRITES_BY_A_LATER_FLAG and narrow the "
+                f"UNCHECKED_BY_DESIGN entry and SKILL.md S1.3"
+            )
+
+    def test_coverage_declares_the_later_flag_gap(self):
+        blob = " ".join(lint.COVERAGE["UNCHECKED_BY_DESIGN"])
+        assert "MODULE_WRITES_BY_A_LATER_FLAG" in blob
+        assert "go list -mod=readonly" in _doc("SKILL.md").replace("\n", " "), (
+            "SKILL.md S1.3 no longer states the later-flag gap"
+        )
+
+    def test_middle_wildcard_attacks_are_not_auto_approved(self):
+        """Each attack fits the tail of a `go -C *` grant this skill used to ship."""
+        patterns = lint.parse_allowed_tools(_doc("SKILL.md"))
+        for attack in ("go -C . list -e -mod=mod ./... list -mod=readonly",
+                       "go -C . list -e -mod=mod all mod why",
+                       "go -C . list -e -mod=mod all mod graph"):
+            assert attack in lint.FORBIDDEN_IN_ALLOWED_TOOLS
+            hits = [p for p in patterns if lint._pattern_permits(p, attack)]
+            assert not hits, f"Bash({hits}) auto-approves {attack!r}"
+
+    def test_every_multi_module_command_is_approved_or_declared(self):
+        """Derived from the doc, not from a second hand-kept list.
+
+        Each documented go / govulncheck / git command in multi-module.md is
+        either auto-approved, or listed in DELIBERATELY_PROMPTED, and a listed
+        one must really NOT be approved — otherwise the doc's "expect a prompt"
+        is false in the other direction.
+        """
+        patterns = lint.parse_allowed_tools(_doc("SKILL.md"))
+        prompted = {" ".join(c.split()) for c in lint.DELIBERATELY_PROMPTED}
+        for c in lint.DELIBERATELY_PROMPTED:
+            hits = [p for p in patterns if lint._pattern_permits(p, c)]
+            assert not hits, f"DELIBERATELY_PROMPTED {c!r} is approved by {hits}"
+        seen = set()
+        for block in lint.parse_blocks(_doc("multi-module.md")):
+            if block.is_wrong_example:
+                continue
+            joined = "\n".join(block.lines).replace("\\\n", " ")
+            for line in joined.splitlines():
+                code = line.split(" #", 1)[0].strip().removeprefix("$ ").strip()
+                code = " ".join(code.replace('"$dir"', "./worker")
+                                .replace("$dir", "./worker").split())
+                if not code or code.startswith("#"):
+                    continue
+                if code.startswith("("):
+                    assert code in prompted, f"undeclared subshell form: {code!r}"
+                    seen.add(code)
+                    continue
+                for seg in re.split(r"\s*(?:\|\||&&|;|\|)\s*", code):
+                    head = seg.removeprefix("GOWORK=off ").split(" ", 1)[0]
+                    if head not in ("go", "govulncheck", "git", "go-licenses"):
+                        continue
+                    if seg in prompted:
+                        seen.add(seg)
+                        continue
+                    hits = [p for p in patterns if lint._pattern_permits(p, seg)]
+                    assert hits, (f"multi-module.md documents {seg!r}, which is "
+                                  f"neither auto-approved nor DELIBERATELY_PROMPTED")
+        assert seen == prompted, (
+            f"DELIBERATELY_PROMPTED entries the doc no longer shows: "
+            f"{sorted(prompted - seen)}")
 
     def test_no_pattern_starts_with_a_wildcard(self):
         for p in lint.parse_allowed_tools(_doc("SKILL.md")):

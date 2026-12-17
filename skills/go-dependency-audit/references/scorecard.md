@@ -60,8 +60,11 @@ prefix actually present in `go.mod`; a partial pattern leaks the ones it misses.
 
 ## 3 Hygiene (ratio >= 0.75)
 
-**H1. go.mod is tidy** — `go mod tidy -diff` empty. **N/A below Go 1.23**, where
-the flag does not exist; do not substitute the mutating `go mod tidy`.
+**H1. go.mod is tidy** — `go mod tidy -diff` empty. **N/A only when the toolchain
+is older than Go 1.23** (`go version`), where the flag does not exist; do not
+substitute the mutating `go mod tidy`. The `go` line in go.mod does not decide
+this: a current toolchain runs the check on a module that declares an older
+language version.
 
 **H2. Every `replace` directive has a documented justification** — a rationale
 and a removal condition, next to the directive or in an issue it links to.

@@ -9,7 +9,7 @@ carries the demonstration.
 2. AE-2 Turning a licence observation into a legal verdict
 3. AE-3 Gating CI on an exit code `-json` always sets to 0
 4. AE-4 Rolling back with a command that destroys uncommitted work
-5. AE-5 Claiming "no vulnerabilities" from a scan that did not complete
+5. AE-5 Claiming "no vulnerabilities" from a failed or partial result
 6. AE-6 Treating `+incompatible` as harmless
 
 ---
@@ -91,19 +91,38 @@ go test ./...                          # on failure: stop and inspect the diff
 
 ---
 
-## 5 AE-5: Claiming "no vulnerabilities" from a scan that did not complete
+## 5 AE-5: Claiming "no vulnerabilities" from a failed or partial result
 
 ```
-# WRONG
+# WRONG — the scan failed
 $ govulncheck ./...
 govulncheck: loading packages: ... (exit 1)
 "No vulnerabilities found — dependencies are clean."
-// Exit 1 is a failed scan. Only exit 0 with "No vulnerabilities found."
-// supports that claim.
+// Exit 1 is a failed scan, not a clean one.
 
 # RIGHT
 # DEGRADED [no-cve]: govulncheck exited 1 (package load failure).
 # CVE status is UNKNOWN. This audit cannot assert presence or absence.
+```
+
+```
+# WRONG — the scan completed, but only the reachable tier is empty
+$ govulncheck ./...                  (exit 0)
+=== Symbol Results ===
+
+No vulnerabilities found.
+
+Your code is affected by 0 vulnerabilities.
+This scan also found 0 vulnerabilities in packages you import and 48
+vulnerabilities in modules you require, but your code doesn't appear to call
+these vulnerabilities.
+"No vulnerabilities found — dependencies are clean."
+// Under the header the sentence means "nothing called". The 48 required-only
+// findings are real.
+
+# RIGHT
+# E1 0 · E2 0 · E3 48, from `govulncheck -format json` classified with the jq in
+# govulncheck-patterns.md §5. Nothing reachable; the 48 go in S9.3 at P3.
 ```
 
 ---
@@ -119,7 +138,8 @@ require github.com/uber/jaeger-client-go v2.29.1+incompatible
 // +incompatible means the module published v2+ tags without a module-aware
 // go.mod. The go command therefore treats v2.29.1+incompatible as part of the
 // SAME module as v1.x — not as a separate /v2 module. MVS sees it and compares
-// it, so `go get -u` may upgrade you across a major version automatically,
-// "even though it may break the build" (Go modules reference). Track as P2 with
-// a migration plan to a /vN path or an alternative library.
+// it. Because the requirement is already +incompatible, `go get -u` moves it to
+// the highest +incompatible tag, across major versions, "even though it may
+// break the build" (Go modules reference). Track as P2 with a migration plan to
+// a /vN path or an alternative library.
 ```

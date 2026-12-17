@@ -8,6 +8,19 @@
   }
 }
 {
+  "SBOM": {
+    "go_version": "go1.26.1",
+    "modules": [
+      {
+        "path": "example.com/clean"
+      }
+    ],
+    "roots": [
+      "example.com/clean"
+    ]
+  }
+}
+{
   "progress": {
     "message": "Scanning your code and 42 packages across 7 dependent modules for known vulnerabilities..."
   }

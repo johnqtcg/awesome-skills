@@ -170,10 +170,18 @@ So MVS does *not* overlook these versions. It compares and selects them like any
 others — because as far as the toolchain is concerned they belong to one module
 path. Consequences:
 
-1. **A routine `-u` can cross a major version.** A module at `v1.5.2` can be
-   upgraded straight to `v4.1.2+incompatible` with no `/vN` import-path change to
-   signal that anything happened. This is the concrete risk; "MVS can't see it"
-   is both wrong and less alarming than the truth.
+1. **A routine `-u` can cross a major version.** A requirement that is already
+   `+incompatible` moves to the highest `+incompatible` tag (`v2.0.0` to
+   `v4.1.2+incompatible`) with no `/vN` import-path change to signal that
+   anything happened. A `v1.x` requirement makes the same jump only when the
+   module's latest v0/v1 release has no `go.mod`; when that release has one, the
+   go command skips the `+incompatible` tags (Go 1.14+, golang/go#34165; see
+   `filterVersions` in `cmd/go/internal/modload/query.go`). Measured on Go 1.26.1
+   against a local proxy: `v1.5.2` stayed on v1 when `v1.6.0` had a `go.mod`, and
+   went to `v4.1.2+incompatible` when it did not. A dependency that requires a
+   higher `+incompatible` version raises yours through MVS either way. This is
+   the concrete risk; "MVS can't see it" is both wrong and less alarming than
+   the truth.
 2. **Resolution shifts if the maintainer modularises later** — once a real
    `go.mod` with a `/vN` path exists, the `+incompatible` line stops being an
    upgrade target and becomes a separate module.

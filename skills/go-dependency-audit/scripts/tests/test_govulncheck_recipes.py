@@ -17,6 +17,7 @@ import json
 import os
 import pathlib
 import re
+import shlex
 import shutil
 import subprocess
 import textwrap
@@ -273,6 +274,193 @@ class TestAgainstRealScanOutput:
             m and not m.startswith("example.com") and "/" not in (m or "x/")
             for m in modules
         ), f"no stdlib finding in the real scan; modules seen: {sorted(m or '' for m in modules)}"
+
+
+# ── Clean verdict, against recorded runs ──────────────────────────────────
+
+# Recorded 2026-12-17 with govulncheck v1.1.4 and Go 1.26.1 (vuln DB modified
+# 2026-12-16T21:59:06Z), in one module `example.com/c` whose main is empty, so
+# nothing is called and every finding is a standard-library one at E3:
+#   real_default_text_none_called.txt  `govulncheck ./...`                exit 0
+#   real_scan_none_called.json         `govulncheck -format json ./...`   exit 0
+#                                      (osv and progress messages dropped for
+#                                      size; config, SBOM, findings verbatim)
+#   real_no_pattern_text.txt           `govulncheck`                      exit 0
+#   real_no_pattern.json               `govulncheck -format json`         exit 0
+#   real_version_flag_text.txt         `govulncheck -version`             exit 0
+NONE_CALLED_TEXT = FIXTURES / "real_default_text_none_called.txt"
+NONE_CALLED_JSON = FIXTURES / "real_scan_none_called.json"
+NO_PATTERN_TEXT = FIXTURES / "real_no_pattern_text.txt"
+NO_PATTERN_JSON = FIXTURES / "real_no_pattern.json"
+VERSION_TEXT = FIXTURES / "real_version_flag_text.txt"
+
+NO_VULNS = "No vulnerabilities found."
+SYMBOL_HEADER = "=== Symbol Results ==="
+OTHER_COUNTS_RE = re.compile(
+    r"This\s+scan\s+also\s+found\s+(\d+)\s+vulnerabilit\w+\s+in\s+packages\s+you"
+    r"\s+import\s+and\s+(\d+)\s+vulnerabilit\w+\s+in\s+modules\s+you\s+require")
+
+
+def extract_clean_verdict_program() -> str:
+    """Pull the clean-verdict jq filter out of the reference document."""
+    text = REF.read_text(encoding="utf-8")
+    m = re.search(r"```bash\njq -rs '\n(.*?)' out\.json\n```", text, re.DOTALL)
+    assert m, "clean-verdict `jq -rs '...' out.json` block not found in the reference"
+    program = m.group(1)
+    assert "CLEAN: no finding at any tier" in program, "extracted the wrong jq block"
+    return program
+
+
+def _jq_verdict(program: str, fixture: pathlib.Path) -> str:
+    proc = subprocess.run(["jq", "-rs", program, str(fixture)],
+                          capture_output=True, text=True, timeout=30)
+    assert proc.returncode == 0, proc.stderr
+    return proc.stdout.strip()
+
+
+class TestRecordedTextOutput:
+    """What the text output does and does not tell you, on recorded runs."""
+
+    def test_reference_quotes_the_recording_verbatim(self):
+        text = REF.read_text(encoding="utf-8")
+        m = re.search(r"### Default scan, nothing called \(recorded run\)\n\n```\n"
+                      r"(.*?)```", text, re.DOTALL)
+        assert m, "the recorded default run is no longer quoted in §4"
+        assert m.group(1) == NONE_CALLED_TEXT.read_text(encoding="utf-8"), (
+            "the §4 sample drifted from the recorded output it claims to quote"
+        )
+
+    def test_the_sentence_sits_beside_required_only_findings(self):
+        """`No vulnerabilities found.` + exit 0 while E3 is non-empty."""
+        text = NONE_CALLED_TEXT.read_text(encoding="utf-8")
+        assert SYMBOL_HEADER in text and NO_VULNS in text
+        assert "Your code is affected by 0 vulnerabilities." in text
+        m = OTHER_COUNTS_RE.search(text)
+        assert m, "summary sentence with the E2/E3 counts not found"
+        tiers = classify_tiers(_stream_objects(
+            NONE_CALLED_JSON.read_text(encoding="utf-8")))
+        got = (len(tiers["e1_called"]), len(tiers["e2_imported"]),
+               len(tiers["e3_required"]))
+        assert got == (0, int(m.group(1)), int(m.group(2))), (
+            f"JSON tiers {got} disagree with the text summary of the same scan"
+        )
+        assert got[2] > 0, "the recording must keep its non-empty E3 tier"
+
+    def test_default_text_names_no_e2_or_e3_finding(self):
+        """Their IDs are only in JSON or `-show verbose` output."""
+        text = NONE_CALLED_TEXT.read_text(encoding="utf-8")
+        assert "=== Package Results ===" not in text
+        assert "=== Module Results ===" not in text
+        assert not re.search(r"GO-\d{4}-\d{4}", text)
+
+    @pytest.mark.parametrize("fixture", [NO_PATTERN_TEXT, VERSION_TEXT],
+                             ids=["no-pattern", "version-flag"])
+    def test_runs_that_scanned_nothing_print_the_same_sentence(self, fixture):
+        text = fixture.read_text(encoding="utf-8")
+        assert NO_VULNS in text
+        assert SYMBOL_HEADER not in text and "affected by" not in text
+
+    def test_no_pattern_json_has_zero_findings_and_no_sbom(self):
+        """Why the verdict needs the SBOM check: a findings count alone says 0."""
+        kinds = [next(iter(o)) for o in _stream_objects(
+            NO_PATTERN_JSON.read_text(encoding="utf-8"))]
+        assert kinds == ["config"], kinds
+
+
+@pytest.mark.skipif(jq_missing, reason="jq not installed")
+class TestDocumentedCleanVerdict:
+    """The jq in §5 "Clean verdict", extracted from the doc and executed."""
+
+    @pytest.mark.parametrize("fixture,verdict", [
+        (NONE_CALLED_JSON, "FINDINGS"),
+        (REAL_SCAN, "FINDINGS"),
+        (NO_PATTERN_JSON, "NOT A SCAN"),
+        (FIXTURES / "clean.json", "CLEAN"),
+    ], ids=["recorded-e3-only", "recorded-x-net", "recorded-no-pattern",
+            "synthetic-clean"])
+    def test_verdict(self, fixture, verdict):
+        got = _jq_verdict(extract_clean_verdict_program(), fixture)
+        assert got.startswith(verdict + ":"), f"{fixture.name}: {got!r}"
+
+    def test_the_sbom_check_is_load_bearing(self):
+        """Without it, a run that scanned nothing reads as CLEAN."""
+        program = extract_clean_verdict_program()
+        sbom_test = "([.[].SBOM // empty | .roots[]?] | length) == 0"
+        assert program.count(sbom_test) == 1
+        weakened = program.replace(sbom_test, "false")
+        assert _jq_verdict(weakened, NO_PATTERN_JSON).startswith("CLEAN:")
+        assert _jq_verdict(program, NO_PATTERN_JSON).startswith("NOT A SCAN:")
+
+
+# ── Manifest snapshot command ─────────────────────────────────────────────
+
+SNAPSHOT_RE = re.compile(r"(git status --porcelain -- [^`\n]+)")
+git_missing = shutil.which("git") is None
+
+
+def documented_snapshot_commands() -> list[str]:
+    """Every multi-module snapshot command, as SKILL.md and the reference print it."""
+    cmds = []
+    for path in (SKILL_DIR / "SKILL.md", SKILL_DIR / "references" / "multi-module.md"):
+        for line in path.read_text(encoding="utf-8").splitlines():
+            m = SNAPSHOT_RE.search(line)
+            if m:
+                cmds.append(m.group(1).strip().rstrip("."))
+    assert len(cmds) >= 2, f"expected the snapshot in SKILL.md and multi-module.md: {cmds}"
+    return cmds
+
+
+@pytest.mark.skipif(git_missing, reason="git not installed")
+class TestManifestSnapshotCommand:
+    """Run the documented snapshot in a repo where the ROOT go.mod changed."""
+
+    @pytest.fixture
+    def repo(self, tmp_path):
+        env = {**os.environ, "GIT_CONFIG_GLOBAL": os.devnull,
+               "GIT_CONFIG_NOSYSTEM": "1"}
+        files = {"go.mod": "module a\n", "worker/go.mod": "module b\n",
+                 "worker/go.sum": "", "README.md": "x\n"}
+        for rel, body in files.items():
+            (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
+            (tmp_path / rel).write_text(body, encoding="utf-8")
+
+        def git(*args):
+            proc = subprocess.run(["git", "-c", "user.email=t@example.com",
+                                   "-c", "user.name=t", *args], cwd=tmp_path,
+                                  capture_output=True, text=True, env=env)
+            assert proc.returncode == 0, proc.stderr
+            return proc.stdout
+
+        git("init", "-q")
+        git("add", ".")
+        git("commit", "-qm", "init")
+        for rel in files:
+            with open(tmp_path / rel, "a", encoding="utf-8") as fh:
+                fh.write("// changed\n")
+        return tmp_path, git
+
+    @staticmethod
+    def _listed(porcelain: str) -> set[str]:
+        return {line[3:] for line in porcelain.splitlines() if line.strip()}
+
+    @pytest.mark.parametrize("cmd", documented_snapshot_commands())
+    def test_documented_snapshot_lists_every_manifest(self, repo, cmd):
+        path, git = repo
+        argv = shlex.split(cmd)
+        assert argv[0] == "git"
+        assert self._listed(git(*argv[1:])) == {"go.mod", "worker/go.mod",
+                                                "worker/go.sum"}
+
+    def test_without_the_glob_prefix_the_root_go_mod_drops_out(self, repo):
+        """Pins the defect the `:(glob)` prefix fixes."""
+        path, git = repo
+        listed = self._listed(git("status", "--porcelain", "--",
+                                  "**/go.mod", "**/go.sum"))
+        assert "worker/go.mod" in listed
+        assert "go.mod" not in listed, (
+            "git now matches the root go.mod without :(glob) — the doc's warning "
+            "needs revisiting"
+        )
 
 
 # ── Live end-to-end (opt-in) ──────────────────────────────────────────────
@@ -543,20 +731,26 @@ class TestLiveMultiModuleEndToEnd:
 
     # ── -C placement ─────────────────────────────────────────────────────
 
-    @pytest.mark.parametrize("args", [
-        ("mod", "edit", "-json"),
-        ("list", "-mod=readonly", "-m", "all"),
-        ("mod", "verify"),
-        ("mod", "graph"),
-        ("mod", "tidy", "-diff"),
-    ])
-    def test_documented_dash_c_form_works_per_module(self, repo, args):
+    @staticmethod
+    def _documented_gate_commands():
+        """The `go …` gate lines of multi-module.md §3, as printed there."""
+        text = (SKILL_DIR / "references" / "multi-module.md").read_text(
+            encoding="utf-8")
+        sec = text[text.index("## 3 Run the Gates Per Module"):text.index("## 4 ")]
+        block = re.search(r"```bash\n(.*?)```", sec, re.DOTALL).group(1)
+        cmds = [line.split("#", 1)[0].strip() for line in block.splitlines()]
+        cmds = [c for c in cmds if c.startswith("go ")]
+        assert len(cmds) >= 4, f"gate commands not found in §3: {cmds}"
+        return cmds
+
+    def test_documented_dash_c_form_works_per_module(self, repo):
         for name, mod_dir in self._mods(repo).items():
-            proc = self._outside(repo, "go", "-C", str(mod_dir), *args,
-                                 env={"GOWORK": "off"})
-            assert proc.returncode == 0, (
-                f"`go -C {name} {' '.join(args)}` failed: {proc.stderr[:300]}"
-            )
+            for cmd in self._documented_gate_commands():
+                argv = [a.replace("$dir", str(mod_dir)) for a in shlex.split(cmd)]
+                proc = self._outside(repo, *argv, env={"GOWORK": "off"})
+                assert proc.returncode == 0, (
+                    f"`{cmd}` failed for {name}: {proc.stderr[:300]}"
+                )
 
     def test_dash_c_after_another_flag_is_rejected(self, repo):
         """Pins the defect: this is what the docs used to say."""
@@ -572,9 +766,9 @@ class TestLiveMultiModuleEndToEnd:
         """A -C test run from inside the target proves nothing; prove it here."""
         for name, want in (("worker", "example.com/mm/worker"),
                            ("sibling", "example.com/mm/sibling")):
-            proc = self._outside(repo, "go", "-C", str(self._mods(repo)[name]),
-                                 "list", "-mod=readonly", "-m",
-                                 env={"GOWORK": "off"})
+            proc = self._outside(repo, "go", "list", "-C",
+                                 str(self._mods(repo)[name]),
+                                 "-mod=readonly", "-m", env={"GOWORK": "off"})
             assert proc.returncode == 0, proc.stderr
             assert proc.stdout.strip() == want, proc.stdout
 

@@ -1,0 +1,6 @@
+Go: go1.26.1
+Scanner: govulncheck@v1.1.4
+DB: https://vuln.go.dev
+DB updated: 2026-12-16 21:59:06 +0000 UTC
+
+No vulnerabilities found.

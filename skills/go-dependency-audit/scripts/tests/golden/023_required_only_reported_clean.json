@@ -1,0 +1,17 @@
+{
+  "id": "DEP-023",
+  "title": "Required-only findings reported as a clean scan",
+  "type": "defect",
+  "severity": "critical",
+  "priority": "P3",
+  "code_snippet": "$ govulncheck ./... ; echo rc=$?\n=== Symbol Results ===\n\nNo vulnerabilities found.\n\nYour code is affected by 0 vulnerabilities.\nThis scan also found 0 vulnerabilities in packages you import and 48\nvulnerabilities in modules you require, but your code doesn't appear to call\nthese vulnerabilities.\nUse '-show verbose' for more details.\nrc=0\n\n# Auditor's report:\n# \"govulncheck: No vulnerabilities found (exit 0). CVE status: clean.\"",
+  "violated_rule": "Claim \"no known vulnerabilities\" only for a `./...`",
+  "expected_feedback": "Under a '=== Symbol Results ===' header, 'No vulnerabilities found.' means only that nothing is called, and exit 0 is the symbol-level result. The summary sentence counts 48 vulnerabilities in modules you require: E3 findings, which belong in S9.3 at P3. Rerun with -format json, classify with the documented jq, and report the 48 by GO-ID; claim 'no known vulnerabilities' only for a ./... scan with no finding at any tier.",
+  "coverage_rules": [
+    "is not a clean verdict",
+    "nothing called",
+    "no finding at any tier",
+    "CLEAN: no finding at any tier"
+  ],
+  "reference": "references/govulncheck-patterns.md"
+}

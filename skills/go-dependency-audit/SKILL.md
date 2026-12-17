@@ -8,7 +8,7 @@ description: >
   investigating supply chain risks in Go projects. Read-only by default — emits
   a remediation plan instead of mutating go.mod/go.sum. Complements
   security-review (code-level) with module-level supply chain analysis.
-allowed-tools: Read, Grep, Glob, Bash(govulncheck*), Bash(GOWORK=off govulncheck*), Bash(go version*), Bash(go env GO*), Bash(go list -mod=readonly*), Bash(go mod graph*), Bash(go mod verify*), Bash(go mod why*), Bash(go mod edit -json*), Bash(go mod tidy -diff*), Bash(go -C * list -mod=readonly*), Bash(go -C * mod graph*), Bash(go -C * mod verify*), Bash(go -C * mod why*), Bash(go -C * mod edit -json*), Bash(go -C * mod tidy -diff*), Bash(GOWORK=off go -C * list -mod=readonly*), Bash(GOWORK=off go list -mod=readonly*), Bash(go-licenses check*), Bash(go-licenses report*), Bash(go-licenses help*), Bash(GOWORK=off go-licenses check*), Bash(GOWORK=off go-licenses report*), Bash(trivy fs*), Bash(nancy sleuth*), Bash(jq -s*), Bash(jq -rs*), Bash(git status*), Bash(git diff*), Bash(git log*), Bash(git blame*)
+allowed-tools: Read, Grep, Glob, Bash(govulncheck*), Bash(GOWORK=off govulncheck*), Bash(go version*), Bash(go env GO*), Bash(go list -mod=readonly*), Bash(go mod graph*), Bash(go mod verify*), Bash(go mod why*), Bash(go mod edit -json*), Bash(go mod tidy -diff), Bash(go list -C *), Bash(GOWORK=off go list -mod=readonly*), Bash(GOWORK=off go list -C *), Bash(go-licenses check*), Bash(go-licenses report*), Bash(go-licenses help*), Bash(GOWORK=off go-licenses check*), Bash(GOWORK=off go-licenses report*), Bash(trivy fs*), Bash(nancy sleuth*), Bash(jq -s*), Bash(jq -rs*), Bash(git status*), Bash(git diff*), Bash(git log*), Bash(git blame*)
 ---
 
 ## Quick Reference
@@ -53,18 +53,19 @@ never verdicts.
 | Mutating         | `go get`, `go mod tidy` (without `-diff`), `go mod edit -require`, `go work`, **`go env -w`**, **`go list -mod=mod`**, `go-licenses save`, `go install`, `cyclonedx-gomod -output` | No — emit as plan |
 | Destructive      | `git checkout`, `git restore`, `git reset`, `rm`                           | Never — not even to roll back |
 
-`allowed-tools` pre-approves; it does not forbid. It keeps writes off the
-auto-approved surface, while gate 2/11's snapshot *detects* a mutation that
-happened anyway. Two writes wear the name of a read, and a coarse list lets
-both through:
+`allowed-tools` pre-approves; it does not forbid. It keeps the mutating
+subcommands off the auto-approved surface, while gate 2/11's snapshot *detects*
+a mutation that happened anyway. Two writes wear the name of a read, and a
+coarse list lets both through:
 **`go env -w`** rewrites Go's persistent env file rather than printing it, and
 **`go list -mod=mod`** lets package loading update `go.mod`/`go.sum`. Readonly is
 the default since Go 1.16, but `GOFLAGS` can override it — so every
-package-loading command here states `-mod=readonly`. Writes that produce a
-deliverable (`go-licenses save`, SBOM, tool installs) are remediation: emitted
+package-loading command here states `-mod=readonly`; a grant cannot exclude a
+later `-mod=mod` on the same line, which wins, so the snapshot is what catches
+it. Writes that produce a deliverable (`go-licenses save`, SBOM, tool installs) are remediation: emitted
 under S9.7, marked `# EMIT` in the references, never run. Guarded by
-regression checks DA008/DA014/DA015 — static checks that keep writes off the
-auto-approved surface; they cannot stop a write at runtime.
+regression checks DA008/DA014/DA015/DA018 — static checks on the auto-approved
+surface; they cannot stop a write at runtime.
 
 1. **Emit, do not execute.** Every fix is delivered as a copy-pasteable command
    block under S9.7, for a human to run. The skill never runs it.
@@ -112,10 +113,10 @@ captured before anything could disturb it.
 | 7  | govulncheck available   | `govulncheck -version`                              | DEGRADE | -> `no-cve` mode                                      |
 | 8  | Vuln DB reachable       | `govulncheck` exits 0 or 3, not 1                   | DEGRADE | -> `no-cve` mode (offline)                            |
 | 9  | License tool available  | `go-licenses help` lists subcommands                | DEGRADE | -> `no-license` mode                                  |
-| 10 | Tidy state              | `go mod tidy -diff` (**Go 1.23+**; skip below that) | WARN    | Report untidy go.mod as a hygiene finding             |
+| 10 | Tidy state              | `go mod tidy -diff` (**Go 1.23+** toolchain per `go version`; skip below that) | WARN    | Report untidy go.mod as a hygiene finding             |
 | 11 | Closing snapshot        | `git status --porcelain go.mod go.sum` matches gate 2 | WARN  | A probe mutated the module files — say so in S9.8     |
 
-Four rationales, each replacing a worse rule:
+The rationales, each replacing a worse rule:
 
 - **Gate 2 precedes every `go` command.** A baseline taken after `go list` cannot
   prove the audit was read-only — `go list` is one of the things it would have to
@@ -144,7 +145,7 @@ found, before gate 3:
 
 1. **Load `references/multi-module.md`** and follow it. Do not improvise.
 2. **Snapshot all manifests at once**, still before any `go` command:
-   `git status --porcelain -- '**/go.mod' '**/go.sum'`
+   `git status --porcelain -- ':(glob)**/go.mod' ':(glob)**/go.sum'`
 3. **List every module in S9.1**; name any you skipped in S9.8.
 
 Single-module repositories skip this — the gate table runs once.
@@ -218,7 +219,8 @@ Two absolute rules:
    reachable symbols, `package` imported packages, `module` required versions.
    Lowering it raises noise and forfeits reachability.
 3. **Exit code is the CI contract, and `-format json` breaks it** — text mode:
-   `3` found at scan level, `2` invalid usage, `1` error, `0` clean. `-json` /
+   `3` found at scan level, `2` invalid usage, `1` error, `0` none at the scan
+   level (E2/E3 may remain, S6.2). `-json` /
    `-format sarif` / `-format openvex` exit **0 regardless of findings**, so a
    CI job gating on `$?` after them never fails.
 4. **govulncheck reports no CVSS score** — see S6.1. Priority comes from the
@@ -261,8 +263,8 @@ Two absolute rules:
     changelog; diff the API surface when there is none.
 13. **`+incompatible` is a silent major-version upgrade hazard** — the module
     published v2+ tags without a module-aware `go.mod`, so the toolchain treats
-    those versions as part of the *same* module as v1.x. MVS can therefore
-    upgrade v1.5.2 straight to v4.1.2+incompatible during a routine `-u`. Plan
+    those versions as part of the *same* module as v1.x. `-u` can then cross a
+    major with no import-path change (conditions: `upgrade-planning.md`). Plan
     migration to a `/vN` path.
 14. **`go get -u` upgrades far more than the target** — it raises the target and
     its dependencies. Use `go get <module>@<version>` for precise control, and
@@ -279,15 +281,15 @@ Two absolute rules:
     `GOPRIVATE`/`GONOSUMDB` — `GOPROXY=direct` still verifies.
 17. **`GOPRIVATE` for internal modules** — stops internal module paths leaking to
     the public proxy and checksum database. Shorthand for `GONOPROXY` +
-    `GONOSUMDB`.
+    `GONOSUMDB`. A bare `*` turns the checksum DB off for every module: a finding.
 18. **Deleted upstream tags break builds** — `proxy.golang.org` caches immutably,
     so a cached version survives tag deletion. Prefer the proxy over `direct`.
 
 ### 5.5 Module Hygiene
 
 19. **Check tidiness without mutating** — `go mod tidy -diff` (Go 1.23+) prints
-    the change and exits non-zero if non-empty. Below 1.23 report the check as
-    unavailable rather than running the mutating `go mod tidy`.
+    the change and exits non-zero if non-empty. The toolchain decides, not the
+    `go` line: below 1.23 report the check unavailable; never run `go mod tidy`.
 20. **Minimize `replace` directives** — each is technical debt, and a local-path
     `replace` in a committed go.mod breaks every machine but the author's.
 21. **Module-graph cycles are legal in Go and are not, by themselves, a defect.**
@@ -316,15 +318,18 @@ summary, affected ranges, fixed version, and `database_specific.review_status`
 
 ### 6.2 Evidence tiers
 
-govulncheck groups findings into result sections. The section *is* the evidence.
-
 | Section                   | Meaning                                                | Tier |
 |---------------------------|--------------------------------------------------------|------|
 | `=== Symbol Results ===`  | A vulnerable symbol is reachable from your call graph  | **E1 Called** |
 | `=== Package Results ===` | You import the affected package; no reachable symbol proven | **E2 Imported** |
 | `=== Module Results ===`  | The module is required at an affected version only     | **E3 Required** |
 
-`No vulnerabilities found.` = zero findings at any tier.
+A default text scan prints only the first section; E2/E3 appear as two counts in
+its summary. **`No vulnerabilities found.` is not a clean verdict:** under that
+header it means "nothing called", and `-version` or a run without `./...` prints
+it after scanning nothing. Claim "no known vulnerabilities" only for a `./...`
+scan that exited 0 with no finding at any tier — JSON: zero `finding`, non-empty
+`SBOM.roots`; text: the bare sentence, with no header and no summary.
 
 ### 6.3 Priority
 
@@ -361,8 +366,8 @@ these things, or when explaining why not.
 | AE-2 | Turning a licence observation into a legal verdict | Emit the escalation packet — module, licence, path, linkage, distribution — and route to legal. Never conclude. |
 | AE-3 | Gating CI on an exit code `-json` always sets to 0 | Gate on the text-mode exit code (3 = found, 1 = broke), or parse findings from JSON with `jq -s`. |
 | AE-4 | Rolling back with a command that destroys work   | Never emit `git checkout`/`restore`/`reset`. Require a clean worktree up front and stop on failure. |
-| AE-5 | Claiming "no vulnerabilities" from a failed scan | Only exit 0 with `No vulnerabilities found.` supports that claim. Exit 1 means `no-cve`, status UNKNOWN. |
-| AE-6 | Treating `+incompatible` as harmless             | It is the *same* module as v1.x to MVS, so `-u` can cross a major version silently. Track as P2 with a `/vN` migration plan. |
+| AE-5 | Claiming "no vulnerabilities" from a failed or partial result | Only a scan with no finding at any tier supports that claim (S6.2). Exit 0, or `No vulnerabilities found.` under a `=== Symbol Results ===` header, means nothing is called; E2/E3 may remain. Exit 1 means `no-cve`, status UNKNOWN. |
+| AE-6 | Treating `+incompatible` as harmless             | It is the *same* module as v1.x, so `-u` can cross a major version silently (S5.3 item 13 gives the conditions). Track as P2 with a `/vN` migration plan. |
 
 ---
 
@@ -404,7 +409,8 @@ worktree state, tool versions, scan timestamp.
 gate that triggered it.
 
 ### 9.3 CVE Scan Results
-Command (with `-scan`/`-mode`), exit code, and per finding: GO-ID, aliases,
+From `-format json` and the jq in `govulncheck-patterns.md` §5 (text names E1
+only): command (with `-scan`/`-mode`), exit code, and per finding: GO-ID, aliases,
 module, evidence tier (E1/E2/E3), fixed version, review status, priority, and
 CVSS **with its source** or `not retrieved`.
 
@@ -465,7 +471,7 @@ whole file.
 
 **Tool-version note (G1)**: commands here are verified against `govulncheck
 v1.1.4`, `go-licenses v2.0.1`, and Go 1.26.1.
-`go mod tidy -diff` additionally requires Go 1.23+.
+`go mod tidy -diff` additionally requires a Go 1.23+ toolchain.
 Check `govulncheck -version` and the local `go` version before relying on a
 flag. A govulncheck built against a *different* Go than the one on `PATH` fails
 package loading with exit 1 — that is `no-cve`, and the fix is to rebuild

@@ -51,8 +51,13 @@ The read-only proof (SKILL.md S1.3 rule 3) has to cover every manifest, not just
 the root pair:
 
 ```bash
-git status --porcelain -- '**/go.mod' '**/go.sum'
+git status --porcelain -- ':(glob)**/go.mod' ':(glob)**/go.sum'
 ```
+
+Keep the `:(glob)` prefix. Without it git reads `**/go.mod` as an ordinary
+wildcard that needs a `/` before `go.mod`, so the root module's `go.mod` drops
+out of the snapshot with no error (measured, git 2.51.0: a modified root
+`go.mod` was listed only with the prefix).
 
 Record this once at the start and once at the end. If any line differs, a probe
 mutated a manifest — say so in S9.8 rather than reporting the post-mutation
@@ -65,20 +70,28 @@ state.
 Use `-C <dir>` rather than changing directory: it keeps each invocation
 self-describing in the report and stops a stale cwd leaking into a later command.
 
-**`-C` must come before every other flag**, and the only placement correct for
-every `go` subcommand is immediately after `go`:
+**`-C` must be the first flag.** The go command accepts it right after `go` or
+right after the subcommand. This skill writes it after the subcommand, so every
+`allowed-tools` grant stays anchored at the subcommand (`go list -C *`):
 
 ```bash
-go -C "$dir" mod edit -json                      # gate 3
-go -C "$dir" list -mod=readonly -m all           # gate 4
-go -C "$dir" mod verify                          # gate 6
-go -C "$dir" mod tidy -diff                      # gate 10 (Go 1.23+)
+go mod edit -json "$dir/go.mod"                  # gate 3
+go list -C "$dir" -mod=readonly -m all           # gate 4
+go mod verify -C "$dir"                          # gate 6
+go mod tidy -C "$dir" -diff                      # gate 10 (Go 1.23+)
 govulncheck -C "$dir" ./...                      # gates 7-8
 
 # gate 9 — go-licenses has no -C; it must be run FROM the module directory
 ( cd "$dir" && GOWORK=off go-licenses check ./... \
     --disallowed_types=forbidden,unknown )
 ```
+
+`go mod tidy -C "$dir" -diff` is not pre-approved, so expect one confirmation
+prompt per module. A grant for it would need a wildcard before `-diff`, and
+that wildcard also matches `-diff=false`, which runs a real tidy and rewrites
+go.mod (measured on Go 1.26.1).
+The single-module `go mod tidy -diff` is granted exactly, with no wildcard, for
+the same reason.
 
 **`go-licenses` is the exception: it takes no `-C`, and a path pattern will not
 substitute for one.** Run from the repository root against a nested module, the
@@ -111,10 +124,17 @@ invalid value "…" for flag -C: -C flag must be first flag on command line
 $ go list -mod=readonly -C "$dir" -m all
 invalid value "…" for flag -C: -C flag must be first flag on command line
 
-# RIGHT — -C first among flags; the second form works for every subcommand
+# RIGHT — -C is the first flag; this skill uses the first spelling
 $ go mod tidy -C "$dir" -diff
 $ go -C "$dir" mod tidy -diff
 ```
+
+The second spelling works but cannot be pre-approved safely. A grant for
+`go -C <dir> list …` needs a wildcard before the subcommand, and that wildcard
+swallows any subcommand and arguments: `Bash(go -C * list -mod=readonly*)`
+approves `go -C . list -e -mod=mod ./... list -mod=readonly`, which exited 0
+and wrote a `require` into go.mod (measured, Go 1.26.1). The trailing words
+become package patterns that `-e` tolerates.
 
 Note the test that actually proves it: run from a *different* directory. Running
 `-C "$dir"` while already inside `$dir` succeeds for the wrong reason and tells
@@ -143,7 +163,7 @@ Audit **per module with the workspace disabled**:
 
 ```bash
 GOWORK=off govulncheck -C "$dir" ./...
-GOWORK=off go -C "$dir" list -mod=readonly -m all
+GOWORK=off go list -C "$dir" -mod=readonly -m all
 ```
 
 That gives the versions each module ships with. Then, if the workspace matters

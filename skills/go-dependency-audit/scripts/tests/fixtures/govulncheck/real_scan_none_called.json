@@ -1,0 +1,689 @@
+{
+  "config": {
+    "protocol_version": "v1.0.0",
+    "scanner_name": "govulncheck",
+    "scanner_version": "v1.1.4",
+    "db": "https://vuln.go.dev",
+    "db_last_modified": "2026-12-16T21:59:06Z",
+    "go_version": "go1.26.1",
+    "scan_level": "symbol",
+    "scan_mode": "source"
+  }
+}
+{
+  "SBOM": {
+    "go_version": "go1.26.1",
+    "modules": [
+      {
+        "path": "example.com/c"
+      },
+      {
+        "path": "stdlib",
+        "version": "v1.26.1"
+      }
+    ],
+    "roots": [
+      "example.com/c"
+    ]
+  }
+}
+{
+  "finding": {
+    "osv": "GO-2026-4864",
+    "fixed_version": "v1.26.2",
+    "trace": [
+      {
+        "module": "stdlib",
+        "version": "v1.26.1"
+      }
+    ]
+  }
+}
+{
+  "finding": {
+    "osv": "GO-2026-4865",
+    "fixed_version": "v1.26.2",
+    "trace": [
+      {
+        "module": "stdlib",
+        "version": "v1.26.1"
+      }
+    ]
+  }
+}
+{
+  "finding": {
+    "osv": "GO-2026-4866",
+    "fixed_version": "v1.26.2",
+    "trace": [
+      {
+        "module": "stdlib",
+        "version": "v1.26.1"
+      }
+    ]
+  }
+}
+{
+  "finding": {
+    "osv": "GO-2026-4869",
+    "fixed_version": "v1.26.2",
+    "trace": [
+      {
+        "module": "stdlib",
+        "version": "v1.26.1"
+      }
+    ]
+  }
+}
+{
+  "finding": {
+    "osv": "GO-2026-4870",
+    "fixed_version": "v1.26.2",
+    "trace": [
+      {
+        "module": "stdlib",
+        "version": "v1.26.1"
+      }
+    ]
+  }
+}
+{
+  "finding": {
+    "osv": "GO-2026-4918",
+    "fixed_version": "v1.26.3",
+    "trace": [
+      {
+        "module": "stdlib",
+        "version": "v1.26.1"
+      }
+    ]
+  }
+}
+{
+  "finding": {
+    "osv": "GO-2026-4946",
+    "fixed_version": "v1.26.2",
+    "trace": [
+      {
+        "module": "stdlib",
+        "version": "v1.26.1"
+      }
+    ]
+  }
+}
+{
+  "finding": {
+    "osv": "GO-2026-4947",
+    "fixed_version": "v1.26.2",
+    "trace": [
+      {
+        "module": "stdlib",
+        "version": "v1.26.1"
+      }
+    ]
+  }
+}
+{
+  "finding": {
+    "osv": "GO-2026-4970",
+    "fixed_version": "v1.26.5",
+    "trace": [
+      {
+        "module": "stdlib",
+        "version": "v1.26.1"
+      }
+    ]
+  }
+}
+{
+  "finding": {
+    "osv": "GO-2026-4971",
+    "fixed_version": "v1.26.3",
+    "trace": [
+      {
+        "module": "stdlib",
+        "version": "v1.26.1"
+      }
+    ]
+  }
+}
+{
+  "finding": {
+    "osv": "GO-2026-4976",
+    "fixed_version": "v1.26.3",
+    "trace": [
+      {
+        "module": "stdlib",
+        "version": "v1.26.1"
+      }
+    ]
+  }
+}
+{
+  "finding": {
+    "osv": "GO-2026-4977",
+    "fixed_version": "v1.26.3",
+    "trace": [
+      {
+        "module": "stdlib",
+        "version": "v1.26.1"
+      }
+    ]
+  }
+}
+{
+  "finding": {
+    "osv": "GO-2026-4980",
+    "fixed_version": "v1.26.3",
+    "trace": [
+      {
+        "module": "stdlib",
+        "version": "v1.26.1"
+      }
+    ]
+  }
+}
+{
+  "finding": {
+    "osv": "GO-2026-4981",
+    "fixed_version": "v1.26.3",
+    "trace": [
+      {
+        "module": "stdlib",
+        "version": "v1.26.1"
+      }
+    ]
+  }
+}
+{
+  "finding": {
+    "osv": "GO-2026-4982",
+    "fixed_version": "v1.26.3",
+    "trace": [
+      {
+        "module": "stdlib",
+        "version": "v1.26.1"
+      }
+    ]
+  }
+}
+{
+  "finding": {
+    "osv": "GO-2026-4986",
+    "fixed_version": "v1.26.3",
+    "trace": [
+      {
+        "module": "stdlib",
+        "version": "v1.26.1"
+      }
+    ]
+  }
+}
+{
+  "finding": {
+    "osv": "GO-2026-5026",
+    "fixed_version": "v1.26.6",
+    "trace": [
+      {
+        "module": "stdlib",
+        "version": "v1.26.1"
+      }
+    ]
+  }
+}
+{
+  "finding": {
+    "osv": "GO-2026-5037",
+    "fixed_version": "v1.26.4",
+    "trace": [
+      {
+        "module": "stdlib",
+        "version": "v1.26.1"
+      }
+    ]
+  }
+}
+{
+  "finding": {
+    "osv": "GO-2026-5038",
+    "fixed_version": "v1.26.4",
+    "trace": [
+      {
+        "module": "stdlib",
+        "version": "v1.26.1"
+      }
+    ]
+  }
+}
+{
+  "finding": {
+    "osv": "GO-2026-5039",
+    "fixed_version": "v1.26.4",
+    "trace": [
+      {
+        "module": "stdlib",
+        "version": "v1.26.1"
+      }
+    ]
+  }
+}
+{
+  "finding": {
+    "osv": "GO-2026-5856",
+    "fixed_version": "v1.26.5",
+    "trace": [
+      {
+        "module": "stdlib",
+        "version": "v1.26.1"
+      }
+    ]
+  }
+}
+{
+  "finding": {
+    "osv": "GO-2026-5942",
+    "fixed_version": "v1.26.6",
+    "trace": [
+      {
+        "module": "stdlib",
+        "version": "v1.26.1"
+      }
+    ]
+  }
+}
+{
+  "finding": {
+    "osv": "GO-2026-5972",
+    "fixed_version": "v1.26.6",
+    "trace": [
+      {
+        "module": "stdlib",
+        "version": "v1.26.1"
+      }
+    ]
+  }
+}
+{
+  "finding": {
+    "osv": "GO-2026-6088",
+    "fixed_version": "v1.26.6",
+    "trace": [
+      {
+        "module": "stdlib",
+        "version": "v1.26.1"
+      }
+    ]
+  }
+}
+{
+  "finding": {
+    "osv": "GO-2026-6089",
+    "fixed_version": "v1.26.6",
+    "trace": [
+      {
+        "module": "stdlib",
+        "version": "v1.26.1"
+      }
+    ]
+  }
+}
+{
+  "finding": {
+    "osv": "GO-2026-6090",
+    "fixed_version": "v1.26.6",
+    "trace": [
+      {
+        "module": "stdlib",
+        "version": "v1.26.1"
+      }
+    ]
+  }
+}
+{
+  "finding": {
+    "osv": "GO-2026-6091",
+    "fixed_version": "v1.26.6",
+    "trace": [
+      {
+        "module": "stdlib",
+        "version": "v1.26.1"
+      }
+    ]
+  }
+}
+{
+  "finding": {
+    "osv": "GO-2026-6218",
+    "fixed_version": "v1.26.6",
+    "trace": [
+      {
+        "module": "stdlib",
+        "version": "v1.26.1"
+      }
+    ]
+  }
+}
+{
+  "finding": {
+    "osv": "GO-2026-6599",
+    "fixed_version": "v1.26.9",
+    "trace": [
+      {
+        "module": "stdlib",
+        "version": "v1.26.1"
+      }
+    ]
+  }
+}
+{
+  "finding": {
+    "osv": "GO-2026-6600",
+    "fixed_version": "v1.26.9",
+    "trace": [
+      {
+        "module": "stdlib",
+        "version": "v1.26.1"
+      }
+    ]
+  }
+}
+{
+  "finding": {
+    "osv": "GO-2026-6603",
+    "fixed_version": "v1.26.9",
+    "trace": [
+      {
+        "module": "stdlib",
+        "version": "v1.26.1"
+      }
+    ]
+  }
+}
+{
+  "finding": {
+    "osv": "GO-2026-6603",
+    "fixed_version": "v1.26.9",
+    "trace": [
+      {
+        "module": "stdlib",
+        "version": "v1.26.1"
+      }
+    ]
+  }
+}
+{
+  "finding": {
+    "osv": "GO-2026-6604",
+    "fixed_version": "v1.26.9",
+    "trace": [
+      {
+        "module": "stdlib",
+        "version": "v1.26.1"
+      }
+    ]
+  }
+}
+{
+  "finding": {
+    "osv": "GO-2026-6605",
+    "fixed_version": "v1.26.9",
+    "trace": [
+      {
+        "module": "stdlib",
+        "version": "v1.26.1"
+      }
+    ]
+  }
+}
+{
+  "finding": {
+    "osv": "GO-2026-6607",
+    "fixed_version": "v1.26.9",
+    "trace": [
+      {
+        "module": "stdlib",
+        "version": "v1.26.1"
+      }
+    ]
+  }
+}
+{
+  "finding": {
+    "osv": "GO-2026-6608",
+    "fixed_version": "v1.26.9",
+    "trace": [
+      {
+        "module": "stdlib",
+        "version": "v1.26.1"
+      }
+    ]
+  }
+}
+{
+  "finding": {
+    "osv": "GO-2026-6609",
+    "fixed_version": "v1.26.9",
+    "trace": [
+      {
+        "module": "stdlib",
+        "version": "v1.26.1"
+      }
+    ]
+  }
+}
+{
+  "finding": {
+    "osv": "GO-2026-6610",
+    "fixed_version": "v1.26.9",
+    "trace": [
+      {
+        "module": "stdlib",
+        "version": "v1.26.1"
+      }
+    ]
+  }
+}
+{
+  "finding": {
+    "osv": "GO-2026-6610",
+    "fixed_version": "v1.26.9",
+    "trace": [
+      {
+        "module": "stdlib",
+        "version": "v1.26.1"
+      }
+    ]
+  }
+}
+{
+  "finding": {
+    "osv": "GO-2026-6611",
+    "fixed_version": "v1.26.9",
+    "trace": [
+      {
+        "module": "stdlib",
+        "version": "v1.26.1"
+      }
+    ]
+  }
+}
+{
+  "finding": {
+    "osv": "GO-2026-6611",
+    "fixed_version": "v1.26.9",
+    "trace": [
+      {
+        "module": "stdlib",
+        "version": "v1.26.1"
+      }
+    ]
+  }
+}
+{
+  "finding": {
+    "osv": "GO-2026-6612",
+    "fixed_version": "v1.26.9",
+    "trace": [
+      {
+        "module": "stdlib",
+        "version": "v1.26.1"
+      }
+    ]
+  }
+}
+{
+  "finding": {
+    "osv": "GO-2026-6612",
+    "fixed_version": "v1.26.9",
+    "trace": [
+      {
+        "module": "stdlib",
+        "version": "v1.26.1"
+      }
+    ]
+  }
+}
+{
+  "finding": {
+    "osv": "GO-2026-6613",
+    "fixed_version": "v1.26.9",
+    "trace": [
+      {
+        "module": "stdlib",
+        "version": "v1.26.1"
+      }
+    ]
+  }
+}
+{
+  "finding": {
+    "osv": "GO-2026-6617",
+    "fixed_version": "v1.26.9",
+    "trace": [
+      {
+        "module": "stdlib",
+        "version": "v1.26.1"
+      }
+    ]
+  }
+}
+{
+  "finding": {
+    "osv": "GO-2026-6617",
+    "fixed_version": "v1.26.9",
+    "trace": [
+      {
+        "module": "stdlib",
+        "version": "v1.26.1"
+      }
+    ]
+  }
+}
+{
+  "finding": {
+    "osv": "GO-2026-6809",
+    "fixed_version": "v1.26.10",
+    "trace": [
+      {
+        "module": "stdlib",
+        "version": "v1.26.1"
+      }
+    ]
+  }
+}
+{
+  "finding": {
+    "osv": "GO-2026-6859",
+    "fixed_version": "v1.26.11",
+    "trace": [
+      {
+        "module": "stdlib",
+        "version": "v1.26.1"
+      }
+    ]
+  }
+}
+{
+  "finding": {
+    "osv": "GO-2026-7037",
+    "fixed_version": "v1.26.12",
+    "trace": [
+      {
+        "module": "stdlib",
+        "version": "v1.26.1"
+      }
+    ]
+  }
+}
+{
+  "finding": {
+    "osv": "GO-2026-7039",
+    "fixed_version": "v1.26.12",
+    "trace": [
+      {
+        "module": "stdlib",
+        "version": "v1.26.1"
+      }
+    ]
+  }
+}
+{
+  "finding": {
+    "osv": "GO-2026-7049",
+    "fixed_version": "v1.26.12",
+    "trace": [
+      {
+        "module": "stdlib",
+        "version": "v1.26.1"
+      }
+    ]
+  }
+}
+{
+  "finding": {
+    "osv": "GO-2026-7051",
+    "fixed_version": "v1.26.12",
+    "trace": [
+      {
+        "module": "stdlib",
+        "version": "v1.26.1"
+      }
+    ]
+  }
+}
+{
+  "finding": {
+    "osv": "GO-2026-7051",
+    "fixed_version": "v1.26.12",
+    "trace": [
+      {
+        "module": "stdlib",
+        "version": "v1.26.1"
+      }
+    ]
+  }
+}
+{
+  "finding": {
+    "osv": "GO-2026-7052",
+    "fixed_version": "v1.26.12",
+    "trace": [
+      {
+        "module": "stdlib",
+        "version": "v1.26.1"
+      }
+    ]
+  }
+}
+{
+  "finding": {
+    "osv": "GO-2026-7052",
+    "fixed_version": "v1.26.12",
+    "trace": [
+      {
+        "module": "stdlib",
+        "version": "v1.26.1"
+      }
+    ]
+  }
+}

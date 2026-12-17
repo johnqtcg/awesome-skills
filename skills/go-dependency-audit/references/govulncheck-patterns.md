@@ -2,7 +2,10 @@
 
 > **Verified against `govulncheck v1.1.4`** (`golang.org/x/vuln`). The output
 > samples below are taken from govulncheck's own golden fixtures
-> (`internal/scan/testdata/*.txt`), not paraphrased. Run `govulncheck -version`
+> (`internal/scan/testdata/*.txt`), not paraphrased, except the one recorded
+> default run in §4. Those fixtures were made with `-show verbose` or
+> `-scan package|module`, so they show more sections than a default
+> `govulncheck ./...` prints. Run `govulncheck -version`
 > and re-check the flag set before relying on anything here; flags have been
 > added and removed across releases.
 
@@ -130,9 +133,10 @@ environment.
 | `package` | Affected packages you import                    | E2 Imported   |
 | `module`  | Affected modules you require                    | E3 Required   |
 
-`symbol` is the default and is a superset — a symbol-level scan still reports the
-package- and module-level findings it did not manage to link to a call path,
-under separate result sections.
+`symbol` is the default and is a superset: a symbol-level scan still records the
+package- and module-level findings it could not link to a call path. JSON
+carries them as findings. The text output gives only their two counts unless you
+add `-show verbose`, which prints them under their own sections.
 
 **Lowering `-scan` forfeits reachability.** `-scan module` is fast and needs no
 build, which makes it attractive for a broken or partially-vendored tree — but a
@@ -143,7 +147,31 @@ finding as reachable, and never report the absence of one as unreachable.
 
 ## 4 Reading Text Output
 
-Findings are grouped into three sections; the section name is the evidence tier.
+A default symbol scan prints one section, `=== Symbol Results ===`, which holds
+the E1 findings. E2 and E3 appear only as counts in the summary sentence at the
+end. Their own sections print with `-show verbose`, and a `-scan package` or
+`-scan module` run prints its level's section alone. The section name is the
+evidence tier.
+
+### Default scan, nothing called (recorded run)
+
+```
+=== Symbol Results ===
+
+No vulnerabilities found.
+
+Your code is affected by 0 vulnerabilities.
+This scan also found 0 vulnerabilities in packages you import and 48
+vulnerabilities in modules you require, but your code doesn't appear to call
+these vulnerabilities.
+Use '-show verbose' for more details.
+```
+
+Recorded 2026-12-17 with govulncheck v1.1.4 and Go 1.26.1, on a module whose
+`main` is empty: the 48 are standard-library vulnerabilities in the go1.26.1
+it requires. Exit code 0. `No vulnerabilities found.` here means "nothing
+called", not "nothing found". The fixture is
+`scripts/tests/fixtures/govulncheck/real_default_text_none_called.txt`.
 
 ### E1 — symbol reachable
 
@@ -168,7 +196,7 @@ Use '-show verbose' for more details.
 
 Add `-show traces` for full call stacks instead of the one-line example.
 
-### E2 — package imported, no reachable symbol
+### E2 — package imported, no reachable symbol (`-scan package` run)
 
 ```
 === Package Results ===
@@ -181,7 +209,7 @@ Use '-scan symbol' for more fine grained vulnerability detection and '-show
 verbose' for more details.
 ```
 
-### E3 — module required only
+### E3 — module required only (`-scan module` run)
 
 ```
 === Module Results ===
@@ -198,13 +226,18 @@ Use '-scan symbol' for more fine grained vulnerability detection.
 |-----------------------------------------------------------------|-------------------------------------------|
 | `Your code is affected by N vulnerabilit...`                     | N findings at symbol level (E1)           |
 | `Your code may be affected by N vulnerabilit...`                 | Findings at package/module level only     |
+| `Your code is affected by 0 vulnerabilities.`                    | E1 = 0 in a symbol scan; read the next sentence |
+| `This scan also found N … in packages you import and M … in modules you require` | E2 = N, E3 = M — counts only; IDs need `-show verbose` or JSON |
+| `This scan found no other vulnerabilities in packages you import or modules you require.` | E2 = 0 and E3 = 0 |
 | `...but your code doesn't appear to call these vulnerabilities.` | The E2/E3 remainder of a symbol-level scan|
-| `No vulnerabilities found.`                                      | Zero findings at every tier               |
+| `No vulnerabilities found.` under a `=== … Results ===` header   | That section is empty — nothing else      |
+| `No vulnerabilities found.` alone, with no header and no summary | Zero findings at every tier, **if** the command named packages. With no pattern, or with `-version`, govulncheck prints it after scanning nothing |
 | `No other vulnerabilities found.`                                | Closes a section below one that had findings |
 
 **Do not grep for `Your code is NOT affected`.** That string is not emitted by
-v1.x. The negative signal is `doesn't appear to call these vulnerabilities`, or
-the absence of a `=== Symbol Results ===` section.
+v1.x. The no-E1 signal is `Your code is affected by 0 vulnerabilities.` A symbol
+scan prints no `=== Symbol Results ===` header at all only when it has no
+finding at any tier.
 
 ### There is no severity in this output
 
@@ -281,13 +314,31 @@ jq -rs '[.[].config // empty | .scan_level] | first' out.json
 `$e1` is what a symbol-level scan proved reachable. `$e2` and `$e3` are the
 remainder — real, tracked, but not demonstrated to be callable.
 
+### Clean verdict
+
+Zero findings is a verdict only if packages were loaded. `govulncheck -format
+json` with no pattern emits the `config` message and nothing else; a real scan
+also emits an `SBOM` message whose `roots` lists the packages it loaded
+(v1.1.4, protocol v1.0.0). A stream without one reads as NOT A SCAN, which is
+the safe direction.
+
+```bash
+jq -rs '
+  if ([.[].finding // empty] | length) > 0
+  then "FINDINGS: classify them with the tier program above"
+  elif ([.[].SBOM // empty | .roots[]?] | length) == 0
+  then "NOT A SCAN: no package was loaded"
+  else "CLEAN: no finding at any tier"
+  end' out.json
+```
+
 ---
 
 ## 6 Exit Codes
 
 | Code | Meaning                                                |
 |------|--------------------------------------------------------|
-| `0`  | Scan completed, no findings **at the scan level**       |
+| `0`  | Scan completed, no findings **at the scan level** (a symbol scan can still have E2/E3) |
 | `1`  | The scan itself failed (package load error, DB unreachable, bad path) |
 | `2`  | Invalid usage — unknown flag or wrong argument shape    |
 | `3`  | Scan completed and found vulnerabilities at the scan level |
@@ -327,7 +378,7 @@ govulncheck ./... | tee govulncheck.txt
 rc=${PIPESTATUS[0]}
 
 case "$rc" in
-  0) echo "clean" ;;
+  0) echo "nothing reachable; read the summary for E2/E3" ;;
   3) echo "FAIL: vulnerabilities reachable at scan level"; exit 1 ;;
   *) echo "FAIL: scan did not complete (rc=$rc) — status UNKNOWN"; exit 1 ;;
 esac

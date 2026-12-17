@@ -255,6 +255,24 @@ class TestSpecificScenarios:
         fx = self._by_id("DEP-011")
         assert "legal in Go" in fx["expected_feedback"]
 
+    def test_required_only_scan_is_not_clean(self):
+        fx = self._by_id("DEP-023")
+        assert "=== Symbol Results ===" in fx["code_snippet"]
+        assert "No vulnerabilities found." in fx["code_snippet"]
+        assert "48" in fx["expected_feedback"] and "P3" in fx["expected_feedback"]
+
+    def test_a_clean_example_shows_the_bare_sentence_only(self):
+        """A good-practice clean scan must meet S6.2's text-mode rule."""
+        for fx in FIXTURES:
+            snip = fx["code_snippet"]
+            if fx["type"] != "good_practice" or "No vulnerabilities found." not in snip:
+                continue
+            assert "govulncheck ./..." in snip, f"{fx['id']}: no package pattern"
+            for marker in ("=== Symbol Results ===", "also found", "affected by"):
+                assert marker not in snip, (
+                    f"{fx['id']} presents {marker!r} output as a clean scan"
+                )
+
     def test_block_and_degrade_are_distinguished(self):
         block = self._by_id("DEP-014")
         degrade = self._by_id("DEP-015")

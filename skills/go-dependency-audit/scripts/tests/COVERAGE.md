@@ -7,10 +7,11 @@ Run everything offline: `bash scripts/run_regression.sh`
 
 | Layer | File | Proves | Does **not** prove |
 |---|---|---|---|
-| Fact linter | `scripts/lint_dep_audit_docs.py` | 17 rules over commands, flags, env vars, version gates, pseudo-versions, destructive/write commands, readonly enforcement, legal framing, gate/mode consistency, allowed-tools | That prose reasoning is sound |
+| Fact linter | `scripts/lint_dep_audit_docs.py` | 18 rules over commands, flags, env vars, version gates, pseudo-versions, destructive/write commands, readonly enforcement, legal framing, gate/mode consistency, allowed-tools | That prose reasoning is sound |
 | Mutation tests | `test_doc_lint.py` | Every rule kills its own injected defect; every rule permits its own correction | That the rule set is complete |
-| Recipe execution | `test_govulncheck_recipes.py` | The jq extracted **from the docs** classifies evidence tiers correctly, and breaks without `-s` | That govulncheck behaves as documented on your repo |
-| **Real scan** | `test_govulncheck_recipes.py` + `fixtures/govulncheck/real_scan_x_net_v0.15.0.json` | The recipe's tier counts match govulncheck's own text summary on actual output; no CVSS exists in it | That other repos produce the same shapes |
+| Recipe execution | `test_govulncheck_recipes.py` | The jq extracted **from the docs** classifies evidence tiers correctly, and breaks without `-s`; the clean-verdict jq extracted from the docs returns FINDINGS / NOT A SCAN / CLEAN on recorded runs, and calls a no-pattern run CLEAN once its SBOM check is removed; the manifest snapshot command extracted from SKILL.md and `multi-module.md` lists a changed **root** `go.mod` in a real git repo | That govulncheck behaves as documented on your repo |
+| **Real scan** | `test_govulncheck_recipes.py` + `fixtures/govulncheck/real_*` | The recipe's tier counts match govulncheck's own text summary on actual output; no CVSS exists in it. Recorded 2026-12-17: a default scan that prints `No vulnerabilities found.` under its header, exits 0, and still counts 48 E3 findings (the JSON of the same scan agrees); `govulncheck` with no pattern and `govulncheck -version` print the same sentence after scanning nothing; the §4 sample is the recording, byte for byte | That other repos produce the same shapes |
+| **Go-command facts** | `test_go_module_facts.py` | Measured offline with the real `go` and a file:// proxy: `-u` reaches `+incompatible` only when the requirement already is one or the latest v0/v1 lacks a `go.mod`; `GONOSUMDB=*` skips the checksum database for every module; `go mod tidy -diff` runs on a module whose `go` line is older than 1.23; each `MODULE_WRITES_BY_A_LATER_FLAG` entry rewrites go.mod while its read form does not | Anything when `go` is absent: the file is skipped by name |
 | **Live end-to-end** (opt-in) | `TestLiveEndToEnd`, `GO_DEP_AUDIT_E2E=1` | Every documented gate command runs against a real vulnerable module; text exits 3 / json exits 0; probes do not mutate the manifest | Anything, when skipped — and it is skipped by default |
 | **Live multi-module e2e** (opt-in) | `TestLiveMultiModuleEndToEnd` | A real **three**-module repo (root + nested + sibling) with a real `go.work`, driven by the literal documented commands: `-C` placement, `go-licenses` subshell form, per-module govulncheck and licence isolation, `GOWORK=off` vs workspace resolution measurably differing, same dependency at two versions = two findings | Aggregation/dedup logic itself, and the full S9 report |
 | Structure | `test_skill_contract.py` | Sections, gate classes, degradation modes, scorecard maths, output contract are present and internally consistent | That following them yields a good audit |
@@ -26,10 +27,11 @@ live check never counts as a pass — the static pins run unconditionally.
 | Pin | Source of truth | Live cross-check |
 |---|---|---|
 | govulncheck flag set, modes, scan levels | `govulncheck -h` (v1.1.4) | `test_live_govulncheck_flags_match_the_pin` |
-| govulncheck output strings, JSON schema | `x/vuln@v1.1.4/internal/scan/testdata/*` + a real scan | real-scan fixture assertions |
+| govulncheck output strings, JSON schema | `x/vuln@v1.1.4/internal/scan/text.go` and `testdata/*` (made with `-show verbose` / `-scan package|module`), plus recorded default runs | recorded-run assertions |
 | go-licenses subcommands **and deprecations** | `go-licenses help` (v2.0.1) | `test_live_go_licenses_*_match_the_pin` |
 | Go module env vars, `-mod` modes, `go env -w` | `go env`, `go help environment`, `go help build` (1.26.1) | pinned allow-list + allowed-tools tests |
-| `+incompatible`, go.sum, sumdb privacy | go.dev/ref/mod | pinned prose + DA-E6 fixture |
+| `+incompatible` upgrades, `GONOSUMDB` globs, `tidy -diff` gating | go.dev/ref/mod, `cmd/go/internal/modload/query.go`, `x/mod/module.MatchPrefixPatterns` | `test_go_module_facts.py` (needs `go`, no network) |
+| go.sum, sumdb privacy | go.dev/ref/mod | pinned prose + DA-E6 fixture |
 
 ## Behavioural evaluation: current status
 
@@ -122,14 +124,24 @@ It is not a denylist.
 
 So DA008 proves exactly this, and nothing more:
 
-- **Proven**: no command that mutates the **dependency graph or the worktree**
-  is silently auto-approved — `go get`, `go mod tidy`, `go env -w`,
-  `go list -mod=mod`, `go work`, `git checkout/restore/reset` — and neither are
-  **wrapper or chained forms** (`go get evil/x && go-licenses check ./...`,
+- **Proven**: no **mutating subcommand** is auto-approved as written —
+  `go get`, `go mod tidy` (and `-diff=false`), `go env -w`, `go list -mod=mod`,
+  `go work`, `git checkout/restore/reset` — and neither are **wrapper or chained
+  forms** (`go get evil/x && go-licenses check ./...`,
   `bash -c '…; go-licenses check ./...'`), which a leading-wildcard pattern
-  silently approves. DA017 bans leading wildcards; the attack strings are in the
-  forbidden set. Every command the skill's own procedure needs *is* auto-approved,
-  so the contract cannot block its own flow.
+  silently approves. DA017 bans a leading wildcard and DA018 any wildcard before
+  the end: until 2026-12-17 the `go -C * …` grants let
+  `go -C . list -e -mod=mod ./... list -mod=readonly` through, and it wrote
+  go.mod. Every multi-module command the docs print is either auto-approved or
+  listed in `DELIBERATELY_PROMPTED` and shown *not* to be — derived from
+  `multi-module.md`, not from a second list.
+- **Not proven, and pinned instead**: a later flag that turns an approved read
+  into a go.mod write. `go list -mod=readonly -e -mod=mod ./...` (the last `-mod`
+  wins) and `go mod edit -json -json=false -require=…` are auto-approved and both
+  rewrite go.mod (measured). They are in `MODULE_WRITES_BY_A_LATER_FLAG`,
+  asserted to *be* approved, and SKILL.md S1.3 says the snapshot is what catches
+  them. `go mod tidy -diff` is granted exactly, with no `*`, because
+  `-diff=false` would otherwise be a real tidy.
 - **Not proven, and not claimed**: that nothing auto-approved can write a file
   anywhere. A pattern anchored at the command name cannot exclude a write flag
   that appears later on the line, so `git diff --output=FILE`,
@@ -171,7 +183,9 @@ a file that never existed.
 - **The subshell `go-licenses` form is deliberately not auto-approved.**
   Approving `( cd "$dir" && GOWORK=off go-licenses check ./... )` requires a
   leading wildcard, which would approve any command containing that fragment. A
-  confirmation prompt on one command is the cheaper trade; `Bash(awk*)`,
+  confirmation prompt on one command is the cheaper trade; the per-module
+  `go mod tidy -C "$dir" -diff` is prompted for the same reason (a grant would
+  admit `-diff=false`); `Bash(awk*)`,
   `Bash(trivy*)`, `Bash(nancy*)` and `Bash(jq*)` were narrowed for the same
   reason.
 - **Six eval fixtures.** They cover the six facts most often got wrong; they are
