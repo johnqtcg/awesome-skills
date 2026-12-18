@@ -50,8 +50,10 @@ class Rule:
 
 
 RULES: tuple[Rule, ...] = (
-    Rule("MG001", SEV_CRITICAL, "unbounded updateMany/deleteMany with no batching",
-         "measured: a single updateMany holds a write ticket for its whole duration"),
+    Rule("MG001", SEV_CRITICAL, "unbounded multi-document update/delete with no batching",
+         "manual: a multi-document write is not atomic and cannot be paused; measured on "
+         "7.0/8.0: it yields between documents (236/273 yields over 200k docs) but "
+         "writes at the primary's full rate for its whole run"),
     Rule("MG002", SEV_CRITICAL, "ObjectId range rebuilt from its own hex is an empty range",
          "measured on 7.0/8.0: ObjectId(id.toHexString()).equals(id) is true"),
     Rule("MG003", SEV_CRITICAL, "ObjectId.valueOf() treated as a string",
@@ -82,6 +84,8 @@ RULES: tuple[Rule, ...] = (
          "skill rule - a replicated build runs on every member; lag is the signal"),
     Rule("MG016", SEV_CRITICAL, "$gt keyset cursor on _id without a single-type guarantee",
          "measured: $gt type-brackets, so an int cursor never reaches ObjectIds"),
+    Rule("MG017", SEV_STANDARD, "migration write with an unacknowledged write concern (w: 0)",
+         "measured on 7.0/8.0: a w:0 write that the server rejects raises no error"),
 )
 
 RULES_BY_CODE = {r.code: r for r in RULES}
@@ -472,39 +476,106 @@ class Linter:
         return self.findings
 
     def _check_bulk_writes(self, code: str) -> None:
-        """MG001 / MG005 / MG014 -- properties of the write loop itself."""
-        writes = list(re.finditer(r"\.(updateMany|deleteMany)\s*\(", code))
+        """MG001 / MG005 / MG014 / MG017 -- properties of the write loop itself."""
+        for m in _UNACKNOWLEDGED_RE.finditer(code):
+            self._add("MG017", self._lineno(code, m.start()), m.group(0),
+                      "w: 0 does not wait for the server: a write it rejects (a "
+                      "validator, a duplicate key) raises no error, so the loop moves on "
+                      "and the migration reports success over documents it never "
+                      "changed. Use w: 'majority', or w: 1 with a note that the backfill "
+                      "is re-runnable.")
+
+        writes = _multi_document_writes(code)
         if not writes:
             return
 
+        # A bulkWrite whose operations are themselves updateMany/deleteMany is not
+        # evidence of batching -- it is the same unbounded write in a list.
+        many_in_bulk = any(kind == "bulk op" for kind, _, _ in writes)
         batched = bool(re.search(r"\$in\s*:\s*\w+", code)
-                       or re.search(r"\.limit\s*\(", code)
-                       or re.search(r"bulkWrite\s*\(", code))
-        looped = bool(re.search(r"\b(while|for)\s*\(", code))
+                       or re.search(r"\"\$in\"\s*:\s*\w+", code)          # Go bson.M
+                       or re.search(r"\.limit\s*\(|\bSetLimit\s*\(", code)
+                       or (re.search(r"\b(bulkWrite|BulkWrite)\s*\(", code)
+                           and not many_in_bulk))
+        # JS `for (` / `while (`, and Go's `for {`, `for cond {`, `for i := ...`.
+        looped = bool(re.search(r"\b(while|for)\s*\(|\bfor\s*\{|\bfor\s+[\w!]", code))
 
-        for m in writes:
-            line = self._lineno(code, m.start())
+        for kind, label, pos in writes:
+            line = self._lineno(code, pos)
             if not (batched and looped):
-                self._add("MG001", line, m.group(0),
-                          f"{m.group(1)}() with no batching loop runs as one operation: "
-                          "it holds a write ticket for its whole duration and the "
-                          "oplog entry set grows without bound. Select a bounded batch "
-                          "of _ids, update those, and advance."
+                self._add("MG001", line, label,
+                          f"{label} with no batching loop runs as one operation: it "
+                          "writes at the primary's full rate until it finishes, so the "
+                          "oplog and secondary lag grow with it and nothing lets you "
+                          "pause; a failure part-way leaves the documents already "
+                          "written as they are. Select a bounded batch of _ids, update "
+                          "those, sleep, and repeat."
                           + self._size_note(),
                           severity=SEV_CRITICAL if self._large() else None)
 
-            if not re.search(r"writeConcern\s*:", code):
-                self._add("MG005", line, m.group(0),
+            if not re.search(r"writeConcern\s*:|\bSetWriteConcern\s*\(", code):
+                self._add("MG005", line, label,
                           "no writeConcern stated. A migration write should say what "
                           "durability it requires -- w:'majority' so the change survives "
                           "a primary failover, or w:1 with an explicit note that the "
                           "backfill is re-runnable.")
 
         if looped and not re.search(r"\bsleep\s*\(|setTimeout|time\.Sleep", code):
-            self._add("MG014", self._lineno(code, writes[0].start()), "batch loop",
+            self._add("MG014", self._lineno(code, writes[0][2]), "batch loop",
                       "no pause between batches. A tight loop is an unbounded write by "
-                      "another name: it keeps the ticket pool saturated for the whole "
-                      "run. Sleep between batches and tune from measured queue length.")
+                      "another name: back-to-back batches never let the write queue "
+                      "or secondary lag recover. Sleep between batches and tune from "
+                      "measured queue length.")
+
+
+# Every spelling of a multi-document write this checker knows. Matching only mongosh's
+# `.updateMany(` let the same unbounded write through as a legacy update({multi: true}),
+# a runCommand update, a bulkWrite updateMany operation, or the Go driver's UpdateMany.
+_SIMPLE_MULTI_WRITES = (
+    ("call", re.compile(r"\.(updateMany|deleteMany)\s*\(")),                # mongosh / Node
+    ("call", re.compile(r"\.(UpdateMany|DeleteMany)\s*\(")),                # Go driver
+    ("bulk op", re.compile(r"\b(updateMany|deleteMany)\s*:\s*\{")),        # bulkWrite op
+    ("bulk op", re.compile(r"\b(NewUpdateManyModel|NewDeleteManyModel)\s*\(")),  # Go model
+)
+_UNACKNOWLEDGED_RE = re.compile(
+    r"writeConcern\s*:\s*\{[^{}]*\bw\s*:\s*0\b"
+    r"|writeconcern\.Unacknowledged\s*\(|writeconcern\.W\s*\(\s*0\s*\)"
+    r"|WriteConcern\s*\{[^{}]*\bW\s*:\s*0\b")
+
+
+def _call_args(code: str, open_paren: int) -> str:
+    """The text between a call's opening parenthesis and its matching close."""
+    depth = 0
+    for i in range(open_paren, len(code)):
+        if code[i] == "(":
+            depth += 1
+        elif code[i] == ")":
+            depth -= 1
+            if depth == 0:
+                return code[open_paren + 1:i]
+    return code[open_paren + 1:]
+
+
+def _multi_document_writes(code: str) -> list[tuple[str, str, int]]:
+    """(kind, label, position) for every multi-document write in the script."""
+    found = []
+    for kind, rx in _SIMPLE_MULTI_WRITES:
+        for m in rx.finditer(code):
+            found.append((kind, m.group(1) + ("()" if kind == "call" else ""), m.start()))
+    # Legacy update(): multi-document only with {multi: true}.
+    for m in re.finditer(r"\.update\s*\(", code):
+        if re.search(r"\bmulti\s*:\s*true\b", _call_args(code, m.end() - 1)):
+            found.append(("call", "update({multi: true})", m.start()))
+    # runCommand({update: ...}) with multi: true, or {delete: ...} with limit: 0.
+    for m in re.finditer(r"runCommand\s*\(", code):
+        args = _call_args(code, m.end() - 1)
+        if (re.match(r"\s*\{\s*update\s*:", args)
+                and re.search(r"\bmulti\s*:\s*true\b", args)):
+            found.append(("call", "runCommand({update, multi: true})", m.start()))
+        elif (re.match(r"\s*\{\s*delete\s*:", args)
+              and re.search(r"\blimit\s*:\s*0\b", args)):
+            found.append(("call", "runCommand({delete, limit: 0})", m.start()))
+    return sorted(found, key=lambda w: w[2])
 
 
 def render_text(path: str, findings: list[Finding]) -> str:

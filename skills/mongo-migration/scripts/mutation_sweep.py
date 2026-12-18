@@ -77,7 +77,7 @@ MUTATIONS: tuple[Mutation, ...] = (
              "            if False:",
              "MG001 never reports an unbounded updateMany"),
     Mutation("M04", LINTER,
-             '            if not re.search(r"writeConcern\\s*:", code):',
+             '            if not re.search(r"writeConcern\\s*:|\\bSetWriteConcern\\s*\\(", code):',
              "            if False:",
              "MG005 never reports a migration write with no stated write concern"),
     Mutation("M05", LINTER,
@@ -236,6 +236,79 @@ MUTATIONS: tuple[Mutation, ...] = (
              "The pool is not a fixed 128",
              "The pool is a fixed 128",
              "the ticket-pool claim reverts to a constant the server no longer uses"),
+
+    # ---- 2026-12-18 review: every multi-write spelling, w: 0, corrected facts ---
+    Mutation("M35", LINTER,
+             '    ("call", re.compile(r"\\.(UpdateMany|DeleteMany)\\s*\\(")),                # Go driver\n',
+             "",
+             "MG001 no longer reads the Go driver's UpdateMany/DeleteMany"),
+    Mutation("M36", LINTER,
+             'if re.search(r"\\bmulti\\s*:\\s*true\\b", _call_args(code, m.end() - 1)):',
+             "if False:",
+             "a legacy update({multi: true}) passes MG001 again"),
+    Mutation("M37", LINTER,
+             '        if (re.match(r"\\s*\\{\\s*update\\s*:", args)',
+             "        if (False",
+             "a runCommand({update, multi: true}) passes MG001 again"),
+    Mutation("M38", LINTER,
+             '    ("bulk op", re.compile(r"\\b(updateMany|deleteMany)\\s*:\\s*\\{")),        # bulkWrite op\n',
+             "",
+             "a bulkWrite updateMany/deleteMany operation passes MG001 again"),
+    Mutation("M39", LINTER,
+             "                           and not many_in_bulk))",
+             "))",
+             "any bulkWrite counts as batching again, even one wrapping updateMany"),
+    Mutation("M40", LINTER,
+             r"|\bfor\s*\{|\bfor\s+[\w!]",
+             "",
+             "Go's `for {` loop stops counting as a loop, so the shipped Go backfill "
+             "is reported as unbatched"),
+    Mutation("M41", LINTER,
+             r'writeConcern\s*:|\bSetWriteConcern\s*\(',
+             r'writeConcern\s*:',
+             "a Go handle's SetWriteConcern stops counting, so the shipped Go loop "
+             "draws MG005"),
+    Mutation("M42", LINTER,
+             "        for m in _UNACKNOWLEDGED_RE.finditer(code):",
+             "        for m in []:",
+             "MG017 never reports w: 0"),
+    Mutation("M43", SKILL_MD,
+             "**including into and out of embedded documents**",
+             "except across embedded document levels",
+             "the $rename claim measured wrong on 7.0/8.0 returns"),
+    Mutation("M44", SKILL_MD,
+             "But `createIndex` works there **only on a collection that does not exist yet**",
+             "And `createIndex` works there on any collection",
+             "createIndex-in-a-transaction loses its new-collection restriction"),
+    Mutation("M45", SKILL_MD,
+             "It does **yield** between documents",
+             "It holds a write ticket for its whole duration",
+             "the ticket claim measured wrong on 7.0/8.0 returns"),
+    Mutation("M46", MATRIX,
+             "No — but unthrottled",
+             "No (but holds tickets)",
+             "the matrix row contradicts its own 'yields between documents' again"),
+    Mutation("M47", SKILL_MD,
+             "A tier with no applicable item reads `0/0` and neither passes nor fails",
+             "If a tier ends up entirely N/A, the review is out of scope",
+             "a TTL change by collMod is declared out of scope again"),
+    Mutation("M48", SKILL_MD,
+             "a rolling index build (members leave the set in turn)",
+             "foreground index on large collection",
+             "Gate 3 keys a band on a build mode 7.0/8.0 do not have"),
+    Mutation("M49", SKILL_MD,
+             "deploy code that dual-writes both on every instance, THEN",
+             "backfill, then",
+             "AE-4's recipe backfills before the compatible deploy again"),
+    Mutation("M50", SKILL_MD,
+             "db.orders.createIndex({created_at: 1})\nrs.printSecondaryReplicationInfo()",
+             "db.orders.createIndex({created_at: 1})",
+             "AE-1's RIGHT half collapses back into the same call as its WRONG half"),
+    Mutation("M51", SCRIPTS_DIR / "tests" / "update_coverage_counts.py",
+             "    m = _KILL_RATIO.search(text)\n",
+             '    text = _KILL_RATIO.sub(rf"{n_mut}/{n_mut}\\g<3>", text)\n'
+             "    m = _KILL_RATIO.search(text)\n",
+             "the count updater writes an n/n kill ratio no sweep produced"),
 )
 
 
@@ -278,6 +351,16 @@ def sandboxed(target: pathlib.Path) -> pathlib.Path:
     return sandbox_root() / target.relative_to(SKILL_DIR)
 
 
+# COVERAGE.md records this sweep's result, and a test checks that record against the
+# current mutation set. Running that test inside the sweep deadlocks: after a mutation is
+# added the baseline fails until the record is updated, and the record cannot be updated
+# until the sweep has run. The regression runner still runs it, outside the sweep.
+SWEEP_RECORD_TEST = (
+    "scripts/tests/test_golden_scenarios.py::TestCoverageDocMatchesReality::"
+    "test_recorded_sweep_result_matches_the_mutation_set"
+)
+
+
 def run_tests(timeout: int = 300) -> bool:
     """Return True if the suite PASSES, run inside the sandbox copy.
 
@@ -290,7 +373,10 @@ def run_tests(timeout: int = 300) -> bool:
     proc = subprocess.run(
         [sys.executable, "-m", "pytest", str(root / "scripts" / "tests"),
          "-q", "-x", "--no-header", "-p", "no:cacheprovider",
-         "--ignore", str(root / "scripts" / "tests" / "test_mongo_server_matrix.py")],
+         "--ignore", str(root / "scripts" / "tests" / "test_mongo_server_matrix.py"),
+         # -k, not --deselect: a node id is relative to pytest's rootdir, which in this
+         # $TMPDIR copy is scripts/tests, so a "scripts/tests/..." id matched nothing.
+         "-k", "not " + SWEEP_RECORD_TEST.rsplit("::", 1)[1]],
         cwd=str(root), capture_output=True, text=True, timeout=timeout,
     )
     return proc.returncode == 0

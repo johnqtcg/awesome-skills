@@ -330,10 +330,47 @@ class TestCoverageDocMatchesReality:
         import re
         n = len(self._mod("mongo_sweep_probe", "mutation_sweep.py").MUTATIONS)
         text = self._text()
-        stated = {int(m.group(1)) for m in re.finditer(r"\b(\d+)\s*mutations\b", text)}
-        for m in re.finditer(r"\b(\d+)\s*/\s*(\d+)\s+mutations\s+killed", text):
-            stated.update({int(m.group(1)), int(m.group(2))})
+        stated = {int(m.group(1))
+                  for m in re.finditer(r"(?<!/)\b(\d+)\s*mutations\b", text)}
         assert stated == {n}, f"sweep defines {n}; COVERAGE.md states {sorted(stated)}"
+
+    def test_recorded_sweep_result_matches_the_mutation_set(self):
+        """The kill ratio is a sweep RESULT, so it may honestly read 47/48. What it must
+        not do is describe a different mutation set, or disagree with its survivors.
+
+        mutation_sweep.py deselects this test: a record of the sweep cannot be a
+        precondition for running the sweep, or adding a mutation would deadlock (the
+        baseline fails until the record is updated, and the record cannot be updated
+        until the sweep runs)."""
+        import re
+        n = len(self._mod("mongo_sweep_probe", "mutation_sweep.py").MUTATIONS)
+        text = self._text()
+        ratios = list(re.finditer(
+            r"\b(\d+)\s*/\s*(\d+)\s+mutations\s+killed,\s*(\d+)\s+survivors?", text))
+        assert ratios, "COVERAGE.md must record the last sweep as 'a/b mutations killed, c survivors'"
+        for m in ratios:
+            killed, total, survived = map(int, m.groups())
+            assert total == n, f"kill ratio is from a {total}-mutation sweep; {n} exist now"
+            assert killed + survived == total, m.group(0)
+
+    def test_the_sweep_deselects_only_its_own_record(self):
+        """A typo in the node id would deselect nothing and bring the deadlock back."""
+        ms = self._mod("mongo_sweep_record_probe", "mutation_sweep.py")
+        path, cls, name = ms.SWEEP_RECORD_TEST.split("::")
+        src = (pathlib.Path(__file__).resolve().parents[2] / path).read_text(encoding="utf-8")
+        assert f"class {cls}" in src and f"def {name}(" in src
+
+    def test_the_updater_never_invents_a_kill_ratio(self):
+        """update_coverage_counts.py rewrote 'a/b mutations killed' to n/n whenever the
+        count changed, claiming a clean sweep nobody had run."""
+        upd = self._mod("mongo_cov_updater", "tests/update_coverage_counts.py")
+        text, stale = upd.refresh_mutation_counts(
+            "**47/48 mutations killed, 1 survivors**; 48 mutations in all.", 48)
+        assert "47/48 mutations killed" in text and stale is None
+        text, stale = upd.refresh_mutation_counts(
+            "**48/48 mutations killed, 0 survivors**; 48 mutations in all.", 50)
+        assert "48/48 mutations killed" in text and "50 mutations in all" in text
+        assert stale and "mutation_sweep.py" in stale
 
     def test_rule_table_matches_the_checker_registry(self):
         text = self._text()
@@ -430,6 +467,10 @@ class TestCoverageDocMatchesReality:
         assert f"{n_fix} golden fixtures" in text, f"must state '{n_fix} golden fixtures'"
         n_facts = len(self._mod("mongo_facts_probe", "tests/test_mongo_facts_drift.py").FACTS)
         assert f"{n_facts} pinned facts" in text, f"must state '{n_facts} pinned facts'"
+        # The rule count sat at "16 checker rules" after MG017 was added: nothing
+        # asserted it, so it drifted the first time the registry grew.
+        n_rules = len(self._mod("mongo_lint_rule_probe", "lint_migration.py").RULES)
+        assert f"{n_rules} checker rules" in text, f"must state '{n_rules} checker rules'"
 
     def test_it_no_longer_claims_the_superseded_shape(self):
         """The stale version described two suites and 97 tests."""

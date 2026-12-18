@@ -63,6 +63,27 @@ def mutation_count() -> int:
     return len(mod.MUTATIONS)
 
 
+_KILL_RATIO = re.compile(r"\b(\d+)\s*/\s*(\d+)(\s+mutations\s+killed)")
+
+
+def refresh_mutation_counts(text: str, n_mut: int) -> tuple[str, str | None]:
+    """Rewrite every plain "<n> mutations" count; never the kill ratio.
+
+    The kill ratio is a RESULT of running the sweep. This script used to rewrite it to
+    n/n whenever the count changed, so COVERAGE.md claimed every mutation killed before
+    any sweep had run -- twice on 2026-12-18 alone. It now only reports when the stated
+    ratio was measured against a different mutation set. Returns (text, stale_message).
+    """
+    text = re.sub(r"(?<!/)\b\d+(\s*)mutations\b", rf"{n_mut}\g<1>mutations", text)
+    m = _KILL_RATIO.search(text)
+    if m and int(m.group(2)) != n_mut:
+        return text, (f"the stated kill ratio {m.group(1)}/{m.group(2)} comes from a sweep "
+                      f"of a different mutation set ({n_mut} now). Run "
+                      "scripts/mutation_sweep.py and record ITS result; this script will "
+                      "not invent one.")
+    return text, None
+
+
 def main() -> int:
     text = before = COVERAGE.read_text(encoding="utf-8")
     offline_total = 0
@@ -94,9 +115,9 @@ def main() -> int:
     text = re.sub(r"\*\*\d+ offline tests\*\*", f"**{offline_total} offline tests**", text)
 
     n_mut = mutation_count()
-    text = re.sub(r"\b\d+(\s*)mutations\b", rf"{n_mut}\g<1>mutations", text)
-    text = re.sub(r"\b\d+\s*/\s*\d+(\s+mutations\s+killed)",
-                  rf"{n_mut}/{n_mut}\g<1>", text)
+    text, stale = refresh_mutation_counts(text, n_mut)
+    if stale:
+        print(f"  STALE: {stale}")
 
     print(f"  offline total                    {offline_total}")
     print(f"  mutations                        {n_mut}")

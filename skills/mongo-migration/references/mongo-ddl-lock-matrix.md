@@ -113,8 +113,8 @@ hours for large collections. Monitor via `sh.status()` and `currentOp`.
 | Operation | Lock | Blocks Other Writes? | Notes |
 |-----------|------|:-------------------:|-------|
 | `updateOne()` | Document-level (IX) | No | WiredTiger document-level |
-| `updateMany()` | Document-level (IX) per doc | No (but holds tickets) | Yields between documents |
-| `bulkWrite()` | Document-level (IX) per doc | No (but holds tickets) | Ordered: sequential; Unordered: parallel |
+| `updateMany()` | Document-level (IX) per doc | No — but unthrottled | Yields between documents (measured: 236 / 273 yields for one 200k-document call on 7.0 / 8.0) |
+| `bulkWrite()` | Document-level (IX) per doc | No — but unthrottled | Ordered: sequential; Unordered: parallel |
 | Aggregation pipeline update | Document-level (IX) per doc | No | 4.2+ `$set`, `$unset`, `$replaceRoot` |
 
 ### WiredTiger Ticket Exhaustion
@@ -149,8 +149,11 @@ printjson({
 });
 ```
 
-**Mitigation**: batch, and pause between batches. A long unbounded `updateMany()` holds
-a write ticket for its whole duration; a batched one releases it between batches.
+**Mitigation**: batch, and pause between batches. A long unbounded `updateMany()` does
+yield between documents, so it is not one ticket held throughout; what it cannot do is
+stop. It writes at the primary's full rate for its whole run, so queued operations and
+secondary lag climb together, and nothing between documents lets you back off. A batched
+loop with a sleep gives the queue a chance to drain between batches.
 
 ---
 

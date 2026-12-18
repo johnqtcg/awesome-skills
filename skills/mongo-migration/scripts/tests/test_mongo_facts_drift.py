@@ -227,6 +227,71 @@ FACTS: tuple[Fact, ...] = (
          "MongoDB lifecycle: 4.4, 5.0, 6.0 are EOL as of 2026-08",
          "A default assumption of 4.4 makes every version-gated rule in the skill "
          "reason about a release nobody should be running."),
+
+    # ---- 2026-12-18 review, each measured on live 7.0.50 and 8.0.40 ------------
+    Fact("M19-rename-crosses-embedded-levels", SKILL_MD,
+         r"\*\*including into and out of embedded documents\*\*.*?does \*\*not\*\* reach "
+         r"fields inside array elements",
+         r"doesn't work across embedded document levels",
+         "measured on live 7.0.50 and 8.0.40; manual: $rename",
+         "$rename moved a and nested.x across levels in both directions; only arr.p "
+         "failed. The old text sent readers to a pipeline rewrite they did not need and "
+         "never mentioned the array case that does fail."),
+
+    Fact("M20-createindex-in-txn-new-collection-only", SKILL_MD,
+         r"`createIndex` works there \*\*only on a collection that does not exist yet\*\*"
+         r".*?OperationNotSupportedInTransaction",
+         None,
+         "measured on live 7.0.50 and 8.0.40; manual: Create Collections and Indexes in a "
+         "Transaction",
+         "On an existing collection createIndex inside a transaction fails, so a "
+         "transaction is never the rollback for an index on live data."),
+
+    Fact("M21-updatemany-yields", SKILL_MD,
+         r"It does \*\*yield\*\* between documents",
+         r"holds a write ticket for its whole duration",
+         "measured on live 7.0.50 and 8.0.40: numYield 236 / 273 for 200k documents",
+         "The old rationale for batching was wrong. The rule stands for the real reasons: "
+         "no throttle, growing lag, and partial results on failure."),
+
+    Fact("M22-matrix-updatemany-unthrottled", MATRIX,
+         r"\| `updateMany\(\)` \| Document-level \(IX\) per doc \| No — but unthrottled \|",
+         r"No \(but holds tickets\)",
+         "measured on live 7.0.50 and 8.0.40",
+         "The matrix said an updateMany holds tickets while the same row said it yields."),
+
+    Fact("M23-matrix-mitigation-yields", MATRIX,
+         r"does\s+yield between documents, so it is not one ticket held throughout",
+         r"holds\s+a write ticket for its whole duration",
+         "measured on live 7.0.50 and 8.0.40",
+         "Same superseded claim in the ticket-exhaustion mitigation paragraph."),
+
+    Fact("M24-empty-tier-is-not-out-of-scope", SKILL_MD,
+         r"A tier with no applicable item reads `0/0` and neither passes nor fails",
+         r"If a tier ends up entirely N/A, the review is out of scope",
+         "skill rule - §1 puts TTL changes in scope",
+         "A TTL change by collMod has no applicable Standard item; the old rule declared "
+         "an in-scope change out of scope."),
+
+    Fact("M25-no-foreground-builds-on-supported-majors", SKILL_MD,
+         r"a rolling index build \(members leave the set in turn\)",
+         r"foreground index on large collection",
+         "manual: 4.2+ index builds; this skill covers 7.0 and 8.0 only",
+         "There is no foreground build on 7.0/8.0, so a band keyed on one never applies."),
+
+    Fact("M26-ae4-deploys-before-backfill", SKILL_MD,
+         r"deploy code that dual-writes both on every instance, THEN\s*\n// backfill",
+         r"RIGHT: add new field \(amount_v2\), backfill, migrate reads",
+         "skill rule - §6 phase order",
+         "AE-4's RIGHT recipe backfilled with no compatible deploy, contradicting §6."),
+
+    Fact("M27-ae1-right-differs-from-wrong", SKILL_MD,
+         r"db\.orders\.createIndex\(\{created_at: 1\}\)\nrs\.printSecondaryReplicationInfo\(\)",
+         r"blocks all read/write operations \(MongoDB <4\.2\)",
+         "manual: 4.2+ index builds; this skill covers 7.0 and 8.0 only",
+         "AE-1's WRONG and RIGHT were the same createIndex call, and its WRONG comment "
+         "described a pre-4.2 build. The difference that matters on 7.0/8.0 is watching "
+         "per-secondary lag."),
 )
 
 
@@ -303,6 +368,28 @@ class TestFactRegistryIntegrity:
                 "| Post-migration | Run `db.collection.validate()` and check `collStats` |",
             "M16-supported-majors":
                 "**In scope** — schema migration safety for MongoDB 4.4 / 5.0 / 6.0 / 7.0+:",
+            # Verbatim from HEAD 684b53b.
+            "M19-rename-crosses-embedded-levels":
+                "but has limitations: doesn't work across embedded document levels, doesn't "
+                "work in sharded collections' shard key fields.",
+            "M21-updatemany-yields":
+                "A single unbounded `updateMany()` holds a write ticket for its whole "
+                "duration, degrading every other operation.",
+            "M22-matrix-updatemany-unthrottled":
+                "| `updateMany()` | Document-level (IX) per doc | No (but holds tickets) | "
+                "Yields between documents |",
+            "M23-matrix-mitigation-yields":
+                "A long unbounded `updateMany()` holds\na write ticket for its whole duration;",
+            "M24-empty-tier-is-not-out-of-scope":
+                "- **If a tier ends up entirely N/A, the review is out of scope, not passing.**",
+            "M25-no-foreground-builds-on-supported-majors":
+                "| **UNSAFE** | Shard key change, field type migration, foreground index on "
+                "large collection |",
+            "M27-ae1-right-differs-from-wrong":
+                "// WRONG: blocks all read/write operations (MongoDB <4.2) or holds exclusive "
+                "lock at start/end",
+            "M26-ae4-deploys-before-backfill":
+                "// RIGHT: add new field (amount_v2), backfill, migrate reads, then remove old field",
         }
         for f in FACTS:
             if f.forbid is None:

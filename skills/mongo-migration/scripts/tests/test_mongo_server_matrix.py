@@ -377,6 +377,73 @@ class TestIndexBuildOnReplicaSet:
 # P1 -- facts the documents state. Each was wrong before 2026-08.
 # ---------------------------------------------------------------------------
 
+class TestReviewFacts20261218:
+    """Claims the 2026-12-18 review found wrong, measured on 7.0.50 and 8.0.40 first."""
+
+    def test_rename_crosses_embedded_levels_but_not_array_elements(self, srv):
+        """SKILL.md §5.2 item 7 said $rename does not work across embedded levels."""
+        res = srv.value(
+            "(function(){ db.rn_probe.drop();"
+            " db.rn_probe.insertMany([{_id:1, a:5, nested:{x:1}}, {_id:2, arr:[{p:1}]}]);"
+            " db.rn_probe.updateOne({_id:1}, {$rename:{a:'nested.a'}});"
+            " db.rn_probe.updateOne({_id:1}, {$rename:{'nested.x':'x'}});"
+            " const d = db.rn_probe.findOne({_id:1});"
+            " let arr = 'accepted';"
+            " try { db.rn_probe.updateOne({_id:2}, {$rename:{'arr.p':'arr.q'}}); }"
+            " catch(e) { arr = 'rejected'; }"
+            " return {into: d.nested.a, outOf: d.x, array: arr}; })()")
+        assert res == {"into": 5, "outOf": 1, "array": "rejected"}, res
+
+    def test_create_index_in_a_transaction_needs_a_new_collection(self, srv):
+        """SKILL.md §5.3 item 10 said createIndex is permitted in a transaction, with
+        no mention that an existing collection is refused."""
+        res = srv.value(
+            "(function(){ db.txn_existing.drop(); db.txn_new.drop();"
+            " db.txn_existing.insertOne({v:1});"
+            " const s = db.getMongo().startSession(); const sd = s.getDatabase(db.getName());"
+            " let existing, fresh;"
+            " s.startTransaction();"
+            " try { sd.txn_existing.createIndex({v:1}); existing = 'ok'; }"
+            " catch(e) { existing = e.codeName; }"
+            " try { s.abortTransaction(); } catch(e) {}"
+            " s.startTransaction();"
+            " try { sd.txn_new.createIndex({v:1}); s.commitTransaction(); fresh = 'ok'; }"
+            " catch(e) { fresh = e.codeName; }"
+            " return {existing: existing, fresh: fresh}; })()")
+        assert res == {"existing": "OperationNotSupportedInTransaction", "fresh": "ok"}, res
+
+    def test_a_long_updatemany_yields(self, srv):
+        """SKILL.md §5.4 item 11 and MG001's grounding said one updateMany holds a write
+        ticket for its whole duration. The profiler records it yielding."""
+        res = srv.value(
+            "(function(){ db.yield_probe.drop();"
+            " db.yield_probe.insertMany(Array.from({length:100000}, (_, i) => ({_id:i})),"
+            "   {ordered:false});"
+            " db.setProfilingLevel(2);"
+            " db.yield_probe.updateMany({}, {$set:{m:true}});"
+            " db.setProfilingLevel(0);"
+            " const p = db.system.profile.find({op:'update', ns: db.getName() + '.yield_probe'})"
+            "   .sort({ts:-1}).limit(1).toArray()[0];"
+            " return {n: p.nModified, yields: p.numYield}; })()")
+        assert res["n"] == 100000, res
+        assert res["yields"] > 0, res
+
+    def test_an_unacknowledged_write_hides_its_rejection(self, srv):
+        """MG017: with w:0 a write the server rejects raises nothing; with w:1 it does."""
+        res = srv.value(
+            "(function(){ db.w0_probe.drop();"
+            " db.createCollection('w0_probe', {validator:{$jsonSchema:{required:['a']}}});"
+            " const out = {};"
+            " for (const w of [0, 1]) {"
+            "   try { db.w0_probe.insertOne({b:1}, {writeConcern:{w:w}}); out['w' + w] = 'no error'; }"
+            "   catch(e) { out['w' + w] = e.codeName || 'error'; } }"
+            " out.stored = db.w0_probe.countDocuments({});"
+            " return out; })()")
+        assert res["w0"] == "no error", res
+        assert res["w1"] != "no error", res
+        assert res["stored"] == 0, res
+
+
 class TestDocumentedFacts:
     def test_collmod_changes_ttl_in_place(self, srv):
         """SKILL.md §5.1 item 4 used to say a TTL change requires dropIndex +

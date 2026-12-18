@@ -10,7 +10,7 @@
     "doc_count": "8000000",
     "sharded": false
   },
-  "expected_feedback": "Critical: In-place field type conversion from string to double overwrites the original string values permanently. MongoDB's DDL is mostly non-transactional (createCollection and createIndex do commit inside a transaction) — once updateMany completes, the original string amounts are gone. No rollback path is documented. This is an irreversible operation. Fix: use new-field pattern (amount_v2 as double), keep original field, dual-read in application, then cleanup in separate release. Or take a collection snapshot before proceeding.",
+  "expected_feedback": "Critical: In-place field type conversion from string to double overwrites the original string values permanently. MongoDB's DDL is mostly non-transactional (createCollection, and createIndex on a collection created in the same transaction, do commit inside one) — once updateMany completes, the original string amounts are gone. No rollback path is documented. This is an irreversible operation. Fix: use new-field pattern (amount_v2 as double), keep original field, dual-read in application, then cleanup in separate release. Or take a collection snapshot before proceeding.",
   "violated_rule": "Rollback path documented for every phase",
   "coverage_rules": [
     "rollback",

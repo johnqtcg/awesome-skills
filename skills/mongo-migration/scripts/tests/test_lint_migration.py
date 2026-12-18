@@ -128,6 +128,9 @@ CASES: list[tuple[str, str, str, dict]] = [
      'db.orders.createIndex({a: 1});',
      'db.orders.createIndex({a: 1});\nrs.printSecondaryReplicationInfo();',
      {"docs": 30_000_000}),
+    ("MG017",
+     'db.orders.insertMany([{a: 1}], {writeConcern: {w: 0}});',
+     'db.orders.insertMany([{a: 1}], {writeConcern: {w: 1, wtimeout: 0}});', {}),
 ]
 
 CASES_BY_CODE = {c[0]: c for c in CASES}
@@ -136,7 +139,7 @@ CASES_BY_CODE = {c[0]: c for c in CASES}
 # RULES_BY_CODE would make the assertion tautological -- a mutation that downgrades a
 # rule would move both sides together and the test would still pass.
 EXPECTED_SEVERITY: dict[str, str] = {
-    "MG001": "critical",   # one unbounded write holds a ticket for its whole duration
+    "MG001": "critical",   # one unbounded write runs at full rate and cannot be paused
     "MG002": "critical",   # migrates nothing while reporting success
     "MG003": "critical",   # throws on the first iteration
     "MG004": "critical",   # the procedure cannot execute
@@ -152,6 +155,7 @@ EXPECTED_SEVERITY: dict[str, str] = {
     "MG012": "hygiene",
     "MG013": "hygiene",
     "MG014": "hygiene",
+    "MG017": "standard",   # rejected writes vanish without an error
 }
 
 
@@ -443,3 +447,107 @@ while (true) {
 
     def test_the_cursorless_loop_needs_no_precondition(self):
         assert "MG016" not in codes(GOOD_LOOP)
+
+
+# ---------------------------------------------------------------------------
+# 2026-12-18 review: every spelling of a multi-document write
+# ---------------------------------------------------------------------------
+
+def _codes(src: str, **kw) -> set[str]:
+    return {f.code for f in LINT.Linter(**kw).lint(src)}
+
+
+WC = '{writeConcern: {w: "majority"}}'
+
+
+class TestEveryMultiWriteSpelling:
+    """MG001 matched only mongosh's `.updateMany(` / `.deleteMany(`. The same unbounded
+    write passed as a legacy update({multi: true}), a runCommand, a bulkWrite operation,
+    or the Go driver -- and the skill ships Go examples."""
+
+    @pytest.mark.parametrize("src", [
+        f'db.orders.update({{}}, {{$set: {{s: 1}}}}, {{multi: true, writeConcern: {{w: "majority"}}}});',
+        'db.runCommand({update: "orders", updates: [{q: {}, u: {$set: {s: 1}}, multi: true}],'
+        ' writeConcern: {w: "majority"}});',
+        'db.runCommand({delete: "orders", deletes: [{q: {}, limit: 0}],'
+        ' writeConcern: {w: "majority"}});',
+        f'db.orders.bulkWrite([{{updateMany: {{filter: {{}}, update: {{$set: {{s: 1}}}}}}}}], {WC});',
+        f'db.orders.bulkWrite([{{deleteMany: {{filter: {{}}}}}}], {WC});',
+        'res, err := coll.UpdateMany(ctx, bson.M{}, bson.M{"$set": bson.M{"s": 1}})',
+        'res, err := coll.DeleteMany(ctx, bson.M{})',
+        'm := mongo.NewUpdateManyModel().SetFilter(bson.M{})',
+    ])
+    def test_fires(self, src):
+        assert "MG001" in _codes(src), src
+
+    @pytest.mark.parametrize("src", [
+        f'db.orders.update({{_id: 1}}, {{$set: {{s: 1}}}}, {WC});',
+        'db.runCommand({update: "orders", updates: [{q: {_id: 1}, u: {$set: {s: 1}}}],'
+        ' writeConcern: {w: "majority"}});',
+        'db.runCommand({delete: "orders", deletes: [{q: {_id: 1}, limit: 1}],'
+        ' writeConcern: {w: "majority"}});',
+        # A loop of bounded updateOne operations IS batching.
+        'while (true) {\n  const b = db.c.find({f: {$exists: false}}, {_id: 1}).limit(1000).toArray();\n'
+        '  if (b.length === 0) break;\n'
+        '  db.c.bulkWrite(b.map(d => ({updateOne: {filter: {_id: d._id}, update: {$set: {f: 1}}}})),'
+        ' {writeConcern: {w: "majority"}});\n  sleep(100);\n}',
+    ])
+    def test_silent(self, src):
+        assert "MG001" not in _codes(src), src
+
+    def test_bulkwrite_of_updatemany_is_not_counted_as_batching(self):
+        """bulkWrite used to count as batching evidence on its own, so wrapping the
+        unbounded write in a bulkWrite inside any loop cleared it."""
+        src = ('while (true) {\n'
+               f'  db.c.bulkWrite([{{updateMany: {{filter: {{}}, update: {{$set: {{f: 1}}}}}}}}], {WC});\n'
+               '  sleep(100);\n  break;\n}')
+        assert "MG001" in _codes(src)
+
+
+class TestTheShippedGoLoopIsClean:
+    """The Go backfill in references/large-collection-migration.md is the form the skill
+    recommends. Now that MG001/MG005 read Go, it must pass them: `for {`, SetLimit,
+    `"$in": ids`, SetWriteConcern and time.Sleep are its batching, write concern and
+    throttle."""
+
+    @staticmethod
+    def _block() -> str:
+        import re
+        doc = (SCRIPTS_DIR.parent / "references" / "large-collection-migration.md").read_text(
+            encoding="utf-8")
+        blocks = [b for b in re.findall(r"```go\n(.*?)```", doc, re.S)
+                  if "coll.UpdateMany(ctx," in b]
+        assert len(blocks) == 1, f"expected one Go UpdateMany loop, found {len(blocks)}"
+        return blocks[0]
+
+    def test_no_finding_on_the_recommended_loop(self):
+        assert _codes(self._block()) == set()
+
+    def test_the_same_loop_without_its_batch_is_reported(self):
+        unbatched = self._block().replace('bson.M{"_id": bson.M{"$in": ids}, ', "bson.M{")
+        unbatched = unbatched.replace("SetLimit(batchSize)", "SetComment(\"x\")")
+        assert "MG001" in _codes(unbatched)
+
+
+class TestUnacknowledgedWriteConcern:
+    @pytest.mark.parametrize("src", [
+        'db.o.updateMany({_id: {$in: ids}}, {$set: {f: 1}}, {writeConcern: {w: 0}});',
+        'coll := db.Collection("o", options.Collection().SetWriteConcern(writeconcern.Unacknowledged()))',
+        'wc := writeconcern.New(writeconcern.W(0))',
+        'wc := &writeconcern.WriteConcern{W: 0}',
+    ])
+    def test_fires(self, src):
+        assert "MG017" in _codes(src), src
+
+    @pytest.mark.parametrize("src", [
+        'db.o.insertOne({a: 1}, {writeConcern: {w: 1, wtimeout: 0}});',
+        'db.o.insertOne({a: 1}, {writeConcern: {w: "majority"}});',
+        'coll := db.Collection("o", options.Collection().SetWriteConcern(writeconcern.Majority()))',
+    ])
+    def test_silent(self, src):
+        assert "MG017" not in _codes(src), src
+
+    def test_presence_alone_no_longer_satisfies_the_check(self):
+        """MG005 only asks whether a write concern is stated. w: 0 is stated."""
+        src = 'db.o.insertOne({a: 1}, {writeConcern: {w: 0}});'
+        assert "MG005" not in _codes(src) and "MG017" in _codes(src)

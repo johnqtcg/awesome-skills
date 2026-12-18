@@ -9,11 +9,11 @@ cd skills/mongo-migration
 python3 scripts/tests/update_coverage_counts.py
 ```
 
-Last regenerated 2026-08-07: **347 offline tests**, 32 mutations, 13 golden fixtures,
-16 checker rules, 19 pinned facts.
+Last regenerated 2026-12-18: **394 offline tests**, 49 mutations, 13 golden fixtures,
+17 checker rules, 28 pinned facts.
 
 The live matrix is parametrised per major, so its collected count depends on how many
-servers are reachable: 108 across MongoDB 7.0 + 8.0.
+servers are reachable: 116 across MongoDB 7.0 + 8.0.
 
 ---
 
@@ -31,13 +31,15 @@ green:
 | Suite | Tests | Asserts against | Can catch a wrong MongoDB fact? |
 |-------|:-----:|-----------------|:---:|
 | `test_skill_contract.py` | 57 | Document structure: required sections, frontmatter, thresholds | **No** — structure only |
-| `test_golden_scenarios.py` | 54 | Fixture shape and metadata consistency | **No** — shape only |
-| `test_lint_migration.py` | 115 | The real checker's output on real JavaScript, per rule, both directions — **and every fixture's snippet run through it** | **Yes**, for anything a rule covers |
-| `test_mongo_facts_drift.py` | 110 | Verified claims present, superseded phrasings absent, **and cross-file consistency** | **Yes**, by pinning |
+| `test_golden_scenarios.py` | 57 | Fixture shape and metadata consistency | **No** — shape only |
+| `test_lint_migration.py` | 141 | The real checker's output on real JavaScript, per rule, both directions — **and every fixture's snippet run through it** | **Yes**, for anything a rule covers |
+| `test_mongo_facts_drift.py` | 128 | Verified claims present, superseded phrasings absent, **and cross-file consistency** | **Yes**, by pinning |
 | `test_go_examples_compile.py` | 11 | **The Go blocks, gofmt-parsed and built** against a stubbed driver module | **Yes** — it is what would have caught the `wcColl` handle that could not compile |
-| `test_mongo_server_matrix.py` | 108 | **A live MongoDB 7.0 and 8.0, as real 3-member replica sets** | **Yes — the only suite that can catch a fact no rule covers** |
+| `test_mongo_server_matrix.py` | 116 | **A live MongoDB 7.0 and 8.0, as real 3-member replica sets** | **Yes — the only suite that can catch a fact no rule covers** |
 
-`scripts/mutation_sweep.py`: **32/32 mutations killed, 0 survivors**, run against a
+`scripts/mutation_sweep.py`, last full sweep 2026-12-18: **49/49 mutations killed, 0 survivors**,
+recorded by hand from its output — `update_coverage_counts.py` refreshes counts but never writes
+this ratio, because it cannot know it. Each mutant ran against a
 private copy of the skill directory so the real worktree is never written to.
 
 ### Why the last row is a different kind of test
@@ -55,7 +57,10 @@ the table below was found the first time a server was actually asked:
 | "connect to the secondary and createIndex" | `NotWritablePrimary` — the procedure cannot execute |
 | TTL change requires dropIndex + createIndex | `collMod` changes `expireAfterSeconds` in place (5.1+, i.e. every supported major) |
 | `moderate` "only validates new writes" | insert **rejected**; update of a *compliant* doc **rejected**; only an already-invalid doc is exempt |
-| "MongoDB has no transactional DDL" | `createCollection` and `createIndex` both commit inside a transaction |
+| "MongoDB has no transactional DDL" | `createCollection` and `createIndex` both commit inside a transaction — `createIndex` **only on a new collection**; an existing one fails with `OperationNotSupportedInTransaction` (measured 2026-12-18) |
+| `$rename` "doesn't work across embedded document levels" | moves fields into and out of embedded documents; only fields inside array elements fail (measured 2026-12-18) |
+| one `updateMany` "holds a write ticket for its whole duration" | it **yields**: 236 / 273 yields for one 200k-document call on 7.0 / 8.0 (measured 2026-12-18) |
+| (no claim — a gap) `w: 0` on a migration write | a write the validator rejects raises **no error** at `w: 0`, and does at `w: 1` (measured 2026-12-18; now MG017) |
 | WiredTiger tickets default to 128 each | `totalTickets` was **10**; and the metric moved from `wiredTiger.concurrentTransactions` (7.0) to `queues.execution` (8.0) |
 | `rs.printReplicationInfo()` for lag | prints the connected member's **oplog window**, not anyone's lag |
 
@@ -82,7 +87,7 @@ Every rule has a source, a violating input and a compliant input;
 
 | Code | Sev | Rule | Grounding |
 |------|-----|------|-----------|
-| MG001 | critical | unbounded `updateMany`/`deleteMany` with no batching loop | one write holds a ticket for its whole duration |
+| MG001 | critical | unbounded multi-document write with no batching loop — mongosh `updateMany`/`deleteMany`, legacy `update({multi: true})`, `runCommand` update/delete, `bulkWrite` Many operations, Go `UpdateMany`/`DeleteMany` | not atomic, cannot be paused, writes at full rate (it does yield: measured) |
 | MG002 | critical | ObjectId range rebuilt from its own hex — an empty range | measured: `ObjectId(hex).equals(id)` |
 | MG003 | critical | `ObjectId.valueOf()` treated as a string | measured: returns an object |
 | MG004 | critical | `createIndex` aimed at a replica-set secondary | measured: `NotWritablePrimary` |
@@ -98,6 +103,7 @@ Every rule has a source, a violating input and a compliant input;
 | MG012 | hygiene | `rs.printReplicationInfo()` used to read lag | measured: it reports the oplog window |
 | MG013 | hygiene | ticket metric read from the version-wrong path | measured: path differs on 7.0 vs 8.0 |
 | MG014 | hygiene | no throttle between backfill batches | an unthrottled loop is an unbounded write |
+| MG017 | standard | unacknowledged write concern (`w: 0`, Go `Unacknowledged()`) | measured: a rejected `w: 0` write raises no error |
 
 MG010 has no automatable violating input — it is about prose, and the fact-drift guards
 cover it. `TestRuleRegistry::test_every_rule_has_a_test_case` asserts that exemption

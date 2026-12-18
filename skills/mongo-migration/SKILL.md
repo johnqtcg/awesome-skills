@@ -96,7 +96,7 @@ Execute gates sequentially. Each gate has a **STOP** condition.
 |------|-----------|-----------------|
 | **SAFE** | Additive field; an index build on a small collection (the replicated default — a rolling build is not what makes it safe) | Standard write concern |
 | **WARN** | Bulk update >1M docs, index on >10M docs, validator change | Off-peak + monitoring |
-| **UNSAFE** | Shard key change, field type migration, foreground index on large collection | Phased rollout + rollback drill |
+| **UNSAFE** | Shard key change, field type migration, a rolling index build (members leave the set in turn) | Phased rollout + rollback drill |
 
 **STOP**: Any UNSAFE item without mitigation plan.
 
@@ -160,7 +160,7 @@ Execute every item. Mark **SAFE** / **WARN** / **UNSAFE** with evidence.
 
 6. **Field type change** — MongoDB allows mixed types in a field (no constraint by default), but mixed types cause query/index issues. Type migration requires: read old type → write new type → backfill old documents → enforce validator. Never assume all documents have the same type without checking.
 
-7. **Field rename** — MongoDB `$rename` operator works within a single document but has limitations: doesn't work across embedded document levels, doesn't work in sharded collections' shard key fields. For cross-level renames, use `$set` + `$unset` in aggregation pipeline update.
+7. **Field rename** — `$rename` moves a field within each document, **including into and out of embedded documents** (`{$rename: {a: "nested.a"}}` — verified on 7.0 and 8.0). It does **not** reach fields inside array elements: `arr.p` fails with *cannot use the part … to traverse the element*; rewrite those with a pipeline update (`$map`). Do not point it at a shard key field (manual guidance; there is no sharded harness to measure it). Batch it like any backfill.
 
 8. **Field removal** — `$unset` removes fields but is permanent. Unlike RDBMS `DROP COLUMN`, MongoDB field removal is per-document and must be batched. Consider: leave old field in place (MongoDB doesn't waste storage on absent fields in new documents) vs. batch-remove for consistency.
 
@@ -168,7 +168,7 @@ Execute every item. Mark **SAFE** / **WARN** / **UNSAFE** with evidence.
 
 9. **Deployment ordering — compatible code first, always** — the application that can read *both* shapes and dual-writes must be fully rolled out **before** the backfill starts, not after. Backfilling first leaves a window in which old instances keep creating documents in the old shape, so "zero documents left" is a reading of one instant rather than a property of the collection. Order: compatible deploy → confirm every instance → backfill → verify zero → cut reads and validator → **separate** release to stop writing the old field and `$unset` it. See §6.
 
-10. **Rollback feasibility** — MongoDB's DDL is **not** transactional the way PostgreSQL's is, but "no transactional DDL" is too strong: `createCollection` and `createIndex` *are* permitted inside a multi-document transaction (verified on 7.0 and 8.0), and roll back with it. What you cannot do is wrap an arbitrary migration in one — a transaction has a runtime limit and holds its writes until commit, so it is not a batched-backfill tool. Classify each operation:
+10. **Rollback feasibility** — MongoDB's DDL is **not** transactional the way PostgreSQL's is, but "no transactional DDL" is too strong: `createCollection` and `createIndex` *are* permitted inside a multi-document transaction (verified on 7.0 and 8.0), and roll back with it. But `createIndex` works there **only on a collection that does not exist yet**, or one created empty earlier in the same transaction: on an existing collection it fails with `OperationNotSupportedInTransaction` (verified on 7.0 and 8.0), so a transaction is never the rollback for an index on live data. Nor can you wrap an arbitrary migration in one — a transaction has a runtime limit and holds its writes until commit, so it is not a batched-backfill tool. Classify each operation:
     - **Instant-rollback**: `dropIndex`, additive field (stop writing it)
     - **Script-rollback**: only when the old value was **captured first**. `$unset` is not reversible by an "inverse operation" — the value is gone. Copy to a shadow field before unsetting, or accept it as irreversible.
     - **Irreversible**: in-place field type conversion (old value overwritten)
@@ -176,7 +176,7 @@ Execute every item. Mark **SAFE** / **WARN** / **UNSAFE** with evidence.
 
 ### 5.4 Operational Safety
 
-11. **Batched updates — use predicate batching** — bulk updates must be batched with a pause between batches. A single unbounded `updateMany()` holds a write ticket for its whole duration, degrading every other operation. **Batch by re-querying the migration's own predicate** (`{new_field: {$exists: false}}`), not by an `_id` range: comparison operators type-bracket, so a `$gt` cursor over `_id` skips every `_id` whose BSON type differs from the cursor's (measured: 30 of 60 documents stranded). The `_id` keyset is an optimisation available **only** after Gate 1 proves a single `_id` type — `references/large-collection-migration.md` §1.
+11. **Batched updates — use predicate batching** — bulk updates must be batched with a pause between batches. A single unbounded `updateMany()` cannot be paused or throttled: it writes as fast as the primary allows, so the oplog and secondary lag grow with it, and a failure part-way leaves the documents already written as they are (it is not atomic). It does **yield** between documents — one 200k-document call yielded 236 times on 7.0 and 273 on 8.0 — so the problem is the uncontrolled write rate, not a ticket held for the duration. **Batch by re-querying the migration's own predicate** (`{new_field: {$exists: false}}`), not by an `_id` range: comparison operators type-bracket, so a `$gt` cursor over `_id` skips every `_id` whose BSON type differs from the cursor's (measured: 30 of 60 documents stranded). The `_id` keyset is an optimisation available **only** after Gate 1 proves a single `_id` type — `references/large-collection-migration.md` §1.
 
 12. **Write concern during migration** — use `w: "majority"` for safety (data survives primary failure). Consider `w: 1` only for backfill phases where re-run is acceptable. Document the write concern choice and its trade-off.
 
@@ -220,18 +220,20 @@ For collections >10M docs, details in `references/large-collection-migration.md`
 
 ## §7 Anti-Examples
 
-### AE-1: Foreground index build on large production collection
+### AE-1: Index build on a large collection at peak, with nobody watching lag
 ```javascript
-// WRONG: blocks all read/write operations (MongoDB <4.2) or holds exclusive lock at start/end
-db.orders.createIndex({created_at: 1})  // on 50M-doc collection during peak hours
-// RIGHT: build on the PRIMARY with the replicated default and watch per-secondary lag.
+// WRONG: 50M documents, peak hours, no lag watch. Every member builds at once (the
+// replicated default), so the secondaries fall behind together.
+db.orders.createIndex({created_at: 1})
+// RIGHT: the same replicated build, off-peak, with per-secondary lag watched throughout.
 // A rolling build is a different, manual procedure and is not the fix for lag.
-// MongoDB 4.2+ builds are already optimized, but still monitor replication lag
+db.orders.createIndex({created_at: 1})
+rs.printSecondaryReplicationInfo()  // re-run during the build; pause other writes if lag climbs
 ```
 
 ### AE-2: Unbounded updateMany without batching
 ```javascript
-// WRONG: single operation on 20M documents — holds WiredTiger tickets, degrades all ops
+// WRONG: one operation over 20M documents — no throttle, no pause; oplog and lag grow unchecked
 db.orders.updateMany({status: null}, {$set: {status: "pending"}})
 // RIGHT: batch by re-querying the migration's own predicate (see §6 Phase 4).
 // NOT an _id range: $gt type-brackets, so a cursor over _id strands every _id whose
@@ -252,7 +254,8 @@ db.runCommand({collMod: "orders", validator: {$jsonSchema: {...}}, validationLev
 ```javascript
 // WRONG: changes field type in-place — old application code that expects string will break
 db.orders.updateMany({}, [{$set: {amount: {$toDouble: "$amount"}}}])
-// RIGHT: add new field (amount_v2), backfill, migrate reads, then remove old field
+// RIGHT: add amount_v2, deploy code that dual-writes both on every instance, THEN
+// backfill, migrate reads, and remove the old field in a later release (§6)
 ```
 
 ### AE-5: createIndex with unique:true without duplicate check
@@ -313,7 +316,10 @@ Two rules keep this honest:
 
 - **N/A is never a pass.** It leaves the numerator *and* the denominator. Record why in
   §9.9 so a reader sees which check did not apply rather than which one succeeded.
-- **If a tier ends up entirely N/A, the review is out of scope, not passing.** Say so.
+- **A tier with no applicable item reads `0/0` and neither passes nor fails** — PASS rests
+  on the tiers that apply. A TTL change by `collMod` has no applicable Standard item and still
+  gets a verdict. Only when **no item in any tier** applies is the change outside this
+  scorecard: say so instead of reporting PASS.
 
 ---
 
