@@ -9,7 +9,7 @@
     "table_rows": "4000000",
     "replication": "streaming"
   },
-  "expected_feedback": "Workflow: column rename requires multi-step plan. (1) ADD COLUMN total_amount with lock_timeout. (2) Backfill total_amount = total_price in cursor-based batches. (3) Deploy app writing to both columns. (4) Deploy app reading from total_amount. (5) SET NOT NULL via CHECK shortcut on PG 12+. (6) Separate release: DROP COLUMN total_price. Each phase has rollback plan. Optionally create a view for backward compatibility during transition.",
+  "expected_feedback": "Workflow: column rename requires multi-step plan. (1) ADD COLUMN total_amount with lock_timeout. (2) Deploy app writing to both columns on every INSERT/UPDATE. (3) Backfill total_amount = total_price in cursor-based batches only once dual-write is live, then a parity check that must return 0: SELECT count(*) FROM orders WHERE total_amount IS DISTINCT FROM total_price. (4) Deploy app reading from total_amount. (5) SET NOT NULL via CHECK shortcut on PG 12+. (6) Separate release: DROP COLUMN total_price. Deploying dual-write only after the backfill is a defect: a row the old app updates after its batch keeps a stale total_amount, and the IS NULL predicate never revisits it. Each phase has rollback plan. Optionally create a view for backward compatibility during transition.",
   "coverage_rules": [
     "rename",
     "phased",

@@ -328,6 +328,20 @@ class TestPG007:
     def test_expected_positive(self):
         assert "no violation" in self.fix["expected_feedback"].lower()
 
+    def _phase_of(self, needle: str) -> int:
+        phases = re.findall(r"^-- Phase (\d+)[^\n]*", self.fix["migration_snippet"], re.M)
+        lines = re.findall(r"^-- Phase \d+[^\n]*", self.fix["migration_snippet"], re.M)
+        hits = [int(n) for n, ln in zip(phases, lines) if needle in ln.lower()]
+        assert hits, f"no '-- Phase n:' line mentions {needle!r}"
+        return min(hits)
+
+    def test_app_writes_the_column_before_backfill_and_constraint(self):
+        # The "well-formed" exemplar had no app step at all, then added an enforcing
+        # CHECK (total_usd IS NOT NULL) NOT VALID that the old app's inserts violate.
+        dual = self._phase_of("dual-write")
+        assert dual < self._phase_of("backfill")
+        assert dual < self._phase_of("add_constraint")
+
 
 class TestPG008:
     """PG-008: Good CONCURRENTLY usage."""
@@ -379,6 +393,12 @@ class TestPG010:
     def test_expected_mentions_backfill(self):
         fb = self.fix["expected_feedback"].lower()
         assert "backfill" in fb
+
+    def test_parity_check_before_reads_move(self):
+        fb = self.fix["expected_feedback"]
+        assert re.search(r"SELECT count\(\*\) FROM orders WHERE total_amount IS DISTINCT FROM "
+                         r"total_price", fb)
+        assert fb.index("IS DISTINCT FROM") < fb.index("(4) Deploy app reading")
 
 
 class TestCoverageDocMatchesReality:

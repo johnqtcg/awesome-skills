@@ -47,6 +47,10 @@ ANTI = SKILL_DIR / "references" / "migration-anti-examples.md"
 SKILL_MD = SKILL_DIR / "SKILL.md"
 COVERAGE = TESTS_DIR / "COVERAGE.md"
 REPL = SKILL_DIR / "references" / "replication-rls-extensions.md"
+GOLDEN = TESTS_DIR / "golden"
+GOLDEN_005 = GOLDEN / "005_alter_type_large_table.json"
+GOLDEN_007 = GOLDEN / "007_well_formed_phased.json"
+GOLDEN_010 = GOLDEN / "010_multi_step_workflow.json"
 
 
 @dataclasses.dataclass(frozen=True)
@@ -161,8 +165,8 @@ MUTATIONS: tuple[Mutation, ...] = (
              "and False:",
              "PG009 stops reporting constraints added without NOT VALID"),
     Mutation("M20", LINTER,
-             'if re.match(r"^CREATE\\s+(UNIQUE\\s+)?INDEX\\b", norm) and "CONCURRENTLY" not in norm:',
-             "if False:",
+             '        if (ix and "CONCURRENTLY" not in norm',
+             "        if (False",
              "PG003 stops reporting plain CREATE INDEX"),
     Mutation("M21", LINTER,
              'if re.match(r"^REINDEX\\b", norm) and "CONCURRENTLY" not in norm:',
@@ -255,7 +259,7 @@ MUTATIONS: tuple[Mutation, ...] = (
              "  ELSIF false THEN",
              "the extension pin silently accepts an already-installed wrong version"),
     Mutation("M56", SKILL_MD,
-             "Scorecard: X/N — Critical Y/3, Standard Z/A, Hygiene W/4 — PASS/FAIL",
+             "Scorecard: X/N — Critical Y/C, Standard Z/A, Hygiene W/H — PASS/FAIL",
              "Scorecard: X/12 — Critical Y/3, Standard Z/5, Hygiene W/4 — PASS/FAIL",
              "the output contract returns to fixed denominators despite N/A items"),
     Mutation("M57", SKILL_MD,
@@ -330,6 +334,191 @@ MUTATIONS: tuple[Mutation, ...] = (
              "ShareLock on the parent table",
              "REINDEX blocks all reads and writes on the underlying table",
              "the REINDEX lock error returns to the anti-example file"),
+
+    # ---- 2026-12-18 review: linter --------------------------------------------
+    Mutation("M58", LINTER,
+             "            if idx_kind and table not in self.new_tables:",
+             "            if False:",
+             "PG023 never reports a UNIQUE / PRIMARY KEY built under AccessExclusiveLock"),
+    Mutation("M59", LINTER,
+             '    if not sub.startswith("ADD") or "USING INDEX" in sub:',
+             '    if not sub.startswith("ADD"):',
+             "the brief USING INDEX form is reported as an in-place index build"),
+    Mutation("M60", LINTER,
+             "        if m.group(1) in _SERIAL_TYPES:",
+             "        if False:",
+             "ADD COLUMN ... bigserial stops being reported as a rewrite"),
+    Mutation("M61", LINTER,
+             r'        if re.search(r"GENERATED\s+(?:ALWAYS|BY\s+DEFAULT)\s+AS\s+IDENTITY", sub):',
+             "        if False:",
+             "ADD COLUMN ... AS IDENTITY stops being reported as a rewrite"),
+    Mutation("M62", LINTER,
+             r'        if re.search(r"GENERATED\s+ALWAYS\s+AS\s*\(.*\)\s*STORED\b", sub):',
+             "        if False:",
+             "ADD COLUMN ... GENERATED ... STORED stops being reported as a rewrite"),
+    Mutation("M63", LINTER,
+             r'    if re.match(r"^SET\s+(LOGGED|UNLOGGED)\b", sub):',
+             "    if False:",
+             "SET LOGGED / SET UNLOGGED stop being reported as a rewrite"),
+    Mutation("M64", LINTER,
+             r'        if re.match(r"^CLUSTER\b", norm):',
+             "        if False:",
+             "CLUSTER stops being reported"),
+    Mutation("M65", LINTER,
+             r'            if re.match(r"^SET\s+TABLESPACE\b", sub):',
+             "            if False:",
+             "ALTER TABLE ... SET TABLESPACE stops being reported"),
+    Mutation("M66", LINTER,
+             r'    r"(?!IF\s+NOT\s+EXISTS\b)([\w.\"]+)")',
+             r'    r"(?:IF\s+NOT\s+EXISTS\s+)?([\w.\"]+)")',
+             "CREATE TABLE IF NOT EXISTS earns the new-table exemption, so an index on an "
+             "existing live table goes unreported"),
+    Mutation("M67", LINTER,
+             "                and ix.group(1).strip('\"') not in self.new_tables):",
+             "                and True):",
+             "an index on a table created in the same file is reported as critical again"),
+    Mutation("M68", LINTER,
+             "    m = _SET_CONFIG_RE.match(norm)",
+             "    m = None",
+             "set_config('lock_timeout', ...) stops counting as a guard"),
+    Mutation("M69", LINTER,
+             '        return m.group(3) == "TRUE", m.group(1), m.group(2)',
+             "        return False, m.group(1), m.group(2)",
+             "a transaction-local set_config outside a transaction passes as a session guard"),
+    Mutation("M70", LINTER,
+             '                          f"rewrite. {instead}" + self._rows_note(),\n'
+             "                          severity=self._rewrite_severity())",
+             '                          f"rewrite. {instead}" + self._rows_note(),\n'
+             "                          severity=None)",
+             "PG013 rewrites no longer escalate on a table known to be large"),
+    Mutation("M71", LINTER,
+             '                      "pg_repack --order-by / --index does the same reordering online."\n'
+             "                      + self._rows_note(), severity=self._rewrite_severity())",
+             '                      "pg_repack --order-by / --index does the same reordering online."\n'
+             "                      + self._rows_note(), severity=None)",
+             "CLUSTER no longer escalates on a table known to be large"),
+    Mutation("M72", LINTER,
+             "(add column, dual-write, batch backfill, switch reads, drop)",
+             "(add column, batch backfill, dual-write, switch reads, drop)",
+             "PG010's expand-contract hint backfills before dual-write again"),
+    Mutation("M73", LINTER,
+             '    "that a table this file CREATEs is still new',
+             '    "that a table this file creates is still new',
+             "the new-table exemption is no longer declared as a limitation"),
+
+    # ---- 2026-12-18 review: documents and fixtures -----------------------------
+    Mutation("M74", SKILL_MD,
+             "2. **Phase 2 — App deploy (dual-write)**: deploy code that writes old and new "
+             "columns on every INSERT/UPDATE; start Phase 3 only once every instance runs "
+             "it\n3. **Phase 3 — Backfill, then verify parity**: keyset batches",
+             "2. **Phase 2 — Backfill, then verify parity**: keyset batches\n3. **Phase 3 — "
+             "App deploy (dual-write)**: deploy code that writes old and new columns on "
+             "every INSERT/UPDATE; keyset batches",
+             "§6 backfills before the dual-write deploy again"),
+    Mutation("M75", SKILL_MD,
+             "SELECT count(*) FROM orders WHERE total_amount IS DISTINCT FROM total_price;",
+             "SELECT count(*) FROM orders;",
+             "§6 loses the parity check that gates the read switch"),
+    Mutation("M76", SKILL_MD,
+             "   - **`NOT VALID` skips only the existing rows.** Every INSERT/UPDATE after the "
+             "`ADD` is checked, so never add a constraint the running application's writes "
+             "would violate — e.g. `CHECK (new_col IS NOT NULL)` before the app writes "
+             "`new_col` (§6).\n",
+             "",
+             "the skill stops saying NOT VALID still checks every new write"),
+    Mutation("M77", SKILL_MD,
+             ". **Or** AccessExclusiveLock held only for a catalog change (no scan, no "
+             "rewrite), or for a scan/rewrite of a table ≤1M rows",
+             "",
+             "Gate 3 loses the band for brief catalog-only AccessExclusive locks"),
+    Mutation("M78", SKILL_MD,
+             " on a table >1M rows or of unknown size",
+             " on a table >1M rows",
+             "Gate 3 has no answer for a table of unknown size"),
+    Mutation("M79", SKILL_MD,
+             "; if neither is possible, assume >1M rows (Gate 3)",
+             "",
+             "Gate 1 gives no default for an unknown row count"),
+    Mutation("M80", SKILL_MD,
+             "Hygiene `W ≥ H − 1`",
+             "Hygiene ≥3/4",
+             "Hygiene returns to a fixed 3-of-4 bar that N/A items make unreachable"),
+    Mutation("M81", SKILL_MD,
+             "Critical `Y = C`",
+             "Critical 3/3",
+             "Critical returns to a fixed 3/3 that an N/A index item makes unreachable"),
+    Mutation("M82", SKILL_MD,
+             "   -- Must return no rows. Otherwise DROP INDEX CONCURRENTLY the leftover and "
+             "retry (item 3).\n   SELECT indexrelid::regclass FROM pg_index WHERE NOT "
+             "indisvalid;\n",
+             "",
+             "the Case B template stops checking for an INVALID index"),
+    Mutation("M83", SKILL_MD,
+             "   - **`lock_timeout` also covers the build's internal waits.**",
+             "   - **Note.**",
+             "SKILL.md stops saying lock_timeout can abort a concurrent build midway"),
+    Mutation("M84", SKILL_MD,
+             "add nullable, dual-write, batch-backfill, verify parity",
+             "add nullable, batch-backfill, dual-write, verify parity",
+             "AE-4's expand-contract recipe backfills before dual-write again"),
+    Mutation("M85", SKILL_MD,
+             "   - Rewrites: `numeric(10,2)` → `numeric(12,4)`. A collation change alone "
+             "leaves the heap untouched but rebuilds every index on the column.",
+             "   - Rewrites: `numeric(10,2)` → `numeric(12,4)`, and any collation change "
+             "(index rebuild mandatory even if the heap is untouched).",
+             "a collation change is listed as a rewrite again"),
+    Mutation("M86", MATRIX,
+             "| DETACH PARTITION CONCURRENTLY (PG 14+) | ShareUpdateExclusive on parent; "
+             "partition: ShareUpdateExclusive, then **AccessExclusive** in the second internal "
+             "transaction | Parent: no; partition: brief, at the end | Parent: no; partition: "
+             "brief, at the end |",
+             "| DETACH PARTITION CONCURRENTLY (PG 14+) | ShareUpdateExclusive on parent + "
+             "partition | No | No |",
+             "the matrix calls DETACH CONCURRENTLY lock-free again"),
+    Mutation("M87", MATRIX,
+             "- **`lock_timeout` also bounds the build's internal waits**",
+             "- **Note**",
+             "the matrix stops saying lock_timeout can abort a concurrent build midway"),
+    Mutation("M88", LARGE,
+             "add a new column, deploy dual-write, backfill in batches, verify parity",
+             "add a new column, backfill in batches, deploy dual-write, verify parity",
+             "large-table §1's expand-contract recipe backfills before dual-write again"),
+    Mutation("M89", LARGE,
+             "**Start the backfill only once dual-write is live**",
+             "**Start the backfill**",
+             "the backfill section stops saying it waits for dual-write"),
+    Mutation("M90", LARGE,
+             "-- PG 14+: the parent stays available; the partition itself takes a brief "
+             "ACCESS EXCLUSIVE",
+             "-- PG 14+: non-blocking partition detach; the partition itself takes a brief "
+             "ACCESS EXCLUSIVE",
+             "the large-table recipe calls DETACH CONCURRENTLY non-blocking again"),
+    Mutation("M91", ANTI,
+             "-- 2. deploy dual-write from the application (before the backfill, or rows go "
+             "stale)\n-- 3. backfill in batches (see large-table-migration.md §3), then verify "
+             "parity\n",
+             "-- 2. backfill in batches (see large-table-migration.md §3), then verify parity\n"
+             "-- 3. deploy dual-write from the application\n",
+             "AE-17's steps backfill before dual-write again"),
+    Mutation("M92", ANTI,
+             "`lock_timeout` is not only a guard on the first lock request.",
+             "`lock_timeout` guards the first lock request.",
+             "AE-14 stops saying lock_timeout can abort a concurrent build midway"),
+    Mutation("M93", GOLDEN_010,
+             "(2) Deploy app writing to both columns on every INSERT/UPDATE. (3) Backfill "
+             "total_amount = total_price in cursor-based batches only once dual-write is "
+             "live, then",
+             "(2) Backfill total_amount = total_price in cursor-based batches. (3) Deploy app "
+             "writing to both columns on every INSERT/UPDATE, then",
+             "golden 010 pins backfill-before-dual-write as correct again"),
+    Mutation("M94", GOLDEN_007,
+             r"-- Phase 2: app deploy -- every INSERT/UPDATE now writes total_usd (dual-write)\n",
+             "",
+             "golden 007, the 'no violations' exemplar, loses its app step again"),
+    Mutation("M95", GOLDEN_005,
+             "deploy dual-write, backfill in keyset batches and verify parity",
+             "backfill in keyset batches and verify parity, deploy dual-write",
+             "golden 005's expand-contract recipe backfills before dual-write again"),
 )
 
 

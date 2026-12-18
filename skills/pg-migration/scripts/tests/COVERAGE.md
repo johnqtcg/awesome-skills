@@ -11,12 +11,12 @@ done
 python3 -m pytest scripts/tests/ -q --collect-only 2>/dev/null | grep -c '::'
 ```
 
-Last regenerated 2026-08-07: **566 offline tests**, 57 mutations, 18 golden fixtures,
-22 lint rules.
+Last regenerated 2026-12-18: **665 offline tests**, 95 mutations, 18 golden fixtures.
+The rule count is not restated here: §2's table is checked against the registry.
 
 The live matrix is parametrised per major, so its collected count scales with how many
-servers are reachable: 95 when none are (the non-parametrised tests, all skipped), 463
-across 14/15/16/17/18.
+servers are reachable: 111 when none are (all skipped). The last full run, 2026-08-07,
+collected 463 across 14/15/16/17/18; the 2026-12-18 additions have not run on a server.
 
 **These numbers are asserted, not maintained by hand.**
 `test_golden_scenarios.py::TestCoverageDocMatchesReality` fails when any of them, the rule
@@ -35,16 +35,16 @@ documents while the suite reported 100% coverage.
 
 | Suite | Tests | Asserts against | Can catch a wrong PostgreSQL fact? |
 |-------|:-----:|-----------------|:---:|
-| `test_skill_contract.py` | 55 | Document structure: required sections, thresholds, line budget | **No** — structure only |
-| `test_golden_scenarios.py` | 192 | Fixture shape **and** the linter's real output on each snippet | **Yes**, for anything a rule covers |
-| `test_lint_migration.py` | 212 | The checker's behaviour on hand-written SQL, per rule, both directions | **Yes** |
-| `test_pg_facts_drift.py` | 71 | Verified doc claims present + superseded phrasings absent | **Yes**, by pinning |
+| `test_skill_contract.py` | 69 | Document structure: required sections, thresholds, line budget | **No** — structure only |
+| `test_golden_scenarios.py` | 194 | Fixture shape **and** the linter's real output on each snippet | **Yes**, for anything a rule covers |
+| `test_lint_migration.py` | 269 | The checker's behaviour on hand-written SQL, per rule, both directions | **Yes** |
+| `test_pg_facts_drift.py` | 97 | Verified doc claims present + superseded phrasings absent | **Yes**, by pinning |
 | `test_skill_exemplars.py` | 35 | The skill's own SQL examples, run through the skill's own checker | **Yes** |
 | `test_run_regression.py` | 1 | Stage 6 shell orchestration and the linter exit-status contract | **Yes**, for runner/linter integration drift |
-| `test_pg_server_matrix.py` | 463 | **A live PostgreSQL 14–18.** Locks read from `pg_locks`, rewrites from `relfilenode`, every shipped SQL block parsed | **Yes — and it is the only one that can catch a fact no rule covers** |
+| `test_pg_server_matrix.py` | 463 (2026-08-07 run) | **A live PostgreSQL 14–18.** Locks read from `pg_locks`, rewrites from `relfilenode`, every shipped SQL block parsed | **Yes — and it is the only one that can catch a fact no rule covers** |
 
 The load-bearing property of suites 2–5 is proven by `scripts/mutation_sweep.py`:
-**57/57 mutations killed, 0 survivors.**
+**95/95 mutations killed, 0 survivors.**
 
 ### Why the last row is a different kind of test
 
@@ -96,14 +96,15 @@ a rule is added without both.
 | PG010 | standard | rewriting `ALTER COLUMN TYPE` without a tool | `alter_table.sgml` Notes |
 | PG011 | standard | explicit insert into `GENERATED ALWAYS` identity | `insert.sgml` |
 | PG012 | standard | `LIMIT/OFFSET` backfill | skill rule |
-| PG013 | standard | `ADD COLUMN` with a volatile DEFAULT rewrites | `alter_table.sgml` Notes |
+| PG013 | standard | ALTER TABLE subcommand that rewrites every row: volatile DEFAULT, serial, identity or `STORED` generated `ADD COLUMN`; `SET LOGGED`/`UNLOGGED`; `SET ACCESS METHOD`. Escalates with `--rows` | `alter_table.sgml` Notes; table_rewrite reasons; `tablecmds.c` |
 | PG014 | standard | `max()`-based resume point skips rows | skill rule |
 | PG018 | standard | `SET NOT NULL` without a proving CHECK | `alter_table.sgml` SET NOT NULL |
 | PG019 | critical | `lock_timeout` set to a value that disables the guard (`0`, `DEFAULT`) | `config.sgml`; measured `SHOW lock_timeout` = 0 |
 | PG020 | standard | `ALTER COLUMN TYPE` whose **source** type is not statically known | `alter_table.sgml` Notes; coercibility is a property of the pair |
 | PG021 | standard | `NOT VALID` FK on a partitioned table below PG 18 | measured on live 14–18 |
+| PG023 | critical | `ADD UNIQUE` / `PRIMARY KEY` / `EXCLUDE` (constraint or inline on `ADD COLUMN`) builds its index under AccessExclusiveLock; the `USING INDEX` form is exempt | `alter_table.sgml` ADD table_constraint |
 | PG015 | hygiene | REINDEX without CONCURRENTLY | `reindex.sgml` Notes |
-| PG016 | hygiene | `VACUUM FULL` instead of pg_repack | `vacuum.sgml` |
+| PG016 | hygiene | `VACUUM FULL`, `CLUSTER` or `SET TABLESPACE` instead of pg_repack. Escalates with `--rows` | `vacuum.sgml`; `explicit-locking.sgml`; `alter_table.sgml` |
 | PG017 | hygiene | no ANALYZE after a bulk backfill | skill rule |
 | PG022 | hygiene | idempotency guard decides on a NAME without comparing the definition | `pg_constraint` catalog / `create_index.sgml` IF NOT EXISTS |
 
@@ -141,10 +142,11 @@ guard — the old suite could not see it because it only read the fixture's own 
 
 ## 4. Fact-drift guards (`test_pg_facts_drift.py`)
 
-33 facts pinned, each with the documentation source and the superseded wording it
-replaced. 16 carry a `forbid` pattern; `test_forbid_patterns_are_specific_enough_to_fire`
-proves each of those patterns actually matches the pre-2026-08 text it guards against,
-so a typo'd regex cannot pass forever as an inert guard.
+42 facts pinned, each with the documentation source and the superseded wording it
+replaced. 23 carry a `forbid` pattern; `test_forbid_patterns_are_specific_enough_to_fire`
+proves each of those patterns actually matches the superseded text it guards against
+(pre-2026-08, or HEAD accd8e5 for the 2026-12-18 entries), so a typo'd regex cannot pass
+forever as an inert guard.
 
 Facts corrected in the 2026-08 rework:
 
@@ -166,9 +168,25 @@ Facts corrected in the 2026-08 rework:
 | Extension version pin | `IF NOT EXISTS` accepted an installed wrong version | absent creates, matching is a no-op, mismatch fails for separate upgrade review |
 | Supported versions | 12–17, default 12 | 14–18, default 14 |
 
+Facts corrected in the 2026-12-18 review (sources: the PG 17 manual and `indexcmds.c` /
+`proc.c` / `tablecmds.c` via Context7; **none of these was measured on a server yet** —
+the matching live tests are in `TestSubcommandRewrites` and `TestLockClasses`):
+
+| Fact | Was | Now |
+|------|-----|-----|
+| `NOT VALID` | Phase 1 added NOT VALID constraints before the app wrote the column | NOT VALID skips only existing rows; every new write is checked |
+| `lock_timeout` on a concurrent build | bounds "the lock wait" | also bounds the waits for writers and older snapshots; a timeout there leaves an INVALID index |
+| `DETACH PARTITION CONCURRENTLY` | ShareUpdateExclusive on both, never blocks | ACCESS EXCLUSIVE on the partition in the second transaction; refused with a default partition |
+| Collation change | listed under "Rewrites" | heap untouched, every index on the column rebuilt |
+
+`TestExpandContractOrderEverywhere` checks every sentence in SKILL.md, the references and
+the golden fixtures that names both a backfill and a dual-write, and every numbered step
+list in the fixtures, so the backfill-before-dual-write order cannot come back in a place
+nobody cited.
+
 ## 5. Mutation sweep (`scripts/mutation_sweep.py`)
 
-57 mutations, all killed. Anchors are verified to exist before the sweep runs — a
+95 mutations, all killed. Anchors are verified to exist before the sweep runs — a
 stale anchor is a hard error, never reported as a survivor, because a no-op
 substitution would otherwise look like missing coverage.
 
@@ -177,7 +195,14 @@ type-change classifier (M10–M12, M31–M33), statement splitting (M13–M16), 
 rules (M17–M22, M29–M30), guard VALUE not presence (M34–M36), DDL and bulk-write scope
 (M37–M38), version gating (M39), idempotency guards (M40–M42, M46,
 M52–M53), narrowing to real guards (M45), severity wiring (M23), documentation drift
-(M24–M28, M43–M44, M47–M51, M55–M57), and shell orchestration (M54).
+(M24–M28, M43–M44, M47–M51, M55–M57), shell orchestration (M54), the 2026-12-18
+review's linter changes — PG023, rewrite spellings, CLUSTER / SET TABLESPACE, the
+new-table exemption, `set_config` guards, escalation (M58–M73) — and its document and
+fixture changes — phase order, parity check, NOT VALID on new writes, Gate 3 bands,
+scorecard denominators, the INVALID-index check, DETACH CONCURRENTLY (M74–M95).
+
+M20 was re-anchored on 2026-12-18: PG003 now parses the indexed table so it can skip a
+table created earlier in the same file.
 
 M23 originally **survived**: `test_severity_matches_registry` compared the linter's
 output against the registry it was checking, so downgrading a rule moved both sides
@@ -197,6 +222,8 @@ Declared honestly — the frontmatter no longer claims coverage the checker lack
 | Live-server lock verification | Closed | `test_pg_server_matrix.py` reads every documented lock level out of `pg_locks` on live 14/15/16/17/18 (`scripts/pg_server_harness.sh`) |
 | Concurrent-session lock *contention* | Open | Lock **modes** are verified; what a second session experiences while the DDL holds them is not. A two-session blocked/blocking test would close it |
 | Lock-time estimation | Open | No production I/O sampling, so wall-clock estimates stay conditional on a stated throughput assumption (§4 Degradation Modes) |
+| Facts added 2026-12-18 on a live server | Open | Rewrite spellings, ADD UNIQUE's lock and the CIC/`lock_timeout` interaction come from the manual and the source; `TestSubcommandRewrites` and `test_add_unique_builds_under_access_exclusive` will measure the first two when the harness runs. No live test yet makes a concurrent build time out mid-way |
+| Expand-contract order in prose | Partial | `TestExpandContractOrderEverywhere` reads sentences and numbered steps. An order spread across separate paragraphs, or phrased without the words "backfill" and "dual-write", is not seen |
 | Cross-statement table-size awareness | Closed | `--rows` escalates rewrite findings to critical at >= 1,000,000 rows and never de-escalates (`TestRowCountEscalation`) |
 
 **The live-server gap is closed.** Every lock level in `references/pg-ddl-lock-matrix.md`

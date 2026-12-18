@@ -87,8 +87,8 @@ supported way to point that mechanism at an arbitrary target table.
 **So for `ALTER COLUMN TYPE` on a large table, pg_repack is not the tool.** Use one of:
 
 1. **Expand-contract on the same table** (preferred — no swap, no dependency breakage):
-   add a new column, backfill in batches, dual-write, cut reads over, drop the old column
-   in a later release. See §3 for the backfill and AE-17 in `migration-anti-examples.md`.
+   add a new column, deploy dual-write, backfill in batches, verify parity, cut reads over,
+   drop the old column in a later release. See §3 for the backfill and AE-17 in `migration-anti-examples.md`.
 2. **Create-swap-rename** (§2) when the change is too structural for expand-contract.
    Read its limitations first — the rename does **not** re-point dependent objects.
 3. **Logical-replication cutover** for the largest tables: replicate into a separately
@@ -218,6 +218,11 @@ COMMIT;
 
 For populating new columns, advance a keyset cursor over the primary key — never LIMIT/OFFSET,
 and never fixed numeric-range stepping (see "Choosing the batching key" below).
+
+**Start the backfill only once dual-write is live** (`SKILL.md` §6). A row the old application
+updates after its batch ran keeps a stale value, and the `new_col IS NULL` predicate below never
+revisits it. Finish with a parity check that must return 0 before reads move:
+`SELECT count(*) FROM target_table WHERE new_col IS DISTINCT FROM compute_value(old_col);`
 
 ### Choosing the batching key
 
@@ -494,7 +499,8 @@ The migration requires:
 ### Detaching partitions (PG 14+)
 
 ```sql
--- PG 14+: non-blocking partition detach
+-- PG 14+: the parent stays available; the partition itself takes a brief ACCESS EXCLUSIVE
+-- at the end. Refused when the parent has a DEFAULT partition. Outside any transaction block.
 ALTER TABLE parent DETACH PARTITION old_partition CONCURRENTLY;
 
 -- PG <14: requires AccessExclusiveLock

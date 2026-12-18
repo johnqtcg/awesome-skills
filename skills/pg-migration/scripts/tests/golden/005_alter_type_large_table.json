@@ -9,7 +9,7 @@
     "table_rows": "50000000",
     "replication": "streaming"
   },
-  "expected_feedback": "Standard: ALTER COLUMN TYPE from text to jsonb requires a full table rewrite with AccessExclusiveLock -- the USING clause changes the column contents, so the documented no-rewrite exemption does not apply. On a 50M-row table this blocks all queries for minutes to hours and needs up to double the disk space. pg_repack cannot change a column type; use expand-contract (add a new jsonb column, backfill in keyset batches, dual-write, then drop the old column). Also: SET LOCAL outside a transaction block has no effect.",
+  "expected_feedback": "Standard: ALTER COLUMN TYPE from text to jsonb requires a full table rewrite with AccessExclusiveLock -- the USING clause changes the column contents, so the documented no-rewrite exemption does not apply. On a 50M-row table this blocks all queries for minutes to hours and needs up to double the disk space. pg_repack cannot change a column type; use expand-contract (add a new jsonb column, deploy dual-write, backfill in keyset batches and verify parity, switch reads, then drop the old column). Also: SET LOCAL outside a transaction block has no effect.",
   "violated_rule": "lock_timeout set before every DDL",
   "coverage_rules": [
     "rewrite",

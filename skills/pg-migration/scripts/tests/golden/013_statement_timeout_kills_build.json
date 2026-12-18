@@ -9,7 +9,7 @@
     "table_rows": "80000000",
     "replication": "streaming"
   },
-  "expected_feedback": "Critical: statement_timeout aborts any statement that exceeds it. A GIN CONCURRENTLY build on 80M rows runs far longer than 30s, so the build is killed and leaves an INVALID index that serves no queries and must be dropped and rebuilt. Guard the lock wait with lock_timeout and set statement_timeout = 0 for the build. Verify afterwards with SELECT indexrelid::regclass FROM pg_index WHERE NOT indisvalid.",
+  "expected_feedback": "Critical: statement_timeout aborts any statement that exceeds it. A GIN CONCURRENTLY build on 80M rows runs far longer than 30s, so the build is killed and leaves an INVALID index that serves no queries and must be dropped and rebuilt. Guard lock waits with lock_timeout and set statement_timeout = 0 for the build. A lock_timeout that fires during the build's internal waits also leaves an INVALID index, so the check below belongs after every concurrent build. Verify afterwards with SELECT indexrelid::regclass FROM pg_index WHERE NOT indisvalid.",
   "violated_rule": "no finite statement_timeout around a CONCURRENTLY build",
   "coverage_rules": [
     "statement_timeout",

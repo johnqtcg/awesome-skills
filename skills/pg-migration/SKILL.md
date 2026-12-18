@@ -63,7 +63,7 @@ Execute gates sequentially. Each gate has a **STOP** condition.
 | Item | Why it matters | If unknown |
 |------|----------------|------------|
 | **PG version** (14 / 15 / 16 / 17 / 18) | DDL behavior differs by version (REINDEX CONCURRENTLY needs 12+, DETACH PARTITION CONCURRENTLY needs 14+) | Assume PG 14 — the oldest supported major, so the least capable. If the user names 12 or 13, flag it as EOL before reviewing |
-| **Table row count** | Determines lock tolerance and tool choice | Ask, or estimate via `pg_class.reltuples` |
+| **Table row count** | Determines lock tolerance and tool choice | Ask, or estimate via `pg_class.reltuples`; if neither is possible, assume >1M rows (Gate 3) |
 | **Table size (data + indexes)** | Large tables need CONCURRENTLY / expand-contract | Estimate via `pg_total_relation_size()` |
 | **Active QPS on table** | High-traffic amplifies lock contention | Assume high-traffic |
 | **Replication type** | Streaming vs logical; DDL handling differs | Assume streaming replica |
@@ -102,11 +102,12 @@ For each DDL statement, classify by lock impact:
 | Risk | Lock level | Examples | Required action |
 |------|-----------|----------|-----------------|
 | **SAFE** | ShareUpdateExclusiveLock or lower — reads **and** writes continue | `CREATE/DROP INDEX CONCURRENTLY`, `VALIDATE CONSTRAINT`, `SET STATISTICS`, fillfactor/autovacuum storage params | Standard session guards |
-| **WARN** | ShareLock or ShareRowExclusiveLock — reads continue, writes block | plain `CREATE INDEX` (ShareLock); `ADD FOREIGN KEY` **with or without `NOT VALID`** (ShareRowExclusive on *both* the altered and the referenced table) | Off-peak window + monitoring, on both tables |
-| **UNSAFE** | AccessExclusiveLock on a table >1M rows, or any full table rewrite | most `ALTER TABLE` subcommands, incl. `ADD CHECK` (with **or** without `NOT VALID`); `int`→`bigint`; volatile-DEFAULT `ADD COLUMN` | Expand-contract or create-swap-rename + staged rollout (see §5.2 item 6) |
+| **WARN** | ShareLock or ShareRowExclusiveLock — reads continue, writes block. **Or** AccessExclusiveLock held only for a catalog change (no scan, no rewrite), or for a scan/rewrite of a table ≤1M rows | plain `CREATE INDEX` (ShareLock); `ADD FOREIGN KEY` **with or without `NOT VALID`** (ShareRowExclusive on *both* the altered and the referenced table); nullable or non-volatile-DEFAULT `ADD COLUMN`, `DROP COLUMN`, `DROP CONSTRAINT`, `ADD CHECK … NOT VALID`, `RENAME` | `lock_timeout` + retry; off-peak window + monitoring for the write-blocking forms, on both tables |
+| **UNSAFE** | AccessExclusiveLock held for a scan, index build or rewrite on a table >1M rows or of unknown size | `ADD CHECK` without `NOT VALID`; `SET NOT NULL` with no proving CHECK; `ADD UNIQUE`/`PRIMARY KEY` without `USING INDEX`; `int`→`bigint`; volatile-DEFAULT, serial, identity or `STORED` generated `ADD COLUMN`; `VACUUM FULL`, `CLUSTER` | The online form where one exists (`NOT VALID` + `VALIDATE`; `CREATE UNIQUE INDEX CONCURRENTLY` then `ADD … USING INDEX`), else expand-contract or create-swap-rename + staged rollout (§5.2 item 6) |
 
 **`NOT VALID` shortens how long the lock is held, never its class** — an FK is
-ShareRowExclusive either way, a CHECK is AccessExclusive either way (AE-18).
+ShareRowExclusive either way, a CHECK is AccessExclusive either way (AE-18). That is why
+`ADD CHECK … NOT VALID` is WARN and the bare form UNSAFE: same lock, different duration.
 
 **STOP**: Any UNSAFE item has no mitigation plan.
 
@@ -193,6 +194,8 @@ Execute every item for each DDL statement. Mark **SAFE** / **WARN** / **UNSAFE**
    CREATE INDEX CONCURRENTLY idx_orders_date ON orders (created_at);
    RESET statement_timeout;
    RESET lock_timeout;
+   -- Must return no rows. Otherwise DROP INDEX CONCURRENTLY the leftover and retry (item 3).
+   SELECT indexrelid::regclass FROM pg_index WHERE NOT indisvalid;
    ```
    Equivalent out-of-band forms: `PGOPTIONS="-c lock_timeout=3s" psql …`, or `ALTER ROLE migrator SET lock_timeout = '3s'`.
 
@@ -200,7 +203,8 @@ Execute every item for each DDL statement. Mark **SAFE** / **WARN** / **UNSAFE**
 
 3. **CONCURRENTLY for indexes** — `CREATE INDEX CONCURRENTLY` takes ShareUpdateExclusiveLock instead of ShareLock, allowing concurrent writes. Plain `CREATE INDEX` blocks all writes for the whole build. Always use CONCURRENTLY on production tables. Two hard caveats:
    - **Cannot run inside a transaction block** → drives the Case B guard above. Migration frameworks that wrap each file in a transaction (Flyway, golang-migrate, Alembic by default) must be told to disable it for this statement.
-   - **Never set a short `statement_timeout` around it.** `statement_timeout` aborts any statement that exceeds it, and a concurrent build on a large table can run for hours. A 30s cap kills the build and leaves an INVALID index. Guard the lock wait with `lock_timeout`; leave `statement_timeout` at 0 for the build.
+   - **Never set a short `statement_timeout` around it.** `statement_timeout` aborts any statement that exceeds it, and a concurrent build on a large table can run for hours. A 30s cap kills the build and leaves an INVALID index. Guard lock waits with `lock_timeout`; leave `statement_timeout` at 0 for the build.
+   - **`lock_timeout` also covers the build's internal waits.** After its catalog entry commits, the build waits — as ordinary lock waits — for transactions still writing the table, then for older snapshots. One open longer than the timeout aborts the build and leaves an INVALID index. Check `indisvalid` after every concurrent build (Case B template).
 
 4. **NOT VALID for constraints** — `NOT VALID` skips the row-validation scan, so it shortens the *duration* the lock is held. It does not change the lock *class*. Follow up with `VALIDATE CONSTRAINT` (ShareUpdateExclusiveLock, non-blocking):
    ```sql
@@ -209,6 +213,7 @@ Execute every item for each DDL statement. Mark **SAFE** / **WARN** / **UNSAFE**
    ```
    - **FK**: both steps are read-permitting (ShareRowExclusive, then ShareUpdateExclusive + RowShare on the referenced table). Report the referenced table's write-blocking too.
    - **CHECK**: `ADD ... NOT VALID` is AccessExclusive but brief; the bare form holds AccessExclusive for the whole scan.
+   - **`NOT VALID` skips only the existing rows.** Every INSERT/UPDATE after the `ADD` is checked, so never add a constraint the running application's writes would violate — e.g. `CHECK (new_col IS NOT NULL)` before the app writes `new_col` (§6).
    - **Partitioned tables — version-gated.** On **PG 14–17** an FK on a partitioned table **may not be declared `NOT VALID`**: the server raises `cannot add NOT VALID foreign key on partitioned table`, so the two-step pattern is unavailable — plan the single-step addition or attach pre-validated partitions. **PG 18 accepts it.** Verified on live 14.23/15/16/17/18.4. Check the target version before emitting SQL that would fail.
 
 ### 5.2 Data Integrity
@@ -218,7 +223,7 @@ Execute every item for each DDL statement. Mark **SAFE** / **WARN** / **UNSAFE**
 6. **Column type change** — the documented exemption is narrow: no rewrite only when the `USING` clause does not change the column contents **and** the old type is binary coercible to the new type (or an unconstrained domain over it). Everything else rewrites.
    - No rewrite: `varchar(N)` → `varchar(M)` widening; `text` ↔ `varchar` with no collation change.
    - **Rewrites: `int` → `bigint`.** `int4` is not binary coercible to `int8`. Integer widening is *not* cheap — this is the most common false assumption in PostgreSQL migration planning.
-   - Rewrites: `numeric(10,2)` → `numeric(12,4)`, and any collation change (index rebuild mandatory even if the heap is untouched).
+   - Rewrites: `numeric(10,2)` → `numeric(12,4)`. A collation change alone leaves the heap untouched but rebuilds every index on the column.
    - **`pg_repack` cannot change a schema** — it reorganises a table under its *existing*
      definition and has no column-type option. Use **expand-contract**, **create-swap-rename**,
      or a **logical-replication cutover**. pg_repack afterwards only if you measure bloat: a
@@ -268,11 +273,19 @@ In scope, but **no automated lint rule covers these** — review by hand and rec
 
 Standard phased pattern for zero-downtime migration:
 
-1. **Phase 1 — Additive schema**: add nullable columns, constraints with NOT VALID, CONCURRENTLY indexes
-2. **Phase 2 — Backfill**: populate new columns using cursor-based batches (see `references/large-table-migration.md` §3)
-3. **Phase 3 — App deploy**: deploy code writing to both old and new schema
-4. **Phase 4 — Constraint validation**: `VALIDATE CONSTRAINT` (non-blocking), add NOT NULL
+1. **Phase 1 — Additive schema**: add nullable columns, CONCURRENTLY indexes. No constraint today's writes would violate — `NOT VALID` exempts only existing rows (§5.1 item 4)
+2. **Phase 2 — App deploy (dual-write)**: deploy code that writes old and new columns on every INSERT/UPDATE; start Phase 3 only once every instance runs it
+3. **Phase 3 — Backfill, then verify parity**: keyset batches (`references/large-table-migration.md` §3); the parity query below must return 0
+4. **Phase 4 — Switch reads, then constraint validation**: reads move to the new column; `CHECK … NOT VALID` → `VALIDATE CONSTRAINT` (non-blocking) → `SET NOT NULL`
 5. **Phase 5 — Cleanup** (separate release): drop old columns, remove dual-write
+
+**Why dual-write comes first:** a row the old app updates after its batch was backfilled keeps
+a stale value, and the backfill's `WHERE new_col IS NULL` never revisits it. Reads would then
+switch to wrong data with no error.
+```sql
+-- Must return 0 before reads move. IS DISTINCT FROM counts NULL on either side as a mismatch.
+SELECT count(*) FROM orders WHERE total_amount IS DISTINCT FROM total_price;
+```
 
 Each phase: **Pre-condition** → **SQL** (with lock_timeout) → **Validation** → **Rollback** → **Go/No-go**.
 
@@ -313,26 +326,15 @@ ALTER TABLE users ADD COLUMN bio TEXT;
 -- SET LOCAL to scope to. PostgreSQL warns and the timeout is NEVER APPLIED.
 SET LOCAL lock_timeout = '3s';
 CREATE INDEX CONCURRENTLY idx_orders_date ON orders (created_at);
--- RIGHT (in a transaction): SET LOCAL, auto-reverts on COMMIT
-BEGIN;
-SET LOCAL lock_timeout = '3s';
-ALTER TABLE users ADD COLUMN bio TEXT;
-COMMIT;
--- RIGHT (cannot be in a transaction): session-level SET, then RESET
-SET lock_timeout = '3s';
-SET statement_timeout = 0;
-CREATE INDEX CONCURRENTLY idx_orders_date ON orders (created_at);
-RESET statement_timeout;
-RESET lock_timeout;
+-- RIGHT: §5.1 item 2 — Case A (SET LOCAL inside BEGIN/COMMIT) or Case B (session SET + RESET)
 ```
-
 
 ### AE-4: ALTER COLUMN TYPE on large table without tool
 ```sql
 -- WRONG: full table rewrite with AccessExclusiveLock on 50M-row table
 ALTER TABLE events ALTER COLUMN payload TYPE jsonb USING payload::jsonb;
 -- ALSO WRONG: pg_repack cannot change a schema — it has no column-type option at all
--- RIGHT: expand-contract — add nullable, batch-backfill, dual-write, cut reads, drop later
+-- RIGHT: expand-contract — add nullable, dual-write, batch-backfill, verify parity, cut reads, drop later
 ALTER TABLE events ADD COLUMN payload_jsonb jsonb;
 ```
 Alternatives when expand-contract does not fit: create-swap-rename, or a logical-replication
@@ -374,20 +376,21 @@ metadata-only (AE-17).
 - [ ] Backfill uses cursor/keyset batching, not `LIMIT/OFFSET`
 - [ ] Validation SQL provided for each phase
 
-### Hygiene — 3 of 4 must pass
+### Hygiene — at most one applicable item may fail (normally 3 of 4)
 
 - [ ] Disk/WAL impact estimated for rewrite operations
 - [ ] `statement_timeout` set alongside `lock_timeout`
 - [ ] Post-deploy monitoring specified (replication lag, dead tuple count, error rate)
 - [ ] `ANALYZE` scheduled after large backfills
 
-**Verdict**: `X/N`; Critical: `Y/3`; Standard: `Z/A`; Hygiene: `W/4`.
-`N` is the total number of applicable items and `A` is the number of applicable
-Standard items. PASS requires: Critical 3/3 AND Standard `Z/A` ≥80% AND Hygiene ≥3/4.
+**Verdict**: `X/N`; Critical: `Y/C`; Standard: `Z/A`; Hygiene: `W/H`.
+`N`, `C`, `A` and `H` count only **applicable** items (overall, Critical, Standard, Hygiene).
+PASS requires: Critical `Y = C` AND Standard `Z/A` ≥80% AND Hygiene `W ≥ H − 1`.
 
-**N/A** is excluded from both denominators, never counted as a pass. For example, one
+**N/A** is excluded from every denominator, never counted as a pass. For example, one
 Standard N/A yields `X/11` overall; Standard 3/4 is then 75% and FAILS the unchanged
-≥80% bar. Record every N/A reason in §9.9.
+≥80% bar. A migration that adds no index, rewrites nothing and backfills nothing has
+`C = 2` and `H = 2`, so Critical 2/2 with Hygiene 1/2 can PASS. Record every N/A reason in §9.9.
 
 ---
 
@@ -427,7 +430,7 @@ Every migration review MUST produce these sections. Write "N/A — [reason]" if 
 
 **Scorecard summary** (append after §9.9):
 ```
-Scorecard: X/N — Critical Y/3, Standard Z/A, Hygiene W/4 — PASS/FAIL
+Scorecard: X/N — Critical Y/C, Standard Z/A, Hygiene W/H — PASS/FAIL
 Data basis: [full context | degraded | minimal | planning]
 ```
 

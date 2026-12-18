@@ -18,6 +18,7 @@ Design notes:
 from __future__ import annotations
 
 import dataclasses
+import json
 import pathlib
 import re
 
@@ -286,6 +287,64 @@ FACTS: tuple[Fact, ...] = (
          "sql-createextension.html - IF NOT EXISTS",
          "IF NOT EXISTS does not change an already-installed extension to the requested "
          "version. The pin must distinguish absent, matching, and mismatched states."),
+
+    # ---- 2026-12-18 review ---------------------------------------------------
+    Fact("F28-detach-concurrently-final-lock", MATRIX,
+         r"DETACH PARTITION CONCURRENTLY \(PG 14\+\) \|[^\n]*then \*\*AccessExclusive\*\* in "
+         r"the second internal transaction",
+         r"DETACH PARTITION CONCURRENTLY \(PG 14\+\) \| ShareUpdateExclusive on parent \+ "
+         r"partition \| No \| No",
+         "alter_table.sgml - DETACH PARTITION (REL_17)",
+         "The second internal transaction takes ACCESS EXCLUSIVE on the partition; the "
+         "row used to say neither table blocks."),
+    Fact("F29-detach-concurrently-default-partition", MATRIX,
+         r"is not allowed if the partitioned table contains a default partition",
+         None,
+         "alter_table.sgml - DETACH PARTITION (REL_17)",
+         "CONCURRENTLY is refused outright when the parent has a default partition."),
+    Fact("F30-detach-concurrently-recipe", LARGE,
+         r"partition itself takes a brief ACCESS EXCLUSIVE.*?Refused when the parent has a "
+         r"DEFAULT partition",
+         r"non-blocking partition detach",
+         "alter_table.sgml - DETACH PARTITION (REL_17)",
+         "The large-table recipe called the detach non-blocking."),
+    Fact("F31-cic-lock-timeout-internal-waits", SKILL_MD,
+         r"`lock_timeout` also covers the build's internal waits",
+         r"Guard the lock wait with `lock_timeout`",
+         "indexcmds.c DefineIndex (WaitForLockers, phases 2-3); proc.c ProcSleep (LOCK_TIMEOUT)",
+         "The build waits for writers and older snapshots as ordinary lock waits, so a "
+         "short lock_timeout can abort it midway and leave an INVALID index."),
+    Fact("F32-cic-lock-timeout-matrix", MATRIX,
+         r"`lock_timeout` also bounds the build's internal waits",
+         r"Guard the \*lock wait\*",
+         "indexcmds.c DefineIndex; proc.c ProcSleep",
+         "Same claim in the matrix's CONCURRENTLY caveats."),
+    Fact("F33-cic-lock-timeout-ae14", ANTI,
+         r"`lock_timeout` is not only a guard on the first lock request",
+         r"bound the \*lock wait\*, not the build:",
+         "indexcmds.c DefineIndex; proc.c ProcSleep",
+         "AE-14 presented lock_timeout as bounding only the first lock request."),
+    Fact("F34-not-valid-checks-new-writes", SKILL_MD,
+         r"`NOT VALID` skips only the existing rows\.\*\* Every INSERT/UPDATE after the "
+         r"`ADD` is checked",
+         r"add nullable columns, constraints with NOT VALID, CONCURRENTLY indexes",
+         "alter_table.sgml - ADD table_constraint ('still be enforced against subsequent "
+         "inserts or updates')",
+         "Phase 1 used to add NOT VALID constraints before the app wrote the new column, "
+         "which rejects the old app's inserts."),
+    Fact("F35-collation-change", SKILL_MD,
+         r"A collation change alone leaves the heap untouched but rebuilds every index",
+         r"and any collation change \(index rebuild mandatory",
+         "alter_table.sgml - Notes; measured via pg_relation_filenode on 14/18 (2026-08)",
+         "A collation change was listed under 'Rewrites' while the same line said the "
+         "heap is untouched."),
+    Fact("F36-backfill-waits-for-dual-write", LARGE,
+         r"\*\*Start the backfill only once dual-write is live\*\*.*?parity check that must "
+         r"return 0",
+         None,
+         "SKILL.md §6 (2026-12-18 review)",
+         "The backfill section is where readers start; it must say the backfill comes after "
+         "the dual-write deploy and ends with a parity check."),
 )
 
 
@@ -374,6 +433,24 @@ class TestFactRegistryIntegrity:
                          "(ADD nullable column, CONCURRENTLY index) | 1-4 | None |",
                     "F27-extension-pin-installed-state":
                         "CREATE EXTENSION IF NOT EXISTS pg_stat_statements VERSION '1.9';",
+            # Verbatim from HEAD accd8e5, before the 2026-12-18 fixes.
+            "F28-detach-concurrently-final-lock":
+                "| DETACH PARTITION CONCURRENTLY (PG 14+) | ShareUpdateExclusive on parent + "
+                "partition | No | No | alter_table · DETACH PARTITION |",
+            "F30-detach-concurrently-recipe": "-- PG 14+: non-blocking partition detach",
+            "F31-cic-lock-timeout-internal-waits":
+                "Guard the lock wait with `lock_timeout`; leave `statement_timeout` at 0 for "
+                "the build.",
+            "F32-cic-lock-timeout-matrix":
+                "Guard the *lock wait*\n  with `lock_timeout`; leave `statement_timeout` at 0",
+            "F33-cic-lock-timeout-ae14":
+                "**Right approach** — bound the *lock wait*, not the build:",
+            "F34-not-valid-checks-new-writes":
+                "1. **Phase 1 — Additive schema**: add nullable columns, constraints with NOT "
+                "VALID, CONCURRENTLY indexes",
+            "F35-collation-change":
+                "- Rewrites: `numeric(10,2)` → `numeric(12,4)`, and any collation change "
+                "(index rebuild mandatory even if the heap is untouched).",
                 }
         for f in FACTS:
             if f.forbid is None:
@@ -386,3 +463,78 @@ class TestFactRegistryIntegrity:
                 f"{f.fid}: forbid pattern {f.forbid!r} does not match the actual "
                 "superseded text it is meant to catch -- the guard is inert"
             )
+
+
+# ---------------------------------------------------------------------------
+# Expand-contract order, everywhere it is spelled out (2026-12-18 review)
+# ---------------------------------------------------------------------------
+
+GOLDEN_DIR = SKILL_DIR / "scripts" / "tests" / "golden"
+_DUAL_WRITE = re.compile(r"dual[- ]writ|writing to both|writes old and new", re.I)
+_BACKFILL = re.compile(r"backfill", re.I)
+# Words that, between the two mentions, say dual-write comes FIRST ("backfill only once
+# dual-write is live"). "before" is deliberately absent: "backfill before dual-write" is
+# the defect itself.
+_DUAL_WRITE_FIRST = re.compile(r"\b(once|after|until)\b", re.I)
+
+
+def _sentences(text: str):
+    for para in re.split(r"\n\s*\n", text):
+        joined = " ".join(ln.strip() for ln in para.splitlines())
+        yield from re.split(r"(?<=[.!?])\s+(?=[A-Z(*`])", joined)
+
+
+def _order_texts():
+    for doc in [SKILL_MD, *sorted((SKILL_DIR / "references").glob("*.md"))]:
+        yield doc.name, doc.read_text(encoding="utf-8")
+    for fx in sorted(GOLDEN_DIR.glob("*.json")):
+        data = json.loads(fx.read_text(encoding="utf-8"))
+        for key in ("expected_feedback", "migration_snippet"):
+            yield f"{fx.name}:{key}", data[key]
+
+
+def backfill_named_before_dual_write(sentence: str) -> bool:
+    d, b = _DUAL_WRITE.search(sentence), _BACKFILL.search(sentence)
+    if not (d and b) or d.start() < b.start():
+        return False
+    return not _DUAL_WRITE_FIRST.search(sentence[b.end():d.start()])
+
+
+class TestExpandContractOrderEverywhere:
+    """SKILL.md §6, golden 010, AE-4, AE-17, golden 005 and large-table §1 all listed the
+    backfill before the dual-write deploy. Fixing only the cited lines would leave the
+    rest, so every sentence that names both is checked."""
+
+    def test_no_sentence_lists_backfill_before_dual_write(self):
+        bad = [f"{name}: {s[:160]}" for name, text in _order_texts()
+               for s in _sentences(text) if backfill_named_before_dual_write(s)]
+        assert not bad, "backfill named before dual-write:\n  " + "\n  ".join(bad)
+
+    def test_numbered_steps_put_dual_write_first(self):
+        """Golden feedback numbers its steps "(1) ... (2) ..."; the sentence check cannot
+        see an order that spans two sentences."""
+        checked = 0
+        for fx in sorted(GOLDEN_DIR.glob("*.json")):
+            fb = json.loads(fx.read_text(encoding="utf-8"))["expected_feedback"]
+            parts = re.split(r"\((\d)\)\s", fb)[1:]
+            steps = {int(n): body for n, body in zip(parts[::2], parts[1::2])}
+            dw = [n for n, s in steps.items() if _DUAL_WRITE.search(s)]
+            bf = [n for n, s in steps.items()
+                  if _BACKFILL.search(s) and not _DUAL_WRITE.search(s)]
+            if dw and bf:
+                checked += 1
+                assert min(dw) < min(bf), (
+                    f"{fx.name}: step ({min(bf)}) backfills before step ({min(dw)}) deploys "
+                    "dual-write")
+        assert checked >= 1, "no golden enumerates both steps -- the check ran on nothing"
+
+    @pytest.mark.parametrize("sentence,flag", [
+        ("add a new column, backfill in batches, dual-write, cut reads over", True),
+        ("-- 2. backfill in batches -- 3. dual-write from the application", True),
+        ("Run the backfill before deploying dual-write.", True),
+        ("add a new column, deploy dual-write, backfill in batches", False),
+        ("Start the backfill only once dual-write is live.", False),
+        ("Backfill in batches. Nothing about the app here.", False),
+    ])
+    def test_the_detector_itself(self, sentence, flag):
+        assert backfill_named_before_dual_write(sentence) is flag

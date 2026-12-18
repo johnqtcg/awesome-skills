@@ -133,8 +133,11 @@ direction — both halves are load-bearing.
   This is a hard constraint that drives the session-guard rule in `SKILL.md` §5.1.
 - **Do not wrap in a short `statement_timeout`.** `statement_timeout` aborts *any* statement
   exceeding it, and a concurrent build on a large table can run for hours. A 30s
-  `statement_timeout` will kill the build and leave an INVALID index. Guard the *lock wait*
+  `statement_timeout` will kill the build and leave an INVALID index. Guard lock waits
   with `lock_timeout`; leave `statement_timeout` at 0 for the build itself.
+- **`lock_timeout` also bounds the build's internal waits** — for transactions still writing
+  the table, then for older snapshots (`indexcmds.c`, `WaitForLockers`). A timeout there aborts
+  the build after its catalog entry committed, which also leaves an INVALID index.
 - If interrupted, leaves an INVALID index that must be dropped and recreated.
 - Requires two table scans; takes longer than a regular build.
 - `DROP INDEX CONCURRENTLY` does not work on indexes of partitioned tables.
@@ -221,7 +224,7 @@ live 14.23 / 15 / 16 / 17 / 18.4; the boundary is pinned by
 | ALTER TABLE CLUSTER ON / SET WITHOUT CLUSTER | **ShareUpdateExclusive** | No | No | alter_table · CLUSTER ON |
 | ATTACH PARTITION | **ShareUpdateExclusive on parent** + AccessExclusive on attached table and on default partition | Parent: no | Parent: no | alter_table · ATTACH PARTITION |
 | DETACH PARTITION | AccessExclusive on parent + partition, ShareLock on FK-referencing tables | Yes | Yes | alter_table · DETACH PARTITION |
-| DETACH PARTITION CONCURRENTLY (PG 14+) | ShareUpdateExclusive on parent + partition | No | No | alter_table · DETACH PARTITION |
+| DETACH PARTITION CONCURRENTLY (PG 14+) | ShareUpdateExclusive on parent; partition: ShareUpdateExclusive, then **AccessExclusive** in the second internal transaction | Parent: no; partition: brief, at the end | Parent: no; partition: brief, at the end | alter_table · DETACH PARTITION |
 
 ### ATTACH PARTITION, stated exactly
 
@@ -237,7 +240,15 @@ against that default partition, and supply a matching CHECK constraint on the in
 table to skip the validation scan.
 
 `DETACH PARTITION CONCURRENTLY` uses two internal transactions, so like the other
-CONCURRENTLY forms it **cannot run inside a transaction block**.
+CONCURRENTLY forms it **cannot run inside a transaction block**. It is not lock-free:
+
+> "the second transaction acquires SHARE UPDATE EXCLUSIVE on the partitioned table and
+> **ACCESS EXCLUSIVE on the partition** … CONCURRENTLY cannot be run in a transaction block
+> and **is not allowed if the partitioned table contains a default partition**."
+> — `ALTER TABLE`, DETACH PARTITION
+
+The parent stays available; queries that read the partition directly wait for that final
+lock, so keep `lock_timeout` set.
 
 ---
 

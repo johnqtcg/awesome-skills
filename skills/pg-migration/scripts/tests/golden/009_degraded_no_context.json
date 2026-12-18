@@ -9,7 +9,7 @@
     "table_rows": "unknown",
     "replication": "unknown"
   },
-  "expected_feedback": "Degraded mode: no PostgreSQL version or table size provided. Assume PG 14 -- the oldest community-supported major, therefore the least capable. Flag: CREATE INDEX without CONCURRENTLY (Critical), missing lock_timeout (Critical). All recommendations must be marked as assumptions and verified against production before execution; do not claim SAFE without evidence.",
+  "expected_feedback": "Degraded mode: no PostgreSQL version or table size provided. Assume PG 14 -- the oldest community-supported major, therefore the least capable. Flag: CREATE INDEX without CONCURRENTLY (Critical), missing lock_timeout (Critical). Risk bands: ADD COLUMN weight is WARN, not UNSAFE -- a brief catalog-only AccessExclusiveLock that still needs lock_timeout; the plain CREATE INDEX is WARN (ShareLock blocks writes for the build) as well as a Critical scorecard failure. The unknown row count is assumed >1M, which only matters for statements that scan, build an index or rewrite under AccessExclusiveLock. All recommendations must be marked as assumptions and verified against production before execution; do not claim SAFE without evidence.",
   "coverage_rules": [
     "Degraded",
     "CONCURRENTLY",

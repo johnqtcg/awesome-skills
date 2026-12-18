@@ -63,8 +63,10 @@ RULES: tuple[Rule, ...] = (
          "insert.sgml - OVERRIDING SYSTEM VALUE"),
     Rule("PG012", SEV_STANDARD, "LIMIT/OFFSET backfill",
          "skill rule - keyset batching"),
-    Rule("PG013", SEV_STANDARD, "ADD COLUMN with a volatile DEFAULT rewrites the table",
-         "alter_table.sgml - Notes"),
+    Rule("PG013", SEV_STANDARD, "ALTER TABLE subcommand that rewrites every row",
+         "alter_table.sgml - Notes (volatile DEFAULT); functions-event-triggers.sgml - "
+         "table_rewrite reasons (persistence, access method); tablecmds.c ATExecAddColumn "
+         "(identity and generated columns never take the no-rewrite path)"),
     Rule("PG014", SEV_STANDARD, "max()-based backfill resume point skips unprocessed rows",
          "skill rule - resume point"),
     Rule("PG018", SEV_STANDARD, "SET NOT NULL without a proving CHECK forces a full scan",
@@ -75,10 +77,14 @@ RULES: tuple[Rule, ...] = (
          "alter_table.sgml - Notes (binary coercibility depends on BOTH types)"),
     Rule("PG021", SEV_STANDARD, "NOT VALID foreign key on a partitioned table below PG 18",
          "alter_table.sgml - NOT VALID / partitioned tables"),
+    Rule("PG023", SEV_CRITICAL, "ADD UNIQUE / PRIMARY KEY / EXCLUDE builds its index under "
+         "AccessExclusiveLock",
+         "alter_table.sgml - ADD table_constraint, ADD table_constraint_using_index"),
     Rule("PG015", SEV_HYGIENE, "REINDEX without CONCURRENTLY",
          "reindex.sgml - Notes"),
-    Rule("PG016", SEV_HYGIENE, "VACUUM FULL instead of pg_repack",
-         "vacuum.sgml - FULL"),
+    Rule("PG016", SEV_HYGIENE, "VACUUM FULL, CLUSTER or SET TABLESPACE instead of pg_repack",
+         "vacuum.sgml - FULL; explicit-locking.sgml - ACCESS EXCLUSIVE (CLUSTER); "
+         "alter_table.sgml - SET TABLESPACE"),
     Rule("PG017", SEV_HYGIENE, "no ANALYZE after a bulk backfill",
          "skill rule - post-migration statistics"),
     Rule("PG022", SEV_HYGIENE, "idempotency guard matches on name without comparing the definition",
@@ -105,6 +111,9 @@ UNPROVABLE: tuple[str, ...] = (
     "replication, RLS policies, or installed extension versions",
     "whether a migration framework wraps this file in a transaction "
     "(pass --transaction-mode)",
+    "that a table this file CREATEs is still new when its indexes are built (PG003 and "
+    "PG023 skip a table created earlier in the same file; linting a concatenation of "
+    "every past migration as one file would wrongly exempt old, populated tables)",
 )
 
 
@@ -460,6 +469,98 @@ def _alter_subcommands(norm: str) -> list[str]:
     return parts
 
 
+NEW_TABLE_RE = re.compile(
+    r"^CREATE\s+(?:(?:GLOBAL\s+|LOCAL\s+)?(?:TEMP|TEMPORARY)\s+|UNLOGGED\s+)?TABLE\s+"
+    r"(?!IF\s+NOT\s+EXISTS\b)([\w.\"]+)")
+CREATE_INDEX_TABLE_RE = re.compile(
+    r"^CREATE\s+(?:UNIQUE\s+)?INDEX\s+(?:CONCURRENTLY\s+)?(?:IF\s+NOT\s+EXISTS\s+)?"
+    r"(?:[\w.\"]+\s+)?ON\s+(?:ONLY\s+)?([\w.\"]+)")
+
+# set_config('lock_timeout', '3s', false) is the function form of SET; with is_local = true
+# it is the function form of SET LOCAL and has the same no-op-outside-a-transaction trap.
+_SET_RE = re.compile(
+    r"^SET\s+(LOCAL\s+|SESSION\s+)?(LOCK_TIMEOUT|STATEMENT_TIMEOUT)\s*(?:=|TO)\s*(\S+?);?$")
+_SET_CONFIG_RE = re.compile(
+    r"^SELECT\s+(?:PG_CATALOG\.)?SET_CONFIG\s*\(\s*'(LOCK_TIMEOUT|STATEMENT_TIMEOUT)'\s*,"
+    r"\s*'([^']*)'\s*,\s*(TRUE|FALSE)\s*\)\s*;?$")
+
+
+def _parse_timeout_guard(norm: str) -> tuple[bool, str, str] | None:
+    """(is_local, GUC name, raw value) for a statement that sets a timeout GUC."""
+    m = _SET_RE.match(norm)
+    if m:
+        return (m.group(1) or "").strip() == "LOCAL", m.group(2), m.group(3).strip("'\"")
+    m = _SET_CONFIG_RE.match(norm)
+    if m:
+        return m.group(3) == "TRUE", m.group(1), m.group(2)
+    return None
+
+
+_ADD_COLUMN_RE = re.compile(
+    r"^ADD\s+(?:COLUMN\s+)?(?:IF\s+NOT\s+EXISTS\s+)?"
+    r"(?!(?:CONSTRAINT|FOREIGN|CHECK|UNIQUE|PRIMARY|EXCLUDE)\b)(?:\w+|\"[^\"]+\")\s+(\w+)")
+_SERIAL_TYPES = frozenset({"SMALLSERIAL", "SERIAL", "BIGSERIAL", "SERIAL2", "SERIAL4", "SERIAL8"})
+
+
+def _rewrite_reason(sub: str) -> tuple[str, str] | None:
+    """(what rewrites, what to do instead) for this ALTER TABLE subcommand, or None.
+
+    The no-rewrite path for ADD COLUMN stores one value in the catalog; it is taken only
+    for a non-generated column whose default is not volatile. serial is DEFAULT nextval(),
+    and an identity column's default is a NextValueExpr, so both are volatile. A STORED
+    generated column is computed per row. SET LOGGED/UNLOGGED and SET ACCESS METHOD are
+    listed as table_rewrite reasons.
+    """
+    m = _ADD_COLUMN_RE.match(sub)
+    if m:
+        backfill = "Add a plain nullable column and backfill it in batches instead."
+        if m.group(1) in _SERIAL_TYPES:
+            return (f"ADD COLUMN ... {m.group(1).lower()} (DEFAULT nextval(), a volatile "
+                    "default)", backfill + " Attach the sequence with SET DEFAULT afterwards; "
+                    "that is metadata-only.")
+        if re.search(r"GENERATED\s+(?:ALWAYS|BY\s+DEFAULT)\s+AS\s+IDENTITY", sub):
+            return ("ADD COLUMN ... AS IDENTITY (a sequence value for every existing row)",
+                    backfill)
+        if re.search(r"GENERATED\s+ALWAYS\s+AS\s*\(.*\)\s*STORED\b", sub):
+            return ("ADD COLUMN ... GENERATED ALWAYS AS (...) STORED (computed for every "
+                    "existing row)", backfill + " On PG 18+ a VIRTUAL generated column is "
+                    "not stored and needs no rewrite.")
+        if "DEFAULT" in sub:
+            for vol in VOLATILE_DEFAULTS:
+                if vol in sub:
+                    name = vol if vol.endswith(")") else vol + "...)"
+                    return (f"ADD COLUMN with the volatile default {name.lower()}",
+                            "A non-volatile default is metadata-only; a volatile one is not. "
+                            + backfill)
+        return None
+    if re.match(r"^SET\s+(LOGGED|UNLOGGED)\b", sub):
+        return ("SET LOGGED / SET UNLOGGED (a persistence change)",
+                "There is no online form; schedule a window or use create-swap-rename.")
+    if re.match(r"^SET\s+ACCESS\s+METHOD\b", sub):
+        return ("SET ACCESS METHOD",
+                "There is no online form; schedule a window or use create-swap-rename.")
+    return None
+
+
+def _in_place_index_constraint(sub: str) -> str | None:
+    """'UNIQUE' / 'PRIMARY KEY' / 'EXCLUDE' when this subcommand builds an index in place.
+
+    Covers both ADD CONSTRAINT ... UNIQUE (...) and a column added with an inline UNIQUE or
+    PRIMARY KEY. The USING INDEX form attaches an index that already exists, so it is exempt.
+    """
+    if not sub.startswith("ADD") or "USING INDEX" in sub:
+        return None
+    if re.match(r"^ADD\s+(?:CONSTRAINT\s+\S+\s+)?(?:FOREIGN\s+KEY|CHECK)\b", sub):
+        return None
+    if re.search(r"\bPRIMARY\s+KEY\b", sub):
+        return "PRIMARY KEY"
+    if re.search(r"\bUNIQUE\b", sub):
+        return "UNIQUE"
+    if re.match(r"^ADD\s+(?:CONSTRAINT\s+\S+\s+)?EXCLUDE\b", sub):
+        return "EXCLUDE"
+    return None
+
+
 def _lock_class(subcmd: str) -> str:
     if SUE_LOCK_SUBCMD.search(subcmd):
         return "ShareUpdateExclusive"
@@ -495,6 +596,7 @@ class Linter:
         self.partitioned = {t.upper() for t in partitioned_tables}
         self.col_types: dict[str, str] = {}
         self.verified_indexes: set[str] = set()
+        self.new_tables: set[str] = set()
         self.findings: list[Finding] = []
 
     def _add(self, code: str, stmt: Statement, message: str,
@@ -519,6 +621,7 @@ class Linter:
 
     def lint(self, sql: str) -> list[Finding]:
         self.findings = []
+        self.new_tables = set()
         # In framework mode an outer BEGIN wraps the whole file, so every statement is
         # inside a transaction block even though no BEGIN appears in the text. Without
         # this, SET LOCAL is falsely flagged (PG001) and an in-transaction CONCURRENTLY
@@ -561,9 +664,9 @@ class Linter:
                 continue
 
             # --- track guards ---
-            m = re.match(r"^SET\s+(LOCAL\s+)?(LOCK_TIMEOUT|STATEMENT_TIMEOUT)\s*(=|TO)\s*(\S+?);?$", norm)
-            if m:
-                is_local, var, val = bool(m.group(1)), m.group(2), m.group(4).strip("'\"")
+            guard = _parse_timeout_guard(norm)
+            if guard:
+                is_local, var, val = guard
                 ms = _timeout_ms(val)
                 # A guard is only a guard if its VALUE guards. lock_timeout = 0 is the
                 # documented way to say "wait forever" -- exactly the failure the guard
@@ -578,9 +681,11 @@ class Linter:
                 if is_local:
                     if not stmt.in_transaction:
                         self._add("PG001", stmt,
-                                  f"SET LOCAL {var.lower()} outside a transaction block only "
-                                  "emits a warning and has no effect. Use session-level SET "
-                                  "plus RESET, or wrap the DDL in BEGIN/COMMIT.")
+                                  f"a transaction-local {var.lower()} (SET LOCAL, or set_config "
+                                  "with is_local = true) outside a transaction block reverts "
+                                  "when this statement ends, so it guards nothing. Use "
+                                  "session-level SET plus RESET, or wrap the DDL in "
+                                  "BEGIN/COMMIT.")
                     elif var == "LOCK_TIMEOUT":
                         local_lock_timeout = ms is not None and ms > 0
                 else:
@@ -613,6 +718,13 @@ class Linter:
                     identity_always_cols.add(f"{tbl}.{col_m.group(1)}")
                 for name, typ in _column_decls(body):
                     self.col_types.setdefault(f"{tbl}.{name}", typ)
+
+            # A table this file creates is new and empty: building its indexes cannot block
+            # production traffic. IF NOT EXISTS earns no exemption -- when the table already
+            # exists the CREATE is skipped and every later statement hits the live table.
+            nt = NEW_TABLE_RE.match(norm)
+            if nt:
+                self.new_tables.add(nt.group(1).strip('"'))
 
             # A table declared PARTITION BY here is partitioned for the rest of the file.
             pm2 = re.match(r"^CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?(\S+).*?PARTITION\s+BY\b",
@@ -676,7 +788,9 @@ class Linter:
                          proven_not_null: set[str] | None = None) -> None:
         proven_not_null = proven_not_null or set()
         # PG003 -- plain CREATE INDEX
-        if re.match(r"^CREATE\s+(UNIQUE\s+)?INDEX\b", norm) and "CONCURRENTLY" not in norm:
+        ix = CREATE_INDEX_TABLE_RE.match(norm)
+        if (ix and "CONCURRENTLY" not in norm
+                and ix.group(1).strip('"') not in self.new_tables):
             self._add("PG003", stmt,
                       "plain CREATE INDEX takes ShareLock and blocks all writes for the whole "
                       "build. Use CREATE INDEX CONCURRENTLY (outside a transaction block).")
@@ -692,7 +806,14 @@ class Linter:
         if re.match(r"^VACUUM\s+(\(.*\)\s*)?FULL\b", norm) or re.match(r"^VACUUM\s+FULL\b", norm):
             self._add("PG016", stmt,
                       "VACUUM FULL holds AccessExclusiveLock for the entire rewrite, blocking "
-                      "reads and writes. Use pg_repack for an online reorganisation.")
+                      "reads and writes. Use pg_repack for an online reorganisation."
+                      + self._rows_note(), severity=self._rewrite_severity())
+        if re.match(r"^CLUSTER\b", norm):
+            self._add("PG016", stmt,
+                      "CLUSTER rewrites the table in index order while holding "
+                      "AccessExclusiveLock, blocking reads and writes for the whole rewrite. "
+                      "pg_repack --order-by / --index does the same reordering online."
+                      + self._rows_note(), severity=self._rewrite_severity())
 
         # PG007 -- ADD CONSTRAINT IF NOT EXISTS
         if re.search(r"ADD\s+CONSTRAINT\s+IF\s+NOT\s+EXISTS", norm):
@@ -837,17 +958,41 @@ class Linter:
                               "followed by VALIDATE CONSTRAINT.")
                 self._add("PG009", stmt, detail)
 
-            # PG013 -- volatile DEFAULT
-            if re.search(r"ADD\s+(COLUMN\s+)?\w+", sub) and "DEFAULT" in sub:
-                for vol in VOLATILE_DEFAULTS:
-                    if vol in sub:
-                        name = vol if vol.endswith(")") else vol + "...)"
-                        self._add("PG013", stmt,
-                                  f"ADD COLUMN with the volatile default {name.lower()} "
-                                  "rewrites the entire table and all its indexes. A "
-                                  "non-volatile default is metadata-only; a volatile one is "
-                                  "not. Add the column nullable, then backfill in batches.")
-                        break
+            # PG013 -- subcommands that rewrite every row
+            rewrite = _rewrite_reason(sub)
+            if rewrite:
+                what, instead = rewrite
+                self._add("PG013", stmt,
+                          f"{what} rewrites the entire table and all its indexes under "
+                          "AccessExclusiveLock, blocking reads and writes for the whole "
+                          f"rewrite. {instead}" + self._rows_note(),
+                          severity=self._rewrite_severity())
+
+            # PG016 -- SET TABLESPACE copies the table under AccessExclusiveLock
+            if re.match(r"^SET\s+TABLESPACE\b", sub):
+                self._add("PG016", stmt,
+                          "SET TABLESPACE copies every data file while holding "
+                          "AccessExclusiveLock, blocking reads and writes for the copy. "
+                          "pg_repack --tablespace moves a table online." + self._rows_note(),
+                          severity=self._rewrite_severity())
+
+            # PG023 -- a UNIQUE / PRIMARY KEY / EXCLUDE constraint built in place
+            idx_kind = _in_place_index_constraint(sub)
+            if idx_kind and table not in self.new_tables:
+                if idx_kind == "EXCLUDE":
+                    hint = ("An exclusion constraint has no concurrent form: it needs a "
+                            "maintenance window or create-swap-rename.")
+                else:
+                    hint = ("Build the index first with CREATE UNIQUE INDEX CONCURRENTLY, then "
+                            f"ADD CONSTRAINT <name> {idx_kind} USING INDEX <index>, which "
+                            "holds the lock only briefly.")
+                    if idx_kind == "PRIMARY KEY":
+                        hint += (" A primary key also makes its columns NOT NULL; prove that "
+                                 "first with a validated CHECK (PG018).")
+                self._add("PG023", stmt,
+                          f"ADD {idx_kind} builds a new index while holding "
+                          "AccessExclusiveLock, so reads and writes block for the whole "
+                          f"build. {hint}")
 
             # PG010 / PG020 -- type change: rewriting, or unprovable
             tm = re.search(
@@ -873,7 +1018,7 @@ class Linter:
                               f"ALTER COLUMN {col.lower()} TYPE {newtype.lower()}{known} is not "
                               "binary coercible, so it rewrites the table and every index under "
                               "AccessExclusiveLock and needs up to double the disk space. "
-                              "Use expand-contract (add column, batch backfill, swap, drop)."
+                              "Use expand-contract (add column, dual-write, batch backfill, switch reads, drop)."
                               + self._rows_note(),
                               severity=self._rewrite_severity())
                 if key:

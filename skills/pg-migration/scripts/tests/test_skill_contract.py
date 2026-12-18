@@ -5,6 +5,8 @@ requiring an LLM.
 """
 
 import pathlib
+import re
+
 import pytest
 
 SKILL_DIR = pathlib.Path(__file__).resolve().parents[2]
@@ -14,6 +16,21 @@ REFS_DIR = SKILL_DIR / "references"
 
 def _ref(name: str) -> str:
     return (REFS_DIR / name).read_text(encoding="utf-8")
+
+
+def _section(heading: str) -> str:
+    """Text of one SKILL.md section, from `heading` to the next heading of the same level."""
+    start = SKILL_MD.index(heading)
+    level = heading.split(" ", 1)[0]
+    nxt = SKILL_MD.find(f"\n{level} ", start + len(heading))
+    return SKILL_MD[start:nxt if nxt != -1 else len(SKILL_MD)]
+
+
+def _gate3_row(band: str) -> str:
+    rows = [ln for ln in _section("### Gate 3").splitlines()
+            if ln.startswith(f"| **{band}** |")]
+    assert len(rows) == 1, f"Gate 3 should have exactly one {band} row, found {len(rows)}"
+    return rows[0]
 
 
 def _all_docs() -> str:
@@ -156,6 +173,104 @@ class TestExecutionPlan:
 
     def test_references_large_table(self):
         assert "large-table-migration.md" in SKILL_MD
+
+    @staticmethod
+    def _phases() -> dict[int, str]:
+        sec = _section("## §6")
+        found = re.findall(r"^\d+\. \*\*Phase (\d) — ([^*]+)\*\*[^:\n]*:(.*)$", sec, re.M)
+        assert len(found) == 5, f"§6 should list five numbered phases, found {len(found)}"
+        return {int(n): (name + ":" + body).lower() for n, name, body in found}
+
+    def _phase_of(self, needle: str) -> int:
+        hits = [n for n, text in self._phases().items() if needle in text]
+        assert hits, f"no §6 phase mentions {needle!r}"
+        return min(hits)
+
+    def test_dual_write_is_deployed_before_the_backfill(self):
+        # Backfilling first leaves every row the old app updates afterwards stale, and
+        # the backfill's IS NULL predicate never revisits it.
+        assert self._phase_of("dual-write") < self._phase_of("backfill")
+
+    def test_constraints_wait_for_dual_write(self):
+        # NOT VALID still checks every new write, so a constraint on the new column
+        # added before the app writes it rejects the old app's inserts.
+        assert self._phase_of("dual-write") < self._phase_of("validate constraint")
+        assert "constraints with not valid" not in self._phases()[1]
+
+    def test_parity_check_gates_the_read_switch(self):
+        sec = _section("## §6")
+        block = re.findall(r"```sql\n(.*?)```", sec, re.S)[0]
+        code = "\n".join(ln for ln in block.splitlines() if not ln.lstrip().startswith("--"))
+        assert re.search(r"SELECT\s+count\(\*\)[^;]*IS\s+DISTINCT\s+FROM", code, re.I), code
+        assert self._phase_of("parity") < self._phase_of("switch reads")
+
+
+class TestNotValidStillChecksNewWrites:
+    def test_item_4_says_so(self):
+        sec = _section("## §5")
+        item4 = sec[sec.index("4. **NOT VALID for constraints**"):sec.index("### 5.2")]
+        assert "skips only the existing rows" in item4
+        assert "Every INSERT/UPDATE after the `ADD` is checked" in item4
+
+
+class TestGate3Bands:
+    """Gate 3 was keyed on lock class alone: a brief catalog-only AccessExclusive lock
+    on a big table came out UNSAFE (with expand-contract as the remedy), and the same
+    lock on a table of 1M rows or fewer fell into no band at all."""
+
+    def test_brief_catalog_only_access_exclusive_is_warn(self):
+        warn = _gate3_row("WARN")
+        assert "catalog change" in warn
+        for op in ("`ADD CHECK … NOT VALID`", "nullable or non-volatile-DEFAULT `ADD COLUMN`",
+                   "`DROP CONSTRAINT`"):
+            assert op in warn, op
+
+    def test_small_table_scan_or_rewrite_has_a_band(self):
+        assert "≤1M rows" in _gate3_row("WARN")
+
+    def test_unsafe_requires_a_long_hold(self):
+        unsafe = _gate3_row("UNSAFE")
+        assert "held for a scan, index build or rewrite" in unsafe
+        assert "`ADD CHECK` without `NOT VALID`" in unsafe
+        assert "most `ALTER TABLE` subcommands" not in unsafe
+        assert "or of unknown size" in unsafe
+
+    def test_unknown_row_count_has_a_default(self):
+        row = next(ln for ln in _section("### Gate 1").splitlines()
+                   if ln.startswith("| **Table row count**"))
+        assert "assume >1M rows" in row
+
+
+class TestScorecardDenominators:
+    """Hygiene was a fixed 3-of-4 bar and Critical a fixed 3/3 while N/A left both
+    denominators, so a migration with no index, rewrite or backfill could never pass."""
+
+    def test_every_tier_counts_only_applicable_items(self):
+        sec = _section("## §8")
+        assert "excluded from every denominator" in sec
+        assert "Critical `Y = C`" in sec
+        assert "Hygiene `W ≥ H − 1`" in sec
+
+    def test_no_fixed_denominator_survives(self):
+        for stale in ("Y/3", "W/4", "Critical 3/3", "Hygiene ≥3/4"):
+            assert stale not in SKILL_MD, stale
+
+    def test_summary_line_uses_applicable_counts(self):
+        assert "Scorecard: X/N — Critical Y/C, Standard Z/A, Hygiene W/H — PASS/FAIL" in SKILL_MD
+
+    def test_worked_example_of_a_small_migration(self):
+        assert "`C = 2` and `H = 2`, so Critical 2/2 with Hygiene 1/2 can PASS" in SKILL_MD
+
+
+class TestConcurrentBuildIsVerified:
+    def test_case_b_template_checks_indisvalid(self):
+        sec = _section("## §5")
+        case_b = sec[sec.index("**Case B"):sec.index("Equivalent out-of-band forms")]
+        sql = "\n".join(ln for ln in case_b.splitlines() if not ln.strip().startswith("--"))
+        assert "FROM pg_index WHERE NOT indisvalid" in sql, case_b
+
+    def test_lock_timeout_cost_is_stated(self):
+        assert "`lock_timeout` also covers the build's internal waits" in _section("## §5")
 
 
 # ===========================================================================

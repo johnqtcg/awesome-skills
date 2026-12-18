@@ -202,7 +202,7 @@ amount of time." A concurrent index build on a large table routinely runs for ho
 30s cap guarantees the build is killed — leaving an **INVALID index** that silently does not
 serve queries and must be dropped and rebuilt.
 
-**Right approach** — bound the *lock wait*, not the build:
+**Right approach** — bound lock waits, not the build, and check the result:
 ```sql
 SET lock_timeout = '3s';
 SET statement_timeout = 0;
@@ -213,6 +213,12 @@ RESET lock_timeout;
 -- Always verify afterwards
 SELECT indexrelid::regclass FROM pg_index WHERE NOT indisvalid;
 ```
+
+`lock_timeout` is not only a guard on the first lock request. After the catalog entry commits,
+the build waits for transactions still writing the table and then for older snapshots, and
+those are ordinary lock waits (`indexcmds.c`, `WaitForLockers`). One transaction open longer
+than the timeout aborts the build and leaves an INVALID index as well, so the check above
+belongs after every concurrent build: drop the leftover with `DROP INDEX CONCURRENTLY` and retry.
 
 ---
 
@@ -301,8 +307,8 @@ anything altering collation (index rebuild mandatory even when the heap is untou
 ```sql
 -- 1. add the wide column (metadata-only, no volatile default)
 ALTER TABLE events ADD COLUMN id_new bigint;
--- 2. backfill in batches (see large-table-migration.md §3)
--- 3. dual-write from the application, verify parity
+-- 2. deploy dual-write from the application (before the backfill, or rows go stale)
+-- 3. backfill in batches (see large-table-migration.md §3), then verify parity
 -- 4. swap: add the PK/unique index CONCURRENTLY on id_new, then cut reads over
 -- 5. drop the old column in a later release
 ```
