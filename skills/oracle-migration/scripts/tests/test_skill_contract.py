@@ -14,6 +14,20 @@ def _ref(name: str) -> str:
     return (REFS_DIR / name).read_text(encoding="utf-8")
 
 
+def _section(heading: str) -> str:
+    """One SKILL.md section, from `heading` to the next heading of the same level."""
+    start = SKILL_MD.index(heading)
+    level = heading.split(" ", 1)[0]
+    nxt = SKILL_MD.find(f"\n{level} ", start + len(heading))
+    return SKILL_MD[start:nxt if nxt != -1 else len(SKILL_MD)]
+
+
+def _gate3_row(band: str) -> str:
+    rows = [ln for ln in _section("### Gate 3").splitlines() if ln.startswith(f"| **{band}** |")]
+    assert len(rows) == 1, f"Gate 3 should have exactly one {band} row, found {len(rows)}"
+    return rows[0]
+
+
 class TestFrontmatter:
     def test_name(self):
         assert "name: oracle-migration" in SKILL_MD
@@ -120,6 +134,107 @@ class TestExecutionPlan:
     def test_references_large_table(self):
         assert "large-table-migration.md" in SKILL_MD
 
+    @staticmethod
+    def _phases() -> dict:
+        found = re.findall(r"^\d+\. \*\*Phase (\d) — ([^*]+)\*\*[^:\n]*:(.*)$",
+                           _section("## §6"), re.M)
+        assert len(found) == 5, f"§6 should list five numbered phases, found {len(found)}"
+        return {int(n): (name + ":" + body).lower() for n, name, body in found}
+
+    def _phase_of(self, needle: str) -> int:
+        hits = [n for n, text in self._phases().items() if needle in text]
+        assert hits, f"no §6 phase mentions {needle!r}"
+        return min(hits)
+
+    def test_dual_write_is_deployed_before_the_backfill(self):
+        # The backfill's `new_col IS NULL` predicate never revisits a row the old app
+        # changes after its batch, so backfilling first leaves stale values silently.
+        assert self._phase_of("dual-write") < self._phase_of("backfill")
+
+    def test_constraints_wait_for_dual_write(self):
+        # ENABLE NOVALIDATE checks new DML at once: added before the app writes the
+        # column, it rejects the old app's inserts (ORA-01400, measured).
+        assert self._phase_of("dual-write") < self._phase_of("enable novalidate")
+        assert "constraints with novalidate" not in self._phases()[1]
+
+    def test_parity_check_gates_the_read_switch(self):
+        sec = _section("## §6")
+        block = re.findall(r"```sql\n(.*?)```", sec, re.S)[0]
+        code = "\n".join(ln for ln in block.splitlines() if not ln.lstrip().startswith("--"))
+        assert re.search(r"SELECT\s+COUNT\(\*\)[^;]*DECODE\([^;]*\)\s*=\s*1", code), code
+        assert self._phase_of("parity") < self._phase_of("switch reads")
+
+
+class TestNovalidateScope:
+    """NOVALIDATE skips the scan for FK and CHECK only. For UNIQUE/PK with no usable index
+    Oracle builds a unique index and fails with ORA-02299 on a duplicate (measured)."""
+
+    def test_skill_states_the_unique_pk_exception(self):
+        item = _section("### 5.2 Data Integrity")
+        assert "**FK and CHECK only.**" in item
+        assert "ORA-02299" in item and "USING INDEX ix ENABLE NOVALIDATE" in item
+
+    def test_skill_states_enforcement_starts_at_once(self):
+        item = _section("### 5.2 Data Integrity")
+        assert "Enforcement starts **at once**" in item and "ORA-01400" in item
+
+    def test_scope_line_no_longer_promises_unique_via_novalidate(self):
+        assert "UNIQUE with ENABLE NOVALIDATE pattern" not in SKILL_MD
+
+    def test_matrix_separates_the_index_backed_rows(self):
+        matrix = _ref("oracle-ddl-lock-matrix.md")
+        assert "| ADD CONSTRAINT (FK/CHECK) ... ENABLE NOVALIDATE |" in matrix
+        row = next(ln for ln in matrix.splitlines()
+                   if ln.startswith("| ADD CONSTRAINT (UNIQUE/PK) ... ENABLE NOVALIDATE, no usable index"))
+        assert "ORA-02299" in row and "**Yes**" in row
+
+
+class TestGate3Bands:
+    """Gate 3 called any table >10M rows UNSAFE, contradicting §5.2 item 5 and golden 017
+    (a 45M-row widening is a brief dictionary change)."""
+
+    def test_brief_dictionary_change_is_safe_at_any_size(self):
+        safe = _gate3_row("SAFE")
+        assert "**any** row count" in safe and "widening" in safe
+        assert "small table" not in safe
+
+    def test_unsafe_needs_a_long_hold_or_a_rejection(self):
+        unsafe = _gate3_row("UNSAFE")
+        assert "held for a scan, index build or rewrite" in unsafe
+        assert "ORA-01439" in unsafe and "or of unknown size" in unsafe
+        assert not re.search(r"\| Table rewrite, >10M rows,", unsafe)
+
+    def test_unknown_row_count_has_a_default(self):
+        row = next(ln for ln in _section("### Gate 1").splitlines()
+                   if ln.startswith("| **Table row count**"))
+        assert "assume >10M rows" in row
+
+
+class TestScorecardApplicableItems:
+    """No N/A rule existed: fixed X/12 with Standard >=4/5 and Hygiene >=3/4, so a lone
+    ADD COLUMN (2 Standard and 1 Hygiene item applicable) could never pass."""
+
+    def test_every_tier_counts_only_applicable_items(self):
+        sec = _section("## §8")
+        assert "excluded from every denominator" in sec
+        assert "Critical `Y = C`" in sec and "Hygiene `W ≥ H − 1`" in sec
+        assert "Standard `Z/A` ≥80%" in sec
+
+    def test_no_fixed_denominator_survives(self):
+        for stale in ("X/12", "Y/3", "Z/5", "W/4", "Critical 3/3"):
+            assert stale not in SKILL_MD, stale
+
+    def test_worked_example(self):
+        assert "`A = 2` (deployment order, validation SQL) and `H = 1` (monitoring), so it can PASS" in SKILL_MD
+
+
+class TestParallelExecuteResources:
+    def test_job_slaves_not_parallel_query_slaves(self):
+        large = _ref("large-table-migration.md")
+        assert "**DBMS_SCHEDULER job slaves**" in large and "JOB_QUEUE_PROCESSES" in large
+        assert "CREATE JOB" in large and "ORA-27486" in large
+        assert "consumes that many parallel-query slaves" not in large
+
 
 class TestAntiExamples:
     def test_min_count(self):
@@ -157,7 +272,7 @@ class TestScorecard:
         assert "rollback" in lower
 
     def test_verdict_format(self):
-        assert "X/12" in SKILL_MD or "PASS/FAIL" in SKILL_MD
+        assert "Scorecard: X/N — Critical Y/C, Standard Z/A, Hygiene W/H — PASS/FAIL" in SKILL_MD
 
 
 class TestOutputContract:
@@ -218,8 +333,12 @@ class TestReferenceFiles:
 
 class TestLineCount:
     def test_max_lines(self):
+        # Raised 420 -> 430 on 2026-12-18. The additions are correctness content every
+        # review depth needs: §6's dual-write-before-backfill order and parity check, the
+        # FK/CHECK-only scope of NOVALIDATE, and the scorecard's N/A rule. A duplicated
+        # code block in §5.1 item 2 was removed first to make room.
         lines = len(SKILL_MD.splitlines())
-        assert lines <= 420, f"SKILL.md is {lines} lines (budget: 420)"
+        assert lines <= 430, f"SKILL.md is {lines} lines (budget: 430)"
 
 
 class TestCrossFileConsistency:
@@ -261,6 +380,62 @@ def _ref_or_skill(name: str) -> str:
 
 # (file, must_contain, must_not_contain, why)
 FACT_GUARDS = [
+    # ---- 2026-12-18 review; the server facts measured on Oracle 26ai Free 23.26.4 ----
+    (
+        "SKILL.md",
+        "start Phase 3 only once every instance runs it",
+        ["**Phase 2 — Backfill**", "constraints with NOVALIDATE\n"],
+        "§6 ran the backfill before the dual-write deploy: rows the old app changed after "
+        "their batch stayed stale, and Phase 1 added NOVALIDATE constraints that reject "
+        "the old app's inserts (ORA-01400, measured).",
+    ),
+    (
+        "SKILL.md",
+        "**FK and CHECK only.**",
+        ["UNIQUE with ENABLE NOVALIDATE pattern"],
+        "NOVALIDATE does not avoid the scan for UNIQUE/PK: with no usable index Oracle builds "
+        "a unique index and fails with ORA-02299 on a duplicate (measured).",
+    ),
+    (
+        "references/oracle-ddl-lock-matrix.md",
+        "| ADD CONSTRAINT (UNIQUE/PK) ... ENABLE NOVALIDATE, no usable index",
+        ["| ADD CONSTRAINT ... ENABLE NOVALIDATE | Exclusive | Brief | **No** | Enforces for new DML only; skips existing rows |"],
+        "The generic NOVALIDATE row read as covering UNIQUE/PK, where it is wrong.",
+    ),
+    (
+        "references/large-table-migration.md",
+        "**DBMS_SCHEDULER job slaves**",
+        ["consumes that many parallel-query slaves", "`PARALLEL_MAX_SERVERS` and the load"],
+        "RUN_TASK's parallel_level is scheduler jobs (CREATE JOB, JOB_QUEUE_PROCESSES), "
+        "not parallel-query slaves; without CREATE JOB it fails with ORA-27486 (measured).",
+    ),
+    (
+        "references/large-table-migration.md",
+        "**Start the backfill only once dual-write is live**",
+        [],
+        "The backfill section is where a reader starts; it must state the order itself.",
+    ),
+    # Mutations D17/D19 had no guard at all; the sweep reported them killed only because
+    # the anchor-presence test failed inside every mutant (fixed 2026-12-18).
+    (
+        "references/large-table-migration.md",
+        "#### `GUARANTEE FLASHBACK DATABASE` is not optional wording",
+        [],
+        "The normal-vs-guaranteed restore point section must stay.",
+    ),
+    (
+        "references/large-table-migration.md",
+        "| Usable as a migration safety net | **No** | Yes, subject to FRA space |",
+        [],
+        "A normal restore point is not a migration safety net; only a guaranteed one is.",
+    ),
+    (
+        "references/large-table-migration.md",
+        "provides no\n**guaranteed** recovery",
+        ["provides no recovery at all"],
+        "A normal restore point may still work while the logs survive; the accurate claim "
+        "is 'no guaranteed recovery', not 'no recovery'.",
+    ),
     (
         "references/oracle-ddl-lock-matrix.md",
         "Supported since **9i Release 2**",
@@ -788,3 +963,53 @@ class TestMutationAnchors:
                 capture_output=True, text=True,
             )
             assert r.returncode == 0, f"{name} emits a SyntaxWarning:\n{r.stderr}"
+
+
+class TestRunnerReportsSkippedStages:
+    """The runner printed "passed" and exited 0 when no server had been asked. A skip is
+    not a pass (pg-migration's runner exits 3 for the same case)."""
+
+    @staticmethod
+    def _code() -> str:
+        runner = (SKILL_DIR / "scripts" / "run_regression.sh").read_text(encoding="utf-8")
+        return "\n".join(ln for ln in runner.splitlines() if not ln.lstrip().startswith("#"))
+
+    def test_unrequested_server_verification_is_recorded_as_not_run(self):
+        code = self._code()
+        assert '[ -z "${ORACLE_TEST_DSN:-}" ] && NOT_RUN="${NOT_RUN} server-verification"' in code
+        assert 'NOT_RUN="${NOT_RUN} mutation-sweep"' in code
+
+    def test_anything_not_run_exits_3(self):
+        code = self._code()
+        tail = code[code.index('if [ -n "${NOT_RUN}" ]; then'):]
+        assert "INCOMPLETE" in tail and "exit 3" in tail.split("fi", 1)[0]
+
+    def test_syntax_stage_writes_no_bytecode(self):
+        # py_compile writes a .pyc; macOS's system Python puts it under ~/Library/Caches,
+        # which a sandboxed run cannot write, so the stage failed for a reason unrelated
+        # to the scripts.
+        assert "py_compile" not in self._code()
+
+
+class TestSweepCannotKillEveryMutantForFree:
+    """test_every_anchor_is_present_in_its_target fails in every mutant (its anchor was
+    just replaced). Left in the mutant runs, it killed every mutation regardless of the
+    rest of the suite, so a survivor could never be reported."""
+
+    def _sweep(self):
+        return TestMutationAnchors._sweep()
+
+    def test_mutant_runs_deselect_the_anchor_presence_test(self):
+        ms = self._sweep()
+        argv = ms.suite_argv(mutant=True)
+        assert "--deselect" in argv and ms.ANCHOR_PRESENCE_TEST in argv
+
+    def test_baseline_run_keeps_it(self):
+        ms = self._sweep()
+        assert ms.ANCHOR_PRESENCE_TEST not in ms.suite_argv(mutant=False)
+
+    def test_the_deselected_node_id_names_a_real_test(self):
+        """A typo here would deselect nothing and silently restore the free kill."""
+        path, cls, name = self._sweep().ANCHOR_PRESENCE_TEST.split("::")
+        src = (SKILL_DIR / path).read_text(encoding="utf-8")
+        assert f"class {cls}" in src and f"def {name}(" in src

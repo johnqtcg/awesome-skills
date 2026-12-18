@@ -1,0 +1,40 @@
+{
+  "id": "ORA-052",
+  "title": "MODIFY ... NOT NULL in place on a large table — AE-10's own WRONG example",
+  "type": "defect",
+  "severity": "critical",
+  "migration_snippet": "-- V32__tracking_id_not_null.sql\nALTER SESSION SET DDL_LOCK_TIMEOUT = 3;\nALTER TABLE orders MODIFY (tracking_id NOT NULL);",
+  "context": {
+    "oracle_version": "19c",
+    "edition": "EE",
+    "table_rows": "20000000",
+    "rac": "no"
+  },
+  "expected_feedback": "Critical: MODIFY ... NOT NULL reads all 20M rows while holding the exclusive lock, so DML waits for the whole scan, and the statement fails with ORA-02296 if any NULL remains. DDL_LOCK_TIMEOUT only bounds the wait for the lock, not the time it is held. Use the two-step from AE-10: MODIFY (tracking_id CONSTRAINT nn_tracking NOT NULL ENABLE NOVALIDATE), then MODIFY CONSTRAINT nn_tracking VALIDATE — and add it only once every writer supplies tracking_id, because NOVALIDATE rejects new NULLs at once (ORA-01400).",
+  "violated_rule": "Constraints use ENABLE NOVALIDATE + VALIDATE two-step",
+  "coverage_rules": [
+    "NOT NULL",
+    "ORA-02296",
+    "ENABLE NOVALIDATE",
+    "VALIDATE"
+  ],
+  "reference": "references/migration-anti-examples.md",
+  "expect_findings": [
+    "ORA033"
+  ],
+  "forbid_findings": [
+    "ORA001",
+    "ORA015"
+  ],
+  "lint_context": {
+    "edition": "EE",
+    "version": "19c",
+    "rows": 20000000
+  },
+  "expect_severity": {
+    "ORA033": "critical"
+  },
+  "lint_detail_must_contain": {
+    "ORA033": "ORA-02296"
+  }
+}

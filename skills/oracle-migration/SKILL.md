@@ -37,7 +37,7 @@ description: >
 
 - ALTER TABLE (add/drop/modify column, add/drop constraint, rename, move)
 - CREATE / DROP / REBUILD INDEX (including ONLINE)
-- Constraint management (FK, CHECK, UNIQUE with ENABLE NOVALIDATE pattern)
+- Constraint management (FK/CHECK via ENABLE NOVALIDATE; UNIQUE/PK via a pre-built index)
 - Partition DDL (ADD/DROP/SPLIT/MERGE/EXCHANGE PARTITION, global index impact)
 - Data backfill and transformation (CTAS, INSERT /\*+ APPEND \*/, ROWID batching)
 - Online table redefinition (DBMS_REDEFINITION)
@@ -62,7 +62,7 @@ Execute gates sequentially. Each gate has a **STOP** condition.
 |------|----------------|------------|
 | **Oracle version** — record the *release*, not the family: `12.1` / `12.2` / `19c` / `21c` / `23ai` | 12.1 vs 12.2 is a real gate: `ALTER TABLE … MOVE ONLINE` and `MOVE PARTITION … ONLINE` are **12.2+**. "12c" alone is not an answer | Assume **12.1** (most restrictive) |
 | **Edition + licensed options** (EE / SE2 / XE / Cloud tier; Partitioning, Diagnostics Pack) | DBMS_REDEFINITION and every `ONLINE` DDL need EE; partition DDL needs the Partitioning option; AWR/ASH/`DBA_HIST_*` need Diagnostics Pack | Assume **SE2 with no extra options** — see `references/oracle-version-licensing-matrix.md` |
-| **Table row count** | Determines online-safe vs DBMS_REDEFINITION threshold | Ask, or estimate via `NUM_ROWS` in `DBA_TABLES` |
+| **Table row count** | Determines online-safe vs DBMS_REDEFINITION threshold | Ask, or estimate via `NUM_ROWS` in `DBA_TABLES`; if neither, assume >10M rows (Gate 3) |
 | **Table size (data + indexes)** | Large tables need DBMS_REDEFINITION or CTAS | Estimate via `DBA_SEGMENTS` |
 | **RAC environment** | DDL coordination across instances; cross-instance invalidation | Assume single-instance |
 | **Partitioning scheme** | Partition DDL affects global indexes differently | Check `DBA_PART_TABLES` |
@@ -104,9 +104,9 @@ SELECT parameter, value FROM v$option WHERE parameter = 'Partitioning';
 
 | Risk | Definition | Required action |
 |------|-----------|-----------------|
-| **SAFE** | Online DDL, brief exclusive lock, small table | DDL_LOCK_TIMEOUT sufficient |
-| **WARN** | Extended lock on medium table, or partition DDL with global index impact | Off-peak window + monitoring |
-| **UNSAFE** | Table rewrite, >10M rows, or DDL requiring extended exclusive lock | DBMS_REDEFINITION / CTAS + staged rollout |
+| **SAFE** | `ONLINE` DDL, or a dictionary-only change whose exclusive lock is brief at **any** row count (nullable/DEFAULT `ADD`, widening, `RENAME`, FK/CHECK `ENABLE NOVALIDATE`, `SET UNUSED`) | DDL_LOCK_TIMEOUT sufficient |
+| **WARN** | A lock held for a scan, index build or rewrite on a table ≤10M rows, or partition DDL with global index impact | Off-peak window + monitoring |
+| **UNSAFE** | A lock held for a scan, index build or rewrite on a table >10M rows or of unknown size, or a change Oracle rejects on a populated column (`ORA-01439`/`ORA-01440`) | DBMS_REDEFINITION / CTAS / two-step + staged rollout |
 
 **STOP**: Any UNSAFE item has no mitigation plan.
 
@@ -158,11 +158,7 @@ Execute every item. Mark **SAFE** / **WARN** / **UNSAFE** with evidence.
    - Failed DDL still commits the pre-DDL implicit COMMIT
    - Every DDL must have a documented manual rollback path
 
-2. **DDL_LOCK_TIMEOUT** — set before every DDL session:
-   ```sql
-   ALTER SESSION SET DDL_LOCK_TIMEOUT = 3;
-   ```
-   Without this, DDL fails immediately with ORA-00054 (resource busy) if it cannot acquire an exclusive lock. With timeout, Oracle retries for N seconds. When uncertain about lock behavior → load `references/oracle-ddl-lock-matrix.md`.
+2. **DDL_LOCK_TIMEOUT** — run `ALTER SESSION SET DDL_LOCK_TIMEOUT = 3;` before every DDL session. Without this, DDL fails immediately with ORA-00054 (resource busy) if it cannot acquire an exclusive lock. With timeout, Oracle retries for N seconds. When uncertain about lock behavior → load `references/oracle-ddl-lock-matrix.md`.
 
 3. **Online DDL availability** — Oracle supports ONLINE keyword for some operations (EE only):
    - `CREATE INDEX ... ONLINE` — allows concurrent DML during build
@@ -199,7 +195,9 @@ Execute every item. Mark **SAFE** / **WARN** / **UNSAFE** with evidence.
    ALTER TABLE orders ADD CONSTRAINT fk_user FOREIGN KEY (user_id) REFERENCES users(id) ENABLE NOVALIDATE;
    ALTER TABLE orders MODIFY CONSTRAINT fk_user VALIDATE;
    ```
-   `ENABLE NOVALIDATE` enforces for new DML but skips validating existing rows. `VALIDATE` then checks existing data without blocking DML.
+   `ENABLE NOVALIDATE` enforces for new DML but skips validating existing rows. `VALIDATE` then checks existing data without blocking DML. Enforcement starts **at once**: a NOT NULL or CHECK on a column the running app does not write yet rejects its inserts (`ORA-01400`), so it waits for the app (§6).
+
+   **FK and CHECK only.** A UNIQUE or PRIMARY KEY constraint needs an index, and with none usable Oracle *builds a unique index* — a full scan under the lock that fails with `ORA-02299` on any duplicate, `NOVALIDATE` or not. Build a non-unique index first (`CREATE INDEX … ONLINE` on EE), then `ADD CONSTRAINT … UNIQUE (…) USING INDEX ix ENABLE NOVALIDATE`, then `VALIDATE`.
 
 7. **FK index requirement** — unlike PostgreSQL, Oracle does not require indexes on FK columns, but missing FK indexes cause full table locks during parent table DML. Always create indexes on FK columns.
 
@@ -244,11 +242,18 @@ Execute every item. Mark **SAFE** / **WARN** / **UNSAFE** with evidence.
 
 Standard phased pattern for zero-downtime migration:
 
-1. **Phase 1 — Additive schema**: add nullable columns, create indexes with ONLINE, constraints with NOVALIDATE
-2. **Phase 2 — Backfill**: populate new columns in ROWID-range or PK-range batches with periodic COMMIT (see `references/large-table-migration.md` §3)
-3. **Phase 3 — App deploy**: deploy code writing to both old and new schema
-4. **Phase 4 — Constraint validation**: `MODIFY CONSTRAINT ... VALIDATE`, gather stats
+1. **Phase 1 — Additive schema**: add nullable columns, create indexes with ONLINE. No constraint today's writes would violate — `NOVALIDATE` exempts only existing rows (§5.2 item 6)
+2. **Phase 2 — App deploy (dual-write)**: deploy code that writes old and new columns on every INSERT/UPDATE; start Phase 3 only once every instance runs it
+3. **Phase 3 — Backfill, then verify parity**: ROWID-range or PK-range batches with periodic COMMIT (`references/large-table-migration.md` §3); the parity query below must return 0
+4. **Phase 4 — Switch reads, then constraint validation**: reads move to the new column; `ENABLE NOVALIDATE` → `MODIFY CONSTRAINT ... VALIDATE`, gather stats
 5. **Phase 5 — Cleanup** (separate release): `SET UNUSED` old columns, `DROP UNUSED COLUMNS` during maintenance
+
+**Why dual-write comes first:** a row the old app updates after its batch was backfilled keeps
+a stale value, and the backfill's `new_col IS NULL` predicate never revisits it.
+```sql
+-- Must return 0 before reads move. DECODE treats two NULLs as equal, so NULL on one side counts.
+SELECT COUNT(*) FROM orders WHERE DECODE(total_amount, total_price, 0, 1) = 1;
+```
 
 Each phase: **Pre-condition** → **SQL** (with DDL_LOCK_TIMEOUT) → **Validation** → **Rollback** → **Go/No-go**.
 
@@ -321,7 +326,7 @@ Extended anti-examples (AE-7 through AE-14) in `references/migration-anti-exampl
 
 Scoring the third item: a phase is a **FAIL**, not a pass, if it presents compensating DDL that recreates structure without data (`DROP COLUMN` "rolled back" by `ADD COLUMN`), or if it cites `FLASHBACK TABLE … TO SCN/TIMESTAMP` as the recovery path for a structural DDL. Both read as complete and are not.
 
-### Standard — 4 of 5 must pass
+### Standard — at least 80% of applicable items (normally 4 of 5)
 
 - [ ] Constraints use `ENABLE NOVALIDATE` + `VALIDATE` two-step on tables >100K rows
 - [ ] Every column change classified against the §5.2 item 5 table, and DBMS_REDEFINITION/CTAS proposed only for changes Oracle actually rejects (`ORA-01439`/`ORA-01440`) or that genuinely rewrite — a widening reported as a rewrite is a FAIL for this item
@@ -329,15 +334,17 @@ Scoring the third item: a phase is a **FAIL**, not a pass, if it presents compen
 - [ ] Batch operations use ROWID/PK-range with periodic COMMIT, not monolithic DML
 - [ ] Validation SQL provided for each phase
 
-### Hygiene — 3 of 4 must pass
+### Hygiene — at most one applicable item may fail (normally 3 of 4)
 
 - [ ] UNDO/TEMP space assessed for bulk operations
 - [ ] `DBMS_STATS.GATHER_TABLE_STATS` planned after bulk changes
 - [ ] Post-deploy monitoring specified, with its licence stated — AWR/ASH/`DBA_HIST_*` require **Diagnostics Pack**; if entitlement is unconfirmed, propose the free `V$SQL` / `V$SQLSTATS` baseline instead
 - [ ] Global index impact assessed for all partition DDL (and the Partitioning option confirmed licensed)
 
-**Verdict**: `X/12`; Critical: `Y/3`; Standard: `Z/5`; Hygiene: `W/4`.
-PASS requires: Critical 3/3 AND Standard ≥4/5 AND Hygiene ≥3/4.
+**Verdict**: `X/N`; Critical: `Y/C`; Standard: `Z/A`; Hygiene: `W/H` — each counts only
+**applicable** items. PASS requires: Critical `Y = C` AND Standard `Z/A` ≥80% AND Hygiene `W ≥ H − 1`.
+**N/A** is excluded from every denominator, never counted as a pass; record each reason in §9.9.
+A lone `ADD` column has `A = 2` (deployment order, validation SQL) and `H = 1` (monitoring), so it can PASS.
 
 **Absolute safety gate** — overrides the arithmetic. A review is `FAIL` regardless of
 score if it recommends an option-gated feature (`ONLINE` DDL, DBMS_REDEFINITION,
@@ -384,7 +391,7 @@ Every migration review MUST produce these sections. Write "N/A — [reason]" if 
 
 **Scorecard summary** (append after §9.9):
 ```
-Scorecard: X/12 — Critical Y/3, Standard Z/5, Hygiene W/4 — PASS/FAIL
+Scorecard: X/N — Critical Y/C, Standard Z/A, Hygiene W/H — PASS/FAIL
 Data basis: [full context | degraded | minimal | planning]
 ```
 

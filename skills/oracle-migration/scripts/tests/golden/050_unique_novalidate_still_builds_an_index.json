@@ -1,0 +1,39 @@
+{
+  "id": "ORA-050",
+  "title": "UNIQUE ... ENABLE NOVALIDATE with no index — still a full scan and a unique index build",
+  "type": "defect",
+  "severity": "critical",
+  "migration_snippet": "-- V30__unique_email.sql\nALTER SESSION SET DDL_LOCK_TIMEOUT = 3;\nALTER TABLE customers ADD CONSTRAINT uq_customers_email UNIQUE (email) ENABLE NOVALIDATE;",
+  "context": {
+    "oracle_version": "19c",
+    "edition": "EE",
+    "table_rows": "12000000",
+    "rac": "no"
+  },
+  "expected_feedback": "Critical: ENABLE NOVALIDATE skips the validation scan only for FK and CHECK constraints. A UNIQUE constraint with no index on email makes Oracle build a unique index while holding the lock, reading all 12M rows, and a single existing duplicate fails the statement with ORA-02299 — measured on Oracle 26ai Free 23.26. The online path is to build a non-unique index first (CREATE INDEX ... ONLINE on Enterprise Edition), then ADD CONSTRAINT uq_customers_email UNIQUE (email) USING INDEX <that index> ENABLE NOVALIDATE, which keeps existing duplicates and rejects new ones, then MODIFY CONSTRAINT ... VALIDATE once the duplicates are cleaned up.",
+  "violated_rule": "Constraints use ENABLE NOVALIDATE + VALIDATE two-step",
+  "coverage_rules": [
+    "ENABLE NOVALIDATE",
+    "unique index",
+    "ORA-02299",
+    "USING INDEX"
+  ],
+  "reference": "references/oracle-ddl-lock-matrix.md",
+  "expect_findings": [
+    "ORA002"
+  ],
+  "forbid_findings": [
+    "ORA001"
+  ],
+  "lint_context": {
+    "edition": "EE",
+    "version": "19c",
+    "rows": 12000000
+  },
+  "expect_severity": {
+    "ORA002": "critical"
+  },
+  "lint_detail_must_contain": {
+    "ORA002": "ORA-02299"
+  }
+}

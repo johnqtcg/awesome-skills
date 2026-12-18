@@ -75,11 +75,13 @@ never blocked by DDL. But DML (INSERT/UPDATE/DELETE) IS blocked when DDL holds a
 | Operation | Lock | Blocks DML? | Validates? | Notes |
 |-----------|------|:-----------:|:----------:|-------|
 | ADD CONSTRAINT (FK/CHECK) | Exclusive | **Yes** | **Yes** | Full validation scan + lock |
-| ADD CONSTRAINT ... ENABLE NOVALIDATE | Exclusive | Brief | **No** | Enforces for new DML only; skips existing rows |
+| ADD CONSTRAINT (FK/CHECK) ... ENABLE NOVALIDATE | Exclusive | Brief | **No** | Enforces for new DML at once; skips existing rows |
 | MODIFY CONSTRAINT ... VALIDATE | Row Exclusive | No | **Yes** | Non-blocking validation of existing data |
 | ADD CONSTRAINT ... DISABLE NOVALIDATE | Brief Exclusive | Brief | No | Metadata-only, but still an ALTER TABLE — it takes the exclusive DDL lock like any other. "No lock" is wrong |
 | DROP CONSTRAINT | Exclusive | Brief | No | Metadata-only |
 | ADD CONSTRAINT (UNIQUE) | Share | Write-blocks | Yes | Builds unique index internally |
+| ADD CONSTRAINT (UNIQUE/PK) ... ENABLE NOVALIDATE, no usable index | Share | Write-blocks | **Yes** | `NOVALIDATE` does not help: Oracle still builds a unique index, scanning every row; any duplicate → `ORA-02299` |
+| ADD CONSTRAINT (UNIQUE/PK) ... USING INDEX *non-unique ix* ENABLE NOVALIDATE | Exclusive | Brief | **No** | The online path: build `ix` first (`CREATE INDEX … ONLINE`, EE), then attach. Existing duplicates are kept, new ones rejected (`ORA-00001`) until `VALIDATE` |
 
 ### ENABLE NOVALIDATE + VALIDATE two-step:
 

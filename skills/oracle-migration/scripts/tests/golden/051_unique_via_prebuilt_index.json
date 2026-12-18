@@ -1,0 +1,33 @@
+{
+  "id": "ORA-051",
+  "title": "UNIQUE added through a pre-built non-unique index — the online path",
+  "type": "good_practice",
+  "severity": "none",
+  "migration_snippet": "-- V31__unique_email.sql\nALTER SESSION SET DDL_LOCK_TIMEOUT = 3;\nCREATE INDEX ix_customers_email ON customers (email) ONLINE;\nALTER TABLE customers ADD CONSTRAINT uq_customers_email UNIQUE (email) USING INDEX ix_customers_email ENABLE NOVALIDATE;\n-- after the existing duplicates have been resolved:\nALTER TABLE customers MODIFY CONSTRAINT uq_customers_email VALIDATE;",
+  "context": {
+    "oracle_version": "19c",
+    "edition": "EE",
+    "table_rows": "12000000",
+    "rac": "no"
+  },
+  "expected_feedback": "No violations. The non-unique index is built ONLINE (Enterprise Edition), so DML continues during the build and existing duplicates do not stop it. Attaching the constraint USING INDEX with ENABLE NOVALIDATE takes only a brief exclusive lock: new duplicates are rejected with ORA-00001 from then on while existing ones are tolerated, and VALIDATE checks the existing rows without blocking DML. Without the pre-built index, ENABLE NOVALIDATE would still build a unique index and fail with ORA-02299 on the first duplicate.",
+  "coverage_rules": [
+    "USING INDEX",
+    "ONLINE",
+    "ENABLE NOVALIDATE",
+    "VALIDATE"
+  ],
+  "reference": "references/oracle-ddl-lock-matrix.md",
+  "expect_findings": [],
+  "forbid_findings": [
+    "ORA001",
+    "ORA002",
+    "ORA006",
+    "ORA020"
+  ],
+  "lint_context": {
+    "edition": "EE",
+    "version": "19c",
+    "rows": 12000000
+  }
+}

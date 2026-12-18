@@ -33,7 +33,12 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 # id | claim | must-succeed SQL | must-fail SQL | required ORA code on failure
+# Codes for P14-P17 were measured on Oracle 26ai Free 23.26.4 (2026-12-18). P14 was
+# first written as ORA-00068, a guess the test stub then copied; the server says
+# ORA-02017. If another release answers differently, record it here, do not widen.
 # Use @T@ for the scratch table name; it is substituted literally, never eval'd.
+# Separate statements inside one field with @@: each becomes its own line. Two statements
+# on one line are rejected by 23ai with ORA-03405, which would score as a wrong-code FAIL.
 PROBES=$(cat <<'PROBE_EOF'
 P01|RENAME COLUMN is supported (9.2+) and metadata-only|ALTER TABLE @T@ RENAME COLUMN c_num TO c_num2|-|-
 P02|Widening NUMBER precision AND scale together is allowed on a populated table|ALTER TABLE @T@ MODIFY (c_amt NUMBER(12,4))|-|-
@@ -48,7 +53,10 @@ P10|DBA_EXTENTS does expose RELATIVE_FNO and BLOCK_ID|SELECT relative_fno, block
 P11|ADD CONSTRAINT ... ENABLE NOVALIDATE is accepted syntax|ALTER TABLE @T@ ADD CONSTRAINT ck_probe CHECK (c_num > -1) ENABLE NOVALIDATE|-|-
 P12|DDL_LOCK_TIMEOUT accepts 0 (legal value, meaning NOWAIT)|ALTER SESSION SET DDL_LOCK_TIMEOUT = 0|-|-
 P13|DDL_LOCK_TIMEOUT rejects a value above the 1000000 ceiling|-|ALTER SESSION SET DDL_LOCK_TIMEOUT = 1000001|ORA-00068
-P14|DDL_LOCK_TIMEOUT rejects a negative value|-|ALTER SESSION SET DDL_LOCK_TIMEOUT = -1|ORA-00068
+P14|DDL_LOCK_TIMEOUT rejects a negative value|-|ALTER SESSION SET DDL_LOCK_TIMEOUT = -1|ORA-02017
+P15|UNIQUE ... ENABLE NOVALIDATE with no index still builds a unique index and rejects duplicates|-|INSERT INTO @T@ VALUES (2, 42, 1, 'dup', NULL)@@ALTER TABLE @T@ ADD CONSTRAINT uq_probe UNIQUE (c_num) ENABLE NOVALIDATE|ORA-02299
+P16|UNIQUE ... USING INDEX a non-unique index ... ENABLE NOVALIDATE tolerates existing duplicates|INSERT INTO @T@ VALUES (2, 42, 1, 'dup', NULL)@@CREATE INDEX @T@_IX ON @T@ (c_num)@@ALTER TABLE @T@ ADD CONSTRAINT uq_probe2 UNIQUE (c_num) USING INDEX @T@_IX ENABLE NOVALIDATE|-|-
+P17|NOT NULL ... ENABLE NOVALIDATE rejects a new NULL at once|-|ALTER TABLE @T@ MODIFY (c_null CONSTRAINT nn_probe NOT NULL ENABLE NOVALIDATE)@@INSERT INTO @T@ (id) VALUES (2)|ORA-01400
 PROBE_EOF
 )
 
@@ -149,6 +157,7 @@ COMMIT;
 }
 
 SETUP_ERROR=""
+NL=$'\n'
 
 echo "Verifying against the configured instance (scratch table ${T}) ..."
 if ! rebuild_scratch; then
@@ -174,6 +183,7 @@ while IFS='|' read -r id claim ok bad code; do
 
   if [ "$ok" != "-" ]; then
     sql="${ok//@T@/$T}"
+    sql="${sql//@@/;${NL}}"
     if ! out="$(run_sql "${sql};")" || printf '%s' "$out" | grep -qE '^(ORA|SP2|PLS)-[0-9]+'; then
       verdict="FAIL(should-succeed)"
     fi
@@ -181,6 +191,7 @@ while IFS='|' read -r id claim ok bad code; do
 
   if [ "$bad" != "-" ] && [ "$verdict" = "pass" ]; then
     sql="${bad//@T@/$T}"
+    sql="${sql//@@/;${NL}}"
     out="$(run_sql "${sql};" || true)"
     if ! printf '%s' "$out" | grep -qE '^(ORA|SP2|PLS)-[0-9]+'; then
       verdict="FAIL(was-accepted)"

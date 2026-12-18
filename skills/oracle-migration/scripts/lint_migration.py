@@ -45,7 +45,7 @@ SEVERITY_ORDER = {INFO: 0, WARNING: 1, CRITICAL: 2}
 
 CHECKS: dict[str, dict[str, str]] = {
     "ORA001": {"severity": CRITICAL, "title": "DDL without DDL_LOCK_TIMEOUT in session"},
-    "ORA002": {"severity": CRITICAL, "title": "ADD CONSTRAINT without ENABLE NOVALIDATE"},
+    "ORA002": {"severity": CRITICAL, "title": "ADD CONSTRAINT scans every row under the lock"},
     "ORA003": {"severity": CRITICAL, "title": "Partition DDL without UPDATE INDEXES"},
     "ORA004": {"severity": WARNING, "title": "Unbounded DML on a large table"},
     "ORA005": {"severity": CRITICAL, "title": "ALTER TABLE MOVE without ONLINE"},
@@ -76,6 +76,7 @@ CHECKS: dict[str, dict[str, str]] = {
     "ORA030": {"severity": WARNING, "title": "Normal restore point is not a recovery guarantee"},
     "ORA031": {"severity": WARNING, "title": "Snapshot completeness cannot be confirmed"},
     "ORA032": {"severity": CRITICAL, "title": "Guaranteed restore point needs Flashback Database (EE)"},
+    "ORA033": {"severity": CRITICAL, "title": "MODIFY ... NOT NULL validates every row under the lock"},
 }
 
 # What does a `CREATE TABLE x AS SELECT ... FROM y` actually preserve?
@@ -100,14 +101,11 @@ _EMPTY_PREDICATE_RE = re.compile(
 _PLAIN_COLUMN_LIST_RE = re.compile(r"^[\w.\"]+(\s*,\s*[\w.\"]+)*$")
 # After `FROM <table>` a *provably* simple statement has nothing left but whitespace, or
 # a plain table alias. Requiring an empty tail rejected `FROM orders o`, which is ordinary
-# SQL — the alias restricts nothing. The alias must not be a keyword, or `FROM orders
-# WHERE ...` would read as "a table aliased WHERE" and sail through.
-_SQL_TAIL_KEYWORDS = {
-    "WHERE", "JOIN", "INNER", "LEFT", "RIGHT", "FULL", "CROSS", "NATURAL", "ON", "USING",
-    "GROUP", "HAVING", "ORDER", "UNION", "MINUS", "INTERSECT", "CONNECT", "START",
-    "MODEL", "PIVOT", "UNPIVOT", "SAMPLE", "PARTITION", "SUBPARTITION", "FETCH", "OFFSET",
-    "WITH", "AS", "FOR",
-}
+# SQL — the alias restricts nothing. The regex admits exactly ONE word, so `FROM orders
+# WHERE ...` (more than one token) can never pass as "a table aliased WHERE". A keyword
+# blocklist used to sit on top of that; only a lone dangling keyword (`FROM orders
+# WHERE`, not valid SQL) could reach it, so the mutation over it could never be killed
+# and it was removed on 2026-12-18.
 _TABLE_ALIAS_TAIL_RE = re.compile(r"^\s*([A-Za-z_]\w*)\s*[;)]*\s*$")
 
 
@@ -115,7 +113,7 @@ def _tail_is_trivial(tail: str) -> bool:
     if re.match(r"^[\s;)]*$", tail):
         return True
     m = _TABLE_ALIAS_TAIL_RE.match(tail)
-    return bool(m) and m.group(1).upper() not in _SQL_TAIL_KEYWORDS
+    return bool(m)
 
 
 class Snapshot:
@@ -331,6 +329,33 @@ _ATOMIC_DENIAL_RE = re.compile(
     r"\b(not|isn'?t|never|non[- ]?atomic|two[- ]statement|no[t]?\s+an?\s+atomic)\b",
     re.IGNORECASE,
 )
+
+
+def _not_null_column(stmt: str) -> str | None:
+    """The column a MODIFY clause makes NOT NULL: `MODIFY (a VARCHAR2(20), b NUMBER NOT
+    NULL)` names b, not a. Splits the clause on top-level commas only."""
+    m = re.search(r"\bMODIFY\b\s*(\(?)(.*)", stmt, re.IGNORECASE | re.S)
+    if not m:
+        return None
+    body, depth, items, cur = m.group(2), 1 if m.group(1) else 0, [], []
+    for ch in body:
+        if ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth -= 1
+            if depth <= 0:
+                break
+        if ch == "," and depth == 1:
+            items.append("".join(cur))
+            cur = []
+            continue
+        cur.append(ch)
+    items.append("".join(cur))
+    for item in items:
+        if re.search(r"\bNOT\s+NULL\b", item, re.IGNORECASE):
+            w = re.match(r"\s*(\w+)", item)
+            return w.group(1) if w else None
+    return None
 
 
 def _target_table(stmt_text: str) -> str | None:
@@ -874,6 +899,11 @@ class Linter:
                 )
 
             # --- ORA002: constraint validation ---------------------------------------
+            # NOVALIDATE skips the scan only for FK and CHECK. A UNIQUE or PRIMARY KEY with
+            # no index to use makes Oracle build a unique index, which reads every row and
+            # fails with ORA-02299 on a duplicate, NOVALIDATE or not (measured on 23.26).
+            # Only `USING INDEX <existing index>` avoids that; `USING INDEX (CREATE ...)`
+            # builds one inline and does not.
             m = re.search(
                 r"ADD\s+CONSTRAINT\s+(\w+)\s+(FOREIGN\s+KEY|CHECK|UNIQUE|PRIMARY\s+KEY)",
                 t,
@@ -881,11 +911,22 @@ class Linter:
             )
             if m:
                 name = m.group(1).upper()
-                if re.search(r"\bNOVALIDATE\b", upper):
+                kind = " ".join(m.group(2).upper().split())
+                novalidate = re.search(r"\bNOVALIDATE\b", upper) is not None
+                builds_index = kind in ("UNIQUE", "PRIMARY KEY") and not re.search(
+                    r"\bUSING\s+INDEX\s+(?!\()[\w\"]", upper
+                )
+                if novalidate:
                     novalidate_constraints.add(name)
-                elif not re.search(r"\bCREATE\s+TABLE\b", upper) and (
+                live_target = not re.search(r"\bCREATE\s+TABLE\b", upper) and (
                     _target_table(t) not in created_tables
-                ):
+                )
+                if live_target and (builds_index or not novalidate):
+                    rows_note = (
+                        " — {:,} rows".format(self.ctx.rows)
+                        if self.ctx.rows is not None
+                        else " and the row count is unknown, so assume it is large"
+                    )
                     # SKILL.md §8 only requires the two-step above 100K rows. Reporting a
                     # 5K-row table as critical would make the checker contradict the
                     # scorecard it feeds, and teaches reviewers to override it.
@@ -897,13 +938,29 @@ class Linter:
                                 "exclusive lock, but the table is {:,} rows — below the "
                                 "{:,}-row threshold at which SKILL.md §8 requires the "
                                 "two-step. The inline scan is cheap here, so this is a note, "
-                                "not a defect. Use ENABLE NOVALIDATE + VALIDATE anyway if "
-                                "the table is expected to grow past the threshold before "
-                                "this migration ships."
+                                "not a defect. Use the two-step anyway if the table is "
+                                "expected to grow past the threshold before this migration "
+                                "ships."
                                 .format(m.group(1), self.ctx.rows,
                                         CONSTRAINT_TWO_STEP_ROW_THRESHOLD),
                                 stmt.line,
                                 severity=INFO,
+                            )
+                        )
+                    elif builds_index:
+                        findings.append(
+                            f(
+                                "ORA002",
+                                "ADD CONSTRAINT {} {} has no existing index to use, so Oracle "
+                                "builds a unique index while holding the lock{}: every row is "
+                                "read, and a single duplicate fails it with ORA-02299. ENABLE "
+                                "NOVALIDATE does not change that — it skips the scan only for "
+                                "FK and CHECK. Build a non-unique index first, then ADD "
+                                "CONSTRAINT {} {} (...) USING INDEX <that index> ENABLE "
+                                "NOVALIDATE, then MODIFY CONSTRAINT {} VALIDATE. {}"
+                                .format(m.group(1), kind, rows_note, m.group(1), kind,
+                                        m.group(1), self._ee_suffix("CREATE INDEX ... ONLINE")),
+                                stmt.line,
                             )
                         )
                     else:
@@ -914,15 +971,59 @@ class Linter:
                                 "an exclusive lock{}. Use the two-step pattern: ADD CONSTRAINT "
                                 "... ENABLE NOVALIDATE (brief lock, no scan), then MODIFY "
                                 "CONSTRAINT ... VALIDATE (Row Exclusive, does not block DML)."
-                                .format(
-                                    m.group(1),
-                                    " — {:,} rows".format(self.ctx.rows)
-                                    if self.ctx.rows is not None
-                                    else " and the row count is unknown, so assume it is large",
-                                ),
+                                .format(m.group(1), rows_note),
                                 stmt.line,
                             )
                         )
+
+            # --- ORA033: MODIFY ... NOT NULL validates in place -----------------------
+            # AE-10's WRONG example. Adding NOT NULL scans every row under the exclusive
+            # lock (and fails with ORA-02296 on any NULL). The inline NOVALIDATE form is
+            # the two-step and is exempt.
+            nn_m = re.search(
+                r"\bMODIFY\b\s*\(?\s*(\w+)\b[^;]*?\bNOT\s+NULL\b", t, re.IGNORECASE
+            )
+            if (
+                nn_m
+                and re.search(r"\bALTER\s+TABLE\b", upper)
+                and not re.search(r"\bNOVALIDATE\b", upper)
+                and not re.search(r"\bMODIFY\s+CONSTRAINT\b", upper)
+                and _target_table(t) not in created_tables
+            ):
+                col = _not_null_column(t) or nn_m.group(1)
+                if self.ctx.small_enough_to_validate_inline:
+                    findings.append(
+                        f(
+                            "ORA033",
+                            "MODIFY {} NOT NULL scans every row under the exclusive lock, but "
+                            "the table is {:,} rows — below the {:,}-row two-step threshold, "
+                            "so this is a note. It still fails with ORA-02296 if any NULL "
+                            "remains; count them first."
+                            .format(col, self.ctx.rows, CONSTRAINT_TWO_STEP_ROW_THRESHOLD),
+                            stmt.line,
+                            severity=INFO,
+                        )
+                    )
+                else:
+                    findings.append(
+                        f(
+                            "ORA033",
+                            "MODIFY {} NOT NULL reads every row while holding the exclusive "
+                            "lock{}, blocking DML for the whole scan, and fails with ORA-02296 "
+                            "on any NULL. Use the two-step: MODIFY ({} CONSTRAINT <name> NOT "
+                            "NULL ENABLE NOVALIDATE), then MODIFY CONSTRAINT <name> VALIDATE "
+                            "(AE-10). Add it only once every writer supplies the column — "
+                            "NOVALIDATE still rejects new NULLs at once."
+                            .format(
+                                col,
+                                " — {:,} rows".format(self.ctx.rows)
+                                if self.ctx.rows is not None
+                                else " and the row count is unknown, so assume it is large",
+                                col,
+                            ),
+                            stmt.line,
+                        )
+                    )
             # NOT NULL declared inline with NOVALIDATE also registers the constraint
             for nn in re.finditer(
                 r"CONSTRAINT\s+(\w+)\s+NOT\s+NULL[\s\S]{0,40}?NOVALIDATE", t, re.IGNORECASE

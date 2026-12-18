@@ -133,11 +133,13 @@ class TestHarnessVerdicts:
         case "$sql" in
           *"NUMBER(8,1)"*)        emit_err "ORA-01440" ;;
           *"c_num VARCHAR2(40)"*) emit_err "ORA-01439" ;;
+          *"UNIQUE (c_num) ENABLE NOVALIDATE"*) emit_err "ORA-02299" ;;
+          *"NOT NULL ENABLE NOVALIDATE"*) emit_err "ORA-01400" ;;
           *"NOT NULL"*)           emit_err "ORA-02296" ;;
           *"VARCHAR2(2)"*)        emit_err "ORA-01441" ;;
           *data_object_id*)       emit_err "ORA-00904" ;;
           *"= 1000001"*)          emit_err "ORA-00068" ;;
-          *"= -1"*)               emit_err "ORA-00068" ;;
+          *"= -1"*)               emit_err "ORA-02017" ;;
           *)                      emit_ok ;;
         esac
         """)
@@ -153,11 +155,13 @@ class TestHarnessVerdicts:
           # The datatype-change probe errors, but with the WRONG code — as it would if a
           # previous probe had renamed the column out from under it.
           *"c_num VARCHAR2(40)"*) emit_err "ORA-00904" ;;
+          *"UNIQUE (c_num) ENABLE NOVALIDATE"*) emit_err "ORA-02299" ;;
+          *"NOT NULL ENABLE NOVALIDATE"*) emit_err "ORA-01400" ;;
           *"NOT NULL"*)           emit_err "ORA-02296" ;;
           *"VARCHAR2(2)"*)        emit_err "ORA-01441" ;;
           *data_object_id*)       emit_err "ORA-00904" ;;
           *"= 1000001"*)          emit_err "ORA-00068" ;;
-          *"= -1"*)               emit_err "ORA-00068" ;;
+          *"= -1"*)               emit_err "ORA-02017" ;;
           *)                      emit_ok ;;
         esac
         """)
@@ -170,11 +174,13 @@ class TestHarnessVerdicts:
         env = make_stub(tmp_path, _STUB_PREAMBLE + r"""
         case "$sql" in
           *"c_num VARCHAR2(40)"*) emit_err "ORA-01439" ;;
+          *"UNIQUE (c_num) ENABLE NOVALIDATE"*) emit_err "ORA-02299" ;;
+          *"NOT NULL ENABLE NOVALIDATE"*) emit_err "ORA-01400" ;;
           *"NOT NULL"*)           emit_err "ORA-02296" ;;
           *"VARCHAR2(2)"*)        emit_err "ORA-01441" ;;
           *data_object_id*)       emit_err "ORA-00904" ;;
           *"= 1000001"*)          emit_err "ORA-00068" ;;
-          *"= -1"*)               emit_err "ORA-00068" ;;
+          *"= -1"*)               emit_err "ORA-02017" ;;
           # ORA-01440 case now succeeds — contradicts the documented rejection.
           *)                      emit_ok ;;
         esac
@@ -189,11 +195,13 @@ class TestHarnessVerdicts:
           *"RENAME COLUMN"*)      emit_err "ORA-00904" ;;
           *"NUMBER(8,1)"*)        emit_err "ORA-01440" ;;
           *"c_num VARCHAR2(40)"*) emit_err "ORA-01439" ;;
+          *"UNIQUE (c_num) ENABLE NOVALIDATE"*) emit_err "ORA-02299" ;;
+          *"NOT NULL ENABLE NOVALIDATE"*) emit_err "ORA-01400" ;;
           *"NOT NULL"*)           emit_err "ORA-02296" ;;
           *"VARCHAR2(2)"*)        emit_err "ORA-01441" ;;
           *data_object_id*)       emit_err "ORA-00904" ;;
           *"= 1000001"*)          emit_err "ORA-00068" ;;
-          *"= -1"*)               emit_err "ORA-00068" ;;
+          *"= -1"*)               emit_err "ORA-02017" ;;
           *)                      emit_ok ;;
         esac
         """)
@@ -212,11 +220,13 @@ class TestHarnessVerdicts:
         case "$sql" in
           *"NUMBER(8,1)"*)        emit_err "ORA-01440" ;;
           *"c_num VARCHAR2(40)"*) emit_err "ORA-01439" ;;
+          *"UNIQUE (c_num) ENABLE NOVALIDATE"*) emit_err "ORA-02299" ;;
+          *"NOT NULL ENABLE NOVALIDATE"*) emit_err "ORA-01400" ;;
           *"NOT NULL"*)           emit_err "ORA-02296" ;;
           *"VARCHAR2(2)"*)        emit_err "ORA-01441" ;;
           *data_object_id*)       emit_err "ORA-00904" ;;
           *"= 1000001"*)          emit_err "ORA-00068" ;;
-          *"= -1"*)               emit_err "ORA-00068" ;;
+          *"= -1"*)               emit_err "ORA-02017" ;;
           *)                      emit_ok ;;
         esac
         """)
@@ -271,14 +281,34 @@ class TestHarnessVerdicts:
         env = make_stub(tmp_path, _STUB_PREAMBLE + r"""
         case "$sql" in
           *"c_num VARCHAR2(40)"*) emit_err "ORA-01439" ;;
+          *"UNIQUE (c_num) ENABLE NOVALIDATE"*) emit_err "ORA-02299" ;;
+          *"NOT NULL ENABLE NOVALIDATE"*) emit_err "ORA-01400" ;;
           *"NOT NULL"*)           emit_err "ORA-02296" ;;
           *"VARCHAR2(2)"*)        emit_err "ORA-01441" ;;
           *data_object_id*)       emit_err "ORA-00904" ;;
           *"= 1000001"*)          emit_err "ORA-00068" ;;
-          *"= -1"*)               emit_err "ORA-00068" ;;
+          *"= -1"*)               emit_err "ORA-02017" ;;
           *)                      emit_ok ;;
         esac
         """)
         r = run_harness(env)
         assert r.returncode == 1, "a real contradiction must still be exit 1"
         assert "was-accepted" in r.stdout
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="bash harness")
+def test_no_line_sent_to_sqlplus_carries_two_statements(tmp_path):
+    """sqlplus sends a line as one statement, and 23ai rejects text after its end with
+    ORA-03405. P15-P17 first chained statements with '; ' on one line and all three
+    failed on a real server with that code instead of the one they were testing. Probes
+    now separate statements with @@, which the harness expands to a newline."""
+    log = tmp_path / "sent.sql"
+    env = make_stub(tmp_path, _STUB_PREAMBLE.replace('sql="$(cat)"', f'sql="$(cat)"; printf "%s\\n" "$sql" >> {log}') + r"""
+    emit_ok
+    """)
+    run_harness(env)
+    sent = log.read_text(encoding="utf-8").splitlines()
+    assert any("@@" not in ln and "VALUES (2" in ln for ln in sent), "the chained probes never ran"
+    two = [ln for ln in sent if re.search(r";\s*\S", ln)]
+    assert not two, f"two statements on one line: {two[:3]}"
+    assert not [ln for ln in sent if "@@" in ln], "the @@ separator reached sqlplus unexpanded"

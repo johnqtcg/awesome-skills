@@ -25,14 +25,14 @@ The suite is now built on three layers that can each fail independently:
 
 ## 2. Deterministic checker (`scripts/lint_migration.py`)
 
-32 checks, declared as data in `CHECKS`. Two registry tests enforce that each one has a
+33 checks, declared as data in `CHECKS`. Two registry tests enforce that each one has a
 golden fixture that **triggers** it and at least one that does **not** — a check that
 never fires is dead, and one that always fires carries no information.
 
 | Code | Severity | Check |
 |------|----------|-------|
 | ORA001 | critical | DDL without `DDL_LOCK_TIMEOUT` in session |
-| ORA002 | critical | `ADD CONSTRAINT` without `ENABLE NOVALIDATE` |
+| ORA002 | critical | `ADD CONSTRAINT` scans under the lock: FK/CHECK without `ENABLE NOVALIDATE`, or UNIQUE/PK with no pre-built index (NOVALIDATE does not help there) |
 | ORA003 | critical | Partition DDL without `UPDATE INDEXES` |
 | ORA004 | warning | Unbounded DML on a large table |
 | ORA005 | critical | `ALTER TABLE MOVE` without `ONLINE` |
@@ -63,6 +63,7 @@ never fires is dead, and one that always fires carries no information.
 | ORA030 | warning | Normal restore point is not a recovery guarantee |
 | ORA031 | warning | Snapshot completeness cannot be confirmed |
 | ORA032 | critical | Guaranteed restore point needs Flashback Database (EE) |
+| ORA033 | critical | `MODIFY ... NOT NULL` validated in place (AE-10's WRONG example) |
 
 ### Calibration (false-positive guards)
 
@@ -148,7 +149,7 @@ These are checks the linter deliberately does **not** make. Each is pinned by a
 
 ## 3. Golden fixtures
 
-49 fixtures — 40 defect, 7 good_practice, 1 degradation_scenario, 1 workflow.
+53 fixtures — 43 defect, 8 good_practice, 1 degradation_scenario, 1 workflow.
 
 Each declares `expect_findings`, `forbid_findings` and `lint_context`; the suite runs the
 real checker over `migration_snippet` and compares. `test_no_undeclared_findings` means
@@ -205,8 +206,12 @@ an unexpected finding fails too, so a new false positive cannot slip in silently
 | ORA-047 | `DROP (a, b)` column-list form | ORA007 |
 | ORA-048 | Copy of only the doomed columns | ORA007, ORA031 |
 | ORA-049 | Multi-column drop with a keyed copy | ORA007 (warning) |
+| ORA-050 | UNIQUE `ENABLE NOVALIDATE` with no index | ORA002 |
+| ORA-051 | UNIQUE through a pre-built non-unique index | *(none)* |
+| ORA-052 | `MODIFY ... NOT NULL` in place on 20M rows | ORA033 |
+| ORA-053 | `DROP UNUSED COLUMNS` on its own | ORA007 |
 
-19 fixtures also assert **context-sensitive wording** via `lint_detail_must_contain`,
+21 fixtures also assert **context-sensitive wording** via `lint_detail_must_contain`,
 so the edition/version inputs must change the advice text rather than only the header:
 ORA-019 (SE2 → "the online path is not available"), ORA-020 (12.1 → "MOVE ONLINE is
 12.2+"), ORA-009 (unknown edition → "confirm the edition first"), ORA-023 (EE →
@@ -216,11 +221,12 @@ ORA-030 (downgraded from critical), ORA-033 (rejected value), ORA-035
 ("interim-table skeleton"), ORA-040 (SE2 edition gate), ORA-041 ("assume SE2 when unknown"), ORA-043
 ("not a plain single-table copy"), ORA-044 ("no key to match the values back"),
 ORA-045 ("no per-table copy here to MERGE back from"), ORA-048 ("doomed columns
-cannot vouch for each other").
+cannot vouch for each other"), ORA-050 (UNIQUE NOVALIDATE → "ORA-02299"), ORA-052
+(NOT NULL in place → "ORA-02296").
 
 ## 4. Fact drift guards
 
-25 parametrised guards pin technical claims that were **wrong in an earlier revision**
+33 parametrised guards pin technical claims that were **wrong in an earlier revision**
 and have since been corrected against Oracle documentation. Each asserts the corrected
 form is present and, where a specific wrong form existed, that it has not returned.
 
@@ -240,6 +246,9 @@ form is present and, where a specific wrong form existed, that it has not return
 | Rollback is **classified** into six strategies | "rollback SQL provided for every phase" |
 | `dml_lock_timeout` defaults to **`NULL`** — no cap, the swap *waits* | "`0` (default), do not wait" — taken from secondary blogs. The two defaults fail in **opposite** directions |
 | **Flashback Table** (`TO SCN/TIMESTAMP`) is **EE only**; Flashback Query and Flashback Drop are not | one row reading "Flashback Table / Flashback Query — all editions", which tells an SE2 site it has a recovery path it does not have |
+| §6 deploys **dual-write before the backfill**, then checks parity; NOVALIDATE constraints wait for the app | Phase 2 backfill, Phase 3 dual-write — rows the old app changed after their batch stayed stale — and Phase 1 NOVALIDATE constraints, which reject the old app's inserts (`ORA-01400`, measured) |
+| `ENABLE NOVALIDATE` skips the scan for **FK and CHECK only**; UNIQUE/PK with no usable index builds a unique index (`ORA-02299` on a duplicate, measured) | "UNIQUE with ENABLE NOVALIDATE pattern", and ORA002 advising NOVALIDATE for UNIQUE/PK as "brief lock, no scan" |
+| `DBMS_PARALLEL_EXECUTE` `parallel_level` = **scheduler job slaves**: needs `CREATE JOB` (else `ORA-27486`, measured), capped by `JOB_QUEUE_PROCESSES` | "parallel-query slaves — size it against `PARALLEL_MAX_SERVERS`" |
 
 Two whole-corpus sweeps back these up: no asset may tie `RENAME COLUMN` to 23ai, and no
 asset may describe a widening as a rewrite. Both exclude *refuting* sentences — a line
@@ -248,26 +257,42 @@ proves that exclusion has not been widened until the sweeps stopped detecting an
 
 ## 5. Mutation sweep
 
-`python3 scripts/mutation_sweep.py` — 104 mutations.
+`python3 scripts/mutation_sweep.py` — 129 mutations.
 
 | Group | Count | Attacks |
 |-------|------:|---------|
-| `L01`–`L32` | 32 | one per check: disable it and require a failure |
-| `L50`–`L85` | 36 | gating and calibration (session boundary, `CREATE TABLE` exclusion, single-key DML, PL/SQL block parsing, comment blanking, edition/version wording, atomicity-denial exclusion, reverse-rename downgrade, per-statement structural-DDL scope, `DDL_LOCK_TIMEOUT` value parsing, row-count threshold, global-index context, snapshot exemption, script-created-object exemption, four-state timeout classification, per-target snapshot coverage, GUARANTEE-keyword requirement, full-copy snapshot test, restore-point edition gate, allow-list snapshot classification, targeted-column coverage, recovery-key requirement, table-alias tolerance, artefact-specific advice) |
-| `F01`–`F16` | 16 | fixture facts and expectation wiring |
-| `D01`–`D20` | 20 | corrected facts in `SKILL.md` and the reference documents |
+| `L01`–`L33` | 33 | one per check: disable it and require a failure |
+| `L50`–`L90` | 40 | gating and calibration (UNIQUE/PK index-build message, `USING INDEX` exemption, NOVALIDATE trusted for UNIQUE/PK, ORA033's NOVALIDATE exemption and column naming, session boundary, `CREATE TABLE` exclusion, single-key DML, PL/SQL block parsing, comment blanking, edition/version wording, atomicity-denial exclusion, reverse-rename downgrade, per-statement structural-DDL scope, `DDL_LOCK_TIMEOUT` value parsing, row-count threshold, global-index context, snapshot exemption, script-created-object exemption, four-state timeout classification, per-target snapshot coverage, GUARANTEE-keyword requirement, full-copy snapshot test, restore-point edition gate, allow-list snapshot classification, targeted-column coverage, recovery-key requirement, table-alias tolerance, artefact-specific advice) |
+| `F01`–`F18` | 18 | fixture facts and expectation wiring |
+| `D01`–`D31` | 31 | corrected facts in `SKILL.md` and the reference documents |
+| `S01`–`S04` | 4 | server probes P14/P15/P17 must demand the ORA code the server returned; chained statements must reach sqlplus on separate lines |
+| `R01`–`R03` | 3 | the runner must report a skipped stage as INCOMPLETE and compile without writing bytecode; mutant runs must leave out the anchor-presence test |
 
 Every mutation reports how many occurrences it replaced. A `SURVIVED` line means the
 suite passed with a defect present — treat it as a missing assertion, not a flake.
 
+**Until 2026-12-18 no mutation could survive.** Each mutant ran the whole suite,
+including `TestMutationAnchors::test_every_anchor_is_present_in_its_target`, which fails
+in every mutant because the mutation has just replaced its own anchor. Every "N killed,
+0 survived" since that test was added was therefore unconditional. Mutant runs now
+`--deselect` it (`suite_argv`, pinned by `TestSweepCannotKillEveryMutantForFree` and
+mutation `R03`). The first honest sweep found five survivors, all older than the fix:
+
+| Mutation | Why it survived | Resolution |
+|----------|-----------------|------------|
+| `L74` | Made only each word's last letter optional — equivalent on every real statement | Rewritten to make the whole `GUARANTEE FLASHBACK DATABASE` clause optional |
+| `L83` | Guarded a keyword blocklist that only a lone dangling keyword (invalid SQL) could reach | Blocklist and mutation removed; the one-token alias regex already excludes keyword tails |
+| `L85` | No fixture used `DROP UNUSED COLUMNS` without another drop in the same script | Fixture ORA-053 |
+| `D17`, `D19` | The restore-point section and its "no **guaranteed** recovery" wording had no guard | Three fact guards |
+
 ## 6. Running
 
 ```bash
-bash scripts/run_regression.sh              # all six stages
+bash scripts/run_regression.sh              # all six stages; exit 3 = INCOMPLETE (a stage did not run)
 SKIP_MUTATION_SWEEP=1 bash scripts/run_regression.sh   # fast path, no sweep
 python3 -m pytest scripts/tests -q          # tests only
 python3 scripts/mutation_sweep.py --list    # inspect mutations without running
-bash scripts/verify_against_server.sh --list          # 14 server probes
+bash scripts/verify_against_server.sh --list          # 17 server probes
 ORACLE_TEST_DSN=... ORACLE_ALLOW_DDL=1 \\
   bash scripts/verify_against_server.sh               # run them for real
 ```
@@ -276,7 +301,7 @@ ORACLE_TEST_DSN=... ORACLE_ALLOW_DDL=1 \\
 
 | Gap | Priority | Rationale |
 |-----|----------|-----------|
-| No live Oracle instance in CI | High | **Harness exists and its verdict logic is tested** — `scripts/verify_against_server.sh` runs 14 probes that execute the disputed DDL and assert both the successes and the documented *rejections* (ORA-01439/01440/02296/00904). Each probe runs against a freshly rebuilt scratch table (probe order is not load-bearing) and every expected rejection asserts its specific ORA code, so a statement that fails for an unrelated reason cannot score as a confirmed fact. `test_server_harness.py` drives the whole loop against a stubbed `sqlplus` to prove those verdicts. It skips cleanly with no DSN, so the claims remain documentation-derived until someone points it at a 12.1/12.2/19c/21c/23ai matrix. The gap is "unrun", not "unrunnable". |
+| No live Oracle instance in CI | Medium | **Run once, on one release.** On 2026-12-18 `scripts/verify_against_server.sh` runs 17 probes and all 17 passed on Oracle 26ai Free 23.26.4 (`gvenzl/oracle-free:23-slim`, a `sqlplus` wrapper around `docker exec`). The first run found three probe defects, none in the documentation: P14 expected ORA-00068 where the server returns ORA-02017 (the stub had copied the same guess), and P15–P17 chained two statements on one line, which 23ai rejects with ORA-03405 — probes now separate statements with `@@`. Measured the same day, outside the probe table: `DBMS_PARALLEL_EXECUTE` with `parallel_level > 0` fails with ORA-27486 without CREATE JOB and works serially without it; the §6 DECODE parity query counts one-sided NULLs; `MODIFY ... NOT NULL` holds TM mode 6 (exclusive) for its whole scan of 10M rows. 12.1/12.2/19c/21c remain unmeasured, and Free has EE features enabled, so no SE2 behaviour was observed. Probes run against a freshly rebuilt scratch table, assert the specific ORA code of every rejection, and `test_server_harness.py` proves the verdict logic against a stub. |
 | No model-in-the-loop A/B | High | The checker verifies the *mechanical* half. Whether the skill improves an LLM's review has not been measured with/without the skill. |
 
 | Edition-Based Redefinition (EBR) | Medium | Advanced continuous-deployment feature; no fixture. |

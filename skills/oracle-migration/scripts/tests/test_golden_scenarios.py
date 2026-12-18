@@ -388,3 +388,87 @@ class TestCheckRegistryCoverage:
             "checks that fire on every fixture (no discrimination): "
             + ", ".join(sorted(always))
         )
+
+
+# ======================================================================================
+# Expand-contract order (2026-12-18 review)
+# ======================================================================================
+
+_DUAL_WRITE = re.compile(r"dual[- ]writ|writing to both|writes old and new", re.I)
+_BACKFILL = re.compile(r"backfill", re.I)
+# Words that, between the two mentions, say dual-write comes FIRST ("backfill only once
+# dual-write is live"). "before" is deliberately absent: "backfill before dual-write" is
+# the defect itself.
+_DUAL_WRITE_FIRST = re.compile(r"\b(once|after|until)\b", re.I)
+
+
+def _order_sentences(text: str):
+    for para in re.split(r"\n\s*\n", text):
+        joined = " ".join(ln.strip() for ln in para.splitlines())
+        yield from re.split(r"(?<=[.!?])\s+(?=[A-Z(*`])", joined)
+
+
+def backfill_named_before_dual_write(sentence: str) -> bool:
+    d, b = _DUAL_WRITE.search(sentence), _BACKFILL.search(sentence)
+    if not (d and b) or d.start() < b.start():
+        return False
+    return not _DUAL_WRITE_FIRST.search(sentence[b.end():d.start()])
+
+
+class TestExpandContractOrderEverywhere:
+    """§6 and golden 007 listed the backfill before the dual-write deploy, while §5.3 item
+    9 had the right order. Every sentence that names both is checked, plus the phase lines
+    and numbered steps of the fixtures, so the order cannot regress somewhere uncited."""
+
+    def _texts(self):
+        for doc in [SKILL_DIR / "SKILL.md", *sorted((SKILL_DIR / "references").glob("*.md"))]:
+            yield doc.name, doc.read_text(encoding="utf-8")
+        for fix in FIXTURES:
+            for key in ("expected_feedback", "migration_snippet"):
+                yield f"{fix['id']}:{key}", fix[key]
+
+    def test_no_sentence_lists_backfill_before_dual_write(self):
+        bad = [f"{name}: {s[:160]}" for name, text in self._texts()
+               for s in _order_sentences(text) if backfill_named_before_dual_write(s)]
+        assert not bad, "backfill named before dual-write:\n  " + "\n  ".join(bad)
+
+    def test_fixture_phase_lines_put_dual_write_first(self):
+        checked = 0
+        for fix in FIXTURES:
+            lines = re.findall(r"^-- Phase (\d+)[^\n]*", fix["migration_snippet"], re.M)
+            texts = re.findall(r"^-- Phase \d+[^\n]*", fix["migration_snippet"], re.M)
+            dw = [int(n) for n, ln in zip(lines, texts) if _DUAL_WRITE.search(ln)]
+            bf = [int(n) for n, ln in zip(lines, texts)
+                  if _BACKFILL.search(ln) and not _DUAL_WRITE.search(ln)]
+            if dw and bf:
+                checked += 1
+                assert min(dw) < min(bf), f"{fix['id']}: phase {min(bf)} backfills first"
+        assert checked >= 1, "no fixture spells out both phases -- the check ran on nothing"
+
+    def test_fixture_numbered_steps_put_dual_write_first(self):
+        for fix in FIXTURES:
+            parts = re.split(r"\((\d)\)\s", fix["expected_feedback"])[1:]
+            steps = {int(n): body for n, body in zip(parts[::2], parts[1::2])}
+            dw = [n for n, s in steps.items() if _DUAL_WRITE.search(s)]
+            bf = [n for n, s in steps.items() if _BACKFILL.search(s) and not _DUAL_WRITE.search(s)]
+            if dw and bf:
+                assert min(dw) < min(bf), f"{fix['id']}: step ({min(bf)}) backfills first"
+
+    @pytest.mark.parametrize("sentence,flag", [
+        ("add a new column, backfill in batches, dual-write, cut reads over", True),
+        ("-- Phase 2: backfill -- Phase 3: app deploy with dual-write", True),
+        ("Run the backfill before deploying dual-write.", True),
+        ("add new column → dual-write → backfill → cut reads over", False),
+        ("Start the backfill only once dual-write is live.", False),
+    ])
+    def test_the_detector_itself(self, sentence, flag):
+        assert backfill_named_before_dual_write(sentence) is flag
+
+
+class TestOra033NamesTheRightColumn:
+    def test_multi_column_modify_names_the_not_null_column(self):
+        sql = ("ALTER SESSION SET DDL_LOCK_TIMEOUT = 3;\n"
+               "ALTER TABLE orders MODIFY (note VARCHAR2(200), status VARCHAR2(10) NOT NULL);\n")
+        ctx = LINT.Context(edition="EE", version="19c", rows=20_000_000)
+        msgs = [x.detail for x in LINT.Linter(ctx).lint_text(sql, "t.sql") if x.code == "ORA033"]
+        assert msgs and "MODIFY status NOT NULL" in msgs[0], msgs

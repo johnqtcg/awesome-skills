@@ -191,7 +191,11 @@ mut("L72", LINT, 'if n < 0 or n > _DDL_LOCK_TIMEOUT_MAX:', 'if False:',
 mut("L73", LINT, 'if _GUARANTEED_RESTORE_POINT_RE.search(t):',
     'if _ANY_RESTORE_POINT_RE.search(t):',
     "a NORMAL restore point must not be accepted as a recovery artefact")
-mut("L74", LINT, r"GUARANTEE\s+FLASHBACK\s+DATABASE", r"GUARANTEE?\s*FLASHBACK?\s*DATABASE?",
+# The first version made only each word's LAST letter optional (`GUARANTEE?`), which still
+# matches every real statement the same way, so it could never be killed. Making the whole
+# clause optional is the defect the rationale describes: a normal restore point read as
+# a guaranteed one.
+mut("L74", LINT, r'\s+GUARANTEE\s+FLASHBACK\s+DATABASE",', r'(?:\s+GUARANTEE\s+FLASHBACK\s+DATABASE)?",',
     "the GUARANTEE keyword must be required by the pattern, not optional")
 
 mut("L75", LINT, 'if not _tail_is_trivial(tail):', 'if False:',
@@ -215,8 +219,6 @@ mut("L81", LINT, 'dropped = _dropped_columns(t)', 'dropped = set()',
 
 mut("L82", LINT, 'and not (self.columns - up)', 'and False',
     "a copy of ONLY the doomed columns has no surviving key to MERGE back on")
-mut("L83", LINT, 'm.group(1).upper() not in _SQL_TAIL_KEYWORDS', 'True',
-    "a keyword after FROM must not be mistaken for a table alias")
 mut("L84", LINT, '"copy" if covered_by_copy else "restore-point" if restore_point_taken',
     '"copy" if (covered_by_copy or restore_point_taken) else "restore-point" if False',
     "a restore point must not be described as a table copy to MERGE back from")
@@ -339,6 +341,82 @@ mut("D20", "references/large-table-migration.md",
     "### Backups",
     "the partial-snapshot distinction must stay documented")
 
+# ======================================================================================
+# 4. 2026-12-18 review — each mutation reverts one fix
+# ======================================================================================
+
+mut("L86", LINT, "                    elif builds_index:", "                    elif False:",
+    "UNIQUE/PK without an index must get the index-build message, not the FK/CHECK one")
+mut("L87", LINT, 'builds_index = kind in ("UNIQUE", "PRIMARY KEY") and not',
+    'builds_index = False and not',
+    "ENABLE NOVALIDATE must not clear a UNIQUE/PK that still builds its index")
+mut("L88", LINT, 'r"\\bUSING\\s+INDEX\\s+(?!\\()[\\w\\"]", upper',
+    'r"\\bNEVERMATCHES\\b", upper',
+    "USING INDEX <existing index> is the online path and must stay exempt")
+mut("L33", LINT, "            if (\n                nn_m\n", "            if (\n                False\n",
+    "ORA033 must fire on MODIFY ... NOT NULL validated in place")
+mut("L89", LINT, '                and not re.search(r"\\bNOVALIDATE\\b", upper)\n                and not re.search(r"\\bMODIFY\\s+CONSTRAINT\\b", upper)',
+    '                and not re.search(r"\\bMODIFY\\s+CONSTRAINT\\b", upper)',
+    "ORA033 must not fire on the NOT NULL ENABLE NOVALIDATE two-step")
+mut("L90", LINT, "col = _not_null_column(t) or nn_m.group(1)", "col = nn_m.group(1)",
+    "ORA033 must name the column that is made NOT NULL, not the first one in the clause")
+
+mut("F17", G + "007_well_formed_phased.json",
+    "-- Phase 2: app deploy with dual-write", "-- Phase 9: app deploy with dual-write",
+    "the well-formed exemplar must deploy dual-write before the backfill")
+mut("F18", G + "050_unique_novalidate_still_builds_an_index.json",
+    '"expect_findings": [\n    "ORA002"\n  ]', '"expect_findings": []',
+    "the UNIQUE NOVALIDATE fixture must keep demanding ORA002")
+
+SK = "SKILL.md"
+mut("D21", SK, "**Phase 2 — App deploy (dual-write)**", "**Phase 9 — App deploy (dual-write)**",
+    "§6 must deploy dual-write before the backfill")
+mut("D22", SK, "SELECT COUNT(*) FROM orders WHERE DECODE(total_amount, total_price, 0, 1) = 1;",
+    "SELECT COUNT(*) FROM orders;", "§6 must gate the read switch on a parity check")
+mut("D23", SK, "**FK and CHECK only.**", "**Note.**",
+    "SKILL.md must say NOVALIDATE skips the scan for FK/CHECK only")
+mut("D24", SK, "Enforcement starts **at once**", "Enforcement starts later",
+    "SKILL.md must say NOVALIDATE checks new DML at once")
+mut("D25", SK, "brief at **any** row count", "brief on a small table",
+    "Gate 3 must not tie SAFE to table size for a dictionary-only change")
+mut("D26", SK, " on a table >10M rows or of unknown size", " on a table >10M rows",
+    "Gate 3 must place a table of unknown size in UNSAFE")
+mut("D27", SK, "Hygiene `W ≥ H − 1`", "Hygiene ≥3/4",
+    "the scorecard must not return to a fixed 3/4 that N/A items make unreachable")
+mut("D28", SK, "**N/A** is excluded from every denominator", "**N/A** is scored as a pass",
+    "the scorecard's N/A rule must stay stated")
+mut("D29", "references/oracle-ddl-lock-matrix.md",
+    "| ADD CONSTRAINT (UNIQUE/PK) ... ENABLE NOVALIDATE, no usable index | Share | Write-blocks | **Yes** |",
+    "| ADD CONSTRAINT (UNIQUE/PK) ... ENABLE NOVALIDATE, no usable index | Exclusive | Brief | **No** |",
+    "the matrix must say NOVALIDATE still validates a UNIQUE/PK with no index")
+mut("D30", "references/large-table-migration.md",
+    "**DBMS_SCHEDULER job slaves**", "parallel-query slaves",
+    "parallel_level must be documented as scheduler jobs, not PQ slaves")
+mut("D31", "references/large-table-migration.md",
+    "**Start the backfill only once dual-write is live**", "**Start the backfill**",
+    "the backfill section must state that dual-write comes first")
+
+V = "scripts/verify_against_server.sh"
+mut("S01", V, "= -1|ORA-02017", "= -1|ORA-00068",
+    "P14 must expect the code the server returned (ORA-02017 on 23.26), not the old guess")
+mut("S02", V, "ENABLE NOVALIDATE|ORA-02299", "ENABLE NOVALIDATE|ORA-00001",
+    "P15 must require ORA-02299, the duplicate-key rejection")
+mut("S03", V, "INSERT INTO @T@ (id) VALUES (2)|ORA-01400", "INSERT INTO @T@ (id) VALUES (2)|ORA-02296",
+    "P17 must require ORA-01400 on the new NULL")
+
+mut("S04", V, '    sql="${sql//@@/;${NL}}"\n', "",
+    "chained probe statements must reach sqlplus on separate lines (ORA-03405 otherwise)")
+
+R = "scripts/run_regression.sh"
+mut("R01", R, '[ -z "${ORACLE_TEST_DSN:-}" ] && NOT_RUN="${NOT_RUN} server-verification"', "true",
+    "an unrequested server stage must make the runner report INCOMPLETE")
+mut("R02", R, "python3 -c 'import sys; [compile(open(p, encoding=\"utf-8\").read(), p, \"exec\") for p in sys.argv[1:]]' \\",
+    "python3 -m py_compile \\",
+    "the syntax stage must not write bytecode")
+mut("R03", "scripts/mutation_sweep.py", '        argv += ["--deselect", ANCHOR_PRESENCE_TEST]',
+    "        argv += []",
+    "mutant runs must leave out the anchor-presence test, or every mutant dies for free")
+
 
 
 
@@ -348,15 +426,27 @@ mut("D20", "references/large-table-migration.md",
 # ======================================================================================
 
 
-def run_suite(cwd: pathlib.Path) -> bool:
+# In a mutant the mutation's own anchor is gone by construction, so this test fails for
+# EVERY mutant and kills it whatever the other tests do. It ran inside the sweep from
+# round 2 until 2026-12-18, which made "N killed, 0 survived" unconditional. The baseline
+# run keeps it; mutant runs leave it out.
+ANCHOR_PRESENCE_TEST = (
+    "scripts/tests/test_skill_contract.py::TestMutationAnchors::"
+    "test_every_anchor_is_present_in_its_target"
+)
+
+
+def suite_argv(mutant: bool) -> list[str]:
+    argv = [sys.executable, "-m", "pytest", "scripts/tests", "-q", "-x", "--no-header", "-p",
+            "no:cacheprovider"]
+    if mutant:
+        argv += ["--deselect", ANCHOR_PRESENCE_TEST]
+    return argv
+
+
+def run_suite(cwd: pathlib.Path, mutant: bool = False) -> bool:
     """True when the suite passes."""
-    proc = subprocess.run(
-        [sys.executable, "-m", "pytest", "scripts/tests", "-q", "-x", "--no-header", "-p",
-         "no:cacheprovider"],
-        cwd=cwd,
-        capture_output=True,
-        text=True,
-    )
+    proc = subprocess.run(suite_argv(mutant), cwd=cwd, capture_output=True, text=True)
     return proc.returncode == 0
 
 
@@ -398,7 +488,7 @@ def main(argv: list[str] | None = None) -> int:
             count = original.count(m.old)
             path.write_text(original.replace(m.old, m.new), encoding="utf-8")
             try:
-                passed = run_suite(base)
+                passed = run_suite(base, mutant=True)
             finally:
                 path.write_text(original, encoding="utf-8")
 

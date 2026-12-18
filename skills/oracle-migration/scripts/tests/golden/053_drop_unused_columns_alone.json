@@ -1,0 +1,36 @@
+{
+  "id": "ORA-053",
+  "title": "DROP UNUSED COLUMNS on its own — still the destructive step",
+  "type": "defect",
+  "severity": "critical",
+  "migration_snippet": "-- V33__purge_unused.sql (maintenance window; SET UNUSED shipped two releases ago)\nALTER SESSION SET DDL_LOCK_TIMEOUT = 3;\nALTER TABLE events DROP UNUSED COLUMNS;",
+  "context": {
+    "oracle_version": "19c",
+    "edition": "EE",
+    "table_rows": "20000000",
+    "rac": "no"
+  },
+  "expected_feedback": "Critical: DROP UNUSED COLUMNS physically removes the columns an earlier SET UNUSED hid. It auto-commits, FLASHBACK TABLE cannot cross it, and once the backups from before the SET UNUSED expire it is irreversible. The script takes no copy of events, so the phase must name a pre-DDL artefact (a keyed CTAS of the primary key and the unused columns' data taken before SET UNUSED, a guaranteed restore point, or a verified backup for PITR) and be classified restore / PITR or irreversible — never compensating-DDL.",
+  "violated_rule": "Rollback classification names the pre-DDL artefact",
+  "coverage_rules": [
+    "DROP UNUSED COLUMNS",
+    "SET UNUSED",
+    "irreversible",
+    "restore / PITR"
+  ],
+  "reference": "SKILL.md",
+  "expect_findings": [
+    "ORA007"
+  ],
+  "forbid_findings": [
+    "ORA001"
+  ],
+  "lint_context": {
+    "edition": "EE",
+    "version": "19c",
+    "rows": 20000000
+  },
+  "expect_severity": {
+    "ORA007": "critical"
+  }
+}

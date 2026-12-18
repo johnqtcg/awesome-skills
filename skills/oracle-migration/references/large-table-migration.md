@@ -280,6 +280,11 @@ SELECT trigger_name        FROM user_triggers    WHERE table_name = 'ORDERS';
 Oracle's idiomatic approach for large-scale data backfills. Uses ROWID ranges
 to partition work across chunks.
 
+**Start the backfill only once dual-write is live** (`SKILL.md` §6). Every template below
+filters on `new_col IS NULL`, so a row the old application updates after its chunk ran keeps
+a stale value and is never revisited. Finish with a parity check that must return 0 before
+reads move: `SELECT COUNT(*) FROM target_table WHERE DECODE(new_col, compute_value(old_col), 0, 1) = 1;`
+
 ### Preferred: DBMS_PARALLEL_EXECUTE (11.2+)
 
 Oracle ships a supported chunking API. Prefer it over hand-rolled ROWID arithmetic — it
@@ -303,6 +308,8 @@ BEGIN
 
   -- :start_id / :end_id are bound by the framework, one pair per chunk.
   -- Each chunk commits independently, so a failure loses one chunk, not the run.
+  -- parallel_level > 0 runs the chunks as DBMS_SCHEDULER jobs: the caller needs the
+  -- CREATE JOB privilege, or RUN_TASK fails with ORA-27486 and updates nothing.
   DBMS_PARALLEL_EXECUTE.RUN_TASK(
     task_name      => l_task,
     sql_stmt       => 'UPDATE target_table SET new_col = compute_value(old_col)
@@ -323,8 +330,12 @@ BEGIN DBMS_PARALLEL_EXECUTE.DROP_TASK('backfill_new_col'); END;
 /
 ```
 
-`parallel_level` consumes that many parallel-query slaves — size it against
-`PARALLEL_MAX_SERVERS` and the load the OLTP workload can tolerate, not against CPU count.
+`parallel_level` is the number of **DBMS_SCHEDULER job slaves**, not parallel-query
+slaves: it needs the `CREATE JOB` system privilege (without it, `ORA-27486` and nothing is
+updated) and is capped by `JOB_QUEUE_PROCESSES` — at `0` no job ever runs. Size it against
+`JOB_QUEUE_PROCESSES`, the other scheduler jobs sharing it, and the load the OLTP workload
+can tolerate. `parallel_level => 0` runs the chunks serially in your own session and needs
+no extra privilege.
 
 ### Manual ROWID chunking (when DBMS_PARALLEL_EXECUTE is unavailable)
 
