@@ -15,8 +15,8 @@ Last regenerated 2026-12-18: **665 offline tests**, 95 mutations, 18 golden fixt
 The rule count is not restated here: §2's table is checked against the registry.
 
 The live matrix is parametrised per major, so its collected count scales with how many
-servers are reachable: 111 when none are (all skipped). The last full run, 2026-08-07,
-collected 463 across 14/15/16/17/18; the 2026-12-18 additions have not run on a server.
+servers are reachable: 112 when none are (all skipped), 520 across 14/15/16/17/18. Last
+full run 2026-12-18 on 14.25 / 15.20 / 16.16 / 17.11 / 18.7: 520 passed.
 
 **These numbers are asserted, not maintained by hand.**
 `test_golden_scenarios.py::TestCoverageDocMatchesReality` fails when any of them, the rule
@@ -41,7 +41,7 @@ documents while the suite reported 100% coverage.
 | `test_pg_facts_drift.py` | 97 | Verified doc claims present + superseded phrasings absent | **Yes**, by pinning |
 | `test_skill_exemplars.py` | 35 | The skill's own SQL examples, run through the skill's own checker | **Yes** |
 | `test_run_regression.py` | 1 | Stage 6 shell orchestration and the linter exit-status contract | **Yes**, for runner/linter integration drift |
-| `test_pg_server_matrix.py` | 463 (2026-08-07 run) | **A live PostgreSQL 14–18.** Locks read from `pg_locks`, rewrites from `relfilenode`, every shipped SQL block parsed | **Yes — and it is the only one that can catch a fact no rule covers** |
+| `test_pg_server_matrix.py` | 520 (2026-12-18 run) | **A live PostgreSQL 14–18.** Locks read from `pg_locks`, rewrites from `relfilenode`, every shipped SQL block parsed | **Yes — and it is the only one that can catch a fact no rule covers** |
 
 The load-bearing property of suites 2–5 is proven by `scripts/mutation_sweep.py`:
 **95/95 mutations killed, 0 survivors.**
@@ -169,8 +169,8 @@ Facts corrected in the 2026-08 rework:
 | Supported versions | 12–17, default 12 | 14–18, default 14 |
 
 Facts corrected in the 2026-12-18 review (sources: the PG 17 manual and `indexcmds.c` /
-`proc.c` / `tablecmds.c` via Context7; **none of these was measured on a server yet** —
-the matching live tests are in `TestSubcommandRewrites` and `TestLockClasses`):
+`proc.c` / `tablecmds.c` via Context7, then **measured on live 14.25–18.7** by
+`TestSubcommandRewrites`, `TestLockClasses` and `TestConcurrentBuildLockTimeout`):
 
 | Fact | Was | Now |
 |------|-----|-----|
@@ -220,9 +220,9 @@ Declared honestly — the frontmatter no longer claims coverage the checker lack
 | Logical replication DDL impact | Medium | §5.5 states DDL is not replicated; no rule |
 | Partition conversion (non-partitioned → partitioned) | Medium | Covered in reference; no fixture |
 | Live-server lock verification | Closed | `test_pg_server_matrix.py` reads every documented lock level out of `pg_locks` on live 14/15/16/17/18 (`scripts/pg_server_harness.sh`) |
-| Concurrent-session lock *contention* | Open | Lock **modes** are verified; what a second session experiences while the DDL holds them is not. A two-session blocked/blocking test would close it |
+| Concurrent-session lock *contention* | Partial | Lock **modes** are verified from the altering session. One two-session case is measured: `TestConcurrentBuildLockTimeout` holds a writer open and shows a concurrent build timing out mid-way and leaving an INVALID index. What a concurrent reader or writer experiences while other DDL holds its locks is still not measured |
 | Lock-time estimation | Open | No production I/O sampling, so wall-clock estimates stay conditional on a stated throughput assumption (§4 Degradation Modes) |
-| Facts added 2026-12-18 on a live server | Open | Rewrite spellings, ADD UNIQUE's lock and the CIC/`lock_timeout` interaction come from the manual and the source; `TestSubcommandRewrites` and `test_add_unique_builds_under_access_exclusive` will measure the first two when the harness runs. No live test yet makes a concurrent build time out mid-way |
+| Facts added 2026-12-18 on a live server | Closed | Measured on 14.25 / 15.20 / 16.16 / 17.11 / 18.7: serial, identity, `STORED` generated, volatile-DEFAULT `ADD COLUMN` and `SET UNLOGGED` rewrite (new relfilenode), `ADD UNIQUE` takes AccessExclusiveLock, and `lock_timeout` aborts a concurrent build after its catalog entry committed (`indisvalid = f` left behind). The last test was checked to fail with the timeout disabled |
 | Expand-contract order in prose | Partial | `TestExpandContractOrderEverywhere` reads sentences and numbered steps. An order spread across separate paragraphs, or phrased without the words "backfill" and "dual-write", is not seen |
 | Cross-statement table-size awareness | Closed | `--rows` escalates rewrite findings to critical at >= 1,000,000 rows and never de-escalates (`TestRowCountEscalation`) |
 

@@ -18,7 +18,9 @@ from __future__ import annotations
 import importlib.util
 import pathlib
 import re
+import subprocess
 import sys
+import time
 
 import pytest
 
@@ -335,6 +337,47 @@ class TestSubcommandRewrites:
 # ---------------------------------------------------------------------------
 # §5.1 item 2 / §8 -- the guard forms.
 # ---------------------------------------------------------------------------
+
+class TestConcurrentBuildLockTimeout:
+    """SKILL.md §5.1 item 3: lock_timeout also bounds the waits inside a concurrent
+    build, which happen after its catalog entry has committed. Needs a second session,
+    so it opens one: a writer that holds RowExclusiveLock on the table."""
+
+    def test_timeout_inside_the_build_leaves_an_invalid_index(self, srv):
+        s = _fresh_schema(srv, "cic_lt")
+        srv.run(f"CREATE TABLE {s}.t(id int, v int);\n"
+                f"INSERT INTO {s}.t SELECT g, g FROM generate_series(1, 1000) g;",
+                on_error_stop=True)
+        writer = subprocess.Popen(
+            srv.argv + ["-qc", f"BEGIN; UPDATE {s}.t SET v = v + 1 WHERE id = 1; "
+                               "SELECT pg_sleep(30); COMMIT;"],
+            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        try:
+            holder = ""
+            for _ in range(100):
+                holder = srv.scalar(
+                    "SELECT l.pid FROM pg_locks l JOIN pg_class c ON c.oid = l.relation "
+                    f"JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = '{s}' "
+                    "AND c.relname = 't' AND l.mode = 'RowExclusiveLock' AND l.granted")
+                if holder:
+                    break
+                time.sleep(0.1)
+            assert holder, "the writer never took its lock; the test would prove nothing"
+
+            # ShareUpdateExclusive does not conflict with the writer's RowExclusive, so the
+            # build starts at once; it then waits for the writer and hits the timeout.
+            r = srv.run(f"SET lock_timeout = '1s';\n"
+                        f"CREATE INDEX CONCURRENTLY t_v_idx ON {s}.t (v);", on_error_stop=True)
+            assert r.returncode != 0 and "lock timeout" in r.stderr, r.stderr
+            left = srv.scalar(f"SELECT indisvalid FROM pg_index "
+                              f"WHERE indexrelid = '{s}.t_v_idx'::regclass")
+            assert left == "f", (
+                f"PG{srv.major}: expected an INVALID index left behind, got indisvalid={left!r}")
+        finally:
+            srv.run("SELECT pg_terminate_backend(pid) FROM pg_stat_activity "
+                    f"WHERE query LIKE '%UPDATE {s}.t SET v%' AND pid <> pg_backend_pid();")
+            writer.wait(timeout=30)
+
 
 class TestGuardSemantics:
     def test_set_local_outside_a_transaction_warns_and_does_nothing(self, srv):
@@ -816,7 +859,9 @@ class TestCorrectedDocumentClaims:
         srv.run(f"CREATE EXTENSION pg_stat_statements VERSION '{quoted}';",
                 on_error_stop=True)
 
-        result = srv.run(EXTENSION_PIN_SQL)
+        # ON_ERROR_STOP is what turns the RAISE into a nonzero exit: without it psql
+        # reports the error on stderr, carries on, and exits 0.
+        result = srv.run(EXTENSION_PIN_SQL, on_error_stop=True)
 
         assert result.returncode != 0
         assert "is installed at" in result.stderr
