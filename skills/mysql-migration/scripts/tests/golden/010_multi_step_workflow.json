@@ -9,7 +9,7 @@
     "table_rows": "3000000",
     "replication": "source-replica"
   },
-  "expected_feedback": "Workflow: column rename requires multi-step plan. (1) ADD COLUMN total_amount with same type, nullable, ALGORITHM=INSTANT. (2) Backfill total_amount = total_price in PK-range batches. (3) Deploy app writing to both columns. (4) Deploy app reading from total_amount. (5) MODIFY total_amount to NOT NULL. (6) Separate release: DROP COLUMN total_price. Each phase has pre-condition, validation, and rollback.",
+  "expected_feedback": "Workflow: column rename requires multi-step plan. (1) ADD COLUMN total_amount with same type, nullable, ALGORITHM=INSTANT. (2) Deploy app writing to both columns; reads stay on total_price. (3) Only once dual-write is live, backfill total_amount = total_price in PK-range batches, then verify parity: SELECT COUNT(*) FROM orders WHERE NOT (total_amount <=> total_price) must return 0. (4) Deploy app reading from total_amount. (5) MODIFY total_amount to NOT NULL, restating every other attribute of the column. (6) Separate release: stop writing total_price, then DROP COLUMN total_price. Backfilling before the dual-write deploy is a defect: rows updated in between keep stale copies that the IS NULL backfill predicate never revisits, and NOT NULL cannot detect them. Each phase has pre-condition, validation, and rollback.",
   "coverage_rules": [
     "rename",
     "dual-write",

@@ -19,7 +19,7 @@ declare -a PHASE_LABEL=(
 declare -a PHASE_FILES=(
   "test_skill_contract.py"
   "test_golden_scenarios.py"
-  "test_lint_migration.py test_lint_round2_audit.py test_lint_round3_audit.py test_lint_round4_audit.py"
+  "test_lint_migration.py test_lint_round2_audit.py test_lint_round3_audit.py test_lint_round4_audit.py test_lint_round5_audit.py"
   "test_ddl_matrix_drift.py test_tool_facts_drift.py test_model_eval_harness.py test_verify_server_guards.py"
 )
 

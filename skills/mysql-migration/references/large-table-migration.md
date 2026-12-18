@@ -45,6 +45,8 @@ error.
 
 ```bash
 # Mode (a) — default. Note: NO --allow-on-master.
+# --alter MODIFY replaces the whole column definition: restate every attribute
+# SHOW CREATE TABLE shows today (UNSIGNED, DEFAULT, COMMENT, ...), or it is dropped.
 gh-ost \
   --host=replica1.db.internal --port=3306 \
   --user=gh-ost --password="$GH_OST_PASSWORD" \
@@ -60,7 +62,9 @@ gh-ost \
   --panic-flag-file=/tmp/ghost.panic.flag \
   --postpone-cut-over-flag-file=/tmp/ghost.postpone.flag \
   --serve-socket-file=/tmp/gh-ost.app.events.sock \
+  --checkpoint \
   --verbose
+  # --checkpoint (gh-ost 1.1.8+) is what makes --resume and --revert possible later
   # add --execute to leave dry-run mode
 ```
 
@@ -86,16 +90,17 @@ gh-ost --host=master.db.internal --allow-on-master  ... --execute
 | `--exact-rowcount` | Precise ETA at the cost of an initial `COUNT(*)` | Worth it above ~100M rows |
 | `--attempt-instant-ddl` | Try native `ALGORITHM=INSTANT` first and exit immediately if it works (gh-ost 1.1.6+) | Cheap win on 8.0 for INSTANT-eligible ALTERs |
 | `--include-triggers` | Recreate the original table's triggers on the ghost table at cut-over (gh-ost 1.1.8+) | Required if the table has triggers — see §1.4 |
-| `--resume` | Continue an interrupted migration instead of restarting | gh-ost 1.1.9+ |
-| `--revert` | Attempt to revert a completed migration; needs `--old-table` | gh-ost 1.1.9+ |
+| `--checkpoint` | Write periodic checkpoints to `_<table>_ghk` (pair with `--gtid` when GTIDs are on) | gh-ost 1.1.8+. **The prerequisite for both rows below**, and it must be on the *first* run — add it before you need it |
+| `--resume` | Continue an interrupted migration from its last checkpoint | gh-ost 1.1.8+. Works only if the first run had `--checkpoint`, wrote at least one checkpoint, and `_<table>_ghk` plus the binlogs since then survive |
+| `--revert` | Revert a completed migration; needs `--old-table=_<table>_del` | gh-ost 1.1.8+. Same `--checkpoint` prerequisite, plus `_<table>_del` (no `--ok-to-drop-table`) and the binlogs since cut-over |
 | `--execute` | Actually run. Omitting it is the dry-run | Always dry-run first |
 
 ### 1.3 Flags that are deliberately **not** in the template above
 
 | Flag | Why it is not a default |
 |------|-------------------------|
-| `--initially-drop-ghost-table`, `--initially-drop-old-table` | These drop tables left over from a previous run. Upstream is explicit: *"We think gh-ost should not take chances or make assumptions about the user's tables. Dropping tables can be a dangerous, locking operation. We let the user explicitly approve such operations."* The `_old` table left by a prior run is frequently the **only remaining copy of the pre-migration data** — dropping it unattended destroys your rollback. Investigate leftovers by hand, then pass these flags for one deliberate re-run |
-| `--ok-to-drop-table` | Drops the old table after a successful migration. Disabled upstream by default because dropping a large table is a long locking operation. Keep the `_old` table until you have verified the migration and passed your rollback window |
+| `--initially-drop-ghost-table`, `--initially-drop-old-table` | These drop tables left over from a previous run. Upstream is explicit: *"We think gh-ost should not take chances or make assumptions about the user's tables. Dropping tables can be a dangerous, locking operation. We let the user explicitly approve such operations."* The old table a prior run left behind (gh-ost names it `_<table>_del`) is frequently the **only remaining copy of the pre-migration data** — dropping it unattended destroys your rollback. Investigate leftovers by hand, then pass these flags for one deliberate re-run |
+| `--ok-to-drop-table` | Drops the old table after a successful migration. Disabled upstream by default because dropping a large table is a long locking operation. Keep `_<table>_del` until you have verified the migration and passed your rollback window |
 | `--initially-drop-socket-file` | Can delete the socket of a *running* migration |
 
 **Rule:** a destructive convenience flag belongs in the runbook for the specific run that needs it,
@@ -103,8 +108,13 @@ never in the copy-paste template.
 
 ### 1.4 gh-ost limitations
 
-- **Inbound foreign keys** (other tables' FKs pointing at this table) are not supported. Outbound
-  FKs from the migrated table are fine.
+- **Foreign keys — none, in either direction.** Upstream: *"Foreign key constraints are not
+  supported."* gh-ost bails out when the table references another table (child side) or is
+  referenced by one (parent side). `--discard-foreign-keys` makes it run by **silently dropping**
+  the child-side FKs from the migrated table. Use pt-osc for any table with FKs.
+- **Do not add an FK through `--alter`.** The original table has none, so the check passes, but the
+  row copy is `INSERT … IGNORE`, and `IGNORE` downgrades an FK violation (`ER_NO_REFERENCED_ROW_2`)
+  to a warning: orphan child rows are left out of the new table without an error.
 - **ROW-based binlog** required on the server gh-ost reads from.
 - A **unique key** (PK or unique index) is required, and its columns must not contain NULLs.
 - **Triggers**: gh-ost ≥ v1.1.8 (released 2026-03) supports them via `--include-triggers`, which
@@ -140,7 +150,8 @@ pt-online-schema-change \
   --progress=time,30 \
   --dry-run \
   D=app,t=events
-# swap --dry-run for --execute once the dry-run is clean
+# swap --dry-run for --execute once the dry-run is clean AND lists every replica:
+# with none found, --max-lag is never checked
 ```
 
 ### Key flags (upstream defaults in parentheses)
@@ -152,11 +163,12 @@ pt-online-schema-change \
 | `--critical-load` | **Abort** when a status counter is above threshold | `Threads_running=50` |
 | `--max-lag` | Pause the copy until every replica's lag is below this | `1s` |
 | `--check-interval` | Sleep between `--max-lag` checks | `1s` |
-| `--recursion-method` | How replicas are discovered | `processlist` or `dsn` |
+| `--recursion-method` | How replicas are discovered | `processlist,hosts`. If none are found, pt-osc prints `No replicas found` and copies **without** checking lag — `--max-lag` then throttles nothing. Read the dry-run output for every replica you expect, or list them in a DSN table and pass `--recursion-method=dsn=<DSN of that table>` |
 | `--set-vars` | Session variables for the migration | `wait_timeout=10000, innodb_lock_wait_timeout=1, lock_wait_timeout=60` |
 | `--no-drop-old-table` | Keep `_<table>_old` after the swap | Old table **is** dropped by default — pass this to preserve rollback. **Incompatible with `--preserve-triggers`** (§2.1) |
 | `--preserve-triggers` | Copy the table's own triggers to the new table | Required when the table has triggers; MySQL 5.7.2+; see §2.1 for what it forbids |
 | `--alter-foreign-keys-method` | `auto` / `rebuild_constraints` / `drop_swap` | Required when child tables reference this table |
+| `--[no]check-foreign-keys` | Documented as the self-referencing-FK check; when off, the tool also runs `SET foreign_key_checks=0` on every connection | `yes`. With it on, an FK the `--alter` adds makes the `INSERT LOW_PRIORITY IGNORE` row copy **drop orphan child rows** as warnings; with `--nocheck-foreign-keys` they are copied and the FK is unvalidated. Run the orphan check first either way |
 | `--dry-run` / `--execute` | pt-osc requires one explicitly | — |
 
 **`lock_wait_timeout` default is 60s**, far longer than the 3s this skill requires for hand-run DDL.
@@ -205,7 +217,7 @@ still replicate the rows, but any behaviour the business trigger implements (aud
 denormalised counters) is applied only after the copy completes.
 
 **If the table has triggers, gh-ost ≥1.1.8 with `--include-triggers` is usually the smaller
-problem**: it recreates them at cut-over without forcing you to give up the `_old` table.
+problem**: it recreates them at cut-over without forcing you to give up the old table (`_<table>_del`).
 
 ---
 
@@ -217,13 +229,14 @@ Is the ALTER INSTANT-eligible on this server version?  (ddl-algorithm-matrix.md)
   │        (or let gh-ost try it: --attempt-instant-ddl)
   └─ NO
       │
-      Does the table have inbound foreign keys?
-        ├─ YES → pt-osc with --alter-foreign-keys-method
+      Does the table have a foreign key in either direction, or does the ALTER add one?
+        ├─ YES → pt-osc (gh-ost supports no FKs). --alter-foreign-keys-method when
+        │        child tables reference this one; orphan check = 0 first when adding one
         └─ NO
             │
             Does the table have triggers?
               ├─ YES → gh-ost >= 1.1.8 with --include-triggers  (preferred: keeps
-              │        the _old rollback copy), else pt-osc --preserve-triggers,
+              │        the _<table>_del rollback copy), else pt-osc --preserve-triggers,
               │        which requires MySQL >= 5.7.2 and FORBIDS --no-drop-old-table
               │        / --no-drop-triggers / --no-swap-tables, and cannot run if the
               │        ALTER drops a column a trigger references (§2.1).
@@ -246,6 +259,12 @@ load can sit on a replica.
 
 Batch by primary-key range. `LIMIT/OFFSET` rescans and discards all preceding rows each iteration,
 degrading to O(n²).
+
+**Start the backfill only after dual-write is live** (SKILL.md §6, Phase 2 before Phase 3). Both
+loops below read `MAX(id)` once and skip rows where `new_col IS NOT NULL`, so they never revisit a
+row. If the old code is still writing only the old column, rows inserted after the loop starts stay
+NULL, and rows updated after their batch passed keep a stale copy that no re-run will touch. Finish
+with the parity check from §6 before anything reads the new column.
 
 ### 4.1 Plain SQL cannot loop — this is not a style preference
 
@@ -356,9 +375,16 @@ func backfill(ctx context.Context, db *sql.DB, startID int64) error {
 }
 ```
 
-Sparse primary keys make fixed-width `id` windows do no work for long stretches; if `id` has large
-gaps, drive the loop off `SELECT id FROM target_table WHERE id > ? ORDER BY id LIMIT 1 OFFSET 1000`
-to find the next boundary, or seek on the last row actually updated.
+Sparse primary keys make fixed-width `id` windows do no work for long stretches. If `id` has large
+gaps, take each batch's upper bound from the data instead:
+
+```sql
+-- NULL means no rows remain; otherwise UPDATE ... WHERE id > :last AND id <= :upper
+SELECT MAX(id) FROM (SELECT id FROM target_table WHERE id > ? ORDER BY id LIMIT 1000) AS batch;
+```
+
+Do not find the boundary with `… ORDER BY id LIMIT 1 OFFSET 1000`: it returns no row while 1–1000
+rows still remain, so a loop that stops on "no row" silently skips the final batch.
 
 ### 4.4 Backfill tuning
 
@@ -431,7 +457,8 @@ SHOW VARIABLES LIKE 'enforce_gtid_consistency';
 
 Define before starting: warn and throttle above 3s, abort and investigate above 30s, sample every
 5s. Encode these as `--max-lag-millis` (gh-ost) or `--max-lag` (pt-osc) rather than watching a
-dashboard.
+dashboard — and confirm from the tool's startup output that it found the replicas, since a lag
+threshold over zero discovered replicas never fires.
 
 ---
 
@@ -489,14 +516,17 @@ echo "panic" | nc -U /tmp/gh-ost.<db>.<table>.sock
 # or Ctrl+C the process
 
 # Inspect leftovers BEFORE deleting anything — _gho may hold hours of copied
-# work that --resume can continue, and _del/_old may be your only pre-migration copy.
+# work that --resume can continue (only while _ghk, the checkpoint, survives),
+# and _del may be your only pre-migration copy.
 SHOW TABLES LIKE '\_%\_gho';
 SHOW TABLES LIKE '\_%\_ghc';
+SHOW TABLES LIKE '\_%\_ghk';
 SHOW TABLES LIKE '\_%\_del';
 
 # Only after you have confirmed they are unwanted:
 DROP TABLE IF EXISTS _<table>_gho;
 DROP TABLE IF EXISTS _<table>_ghc;
+DROP TABLE IF EXISTS _<table>_ghk;   -- ends any chance of --resume / --revert
 DROP TABLE IF EXISTS _<table>_del;
 ```
 
@@ -519,11 +549,12 @@ overhead and must be removed, but confirm no migration is running first.
 
 | Situation | Action |
 |-----------|--------|
-| gh-ost interrupted mid-copy, ghost table intact | `--resume` (gh-ost 1.1.9+) continues instead of recopying |
+| gh-ost interrupted mid-copy, ghost table intact | `--resume` (gh-ost 1.1.8+) continues instead of recopying — **only** if the first run had `--checkpoint` and `_<table>_ghk` survives |
 | gh-ost interrupted, resume unavailable | Re-run from scratch. Drop leftovers **only** after confirming they hold nothing you need |
-| gh-ost migration completed, needs undoing | `--revert` with `--old-table` (gh-ost 1.1.9+), if the `_old` table still exists — which requires that you did **not** pass `--ok-to-drop-table` |
-| pt-osc interrupted | Re-run from scratch; pt-osc does not resume |
+| gh-ost migration completed, needs undoing | `--revert --old-table=_<table>_del` (gh-ost 1.1.8+): needs the first run's `--checkpoint`, the `_ghk` table, the binlogs since cut-over, and `_<table>_del` itself — so no `--ok-to-drop-table` |
+| pt-osc interrupted | Resumable only if the first run had `--history` (pt-osc 3.6.0+; prefer 3.7.1+, which fixed resume for ADD/DROP COLUMN): re-run with `--resume=<job_id>` from the history table. Otherwise re-run from scratch |
 | Backfill interrupted | Resume from the persisted boundary (§4.3) |
 
-**The `_old` table is the rollback plan for a completed tool migration.** Keeping it until the
-verification window closes is what makes a post-cut-over revert possible at all.
+**The old table is the rollback plan for a completed tool migration** — `_<table>_del` for gh-ost,
+`_<table>_old` for pt-osc. Keeping it until the verification window closes is what makes a
+post-cut-over revert possible at all.

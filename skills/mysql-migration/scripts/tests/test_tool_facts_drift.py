@@ -142,8 +142,11 @@ class TestGhOstVersionGates:
     @pytest.mark.parametrize("feature,version", [
         ("--include-triggers", "1.1.8"),
         ("--attempt-instant-ddl", "1.1.6"),
-        ("--resume", "1.1.9"),
-        ("--revert", "1.1.9"),
+        # Read from each tag's go/cmd/gh-ost/main.go on 2026-12-18: --checkpoint,
+        # --resume and --revert are all defined in v1.1.8 and absent in v1.1.7.
+        ("--checkpoint", "1.1.8"),
+        ("--resume", "1.1.8"),
+        ("--revert", "1.1.8"),
     ])
     def test_flag_table_row_carries_its_minimum_version(self, feature, version):
         """The gate must be on the flag's own table row.
@@ -151,9 +154,12 @@ class TestGhOstVersionGates:
         Stating it only in prose elsewhere is not enough: the table is what gets
         read when someone assembles a command.
         """
+        # The flag's OWN row (first cell), not any row that mentions it: the
+        # recovery table also names `--resume`, and an `any()` over both let the
+        # flag row's version drift while the other row still carried the right one.
         rows = [
             ln for ln in DOC.split("\n")
-            if ln.startswith("|") and f"`{feature}`" in ln
+            if ln.startswith("|") and ln.split("|")[1].strip() == f"`{feature}`"
         ]
         assert rows, f"{feature} has no row in the gh-ost flag table"
         assert any(version in ln for ln in rows), (
@@ -405,3 +411,175 @@ class TestPtOscPreserveTriggersDocumented:
         body = tree.group(1)
         assert "--preserve-triggers" in body
         assert "5.7.2" in body
+
+
+# ===========================================================================
+# 2026-12-18 review: facts re-read from upstream source
+#   gh-ost @ dfb342a: doc/requirements-and-limitations.md, doc/resume.md,
+#     doc/revert.md, go/logic/inspect.go (validateTableForeignKeysFor),
+#     go/base/context.go (GetOldTableName: "_<table>_del"), go/sql/builder.go
+#     (row copy is "insert ... ignore")
+#   percona-toolkit 3.x bin/pt-online-schema-change POD: --recursion-method
+#     default processlist,hosts; --[no]check-foreign-keys default yes; --history
+#     and --resume; row copy "INSERT LOW_PRIORITY IGNORE". Release notes: PT-1717
+#     (resume) in 3.6.0, PT-2389 (resume with ADD/DROP COLUMN) fixed in 3.7.1.
+# ===========================================================================
+
+def _section(md: str, start: str, stop: str = r"\n## ") -> str:
+    m = re.search(re.escape(start) + r".*?(?=" + stop + r"|\Z)", md, re.S)
+    assert m, f"section {start!r} missing"
+    return m.group(0)
+
+
+def _flag_row(flag: str) -> str:
+    rows = [ln for ln in DOC.split("\n") if ln.startswith("|") and f"`{flag}`" in ln.split("|")[1]]
+    assert rows, f"{flag} has no flag-table row"
+    return rows[0]
+
+
+class TestGhOstCheckpointPrerequisite:
+    @pytest.mark.parametrize("flag", ["--resume", "--revert"])
+    def test_row_names_the_checkpoint_prerequisite(self, flag):
+        assert "--checkpoint" in _flag_row(flag), (
+            f"{flag} works only if the FIRST run had --checkpoint; a row that omits it sends "
+            "readers to a recovery path that does not exist when they need it")
+
+    def test_replica_mode_template_enables_checkpoint(self):
+        commands = [c for b in POSITIVE_SHELL for c in join_continuations(b)
+                    if c.lstrip().startswith("gh-ost") and "--host=replica" in c]
+        assert commands, "the mode (a) template is missing"
+        # The command itself, not a comment beside it: a comment naming the flag
+        # would satisfy a block-level check with the flag removed.
+        assert all(re.search(r"--checkpoint\b", c) for c in commands), (
+            "the copy-paste template must pass --checkpoint, or --resume/--revert are impossible")
+
+    def test_recovery_table_states_the_prerequisite(self):
+        table = _section(DOC, "### Resuming and reverting")
+        for ln in table.split("\n"):
+            if ln.startswith("| gh-ost") and ("--resume" in ln or "--revert" in ln):
+                assert "--checkpoint" in ln, ln
+
+
+class TestGhOstOldTableName:
+    """gh-ost's post-cut-over table is _<table>_del; _<table>_old is pt-osc's."""
+
+    def _ghost_scopes(self) -> dict[str, str]:
+        recovery = _section(DOC, "### Resuming and reverting")
+        return {
+            "§1 gh-ost": _section(DOC, "## 1. gh-ost"),
+            "§7 gh-ost": _section(DOC, "### gh-ost", r"\n### "),
+            "§7 gh-ost recovery rows": "\n".join(
+                ln for ln in recovery.split("\n") if ln.startswith("| gh-ost")),
+            "AE-16": _section(ANTI_DOC, "## AE-16:"),
+        }
+
+    def test_gh_ost_contexts_never_name_an_old_table(self):
+        for where, text in self._ghost_scopes().items():
+            assert not re.search(r"_old\b", text), (
+                f"{where} calls gh-ost's leftover table _old; gh-ost names it _<table>_del")
+
+    def test_the_guard_reads_real_text(self):
+        scopes = self._ghost_scopes()
+        assert all(len(t) > 100 for t in scopes.values()), {k: len(v) for k, v in scopes.items()}
+        assert "_del" in scopes["§1 gh-ost"] and "_del" in scopes["§7 gh-ost recovery rows"]
+
+
+class TestForeignKeyRouting:
+    ALL = SKILL_MD + DOC + ANTI_DOC + (SKILL_DIR / "references" / "ddl-algorithm-matrix.md") \
+        .read_text(encoding="utf-8")
+
+    def test_no_doc_says_gh_ost_handles_outbound_fks(self):
+        assert not re.search(r"outbound[^.\n]*\bfine\b", self.ALL, re.I), (
+            "gh-ost bails out on child-side FKs too (inspect.go); 'outbound FKs are fine' is false")
+
+    def test_limitations_name_both_directions_and_the_silent_flag(self):
+        limits = _section(DOC, "### 1.4 gh-ost limitations", r"\n---")
+        assert re.search(r"either direction", limits), limits[:300]
+        assert "--discard-foreign-keys" in limits and "silently" in limits
+
+    def test_decision_tree_routes_any_fk_to_pt_osc(self):
+        tree = _section(DOC, "## 3. Tool Selection Decision")
+        fk_line = next(ln for ln in tree.split("\n") if "foreign key" in ln.lower())
+        assert "either direction" in fk_line and "add one" in fk_line, fk_line
+
+    def test_tool_based_fk_add_requires_the_orphan_check(self):
+        """Both tools copy rows with INSERT ... IGNORE; IGNORE turns an FK violation into a
+        warning, so orphans vanish from the new table instead of failing the run."""
+        option3 = re.search(r"\*\*Option 3.*?(?=\n\n`DROP|\n---)", _section(ANTI_DOC, "## AE-13:"), re.S)
+        assert option3, "AE-13 Option 3 missing"
+        text = option3.group(0)
+        assert "never gh-ost" in text and "orphan" in text and "IGNORE" in text, text
+
+
+class TestPtOscRecoveryAndThrottleFacts:
+    def test_recursion_method_default_is_upstreams(self):
+        cell = [c.strip() for c in _flag_row("--recursion-method").strip().strip("|").split("|")][2]
+        assert cell.startswith("`processlist,hosts`"), cell
+        assert "No replicas found" in cell, "say what happens when discovery finds nothing"
+
+    def test_resume_is_documented_with_its_prerequisite(self):
+        row = next(ln for ln in _section(DOC, "### Resuming and reverting").split("\n")
+                   if ln.startswith("| pt-osc interrupted"))
+        assert "--history" in row and "--resume" in row and "3.6.0" in row, row
+        assert "does not resume" not in DOC
+
+
+class TestSparseKeyBoundary:
+    def test_boundary_query_cannot_drop_the_final_batch(self):
+        sec4 = _section(DOC, "## 4. Chunked Backfill")
+        blocks = [b for b, neg in code_blocks(sec4, langs=("sql",)) if not neg]
+        assert any(re.search(r"SELECT\s+MAX\(id\)\s+FROM\s+\(SELECT\s+id", b) for b in blocks), (
+            "use MAX(id) over the next LIMIT n rows as the boundary: NULL means done")
+        assert not any("OFFSET" in b for b in blocks), (
+            "LIMIT 1 OFFSET n returns nothing while 1..n rows remain, skipping the last batch")
+
+
+class TestAe7NamesTheManualContradiction:
+    def test_contradiction_and_fallback_are_stated(self):
+        ae7 = _section(ANTI_DOC, "## AE-7:")
+        assert "contradicts itself" in ae7 and "ALGORITHM=COPY, LOCK=SHARED" in ae7, (
+            "the 8.0 table and the charset-conversion page disagree; say so, and give the "
+            "fallback, rather than presenting the table's answer as settled")
+
+
+class TestModifyRestatesTheDefinition:
+    """MODIFY/CHANGE replace the whole column definition; unstated attributes are dropped."""
+
+    _STMT = re.compile(r"\b(?:MODIFY|CHANGE)(?:\s+COLUMN)?\s+`?\w+`?(?:\s+`?\w+`?)?\s+[A-Z]{3,}")
+    DOCS = {
+        "SKILL.md": SKILL_MD,
+        "large-table-migration.md": DOC,
+        "migration-anti-examples.md": ANTI_DOC,
+        "ddl-algorithm-matrix.md": (SKILL_DIR / "references" / "ddl-algorithm-matrix.md")
+        .read_text(encoding="utf-8"),
+    }
+
+    def _blocks(self, negative: bool) -> list[tuple[str, str]]:
+        return [(name, b) for name, md in self.DOCS.items()
+                for b, neg in code_blocks(md, langs=("sql", "bash", "sh", "shell"))
+                if neg == negative and self._STMT.search(b)]
+
+    def test_every_copyable_modify_points_at_show_create_table(self):
+        offenders = [(name, b.strip()[:120]) for name, b in self._blocks(negative=False)
+                     if "SHOW CREATE TABLE" not in b]
+        assert not offenders, offenders
+
+    def test_the_guard_sees_both_kinds_of_block(self):
+        assert len(self._blocks(negative=False)) >= 3, "the positive-block scan found too little"
+        assert len(self._blocks(negative=True)) >= 3, "the statement pattern matches nothing"
+
+    def test_a_stated_current_definition_is_restated_in_full(self):
+        """Where an example shows the column's current definition, its MODIFY must carry
+        every attribute of it — the example exists to show that, so check the tokens."""
+        checked = 0
+        for name, block in self._blocks(negative=False):
+            current = re.search(r"Current definition.*\n--\s+`\w+`\s+(.*)", block)
+            if not current:
+                continue
+            attrs = re.findall(r"NOT NULL|DEFAULT \S+|COMMENT '[^']*'|UNSIGNED", current.group(1))
+            stmt = self._STMT.search(block)
+            statement = block[stmt.start():].split(";")[0]
+            missing = [a for a in attrs if a not in statement]
+            assert not missing, f"{name}: MODIFY drops {missing} from {current.group(1)!r}"
+            checked += 1
+        assert checked >= 1, "no example states a current definition; the check is vacuous"

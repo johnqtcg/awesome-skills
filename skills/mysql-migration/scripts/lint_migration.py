@@ -112,6 +112,32 @@ def fmt_version(v: Version) -> str:
     return ".".join(str(p) for p in v)
 
 
+def is_mariadb(raw: str) -> bool:
+    """MariaDB reports e.g. '10.6.12-MariaDB'. Its online-DDL rules are its own (it accepts
+    IF [NOT] EXISTS on ALTER clauses, and INSTANT differs), so MySQL verdicts would mislead."""
+    return re.search(r"mariadb", raw, re.I) is not None
+
+
+def version_input_finding(raw: str, version: Version, path: str = "(run)") -> Finding | None:
+    """MM028 for a version string without a patch number ('8.0', an RDS engine string).
+
+    The checker evaluates it as patch 0, the oldest release it could mean — conservative
+    for INSTANT, whose gates are patch-level (8.0.12 / 8.0.28 / 8.0.29), so the risk is a
+    false alarm rather than a miss. Saying so beats printing "8.0.0 [verified]" silently.
+    """
+    if re.match(r"^\s*\d+\.\d+\.\d+", raw):
+        return None
+    return Finding(
+        check_id="MM028",
+        severity=CHECK_REGISTRY["MM028"]["severity"],
+        path=path, line=0,
+        message=(f"--mysql-version {raw!r} has no patch number, so every version gate below was "
+                 f"evaluated against {fmt_version(version)}, the oldest release it could mean. "
+                 "INSTANT verdicts may be false alarms. Pass the exact output of SELECT VERSION() "
+                 "(a console engine string such as 8.0.mysql_aurora.3.04.0 is not one)."),
+        evidence=f"--mysql-version {raw}")
+
+
 # ---------------------------------------------------------------------------
 # Findings
 # ---------------------------------------------------------------------------
@@ -203,6 +229,8 @@ CHECK_REGISTRY: dict[str, dict] = {
               "title": "ALGORITHM=INSTANT combined with a non-DEFAULT LOCK clause"},
     "MM030": {"severity": WARNING,
               "title": "Migration carrier the checker cannot parse (Liquibase XML/YAML/JSON, programmatic)"},
+    "MM031": {"severity": CRITICAL,
+              "title": "ALGORITHM=INPLACE on an operation the manual supports only with COPY"},
 }
 
 
@@ -393,18 +421,83 @@ NEVER_INSTANT = [
 
 # Operations whose manual row says Permits Concurrent DML = No.
 NO_CONCURRENT_DML = [
-    (re.compile(r"\bADD\s+FULLTEXT\s+(?:INDEX|KEY)\b", re.I),
+    (re.compile(r"\b(?:ADD\s+FULLTEXT\s+(?:INDEX|KEY)|CREATE\s+FULLTEXT\s+INDEX)\b", re.I),
      "ADD FULLTEXT INDEX blocks writes for the whole build on every version"),
-    (re.compile(r"\bADD\s+SPATIAL\s+(?:INDEX|KEY)\b", re.I),
+    (re.compile(r"\b(?:ADD\s+SPATIAL\s+(?:INDEX|KEY)|CREATE\s+SPATIAL\s+INDEX)\b", re.I),
      "ADD SPATIAL INDEX blocks writes for the whole build"),
     (re.compile(r"\bCONVERT\s+TO\s+CHARACTER\s+SET\b", re.I),
      "CONVERT TO CHARACTER SET is COPY on 5.7 and SHARED-at-best on 8.0"),
     (re.compile(r"\bADD\s+COLUMN\b[^;]*\bAUTO_INCREMENT\b", re.I),
      "adding an AUTO_INCREMENT column refuses concurrent DML; LOCK=SHARED is the minimum"),
-    (re.compile(r"\bDROP\s+PRIMARY\s+KEY\b(?![^;]*\bADD\s+PRIMARY\s+KEY\b)", re.I),
-     "DROP PRIMARY KEY on its own is COPY-only; combine it with ADD PRIMARY KEY in the same "
-     "statement to get an in-place, DML-permitting rebuild"),
 ]
+
+
+def _alter_clauses(stmt: str) -> list[str]:
+    """Split an ALTER TABLE body into its top-level, comma-separated clauses.
+
+    Commas inside parentheses (an expression, a column list, a parenthesised
+    ADD COLUMN (...)) do not split. String literals are already masked.
+    """
+    body = re.sub(r"^\s*ALTER\s+(?:ONLINE\s+|IGNORE\s+)?TABLE\s+\S+\s*", "", stmt, flags=re.I)
+    clauses, depth, buf = [], 0, []
+    for ch in body:
+        if ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth = max(0, depth - 1)
+        if ch == "," and depth == 0:
+            clauses.append("".join(buf))
+            buf = []
+        else:
+            buf.append(ch)
+    clauses.append("".join(buf))
+    return [c.strip() for c in clauses if c.strip()]
+
+
+_ADD_COLUMN_CLAUSE = re.compile(
+    r"^ADD\s+(?:COLUMN\s+)?(?!(?:UNIQUE|FULLTEXT|SPATIAL|INDEX|KEY|PRIMARY|CONSTRAINT|FOREIGN|"
+    r"PARTITION|CHECK)\b)", re.I)
+
+
+def _adds_stored_generated_column(stmt: str, _v: Version) -> bool:
+    return any(_ADD_COLUMN_CLAUSE.match(c) and re.search(r"\bAS\s*\(", c, re.I)
+               and re.search(r"\bSTORED\b", c, re.I) for c in _alter_clauses(stmt))
+
+
+def _drops_primary_key_alone(stmt: str, _v: Version) -> bool:
+    return (re.search(r"\bDROP\s+PRIMARY\s+KEY\b", stmt, re.I) is not None
+            and re.search(r"\bADD\s+(?:CONSTRAINT\s+\S+\s+)?PRIMARY\s+KEY\b", stmt, re.I) is None)
+
+
+# Operations whose matrix row has COPY as the best algorithm on the given version,
+# restricted to those the statement text alone identifies. Rows that need the
+# current schema (a data-type change, a VARCHAR shrink) are in UNCHECKED_BY_DESIGN;
+# ADD FOREIGN KEY (MM009) and the VARCHAR band (MM010) have their own checks.
+# (label, predicate(stmt, version), hint appended to the LOCK=NONE message)
+COPY_ONLY = [
+    ("dropping a primary key on its own", _drops_primary_key_alone,
+     "combine it with ADD PRIMARY KEY in the same statement to get an in-place, "
+     "DML-permitting rebuild"),
+    ("adding a STORED generated column", _adds_stored_generated_column,
+     "the server must evaluate the expression for every row"),
+    ("changing file-per-table ENCRYPTION",
+     lambda s, _v: re.search(r"\bALTER\s+TABLE\b[^;]*\bENCRYPTION\b", s, re.I) is not None, ""),
+    ("PARTITION BY (partitioning or re-partitioning a table)",
+     lambda s, _v: re.search(r"\bPARTITION\s+BY\b", s, re.I) is not None, ""),
+    ("REMOVE PARTITIONING",
+     lambda s, _v: re.search(r"\bREMOVE\s+PARTITIONING\b", s, re.I) is not None, ""),
+    ("CONVERT TO CHARACTER SET on 5.7",
+     lambda s, v: v < V_8_0 and re.search(r"\bCONVERT\s+TO\s+CHARACTER\s+SET\b", s, re.I)
+     is not None, ""),
+]
+
+
+def copy_only_operation(stmt: str, v: Version) -> tuple[str, str] | None:
+    """(label, hint) of the first COPY-only operation in the statement, if any."""
+    for label, applies, hint in COPY_ONLY:
+        if applies(stmt, v):
+            return label, hint
+    return None
 
 # NOT CHECKED, deliberately.
 #
@@ -445,8 +538,11 @@ CHARSET_BYTES = {
     "sjis": 2,
 }
 
-ALGO_RE = re.compile(r"\bALGORITHM\s*=\s*(INSTANT|INPLACE|COPY|DEFAULT)\b", re.I)
-LOCK_RE = re.compile(r"\bLOCK\s*=\s*(NONE|SHARED|EXCLUSIVE|DEFAULT)\b", re.I)
+# The grammar is `ALGORITHM [=] …` and `LOCK [=] …` in ALTER TABLE, CREATE INDEX and
+# DROP INDEX alike: the `=` is optional, so a pattern requiring it reads
+# `ALGORITHM INSTANT, LOCK NONE` as a statement with no clauses at all.
+ALGO_RE = re.compile(r"\bALGORITHM\s*(?:=\s*)?(INSTANT|INPLACE|COPY|DEFAULT)\b", re.I)
+LOCK_RE = re.compile(r"\bLOCK\s*(?:=\s*)?(NONE|SHARED|EXCLUSIVE|DEFAULT)\b", re.I)
 
 
 # ---------------------------------------------------------------------------
@@ -531,13 +627,14 @@ def check_sql_segment(ctx: Context, seg: Segment, findings: list[Finding]) -> No
                     _add(findings, ctx, seg, start, "MM005",
                          f"INSTANT column rename requires 8.0.28+; server is {fmt_version(v)}. "
                          "Use ALGORITHM=INPLACE.", stmt)
-                for pat, what in NEVER_INSTANT:
-                    if pat.search(stmt):
-                        _add(findings, ctx, seg, start, "MM006",
-                             f"The manual lists {what} as Instant=No on every release. "
-                             "ALGORITHM=INSTANT will be rejected; use INPLACE or COPY per the matrix.",
-                             stmt)
-                        break
+                copy_only = copy_only_operation(stmt, v)
+                what = next((w for pat, w in NEVER_INSTANT if pat.search(stmt)),
+                            copy_only[0] if copy_only else None)
+                if what:
+                    _add(findings, ctx, seg, start, "MM006",
+                         f"The manual lists {what} as Instant=No on every release. "
+                         "ALGORITHM=INSTANT will be rejected; use INPLACE or COPY per the matrix.",
+                         stmt)
 
         # --- Partition clause algorithm/lock support -------------------------------
         if part_m and is_alter:
@@ -553,12 +650,24 @@ def check_sql_segment(ctx: Context, seg: Segment, findings: list[Finding]) -> No
                      stmt)
 
         # --- LOCK=NONE on write-blocking operations --------------------------------
+        copy_only = copy_only_operation(stmt, v) if is_alter else None
         if lock == "NONE" and not part_m:
-            for pat, why in NO_CONCURRENT_DML:
-                if pat.search(stmt):
-                    _add(findings, ctx, seg, start, "MM008",
-                         f"LOCK=NONE will be rejected: {why}.", stmt)
-                    break
+            why = next((w for pat, w in NO_CONCURRENT_DML if pat.search(stmt)), None)
+            if why is None and copy_only:
+                label, hint = copy_only
+                why = (f"{label} is COPY-only, and COPY never permits concurrent DML"
+                       + (f"; {hint}" if hint else ""))
+            if why:
+                _add(findings, ctx, seg, start, "MM008",
+                     f"LOCK=NONE will be rejected: {why}.", stmt)
+
+        # --- ALGORITHM=INPLACE on a COPY-only operation ----------------------------
+        if algo == "INPLACE" and copy_only:
+            label, _hint = copy_only
+            _add(findings, ctx, seg, start, "MM031",
+                 f"The manual supports only ALGORITHM=COPY for {label}; ALGORITHM=INPLACE makes "
+                 "this statement fail. Write ALGORITHM=COPY and budget the write outage "
+                 "(LOCK=SHARED at best), or use gh-ost / pt-osc on a large table.", stmt)
 
         # --- ADD FOREIGN KEY + INPLACE --------------------------------------------
         if re.search(r"\bADD\s+(?:CONSTRAINT\s+\S+\s+)?FOREIGN\s+KEY\b", stmt, re.I) \
@@ -770,9 +879,11 @@ def _check_gh_ost(ctx: Context, seg: Segment, rel: int, cmd: str,
 
     for flag, why in (
         ("--initially-drop-old-table",
-         "the _old table from a prior run is often the only surviving pre-migration copy"),
+         "the old table from a prior run (_<table>_del) is often the only surviving "
+         "pre-migration copy"),
         ("--initially-drop-ghost-table",
-         "the ghost table may hold hours of copied work that --resume could continue"),
+         "the ghost table may hold hours of copied work that --resume could continue "
+         "(if that run had --checkpoint)"),
         ("--ok-to-drop-table",
          "dropping the old table removes the post-cut-over revert path (--revert needs it)"),
     ):
@@ -1012,6 +1123,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         ap.error("at least one path is required (or use --list-checks)")
     if not args.mysql_version:
         ap.error("--mysql-version is required")
+    if is_mariadb(args.mysql_version):
+        print(f"error: {args.mysql_version!r} is MariaDB, not MySQL. This checker encodes MySQL's "
+              "online-DDL rules, which MariaDB does not share; its verdicts would mislead. "
+              "Review against the MariaDB manual instead.", file=sys.stderr)
+        return 2
     try:
         version = parse_version(args.mysql_version)
     except ValueError as exc:
@@ -1020,9 +1136,10 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     findings: list[Finding] = []
     coverage, _ = version_coverage(version)
-    run_level = version_finding(version, args.paths[0])
-    if run_level:
-        findings.append(run_level)
+    for run_level in (version_input_finding(args.mysql_version, version, args.paths[0]),
+                      version_finding(version, args.paths[0])):
+        if run_level:
+            findings.append(run_level)
 
     files, skipped_formats = iter_files(args.paths)
     # An unread migration carrier is a finding, not a footnote. Printing it while

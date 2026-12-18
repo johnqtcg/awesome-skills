@@ -6,6 +6,8 @@ skill to function correctly.
 """
 
 import pathlib
+import re
+
 import pytest
 
 SKILL_DIR = pathlib.Path(__file__).resolve().parents[2]
@@ -150,6 +152,7 @@ class TestDDLSafetyChecklist:
         assert "lock_wait_timeout" in SKILL_MD
         assert "innodb_lock_wait_timeout" in SKILL_MD
 
+
     def test_backward_compatibility(self):
         lower = SKILL_MD.lower()
         assert "deployment order" in lower or "backward compat" in lower
@@ -158,6 +161,52 @@ class TestDDLSafetyChecklist:
         lower = SKILL_MD.lower()
         assert "reversible" in lower
         assert "irreversible" in lower
+
+
+class TestModifyAttributeRule:
+    def test_section5_quotes_the_manual_and_names_the_evidence(self):
+        item6 = next(ln for ln in SKILL_MD.split("\n") if ln.startswith("6. **Type change"))
+        assert "not carried forward" in item6 and "SHOW CREATE TABLE" in item6, item6
+
+
+class TestMissingContextHasOneRule:
+    """Gate 1, Gate 3 and §4 once gave three bands for the same context-free input:
+    Gate 1 assumed high traffic (axis C UNSAFE), Gate 3 said unknown C is WARN, and
+    §4 told the reviewer to mark items SAFE (assumed)."""
+
+    @staticmethod
+    def _row(first_cell_fragment: str) -> list[str]:
+        for ln in SKILL_MD.split("\n"):
+            if ln.startswith("|") and first_cell_fragment in ln.split("|")[1]:
+                return [c.strip() for c in ln.strip().strip("|").split("|")]
+        raise AssertionError(f"no table row starting with {first_cell_fragment!r}")
+
+    def test_unknown_qps_scores_warn_not_an_assumed_band(self):
+        if_unknown = self._row("Active QPS")[2]
+        assert "WARN" in if_unknown, if_unknown
+        assert not re.search(r"assume\s+high", if_unknown, re.I), (
+            "assuming high traffic makes axis C UNSAFE, contradicting Gate 3's unknown = WARN")
+
+    def test_axis_c_depends_on_whether_writes_block(self):
+        """A guarded INSTANT/LOCK=NONE statement on a hot table is WARN, not UNSAFE."""
+        _, safe, warn, unsafe = self._row("C. Write pressure")
+        assert "LOCK=NONE" in warn and "lock_wait_timeout" in warn, warn
+        assert re.search(r"blocks writes", unsafe), unsafe
+
+    def test_section4_does_not_prescribe_safe_for_unscored_axes(self):
+        hard_rule = next(ln for ln in SKILL_MD.split("\n") if ln.startswith("**Hard rule**"))
+        assert "WARN" in hard_rule, hard_rule
+        assert not re.search(r"mode, mark items as", hard_rule), (
+            "§4 must not tell the reviewer to mark Minimal-mode items SAFE (assumed) wholesale")
+
+    def test_ddl_guard_rule_matches_the_examples(self):
+        """AE-3's RIGHT example and the linter (MM015) require only lock_wait_timeout
+        before DDL; the scorecard must not demand innodb_lock_wait_timeout there."""
+        critical = SKILL_MD.split("### Critical", 1)[1].split("### Standard", 1)[0]
+        guard = next(ln for ln in critical.split("\n") if "Session guards" in ln)
+        assert re.search(r"`lock_wait_timeout`\s+before every DDL", guard), guard
+        assert re.search(r"innodb_lock_wait_timeout`[^;]*backfill", guard), guard
+
 
 
 # ===========================================================================
@@ -170,6 +219,37 @@ class TestExecutionPlan:
     def test_five_phases(self):
         for phase_kw in ["Additive", "Backfill", "App deploy", "Constraint", "Cleanup"]:
             assert phase_kw.lower() in SKILL_MD.lower(), f"missing phase keyword: {phase_kw}"
+
+    @staticmethod
+    def _section6() -> str:
+        return SKILL_MD.split("## §6", 1)[1].split("\n## ", 1)[0]
+
+    def test_dual_write_is_deployed_before_the_backfill(self):
+        """The order of the numbered phases, not the presence of the words.
+
+        Backfill-then-deploy leaves every row updated in between with a stale copy:
+        the backfill predicate `new_col IS NULL` never revisits it, and NOT NULL
+        cannot see it. Both golden fixtures once encoded that order as correct.
+        """
+        phases = re.findall(r"^\d+\.\s+\*\*Phase \d[^\n]*", self._section6(), re.M)
+        assert len(phases) == 5, phases
+        dual = [i for i, p in enumerate(phases) if "dual-write" in p.lower()]
+        fill = [i for i, p in enumerate(phases) if "backfill" in p.lower()]
+        assert dual and fill, phases
+        assert dual[0] < fill[0], (
+            "§6 must deploy dual-write before the backfill phase; found dual-write in phase "
+            f"{dual[0] + 1} and backfill in phase {fill[0] + 1}")
+
+    def test_parity_check_gates_the_read_switch(self):
+        """NOT NULL detects missing values only; stale values need a row-by-row comparison."""
+        blocks = re.findall(r"```sql\n(.*?)```", self._section6(), re.S)
+        # The statement, not the comment above it: a comment that mentions <=> would
+        # satisfy a block-level check after the comparison itself was removed.
+        statements = ["\n".join(ln for ln in b.split("\n") if not ln.lstrip().startswith("--"))
+                      for b in blocks]
+        parity = [st for st in statements
+                  if re.search(r"SELECT\s+COUNT\(\*\)[^;]*\bNOT\s*\([^;]*<=>", st)]
+        assert parity, "§6 must show a NULL-safe (<=>) parity check before reads move"
 
     def test_references_large_table(self):
         assert "large-table-migration.md" in SKILL_MD
@@ -305,9 +385,16 @@ class TestReferenceFiles:
 class TestLineCount:
     """SKILL.md must stay within line budget."""
 
+    # Raised 420 -> 430 on 2026-12-18, deliberately: the dual-write-before-backfill order
+    # with its parity check, the MODIFY attribute rule, and the single missing-context
+    # rule are correctness content that every depth needs, so they cannot move to a
+    # reference that Lite/Standard reviews never load. Raise it again only for the same kind
+    # of reason, and say so here.
+    BUDGET = 430
+
     def test_max_lines(self):
         lines = len(SKILL_MD.splitlines())
-        assert lines <= 420, f"SKILL.md is {lines} lines (budget: 420)"
+        assert lines <= self.BUDGET, f"SKILL.md is {lines} lines (budget: {self.BUDGET})"
 
 
 # ===========================================================================

@@ -103,6 +103,8 @@ VIOLATING_INPUTS: dict[str, tuple[str, str, str]] = {
               " --no-drop-old-table --execute D=d,t=t", "run.sh", "8.0.32"),
     "MM029": (GUARD + "ALTER TABLE t ADD COLUMN c INT, ALGORITHM=INSTANT, LOCK=NONE;",
               "m.sql", "8.0.32"),
+    "MM031": (GUARD + "ALTER TABLE t ADD COLUMN c INT AS (a + 1) STORED, ALGORITHM=INPLACE;",
+              "m.sql", "8.0.32"),
 }
 
 

@@ -20,6 +20,13 @@ ALTER TABLE messages CONVERT TO CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci
   the manual lists `Permits Concurrent DML = No` — so the best case is still
   `ALGORITHM=INPLACE, LOCK=SHARED`, and **writes block for the whole rebuild**. There is no
   `LOCK=NONE` form of this statement on any version; above ~10M rows use gh-ost
+- **The 8.0 manual contradicts itself on the algorithm.** The online-DDL table says
+  `In Place = Yes, Permits Concurrent DML = No`; the same page's syntax example writes
+  `ALGORITHM=INPLACE, LOCK=NONE`; and the *Column Character Set Conversion* page says changes to
+  table or column character sets *"must be performed using `ALGORITHM=COPY`"*. This skill follows
+  the table, and no server has confirmed it yet (`verify_against_server.sh` now probes it). If
+  `INPLACE` is rejected, use `ALGORITHM=COPY, LOCK=SHARED` — writes block either way, so the
+  outage budget does not change
 
 **Right approach:**
 1. Audit all VARCHAR columns and their indexes for prefix-limit conflicts
@@ -52,6 +59,8 @@ ALTER TABLE orders ADD COLUMN tracking_id VARCHAR(50) DEFAULT NULL, ALGORITHM=IN
 
 -- Statement 2: a data-type change is COPY-only. State it, so the reader sees
 -- that this one blocks writes and needs a window — or gh-ost on a large table.
+-- MODIFY replaces the whole definition: restate every attribute SHOW CREATE TABLE
+-- shows today (DEFAULT, COMMENT, ...), not only the ones you are changing.
 ALTER TABLE orders MODIFY COLUMN amount DECIMAL(12,4) NOT NULL, ALGORITHM=COPY;
 ```
 
@@ -221,9 +230,11 @@ ALTER TABLE order_items
 Stating `ALGORITHM=COPY` explicitly is the point: it documents that this blocks writes for the
 duration and forces a size estimate before anyone runs it.
 
-**Option 3 — large table:** gh-ost cannot migrate a table with **inbound** FKs, but adding an
-*outbound* FK from this table is fine. If `order_items` is itself referenced by other tables, use
-pt-osc with `--alter-foreign-keys-method`.
+**Option 3 — large table:** pt-osc, never gh-ost — gh-ost supports no foreign keys in either
+direction. Run Option 1's orphan check first and require 0: pt-osc copies rows with
+`INSERT LOW_PRIORITY IGNORE` and keeps `foreign_key_checks` on, and `IGNORE` turns the FK violation
+into a warning, so every orphan child row is silently left out of the new table. If `order_items`
+is itself referenced by other tables, add `--alter-foreign-keys-method`.
 
 `DROP FOREIGN KEY` has none of these restrictions — it is INPLACE with `foreign_key_checks` either
 on or off.
@@ -286,11 +297,17 @@ byte count is unchanged.
 
 **Right approach:**
 ```sql
+-- Current definition, copied from SHOW CREATE TABLE users (utf8mb4):
+--   `bio` varchar(255) NOT NULL DEFAULT '' COMMENT 'profile text'
+-- MODIFY replaces the whole definition: restate NOT NULL, DEFAULT and COMMENT,
+-- or they are silently dropped and the column becomes nullable.
 -- Compute the byte widths first:
 --   utf8mb4: n * 4    utf8/utf8mb3: n * 3    latin1: n * 1
--- Both old and new must be <= 255 bytes, or both >= 256 bytes.
+-- Both old and new must be <= 255 bytes, or both >= 256 bytes (here 1020 -> 2000).
 SET SESSION lock_wait_timeout = 3;
-ALTER TABLE users MODIFY COLUMN bio VARCHAR(500), ALGORITHM=INPLACE, LOCK=NONE;
+ALTER TABLE users
+  MODIFY COLUMN bio VARCHAR(500) NOT NULL DEFAULT '' COMMENT 'profile text',
+  ALGORITHM=INPLACE, LOCK=NONE;
 -- If the boundary is crossed, this errors with:
 --   ERROR 0A000: ALGORITHM=INPLACE is not supported. Reason: Cannot change
 --   column type INPLACE. Try ALGORITHM=COPY.
@@ -328,8 +345,8 @@ gh-ost --host=master.db.internal --allow-on-master \
 
 **The same command hides a second problem** whenever it carries
 `--initially-drop-old-table` / `--initially-drop-ghost-table` as if they were defaults. Upstream
-disables them deliberately: the `_old` table from a previous run is often the only surviving copy
-of the pre-migration data. See `large-table-migration.md` §1.3.
+disables them deliberately: the old table a previous run left (`_<table>_del`) is often the only
+surviving copy of the pre-migration data. See `large-table-migration.md` §1.3.
 
 ---
 

@@ -229,6 +229,20 @@ probe "ADD FOREIGN KEY, INPLACE, foreign_key_checks=0" accept "SELECT 1" \
    ALTER TABLE probe_child ADD CONSTRAINT fk_p FOREIGN KEY (p_id)
      REFERENCES probe_parent(id), ALGORITHM=INPLACE, LOCK=NONE"
 
+# COPY-only and write-blocking operations the checker flags (MM031, MM008).
+probe "ADD STORED generated column, ALGORITHM=INPLACE" reject "${BASE}" \
+  "ALTER TABLE probe_t ADD COLUMN legacy_len INT AS (CHAR_LENGTH(legacy)) STORED,
+     ALGORITHM=INPLACE"
+probe "CREATE FULLTEXT INDEX, LOCK=NONE" reject "${BASE}" \
+  "CREATE FULLTEXT INDEX ft_body ON probe_t (body) ALGORITHM=INPLACE LOCK=NONE"
+
+# CONVERT TO CHARACTER SET: the 8.0 online-DDL table says In Place = Yes with
+# concurrent DML = No; the Column Character Set Conversion page says such changes
+# "must be performed using ALGORITHM=COPY". The matrix follows the table. This
+# probe is what settles it: a MISMATCH here means the conversion page was right.
+CHARSET="CREATE TABLE probe_t (id BIGINT NOT NULL PRIMARY KEY,
+           name VARCHAR(20) CHARACTER SET utf8mb3 DEFAULT NULL) ENGINE=InnoDB"
+
 # Partition clauses: 5.7 accepts only DEFAULT; 8.0 accepts INPLACE.
 PART="CREATE TABLE probe_t (id BIGINT NOT NULL, PRIMARY KEY (id)) ENGINE=InnoDB
       PARTITION BY RANGE (id) (PARTITION p0 VALUES LESS THAN (100))"
@@ -240,7 +254,13 @@ if [[ "${SERVER_VERSION}" == 5.7* ]]; then
     "ALTER TABLE probe_t ADD PARTITION (PARTITION p1 VALUES LESS THAN (200))"
   probe "5.7 ALGORITHM=INSTANT is not a valid algorithm" reject "${BASE}" \
     "ALTER TABLE probe_t ADD COLUMN extra INT, ALGORITHM=INSTANT"
+  probe "5.7 CONVERT TO CHARACTER SET, ALGORITHM=INPLACE" reject "${CHARSET}" \
+    "ALTER TABLE probe_t CONVERT TO CHARACTER SET utf8mb4, ALGORITHM=INPLACE"
 else
+  probe "8.0 ALGORITHM=INSTANT with LOCK=NONE" reject "${BASE}" \
+    "ALTER TABLE probe_t ADD COLUMN extra INT, ALGORITHM=INSTANT, LOCK=NONE"
+  probe "8.0 CONVERT TO CHARACTER SET, ALGORITHM=INPLACE, LOCK=SHARED" accept "${CHARSET}" \
+    "ALTER TABLE probe_t CONVERT TO CHARACTER SET utf8mb4, ALGORITHM=INPLACE, LOCK=SHARED"
   probe "8.0 ADD PARTITION (RANGE), ALGORITHM=INPLACE, LOCK=NONE" accept "${PART}" \
     "ALTER TABLE probe_t ADD PARTITION (PARTITION p1 VALUES LESS THAN (200)),
        ALGORITHM=INPLACE, LOCK=NONE"

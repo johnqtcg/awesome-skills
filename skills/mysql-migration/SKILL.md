@@ -71,11 +71,11 @@ Collect before giving migration advice:
 | **Storage engine** | Only InnoDB supports online DDL | Assume InnoDB; WARN if MyISAM |
 | **Table row count** | Determines safe DDL vs tool-based threshold | Ask, or estimate via `SHOW TABLE STATUS` |
 | **Table data + index size** | Large tables need gh-ost / pt-osc | Ask, or estimate |
-| **Active QPS on table** | High-traffic amplifies MDL contention | Assume high-traffic (conservative) |
+| **Active QPS on table** | High-traffic amplifies MDL contention | Score axis C as **WARN** (Gate 3): unknown is not proof of a cold table, and not grounds for UNSAFE either |
 | **Replication topology** | DDL on source replicates; COPY causes lag | Assume source-replica with GTID |
 | **Maintenance window** | Some operations need low-traffic periods | Assume none (zero-downtime required) |
 | **Migration framework** | Flyway/Liquibase/golang-migrate affect rollback | Detect from project files |
-| **gh-ost / pt-osc version** (only when recommending one) | `--include-triggers` needs gh-ost ≥1.1.8; `--resume`/`--revert` ≥1.1.9; `--attempt-instant-ddl` ≥1.1.6 | Assume no trigger support; recommend pt-osc if the table has triggers |
+| **gh-ost / pt-osc version** (only when recommending one) | `--include-triggers` needs gh-ost ≥1.1.8; `--resume`/`--revert` ≥1.1.8 and only if the first run had `--checkpoint`; `--attempt-instant-ddl` ≥1.1.6 | Assume no trigger support; recommend pt-osc if the table has triggers |
 
 **If database access is available**, run:
 
@@ -85,7 +85,7 @@ SHOW TABLE STATUS WHERE Name = '<table>' \G
 SHOW CREATE TABLE <table> \G
 ```
 
-**STOP**: Cannot determine whether the target is MySQL at all (e.g., migration file has no MySQL-identifiable syntax). Redirect to appropriate skill.
+**STOP**: Cannot determine whether the target is MySQL at all (e.g., migration file has no MySQL-identifiable syntax), or `SELECT VERSION()` says MariaDB, whose online-DDL rules differ. Redirect to appropriate skill.
 
 **PROCEED**: At least MySQL version and table name are known or conservatively assumed. Record all assumptions.
 
@@ -113,14 +113,16 @@ axes and take the **highest** band any axis reaches.
 |------|------|------|--------|
 | **A. Concurrency** — does the server permit concurrent DML? | INSTANT, or INPLACE + `LOCK=NONE` | INPLACE + `LOCK=SHARED` (writes block) | COPY / `LOCK=EXCLUSIVE`, or the algorithm is unknown |
 | **B. Work volume** — does it rewrite the table? | Metadata only, no rebuild | Rebuild under ~1M rows / ~1GB | Rebuild above ~10M rows or ~10GB |
-| **C. Write pressure** — QPS on the table during the window | Low traffic, or a maintenance window exists | Moderate, off-peak reachable | High-traffic with no window; MDL queue would cascade |
+| **C. Write pressure** — QPS on the table × how long writers wait | Low traffic, or a maintenance window exists | Moderate traffic, off-peak reachable; **or** high traffic where the statement permits concurrent DML (INSTANT, or INPLACE + `LOCK=NONE`) and a `lock_wait_timeout` guard bounds the metadata-lock wait | High traffic with no window **and** the statement blocks writes for its duration (`LOCK=SHARED`/`EXCLUSIVE`, COPY); or any DDL on a hot table without a `lock_wait_timeout` guard — the MDL queue would cascade |
 | **D. Replication** — cost on the replica | Metadata event only | Rebuild the replicas can absorb inside the lag SLA | Rebuild exceeding the lag SLA, or 5.7 single-threaded applier on a large table |
 | **E. Reversibility** — see §5.3 | Reversible by a cheap compensating DDL | Reversible with a rebuild, or with bounded data loss | Irreversible without restore (`DROP COLUMN/TABLE`, narrowing type, destructive backfill) |
 
 Row count enters via axis B only, as a proxy for rebuild duration — prefer table size in bytes or a
 timed run on a replica. **Any axis UNSAFE → UNSAFE** (no averaging); **two axes WARN → UNSAFE**
-unless you name the one you mitigated; axis C or D **unknown** counts as WARN, not SAFE — an
-unmeasured hot table is not a cold one.
+unless you name the one you mitigated. An axis you **cannot score** — no size for B, no traffic
+figure for C, no lag SLA for D — counts as **WARN**: an unmeasured hot table is not a cold one, and
+an assumption may neither lower an axis to SAFE nor raise it to UNSAFE. This is the one rule for
+missing context; Gate 1's "If unknown" column and §4 defer to it.
 
 | Band | Required action |
 |------|-----------------|
@@ -159,10 +161,10 @@ When context is incomplete, degrade gracefully — never fabricate information.
 |-------------------|------|-----------------|-------------------|
 | Full (version, size, QPS, replicas) | **Full** | All checklist items, precise recommendations | — |
 | Version + size known, others unknown | **Degraded** | Full checklist with conservative assumptions | Precise lock-time estimates |
-| Only migration SQL, no context | **Minimal** | Static DDL analysis, flag all unknowns | Algorithm version-match, replication assessment |
+| Only migration SQL, no context | **Minimal** | Static DDL analysis, flag all unknowns | Algorithm version-match, replication assessment, an overall SAFE band |
 | No SQL (planning request) | **Planning** | Generate migration plan from requirements | Review existing SQL |
 
-**Hard rule**: Never claim "SAFE" without evidence. In Degraded/Minimal mode, mark items as "SAFE (assumed — verify against production)" and list all assumptions in §9.9 Uncovered Risks.
+**Hard rule**: Never claim "SAFE" without evidence. An axis you could not score is WARN (Gate 3), so a review with no traffic figure cannot reach SAFE overall. Where a single axis is SAFE only under an assumption (for example, the version was assumed to be 5.7), label that axis "SAFE (assumed — verify against production)". List every assumption in §9.9 Uncovered Risks.
 
 ---
 
@@ -205,7 +207,7 @@ Execute every item for each DDL statement. Mark **SAFE** / **WARN** / **UNSAFE**
 
 5. **NOT NULL + DEFAULT safety** — adding NOT NULL to column with existing NULLs → ALTER fails. Use phased approach.
 
-6. **Type change truncation** — narrowing VARCHAR, reducing DECIMAL precision → silent data loss. Widening may change algorithm.
+6. **Type change truncation** — narrowing VARCHAR, reducing DECIMAL precision → silent data loss. Widening may change algorithm. **`MODIFY`/`CHANGE` replace the whole column definition**: *"Attributes present in the original definition but not specified for the new definition are not carried forward."* On `INT UNSIGNED DEFAULT 1 COMMENT 'my column'`, `MODIFY col1 BIGINT` silently drops `UNSIGNED`, `DEFAULT` and `COMMENT`, and an unstated `NOT NULL` turns into nullable. Copy the current definition from `SHOW CREATE TABLE` and change only what you mean to.
 
 7. **FK cascade and algorithm risk** — `ON DELETE CASCADE` on a large parent → uncontrolled write amplification. And `ADD FOREIGN KEY` is **COPY unless `foreign_key_checks=0`**: with checks on the server validates every child row and rebuilds the table; with checks off you get INPLACE but an **unvalidated** constraint. There is no online-and-validated option — see `references/migration-anti-examples.md` AE-13.
 
@@ -213,7 +215,7 @@ Execute every item for each DDL statement. Mark **SAFE** / **WARN** / **UNSAFE**
 
 ### 5.3 Backward Compatibility
 
-9. **Deployment ordering** — column add → schema first, then app; column remove → app first, then schema; column rename → two-phase with dual-write.
+9. **Deployment ordering** — column add → schema first, then app; column remove → app first, then schema; column rename or type change through a new column → dual-write deployed **before** the backfill, parity verified before reads move (§6).
 
 10. **Reversal path** — MySQL DDL **cannot be rolled back**. Every DDL issues an implicit `COMMIT`
     before and after itself, so `ROLLBACK` after a completed `ALTER` does nothing. 8.0's *atomic
@@ -236,7 +238,7 @@ Execute every item for each DDL statement. Mark **SAFE** / **WARN** / **UNSAFE**
 
 ### 5.4 Operational Safety
 
-11. **Session guards** — every migration session MUST set `lock_wait_timeout` and `innodb_lock_wait_timeout` before DDL.
+11. **Session guards** — every DDL session MUST set `lock_wait_timeout` before its first DDL: that is the metadata-lock guard. Sessions that run DML batches (backfills, parity checks) also set `innodb_lock_wait_timeout`, which bounds row-lock waits. It does nothing for a DDL's metadata-lock wait, so it is not a substitute.
 
 12. **Disk space** — COPY needs ~2× table size. gh-ost needs ghost table + binlog backlog.
 
@@ -251,14 +253,21 @@ Execute every item for each DDL statement. Mark **SAFE** / **WARN** / **UNSAFE**
 For non-trivial migrations, decompose into the standard phased pattern:
 
 1. **Phase 1 — Additive schema**: add nullable columns, new indexes (online DDL)
-2. **Phase 2 — Backfill**: populate from existing data in PK-ordered batches (see `references/large-table-migration.md` §4)
-3. **Phase 3 — App deploy**: deploy code writing to both old and new schema
-4. **Phase 4 — Constraints**: add NOT NULL, UNIQUE, or FK after backfill verified
-5. **Phase 5 — Cleanup** (separate release): drop old columns, remove dual-write
+2. **Phase 2 — App deploy (dual-write)**: deploy code that writes the old **and** the new schema on every insert and update. Reads stay on the old schema
+3. **Phase 3 — Backfill, then verify parity**: only once dual-write is live everywhere, populate the rows written before it in PK-ordered batches (see `references/large-table-migration.md` §4); then prove old and new agree on **every** row before anything reads the new schema
+4. **Phase 4 — Switch reads, then constraints**: move reads to the new schema; add NOT NULL, UNIQUE, or FK
+5. **Phase 5 — Cleanup** (separate release): stop writing the old schema, drop old columns
+
+**Why dual-write comes first.** Backfill first, and every row the old code *updates* before the deploy keeps a stale copy that the `new_col IS NULL` backfill predicate never revisits and Phase 4's `NOT NULL` cannot see. Only a parity check catches it (for a derived column, compare against the backfill's expression):
+
+```sql
+-- Must return 0 before reads move; <=> counts NULL on either side as a mismatch. Batch by PK on a large table.
+SELECT COUNT(*) FROM orders WHERE NOT (total_amount <=> total_price);
+```
 
 Each phase requires: **Pre-condition** → **SQL** (with session guards) → **Validation** → **Rollback** → **Go/No-go criteria**.
 
-For tables >10M rows requiring COPY, use gh-ost (default) or pt-osc (if inbound FKs). Details in `references/large-table-migration.md`.
+For tables >10M rows requiring COPY, use gh-ost (default), or pt-osc when the table has a foreign key in either direction or the change adds one — gh-ost supports none. Details in `references/large-table-migration.md`.
 
 ---
 
@@ -321,7 +330,7 @@ AE-7 through AE-17 in `references/migration-anti-examples.md`: partition-clause 
 
 - [ ] Algorithm explicitly specified for every ALTER TABLE (`ALGORITHM=INSTANT|INPLACE|COPY`), **or**
       the statement is a partition clause where the matrix says only `DEFAULT` is accepted
-- [ ] Session guards set before every DDL (`lock_wait_timeout`, `innodb_lock_wait_timeout`)
+- [ ] Session guards: `lock_wait_timeout` before every DDL; `innodb_lock_wait_timeout` as well on every backfill / DML-batch session
 - [ ] Every phase names its reversal path from the §5.3-10 table (abort / compensating DDL / app
       revert / roll forward / restore), with SQL where SQL can actually restore state and an
       explicit backup + retention plan where it cannot
@@ -411,10 +420,10 @@ python3 scripts/lint_migration.py --mysql-version 8.0.29 path/to/migration.sql  
 python3 scripts/lint_migration.py --list-checks   # add --format json for machine output
 ```
 
-29 checks: INSTANT version gates and its **LOCK=DEFAULT-only** rule (MM029), never-INSTANT operations, partition-clause algorithm support, `LOCK=NONE` on write-blocking operations, `ADD FOREIGN KEY` + `foreign_key_checks`, VARCHAR byte-boundary crossing, `IF [NOT] EXISTS` on ALTER, stored-program-only loops, `sql_log_bin`, gh-ost/pt-osc flag misuse, version-correct replication and lock-inspection statements, an unverified target version (MM028), and unread migration carriers (MM030).
+30 checks: INSTANT version gates and its **LOCK=DEFAULT-only** rule (MM029), never-INSTANT operations, partition-clause algorithm support, `LOCK=NONE` on write-blocking operations (`CREATE … INDEX` included), `INPLACE` on COPY-only operations (MM031), `ADD FOREIGN KEY` + `foreign_key_checks`, VARCHAR byte-boundary crossing, `IF [NOT] EXISTS` on ALTER, stored-program-only loops, `sql_log_bin`, gh-ost/pt-osc flag misuse, version-correct replication and lock-inspection statements, an unverified or patch-less target version (MM028), and unread migration carriers (MM030). A MariaDB version string is refused (exit 2), not linted with MySQL rules.
 
 Directory mode reads `.sql`, `.ddl`, `.mysql`, `.md`, `.sh`, `.bash`. A file named explicitly is scanned as SQL only if its extension is **unknown**; a known-unparseable carrier (Liquibase XML/YAML/JSON, Go/Java/Python) becomes an **MM030 finding whether named explicitly or found in a directory** — naming it does not make it parseable, and scanning it as SQL reports "clean" about DDL masked inside string values. `--fail-on warning` therefore refuses any input whose DDL nobody read.
 
-**Use it as evidence, not as the review.** It reads statements, not your database, so it cannot decide whether a `MODIFY` changes the type or only nullability (compare `SHOW CREATE TABLE`), the VARCHAR band without both widths, or risk axes B–D. A clean run means "nothing here is rejected outright" — not that the migration is safe.
+**Use it as evidence, not as the review.** It reads statements, not your database, so it cannot decide whether a `MODIFY` changes the type or only nullability, or silently drops an attribute the column has today (compare `SHOW CREATE TABLE`), the VARCHAR band without both widths, or risk axes B–D. A clean run means "none of the rejections it knows how to recognise is present" — not that the server will accept every statement, and not that the migration is safe.
 
 Three companions, all opt-in: `verify_against_server.sh` runs representative ALTERs against a real (disposable) server and reports any matrix claim it contradicts; `mutation_sweep.py` reintroduces each historical defect and requires the suite to catch it; `run_model_eval.py` grades with-skill vs without-skill responses on a deterministic rubric.

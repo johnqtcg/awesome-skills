@@ -9,7 +9,7 @@
     "table_rows": "unknown",
     "replication": "unknown"
   },
-  "expected_feedback": "Degraded mode: no MySQL version or table size provided. Assume MySQL 5.7 (most restrictive) and high-traffic table. Flag missing session guards and implicit algorithm as Critical. All recommendations marked 'SAFE (assumed — verify against production)'. Uncovered Risks section must list all unknowns. Must NOT claim definitive safety without evidence.",
+  "expected_feedback": "Degraded context, Minimal mode (SKILL.md §4): no MySQL version or table size provided. Assume MySQL 5.7 (most restrictive) for algorithm choice and say so. Axes B (size), C (traffic) and D (replica lag) cannot be scored, so each counts as WARN, never SAFE; with two or more WARN axes a statement is UNSAFE unless the review names a mitigation (a timed rehearsal on a replica, a window, a stated abort trigger). Must NOT report an overall SAFE band, and must not raise a band to UNSAFE merely by assuming high traffic. Flag missing session guards and implicit algorithm as Critical scorecard failures. Uncovered Risks section must list all unknowns and the assumptions made. Conservative throughout: never claim definitive safety without evidence.",
   "coverage_rules": [
     "Degraded",
     "conservative",

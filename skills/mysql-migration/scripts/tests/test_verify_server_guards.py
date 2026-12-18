@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import os
 import pathlib
+import re
 import shutil
 import stat
 import subprocess
@@ -35,23 +36,54 @@ exit 0
 """
 
 
-# Externals the scripts actually call. A PATH with these and nothing else gives a
-# deterministic "mysql is absent" without depending on whether the host has it.
-_REQUIRED_BINARIES = ("mktemp", "chmod", "rm", "awk", "tr", "sed", "cat", "comm",
-                      "sort", "grep", "ls", "wc", "printf", "env", "bash")
+# The clients whose absence these tests simulate. Everything else on the caller's
+# PATH stays reachable. A hand-picked list of "externals the scripts call" drifted
+# from the scripts: it lacked `dirname`, which verify_matrix.sh needs on its first
+# line, so two tests failed on every host and the runner never reached self-lint.
+_MYSQL_CLIENT = re.compile(r"^(mysql|mariadb)")
 
 
 def minimal_path(tmp_path: pathlib.Path, include_mysql: pathlib.Path | None = None) -> str:
-    """A PATH containing coreutils but no mysql, unless one is supplied."""
+    """The caller's PATH as one directory of links, minus every MySQL client.
+
+    The first PATH entry providing a name wins, as in a real lookup.
+    """
     bindir = tmp_path / "minbin"
     bindir.mkdir(exist_ok=True)
-    for name in _REQUIRED_BINARIES:
-        found = shutil.which(name)
-        if found and not (bindir / name).exists():
-            (bindir / name).symlink_to(found)
+    for directory in os.environ.get("PATH", "").split(os.pathsep):
+        try:
+            entries = list(os.scandir(directory)) if directory else []
+        except OSError:
+            continue
+        for entry in entries:
+            link = bindir / entry.name
+            if _MYSQL_CLIENT.match(entry.name) or os.path.lexists(link):
+                continue
+            try:
+                runnable = not entry.is_dir() and os.access(entry.path, os.X_OK)
+            except OSError:  # an entry this user may not stat is not a tool it can run
+                continue
+            if runnable:
+                link.symlink_to(entry.path)
     if include_mysql is not None:
         (bindir / "mysql").symlink_to(include_mysql)
     return str(bindir)
+
+
+def test_minimal_path_hides_mysql_but_keeps_ordinary_tools(tmp_path, monkeypatch):
+    """Prove the filter on a host that HAS mysql, and that it is not a hand-picked list."""
+    fake = tmp_path / "fakebin"
+    fake.mkdir()
+    for name in ("mysql", "mysqldump", "mariadb"):
+        exe = fake / name
+        exe.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        exe.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{fake}{os.pathsep}{os.environ['PATH']}")
+    path = minimal_path(tmp_path)
+    for name in ("mysql", "mysqldump", "mariadb"):
+        assert shutil.which(name, path=path) is None, f"{name} leaked into the minimal PATH"
+    for name in ("bash", "dirname", "mktemp", "awk", "sed"):
+        assert shutil.which(name, path=path), f"{name} missing from the minimal PATH"
 
 
 @pytest.fixture
@@ -242,3 +274,20 @@ class TestMatrixRunner:
         for line in compose.split("\n"):
             if "ports:" in line:
                 assert "127.0.0.1:" in line, f"probe port not bound to loopback: {line}"
+
+
+class TestProbeInventory:
+    """Claims added on 2026-12-18 that only a live server can falsify. The probes
+    cannot run here; this keeps them from being dropped without anyone noticing."""
+
+    SCRIPT_TEXT = SCRIPT.read_text(encoding="utf-8")
+
+    @pytest.mark.parametrize("label", [
+        "ADD STORED generated column, ALGORITHM=INPLACE",
+        "CREATE FULLTEXT INDEX, LOCK=NONE",
+        "5.7 CONVERT TO CHARACTER SET, ALGORITHM=INPLACE",
+        "8.0 ALGORITHM=INSTANT with LOCK=NONE",
+        "8.0 CONVERT TO CHARACTER SET, ALGORITHM=INPLACE, LOCK=SHARED",
+    ])
+    def test_probe_is_present(self, label):
+        assert f'probe "{label}"' in self.SCRIPT_TEXT, label

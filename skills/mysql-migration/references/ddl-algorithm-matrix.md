@@ -98,7 +98,7 @@ table size. *Online is not the same as free.*
 | Operation | 5.7 best | 8.0 / 8.4 best | LOCK=NONE? | Rebuilds? | Notes |
 |-----------|----------|----------------|:----------:|:---------:|-------|
 | `DEFAULT CHARACTER SET = …` (declare) | INPLACE | INPLACE | Yes | Only if new encoding differs | Changes the table default for *future* columns |
-| `CONVERT TO CHARACTER SET …` (rewrite) | **COPY** | INPLACE | **No — SHARED** | Yes | 5.7: `In Place = No`. 8.0: in place but **writes block**. See `migration-anti-examples.md` AE-7 |
+| `CONVERT TO CHARACTER SET …` (rewrite) | **COPY** | INPLACE | **No — SHARED** | Yes | 5.7: `In Place = No`. 8.0: in place but **writes block** — per the online-DDL table, which the manual's charset-conversion page contradicts (AE-7). See `migration-anti-examples.md` AE-7 |
 | Change ROW_FORMAT | INPLACE | INPLACE | Yes | Yes | INSTANT can never change ROW_FORMAT |
 | Change KEY_BLOCK_SIZE | INPLACE | INPLACE | Yes | Yes | |
 | `OPTIMIZE TABLE` / null rebuild / `FORCE` | INPLACE | INPLACE | Yes | Yes | `OPTIMIZE TABLE` is its own statement — it takes no `ALGORITHM=` clause |
@@ -226,7 +226,8 @@ There is no "online **and** validated" path. Choose deliberately:
 1. Verify orphans yourself (`LEFT JOIN … WHERE parent.id IS NULL`), then take the INPLACE path and
    accept an unvalidated constraint; **or**
 2. Accept COPY in a maintenance window; **or**
-3. Use gh-ost/pt-osc — note gh-ost cannot migrate a table with **inbound** FKs.
+3. Use pt-osc after the orphan check returns 0 — gh-ost supports no FKs in either direction, and
+   pt-osc's `INSERT … IGNORE` row copy silently drops orphan child rows instead of failing.
 
 `DROP FOREIGN KEY` has no such restriction; it is INPLACE either way.
 

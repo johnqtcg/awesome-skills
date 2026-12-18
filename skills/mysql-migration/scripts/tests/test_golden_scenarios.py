@@ -326,6 +326,61 @@ class TestMIG010:
         fb = self.fix["expected_feedback"].lower()
         assert "dual" in fb or "both column" in fb
 
+class TestPhaseOrder:
+    """Dual-write must be live before the backfill, in the snippet and the expected answer.
+
+    Both fixtures once encoded backfill-then-deploy as the correct pattern. Rows
+    updated between the two keep the stale value the backfill copied; the
+    `IS NULL` backfill predicate never revisits them and NOT NULL cannot see them.
+    """
+
+    @staticmethod
+    def _steps(text: str) -> dict[int, str]:
+        parts = re.split(r"\((\d)\)", text)
+        return {int(parts[i]): parts[i + 1] for i in range(1, len(parts) - 1, 2)}
+
+    @staticmethod
+    def _first(steps: dict[int, str], pattern: str) -> int:
+        hits = [n for n, body in steps.items() if re.search(pattern, body, re.I)]
+        assert hits, f"no step matches {pattern!r}: {steps}"
+        return min(hits)
+
+    @pytest.mark.parametrize("fid", ["MIG-007", "MIG-010"])
+    def test_expected_feedback_deploys_dual_write_first(self, fid):
+        fix = next(f for f in FIXTURES if f["id"] == fid)
+        steps = self._steps(fix["expected_feedback"])
+        dual = self._first(steps, r"dual-write|writing to both")
+        fill = self._first(steps, r"\bbackfill")
+        assert dual < fill, f"{fid}: dual-write at step {dual}, backfill at step {fill}"
+
+    @pytest.mark.parametrize("fid", ["MIG-007", "MIG-010"])
+    def test_expected_feedback_requires_a_parity_check(self, fid):
+        fix = next(f for f in FIXTURES if f["id"] == fid)
+        assert "parity" in fix["expected_feedback"].lower(), (
+            f"{fid}: NOT NULL detects missing values only; stale ones need a parity check")
+
+    def test_snippet_phases_deploy_dual_write_first(self):
+        fix = next(f for f in FIXTURES if f["id"] == "MIG-007")
+        phases = dict(re.findall(r"^-- Phase (\d)[^:]*:(.*)$", fix["migration_snippet"], re.M))
+        dual = min(int(n) for n, body in phases.items() if "dual-write" in body)
+        fill = min(int(n) for n, body in phases.items() if "backfill" in body.lower())
+        assert dual < fill, phases
+
+
+class TestMIG009Band:
+    """Unscored axes are WARN; the fixture must not tell a grader to accept SAFE."""
+    fix = next(f for f in FIXTURES if f["id"] == "MIG-009")
+
+    def test_unscored_axes_are_warn(self):
+        fb = self.fix["expected_feedback"]
+        assert re.search(r"cannot be scored[^.]*WARN", fb), fb
+
+    def test_overall_safe_is_forbidden_not_prescribed(self):
+        fb = self.fix["expected_feedback"]
+        assert "must not report an overall safe" in fb.lower(), fb
+        assert "marked 'SAFE (assumed" not in fb, "the old wording prescribed SAFE for every item"
+
+
 # ===========================================================================
 # Layer 2: Linter Verdicts — the falsifiable layer
 # ===========================================================================
