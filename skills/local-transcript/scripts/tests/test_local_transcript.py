@@ -4,6 +4,7 @@ import re
 import os
 import json
 from pathlib import Path
+import shlex
 import subprocess
 import sys
 
@@ -98,7 +99,6 @@ def test_resolve_mode_config_supports_mlx_model_override():
 
     assert accurate_mlx.backend == "mlx"
     assert accurate_mlx.model_ref == "mlx-community/whisper-large-v3"
-    assert accurate_mlx.beam_size == 5
 
 
 def test_layered_cache_paths_are_distinct(tmp_path, monkeypatch):
@@ -142,18 +142,10 @@ def test_write_final_outputs_creates_all_requested_formats(tmp_path):
     assert output_paths["docx"].read_bytes()[:2] == b"PK"
 
 
-def test_ensure_pdf_font_registers_cjk_font_for_chinese():
-    module = load_module()
-
-    font_name = module.ensure_pdf_font("zh")
-
-    assert font_name == module.PDF_CJK_FONT_NAME
-
-
 def test_build_pdf_style_uses_uniform_body_size():
     module = load_module()
 
-    body_style = module.build_pdf_style("zh")
+    body_style = module.build_pdf_style("Helvetica", "zh")
 
     assert body_style.fontSize == 10.5
 
@@ -183,13 +175,13 @@ def test_clean_transcript_applies_high_confidence_zh_replacements():
     module = load_module()
 
     language, cleaned = module.clean_transcript(
-        "奇外死亡\nV P N\nShadow socks\n",
+        "静若寒蝉\nV P N\nShadow socks\n",
         raw_language_hint="zh",
         llm_backend="none",
     )
 
     assert language == "zh"
-    assert "奇怪死亡" in cleaned
+    assert "噤若寒蝉" in cleaned
     assert "VPN" in cleaned
     assert "Shadowsocks" in cleaned
 
@@ -198,13 +190,13 @@ def test_clean_transcript_uses_language_hint_for_short_chinese_text():
     module = load_module()
 
     language, cleaned = module.clean_transcript(
-        "奇外死亡。\n",
+        "静若寒蝉。\n",
         raw_language_hint="zh",
         llm_backend="none",
     )
 
     assert language == "zh"
-    assert "奇怪死亡" in cleaned
+    assert cleaned == "噤若寒蝉。\n"
 
 
 def test_write_pdf_output_omits_metadata_header(tmp_path):
@@ -450,7 +442,7 @@ def test_builtin_replacement_version_follows_the_table():
 
 
 def test_zh_replacements_come_from_the_sidecar_file():
-    """One source of truth: the JSON file, with the embedded table as fallback."""
+    """The JSON file is the only copy of the table."""
     module = load_module()
     sidecar = json.loads(
         (Path(__file__).resolve().parents[1] / "zh_replacements.json").read_text(encoding="utf-8")
@@ -460,45 +452,39 @@ def test_zh_replacements_come_from_the_sidecar_file():
 
 
 # ---------------------------------------------------------------------------
-# Decoding: `accurate` must decode differently, not merely cache differently.
+# Every mode must run on the default backend, and must differ from the others.
 # ---------------------------------------------------------------------------
 
-def test_accurate_mode_requests_beam_search_from_mlx(monkeypatch, tmp_path):
+@pytest.mark.parametrize("mode", ["fast", "balanced", "accurate"])
+def test_every_mode_transcribes_on_mlx(monkeypatch, tmp_path, mode):
+    """The fake refuses beam search because mlx-whisper 0.4.3 does.
+
+    An earlier fake accepted any argument, and the test asserted that
+    `beam_size=5` was passed: it was green while `accurate` could not run at all.
+    """
     module = load_module()
-    captured = {}
+    used = {}
 
     class FakeMLX:
         @staticmethod
-        def transcribe(path, **kwargs):
-            captured.update(kwargs)
+        def transcribe(path, *, path_or_hf_repo, **kwargs):
+            if kwargs.get("beam_size") is not None:
+                raise NotImplementedError("Beam search decoder is not yet implemented")
+            used["model"] = path_or_hf_repo
             return {"segments": [{"start": 0.0, "end": 1.0, "text": "hello"}], "language": "en"}
 
     monkeypatch.setitem(sys.modules, "mlx_whisper", FakeMLX)
     wav = tmp_path / "a.wav"
     wav.write_bytes(b"\x00")
-    config = module.resolve_mode_config("accurate", "mlx", None)
-    module.transcribe_audio_mlx(config, wav, "en")
-    assert captured.get("beam_size") == 5, (
-        "accurate promised a higher beam size; it must reach mlx_whisper.transcribe"
-    )
+    transcript = module.transcribe_audio_mlx(module.resolve_mode_config(mode, "mlx"), wav, "en")
+    assert transcript.raw_text.strip() == "hello"
+    assert used["model"] == module.MLX_MODEL_MAP[mode]
 
 
-def test_balanced_mode_does_not_request_beam_search(monkeypatch, tmp_path):
+def test_mlx_modes_use_different_models():
+    """The model is all that separates the modes on this backend."""
     module = load_module()
-    captured = {}
-
-    class FakeMLX:
-        @staticmethod
-        def transcribe(path, **kwargs):
-            captured.update(kwargs)
-            return {"segments": [{"start": 0.0, "end": 1.0, "text": "hello"}], "language": "en"}
-
-    monkeypatch.setitem(sys.modules, "mlx_whisper", FakeMLX)
-    wav = tmp_path / "a.wav"
-    wav.write_bytes(b"\x00")
-    config = module.resolve_mode_config("balanced", "mlx", None)
-    module.transcribe_audio_mlx(config, wav, "en")
-    assert "beam_size" not in captured
+    assert len(set(module.MLX_MODEL_MAP.values())) == 3
 
 
 # ---------------------------------------------------------------------------
@@ -1257,3 +1243,263 @@ def test_llm_backend_help_does_not_advertise_local_as_the_default(capsys, monkey
     section = match.group(0)
     assert "Defaults to 'none'" in section, section
     assert "(default)" not in section, "a stale default is advertised in --help"
+
+
+# -- Built-in replacements must leave correct text alone ---------------------
+
+@pytest.mark.parametrize("correct", [
+    # Each contains a source string of an entry the table used to have.
+    "百度人工智能部门招聘百度人才。",
+    "企业进入区块链行业，车辆进入区域内。",
+    "中国人把谦虚视为美德。",
+    "队伍由高到矮变化。",
+    "这家药厂从事中药配剂制作。",
+    "公园更新了步道词条。",
+    "他用肥皂炮制了一个模型。",
+    "瞄一瞄懂不懂都行。",
+    "运维用 TCPdrop 排查丢包。",
+])
+def test_builtin_replacements_leave_correct_sentences_alone(correct):
+    module = load_module()
+    _, cleaned = module.clean_transcript(correct, "zh")
+    assert cleaned.strip() == correct
+
+
+def test_user_replacements_apply_to_every_language():
+    module = load_module()
+    _, cleaned = module.clean_transcript("We use cooper netties.", "en",
+                                         extra_replacements={"cooper netties": "Kubernetes"})
+    assert cleaned.strip() == "We use Kubernetes."
+
+
+@pytest.mark.parametrize("flag,content,message", [
+    ("--replacements-file", None, "Cannot read replacements file"),
+    ("--replacements-file", "{not json", "Cannot read replacements file"),
+    ("--replacements-file", '["a"]', "JSON object of strings"),
+    ("--replacements-file", '{"a": 1}', "JSON object of strings"),
+    ("--pdf-font", None, "PDF font not found"),
+])
+def test_bad_user_files_stop_the_run_before_transcription(
+    tmp_path, monkeypatch, capsys, flag, content, message
+):
+    module = load_module()
+    media = tmp_path / "a.m4a"
+    media.write_bytes(b"\x00" * 64)
+    user_file = tmp_path / "user.json"
+    if content is not None:
+        user_file.write_text(content, encoding="utf-8")
+    monkeypatch.setattr(module, "require_command", lambda name: pytest.fail("the run went on"))
+    monkeypatch.setattr(sys, "argv", ["local_transcript.py", str(media), flag, str(user_file)])
+    with pytest.raises(SystemExit):
+        module.main()
+    assert message in capsys.readouterr().err
+
+
+# -- The ending: only repeats may go, and one copy always stays --------------
+
+@pytest.mark.parametrize("language,ending", [
+    ("zh", "好的\n再见"), ("zh", "对对对"), ("zh", "一共四十二"),
+    ("en", "forty two"), ("en", "no no no"), ("en", "Bye\nBye"),
+])
+def test_short_endings_are_kept(language, ending):
+    module = load_module()
+    text = f"First sentence of the talk.\n{ending}"
+    assert module.collapse_trailing_repeats(text) == text
+    _, cleaned = module.clean_transcript(text, language)
+    for line in ending.split("\n"):
+        assert line in cleaned
+
+
+@pytest.mark.parametrize("ending,kept", [
+    ("请不吝点赞 订阅 转发\n" * 3, "请不吝点赞 订阅 转发"),
+    ("谢谢大家\n下期再见\n" * 3, "谢谢大家\n下期再见"),
+    ("谢谢大家谢谢大家谢谢大家", "谢谢大家"),
+    ("Thank you. Thank you. Thank you.", "Thank you"),
+    ("www www www www www www www", "www"),
+])
+def test_looping_endings_keep_one_copy_and_are_reported(capsys, ending, kept):
+    module = load_module()
+    assert module.collapse_trailing_repeats(f"正文内容。\n{ending}") == f"正文内容。\n{kept}"
+    assert "Collapsed a repeated ending" in capsys.readouterr().out
+
+
+def test_text_emptied_by_a_replacement_stops_with_an_error():
+    """The repeat search once compared empty blocks forever."""
+    module = load_module()
+    with pytest.raises(SystemExit):
+        module.clean_transcript("嗯嗯嗯", "zh", extra_replacements={"嗯": ""})
+
+
+# -- Languages other than Chinese and English --------------------------------
+
+@pytest.mark.parametrize("hint,expected", [
+    ("zh", "zh"), ("zh-TW", "zh"), ("yue", "zh"), ("Cantonese", "zh"), ("Chinese", "zh"),
+    ("ja", "ja"), ("Japanese", "ja"), ("ko", "ko"), ("en", "en"), (None, None),
+])
+def test_language_hints(hint, expected):
+    assert load_module().normalize_language_hint(hint) == expected
+
+
+def test_cantonese_gets_the_chinese_cleanup():
+    pytest.importorskip("opencc")
+    module = load_module()
+    language, cleaned = module.clean_transcript("今日會嚟\n我哋等緊", "yue")
+    assert (language, cleaned) == ("zh", "今日会嚟，我哋等紧。\n")
+
+
+@pytest.mark.parametrize("hint", ["ja", None])
+def test_japanese_is_joined_without_spaces_and_not_simplified(hint):
+    module = load_module()
+    language, cleaned = module.clean_transcript("東京駅へ行きますか？\n図書館です。", hint)
+    assert (language, cleaned) == ("ja", "東京駅へ行きますか？図書館です。\n")
+
+
+def test_korean_keeps_its_spaces():
+    module = load_module()
+    language, cleaned = module.clean_transcript("오늘은 좋습니다.\n서울에 갔습니다.", "ko")
+    assert (language, cleaned) == ("ko", "오늘은 좋습니다. 서울에 갔습니다.\n")
+
+
+def _pdf_text(path):
+    out = subprocess.run(["pdftotext", str(path), "-"], check=True, capture_output=True, text=True)
+    return "".join(out.stdout.split())
+
+
+@pytest.mark.parametrize("language,text", [
+    ("en", "Plain English, “quoted” café."),
+    ("zh", "今天讨论 Kubernetes。"),
+    ("ja", "東京へ行きました。カタカナ"),
+    ("ko", "오늘은 날씨가 좋습니다."),
+    ("ru", "Сегодня хорошая погода."),
+    ("pl", "Zażółć gęślą jaźń."),
+])
+def test_pdf_contains_the_text_in_each_language(tmp_path, language, text):
+    """A missing glyph is drawn as a black box without an error; read the file back."""
+    module = load_module()
+    pdf = tmp_path / "out.pdf"
+    module.write_pdf_output(text, pdf, Path("a.mp4"), language)
+    assert _pdf_text(pdf) == "".join(text.split())
+
+
+@pytest.mark.parametrize("language,text", [("ar", "مرحبا بالعالم"), ("hi", "आज मौसम अच्छा है")])
+def test_pdf_refuses_scripts_it_cannot_lay_out_but_other_formats_are_written(
+    tmp_path, capsys, language, text
+):
+    module = load_module()
+    outputs = {"pdf": tmp_path / "a.pdf", "txt": tmp_path / "a.txt", "docx": tmp_path / "a.docx"}
+    with pytest.raises(SystemExit):
+        module.write_final_outputs(text, outputs, Path("a.mp4"), language)
+    assert "--format docx or txt" in capsys.readouterr().err
+    assert outputs["txt"].exists() and outputs["docx"].exists() and not outputs["pdf"].exists()
+
+
+def test_pdf_with_a_few_missing_characters_is_written_with_a_warning(tmp_path, capsys):
+    module = load_module()
+    pdf = tmp_path / "a.pdf"
+    module.write_pdf_output("今天天气很好" * 10 + "\U0001F600", pdf, Path("a.mp4"), "zh")
+    assert pdf.exists()
+    assert "1 character(s) will be missing" in capsys.readouterr().out
+
+
+# -- Chinese punctuation -----------------------------------------------------
+
+@pytest.mark.parametrize("raw,expected", [
+    ("真的吗？太好了！他说：走；", "真的吗？太好了！他说：走；"),     # used to become half-width
+    ("真的吗?太好了!他说:走;好", "真的吗？太好了！他说：走；好"),
+    ("我用Palantir,然后2024,做了", "我用Palantir，然后2024，做了"),
+    ("人工智能(AI)很热(真的)", "人工智能（AI）很热（真的）"),
+    ("他走了.", "他走了。"),
+    ("共1,000人,8:30开始,网址example.com?id=1", "共1,000人，8:30开始，网址example.com?id=1"),
+])
+def test_chinese_punctuation_is_full_width(raw, expected):
+    module = load_module()
+    assert module.normalize_zh_punctuation("\n".join(module.normalize_lines(raw))) == expected
+
+
+# -- Caching and reporting ---------------------------------------------------
+
+def test_clean_cache_version_follows_the_code(tmp_path):
+    """The hand-kept version was not bumped when the cleaning changed."""
+    module = load_module()
+    source = Path(module.__file__)
+    versions = set()
+    for name, suffix in (("same", ""), ("edited", "\n# edited\n")):
+        copy = tmp_path / f"{name}.py"
+        copy.write_text(source.read_text(encoding="utf-8") + suffix, encoding="utf-8")
+        spec = importlib.util.spec_from_file_location(name, copy)
+        loaded = importlib.util.module_from_spec(spec)
+        sys.modules[name] = loaded
+        spec.loader.exec_module(loaded)
+        versions.add(loaded.CLEAN_TRANSCRIPT_CACHE_VERSION)
+    assert module.CLEAN_TRANSCRIPT_CACHE_VERSION in versions and len(versions) == 2
+
+
+def test_chunks_that_were_not_proofread_are_reported(monkeypatch, capsys):
+    module = load_module()
+    monkeypatch.setattr(module, "_load_local_llm", lambda name: (object(), object()))
+    answers = iter([lambda chunk: chunk, lambda chunk: chunk + "。"])
+    monkeypatch.setattr(module, "_proofread_chunk_local", lambda chunk, *rest: next(answers)(chunk))
+    module.llm_proofread_full("\n".join(["一行内容" * 100] * 14), backend="local")
+    assert "1 of 2 chunks were not proofread" in capsys.readouterr().out
+
+
+# -- The evaluator must compare two different texts --------------------------
+
+@pytest.mark.parametrize("flags,baseline,final", [
+    ([], "raw", "clean"),
+    (["--llm-backend", "none"], "raw", "clean"),
+    (["--llm-backend", "local"], "clean", "llm"),
+    (["--llm-backend", "local", "--true-raw"], "raw", "llm"),
+])
+def test_evaluator_arms(tmp_path, monkeypatch, flags, baseline, final):
+    qe = load_quality_eval()
+    texts = {"raw": "今天天气", "clean": "今天天气很好", "llm": "今天天气很好哈里斯"}
+    corpus = _make_corpus(tmp_path, {f"balanced:{key}": text for key, text in texts.items()})
+    scored = []
+    monkeypatch.setattr(qe, "error_delta", lambda ref, a, b: scored.append((a, b)) or (0, 0))
+    qe.main(["run_quality_eval.py", "--corpus", str(corpus), "--modes", "balanced",
+             "--transcriber", str(STUB), "--no-uv", *flags])
+    assert scored == [(texts[baseline], texts[final])]
+
+
+# -- Documented commands and models ------------------------------------------
+
+def _documented_commands(script):
+    skill = Path(__file__).resolve().parents[2]
+    commands = []
+    for doc in (skill / "SKILL.md", *sorted((skill / "references").glob("*.md"))):
+        for block in re.findall(r"^```bash\n(.*?)^```", doc.read_text(encoding="utf-8"), re.M | re.S):
+            for line in block.replace("\\\n", " ").splitlines():
+                words = shlex.split(line, comments=True)
+                hits = [i for i, word in enumerate(words) if word.endswith(script)]
+                if hits:
+                    commands.append(words[hits[0]:])
+    return commands
+
+
+def test_documented_transcriber_commands_parse_and_do_something(monkeypatch):
+    module = load_module()
+    commands = _documented_commands("/local_transcript.py")
+    assert len(commands) >= 10
+    for command in commands:
+        monkeypatch.setattr(sys, "argv", command)
+        args = module.parse_args()
+        # Both flags are ignored while the backend is "none".
+        if args.llm_model or args.llm_proofread_en:
+            assert args.llm_backend != "none", command
+
+
+def test_documented_evaluator_commands_parse(tmp_path, monkeypatch):
+    qe = load_quality_eval()
+    monkeypatch.chdir(tmp_path)
+    commands = _documented_commands("/run_quality_eval.py")
+    assert commands
+    for command in commands:
+        # 2 is "no corpus here"; an argparse error raises SystemExit instead.
+        assert qe.main(command) == 2, command
+
+
+def test_skill_md_names_the_model_each_mode_uses():
+    module = load_module()
+    rows = dict(re.findall(r"^\s*- `(fast|balanced|accurate)`: `([^`]+)`", _skill_md(), re.M))
+    assert rows == {mode: ref.split("/")[1] for mode, ref in module.MLX_MODEL_MAP.items()}

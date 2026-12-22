@@ -49,12 +49,21 @@ except ImportError:
     OpenCCConverter = None
 
 
-PDF_CJK_FONT_CANDIDATES = [
+# Tried in order; the first font that has every character in the transcript wins.
+# TrueType outlines only: reportlab cannot embed CFF fonts such as Noto CJK.
+PDF_FONT_CANDIDATES = [
     Path("/System/Library/Fonts/STHeiti Light.ttc"),
     Path("/System/Library/Fonts/STHeiti Medium.ttc"),
     Path("/System/Library/Fonts/Supplemental/Songti.ttc"),
+    Path("/System/Library/Fonts/Supplemental/Arial Unicode.ttf"),
+    Path("/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc"),
+    Path("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"),
 ]
-PDF_CJK_FONT_NAME = "LocalTranscriptCJK"
+# Above this share of missing characters a PDF is unreadable, so refuse to write it.
+PDF_MAX_MISSING_RATIO = 0.05
+# Scripts whose letters must be shaped or reordered (Hebrew, Arabic, Indic,
+# Myanmar, Khmer). reportlab does neither, so having the glyphs is not enough.
+PDF_UNSHAPED_SCRIPTS_RE = re.compile(r"[\u0590-\u0dff\u1000-\u109f\u1780-\u17ff]")
 MODEL_DOWNLOAD_ROOT = Path(
     os.environ.get("LOCAL_TRANSCRIPT_MODELS", "/tmp/local-transcript/models")
 ).expanduser()
@@ -65,7 +74,9 @@ CACHE_ROOT = Path(
 ).expanduser()
 AUDIO_CACHE_VERSION = "2026-03-14-v3"
 RAW_TRANSCRIPT_CACHE_VERSION = "2026-03-14-v3"
-CLEAN_TRANSCRIPT_CACHE_VERSION = "2026-03-14-v11"
+# Derived from this file, so a change to the cleaning code can never be served from
+# an old cache. A hand-kept version was left unchanged when the cleaning changed.
+CLEAN_TRANSCRIPT_CACHE_VERSION = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()[:12]
 # Bump when the proofreading prompt changes: cached cleaned text produced by an
 # older prompt is not interchangeable with new output.
 PROOFREAD_PROMPT_VERSION = "1"
@@ -73,13 +84,30 @@ PROOFREAD_PROMPT_VERSION = "1"
 MLX_LLM_DEFAULT_MODEL = "mlx-community/Qwen2.5-7B-Instruct-4bit"
 MLX_LLM_FAST_MODEL = "mlx-community/Qwen2.5-3B-Instruct-4bit"
 CHINESE_CHAR_RE = re.compile(r"[\u3400-\u9fff]")
+# One phrase and nothing else on the line: 3+ copies, or 6+ when it is under 4
+# characters, because people do say "对对对".
+TRAILING_LOOP_RE = re.compile(
+    r"(?:(?P<short>.{1,3}?)(?!(?<=[A-Za-z])[A-Za-z])(?:[\s,，、。.!！?？]*(?P=short)){5,}"
+    r"|(?P<long>.{4,80}?)(?!(?<=[A-Za-z])[A-Za-z])(?:[\s,，、。.!！?？]*(?P=long)){2,})[\s,，、。.!！?？]*$"
+)
+ZH_FULL_WIDTH = {",": "，", "?": "？", "!": "！", ":": "：", ";": "；"}
+KANA_RE = re.compile(r"[\u3040-\u30ff]")
+# Whisper reports Cantonese as "yue"; `--language` also accepts full names.
+LANGUAGE_ALIASES = {
+    "yue": "zh", "cantonese": "zh", "chinese": "zh", "mandarin": "zh",
+    "japanese": "ja", "english": "en",
+}
+# Written without spaces between words, so segments must not be joined with one.
+UNSPACED_LANGUAGES = {"zh", "ja"}
 TIMESTAMP_RE = re.compile(r"^\s*\[[0-9:\.\-\>\s]+\]\s*")
 DEFAULT_KEEP_TEMP_ARTIFACTS = ("wav", "raw.json")
 
+# The modes differ by model only: mlx-whisper has no beam search. The names are not
+# uniform upstream; `mlx-community/whisper-small` without `-mlx` does not exist.
 MLX_MODEL_MAP = {
-    "fast": "mlx-community/whisper-small",
+    "fast": "mlx-community/whisper-small-mlx",
     "balanced": "mlx-community/whisper-large-v3-turbo",
-    "accurate": "mlx-community/whisper-large-v3-turbo",
+    "accurate": "mlx-community/whisper-large-v3-mlx",
 }
 
 FASTER_WHISPER_MODE_PRESETS: dict[str, dict[str, object]] = {
@@ -122,6 +150,11 @@ FASTER_WHISPER_MODE_PRESETS: dict[str, dict[str, object]] = {
 }
 
 
+def fail(message: str, exit_code: int = 1) -> None:
+    print(f"Error: {message}", file=sys.stderr)
+    raise SystemExit(exit_code)
+
+
 class _NoOpOpenCC:
     def convert(self, text: str) -> str:
         return text
@@ -129,6 +162,7 @@ class _NoOpOpenCC:
 
 def build_opencc_converter() -> object:
     if OpenCCConverter is None:
+        print("  WARNING: opencc is not installed; traditional characters are not converted")
         return _NoOpOpenCC()
     return OpenCCConverter("t2s")
 
@@ -165,48 +199,22 @@ def save_minimal_docx(paragraphs: list[str], output_path: Path) -> None:
         )
         docx_zip.writestr("word/document.xml", "\n".join(document_xml))
 
-_EMBEDDED_ZH_REPLACEMENTS = {
-    # ASR systematic errors: token spacing / casing
-    "V P N": "VPN",
-    "VPM": "VPN",
-    "TCPdrop": "TCP Drop",
-    "Shadow socks": "Shadowsocks",
-    # High-frequency Chinese homophones that Whisper consistently gets wrong
-    "大便车": "搭便车",
-    "配剂制": "配给制",
-    "静若寒蝉": "噤若寒蝉",
-    "肥皂炮": "肥皂泡",
-    "寄入活产": "计入活产",
-    "瞄懂": "秒懂",
-    "虚视": "叙事",
-    "复旧感": "负疚感",
-    "矮变": "癌变",
-    "百度人": "摆渡人",
-    "步道词": "布道词",
-    "古灵测试": "骨龄测试",
-    "进入区": "禁入区",
-    "灿案": "惨案",
-    "奇外死亡": "奇怪死亡",
-}
+
+def load_replacements(path: Path) -> dict[str, str]:
+    """Read a {wrong: right} table; keys starting with "_" are comments."""
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+        fail(f"Cannot read replacements file {path}: {exc}")
+    if not isinstance(raw, dict) or not all(isinstance(v, str) for v in raw.values()):
+        fail(f"Replacements file must be a JSON object of strings: {path}")
+    return {k: v for k, v in raw.items() if k and not k.startswith("_")}
 
 
 def _load_zh_replacements() -> dict[str, str]:
-    """Sidecar JSON is the source of truth; the embedded table is the fallback.
-
-    The two used to be maintained separately and drifted. Loading the file when
-    it is present makes divergence impossible; keeping the embedded copy means
-    the script still works when copied out on its own.
-    """
     sidecar = Path(__file__).resolve().parent / "zh_replacements.json"
-    if sidecar.exists():
-        try:
-            raw = json.loads(sidecar.read_text(encoding="utf-8"))
-            loaded = {k: v for k, v in raw.items() if not k.startswith("_")}
-            if loaded:
-                return loaded
-        except (json.JSONDecodeError, OSError):
-            pass
-    return dict(_EMBEDDED_ZH_REPLACEMENTS)
+    # The script still works when copied out on its own, just without the table.
+    return load_replacements(sidecar) if sidecar.exists() else {}
 
 
 ZH_REPLACEMENTS = _load_zh_replacements()
@@ -219,7 +227,6 @@ BUILTIN_REPLACEMENTS_VERSION = hashlib.sha256(
 EN_REPLACEMENTS = {
     "V P N": "VPN",
     "Shadow socks": "Shadowsocks",
-    "TCPdrop": "TCP Drop",
 }
 
 LLM_PROOFREAD_PROMPT = """\
@@ -348,13 +355,13 @@ def parse_args() -> argparse.Namespace:
         "--replacements-file",
         help="Path to a JSON file with additional {wrong: correct} replacements to apply.",
     )
+    parser.add_argument(
+        "--pdf-font",
+        help="Path to a TrueType font (.ttf/.ttc) for PDF output, when no built-in "
+             "candidate covers the transcript's language.",
+    )
     parser.add_argument("--keep-temp", action="store_true", help="Keep intermediate files for debugging")
     return parser.parse_args()
-
-
-def fail(message: str, exit_code: int = 1) -> None:
-    print(f"Error: {message}", file=sys.stderr)
-    raise SystemExit(exit_code)
 
 
 def require_command(name: str) -> str:
@@ -397,7 +404,7 @@ def resolve_mode_config(mode: str, backend: str, model_path: str | None = None) 
             backend="mlx",
             model_ref=model_ref,
             compute_type="float16",
-            beam_size=5 if mode == "accurate" else 1,
+            beam_size=1,
             best_of=1,
             condition_on_previous_text=False,
             vad_filter=False,
@@ -666,7 +673,8 @@ def transcribe_audio_mlx(mode_config: ModeConfig, wav_path: Path, language_hint:
 
     try:
         import mlx.core as mx
-        mx.metal.set_cache_limit(512 * 1024 * 1024)
+        set_cache_limit = getattr(mx, "set_cache_limit", None) or mx.metal.set_cache_limit
+        set_cache_limit(512 * 1024 * 1024)
     except Exception:
         pass
 
@@ -674,21 +682,8 @@ def transcribe_audio_mlx(mode_config: ModeConfig, wav_path: Path, language_hint:
     t0 = time.time()
 
     try:
-        # `beam_size` and `best_of` reach DecodingOptions through
-        # transcribe(**decode_options). Without them `accurate` decoded exactly
-        # like `balanced` — same model, greedy search — and differed only in its
-        # cache key, while SKILL.md promised a higher beam size.
-        # beam_size applies at temperature 0; best_of covers the temperature
-        # fallbacks, so both are needed for the setting to hold across retries.
-        decode_options: dict[str, object] = {}
-        if mode_config.beam_size and mode_config.beam_size > 1:
-            decode_options["beam_size"] = mode_config.beam_size
-            decode_options["best_of"] = max(mode_config.beam_size, mode_config.best_of)
-        elif mode_config.best_of and mode_config.best_of > 1:
-            decode_options["best_of"] = mode_config.best_of
-        if decode_options:
-            print(f"  mlx-whisper: decoding with {decode_options}")
-
+        # Do not pass `beam_size`: mlx-whisper accepts the argument and then raises
+        # "Beam search decoder is not yet implemented" (checked on 0.4.3).
         result = mlx_whisper.transcribe(
             str(wav_path),
             path_or_hf_repo=mode_config.model_ref,
@@ -696,7 +691,6 @@ def transcribe_audio_mlx(mode_config: ModeConfig, wav_path: Path, language_hint:
             word_timestamps=False,
             fp16=True,
             condition_on_previous_text=False,
-            **decode_options,
         )
     except Exception as exc:
         fail(f"mlx-whisper transcription failed: {exc}")
@@ -1100,6 +1094,7 @@ def llm_proofread_full(
     print(f"  LLM proofreading ({backend}): {len(chunks)} chunks (~{CHUNK_SIZE} chars each)")
     t0 = time.time()
     proofread_chunks: list[str] = []
+    unchanged = 0
 
     for i, chunk in enumerate(chunks):
         print(f"    chunk {i + 1}/{len(chunks)} ({len(chunk)} chars) ...", end=" ", flush=True)
@@ -1112,6 +1107,8 @@ def llm_proofread_full(
             corrected = _proofread_chunk_claude(chunk, original_contexts[i], title_hint)
 
         proofread_chunks.append(corrected)
+        # The chunk functions return the very object they were given when they give up.
+        unchanged += corrected is chunk
         print("done")
 
     if model_obj is not None:
@@ -1124,6 +1121,8 @@ def llm_proofread_full(
 
     elapsed = time.time() - t0
     print(f"  LLM proofreading completed in {elapsed:.1f}s")
+    if unchanged:
+        print(f"  WARNING: {unchanged} of {len(chunks)} chunks were not proofread; original text kept")
     return "\n".join(proofread_chunks)
 
 
@@ -1131,8 +1130,16 @@ def llm_proofread_full(
 # Text cleaning pipeline
 # ---------------------------------------------------------------------------
 
+def normalize_width(text: str) -> str:
+    """NFKC, except for full-width punctuation, which Chinese and Japanese need."""
+    folded = re.sub(
+        r"[^，！？：；（）～…]+", lambda m: unicodedata.normalize("NFKC", m.group()), text
+    )
+    return unicodedata.normalize("NFC", folded)
+
+
 def normalize_lines(text: str) -> list[str]:
-    normalized = unicodedata.normalize("NFKC", text.replace("\r\n", "\n"))
+    normalized = normalize_width(text.replace("\r\n", "\n"))
     lines = []
     for raw_line in normalized.splitlines():
         line = TIMESTAMP_RE.sub("", raw_line).strip()
@@ -1145,12 +1152,11 @@ def normalize_lines(text: str) -> list[str]:
 
 
 def normalize_language_hint(language_hint: str | None) -> str | None:
+    """Whisper code or name -> "zh" for any Chinese, otherwise the code itself."""
     if not language_hint:
         return None
-    lowered = language_hint.strip().lower()
-    if lowered.startswith("zh"):
-        return "zh"
-    return "non-zh"
+    base = re.split(r"[-_]", language_hint.strip().lower())[0]
+    return LANGUAGE_ALIASES.get(base, base)
 
 
 def infer_language(lines: list[str], language_hint: str | None = None) -> str:
@@ -1158,6 +1164,9 @@ def infer_language(lines: list[str], language_hint: str | None = None) -> str:
     if normalized_hint is not None:
         return normalized_hint
     joined = "".join(lines)
+    # Japanese is full of Chinese characters, so look for kana first.
+    if len(KANA_RE.findall(joined)) > len(joined) // 10:
+        return "ja"
     chinese_chars = len(CHINESE_CHAR_RE.findall(joined))
     if chinese_chars >= max(20, len(joined) // 10):
         return "zh"
@@ -1171,15 +1180,21 @@ def apply_replacements(text: str, replacements: dict[str, str]) -> str:
 
 
 def normalize_zh_punctuation(text: str) -> str:
-    # A halfwidth comma after a CJK character is a Chinese comma whatever
-    # follows it. The old both-sides lookaround only fired between two CJK
-    # characters, so it skipped ",Palantir" and — worse — the ",，" pair,
-    # because U+FF0C sits outside the range the lookahead demanded.
-    text = re.sub(r"(?<=[\u3400-\u9fff]),", "，", text)
-    text = re.sub(r"(?<=[\u3400-\u9fff])\.(?=[\u3400-\u9fff])", "。", text)
+    """Use full-width marks wherever a half-width one touches Chinese text.
+
+    One Chinese neighbour is enough ("Palantir,然后"). Marks between Latin letters
+    or digits are left alone: 1,000 / 8:30 / example.com?id=1.
+    """
+    zh = r"[\u3400-\u9fff《》「」『』“”（）]"
+    text = re.sub(
+        rf"(?<={zh})[,?!:;]|[,?!:;](?={zh})", lambda m: ZH_FULL_WIDTH[m.group()], text
+    )
+    text = re.sub(rf"(?<={zh})\.(?![A-Za-z0-9.])", "。", text)
+    text = re.sub(rf"(?<={zh})\(([^()]*)\)|\(([^()]*{zh}[^()]*)\)",
+                  lambda m: f"（{m.group(1) or m.group(2) or ''}）", text)
     # Collapse duplicates left behind by a mixed-width join. Repeated
     # full-width punctuation is never intentional in a transcript.
-    text = re.sub(r"，{2,}", "，", text)
+    text = re.sub(r"，[，,]+|,，+", "，", text)
     text = re.sub(r"。{2,}", "。", text)
     text = re.sub(r"[，、]。", "。", text)
     text = re.sub(r"《\s+", "《", text)
@@ -1187,19 +1202,28 @@ def normalize_zh_punctuation(text: str) -> str:
     return text
 
 
+def sentence_end_re(language: str) -> re.Pattern[str]:
+    if language in UNSPACED_LANGUAGES:
+        return re.compile(r"[。！？!?…]$")
+    # Includes the Arabic/Urdu and Hindi marks.
+    return re.compile(r"[.!?…؟۔।]$")
+
+
 def join_lines(lines: list[str], language: str) -> list[str]:
     sentences: list[str] = []
     current = ""
-    terminal_re = re.compile(r"[。！？!?…]$") if language == "zh" else re.compile(r"[.!?…]$")
-    soft_limit = 90 if language == "zh" else 180
+    unspaced = language in UNSPACED_LANGUAGES
+    comma = "、" if language == "ja" else "，"
+    terminal_re = sentence_end_re(language)
+    soft_limit = 90 if unspaced else 180
 
     for line in lines:
-        if language == "zh":
+        if unspaced:
             if current:
                 # Halfwidth marks count as punctuation too: without them a
                 # line ending in "," was treated as unpunctuated and got a
                 # second, full-width comma appended — the ",，" artifact.
-                separator = "" if re.search(r"[，。！？；：、,.!?;:]$", current) else "，"
+                separator = "" if re.search(r"[，。！？；：、…,.!?;:]$", current) else comma
                 current = f"{current}{separator}{line}"
             else:
                 current = line
@@ -1226,13 +1250,12 @@ def paragraphize(sentences: list[str], language: str) -> str:
     paragraphs: list[str] = []
     current: list[str] = []
     current_len = 0
-    paragraph_limit = 260 if language == "zh" else 700
-    sentence_limit = 4 if language == "zh" else 5
+    unspaced = language in UNSPACED_LANGUAGES
+    paragraph_limit = 260 if unspaced else 700
+    sentence_limit = 4 if unspaced else 5
     hard_limit = paragraph_limit * PARAGRAPH_HARD_RATIO
-    joiner = "" if language == "zh" else " "
-    terminal_re = (
-        re.compile(r"[。！？!?…]$") if language == "zh" else re.compile(r"[.!?…]$")
-    )
+    joiner = "" if unspaced else " "
+    terminal_re = sentence_end_re(language)
 
     for sentence in sentences:
         current.append(sentence)
@@ -1247,7 +1270,7 @@ def paragraphize(sentences: list[str], language: str) -> str:
         paragraphs.append(joiner.join(current).strip())
     # Only the very last paragraph may be given a terminator: the document
     # ends there, so nothing is being split in two.
-    if paragraphs and language == "zh" and not re.search(r"[。！？!?…]$", paragraphs[-1]):
+    if paragraphs and unspaced and not terminal_re.search(paragraphs[-1]):
         paragraphs[-1] += "。"
     return "\n\n".join(paragraphs).strip() + "\n"
 
@@ -1360,24 +1383,33 @@ def unify_proper_nouns(
     return text, applied
 
 
-def strip_trailing_garbage(text: str) -> str:
-    """Remove repetitive trailing patterns commonly produced by ASR on credits/silence."""
-    lines = text.rstrip().split("\n")
-    while lines:
-        last = lines[-1].strip()
-        if not last:
-            lines.pop()
-            continue
-        words = last.split()
-        if len(words) >= 4:
-            unique = set(w.lower() for w in words)
-            if len(unique) <= max(2, len(words) // 10):
-                lines.pop()
-                continue
-        if len(last) < 10 and not re.search(r"[.!?。！？…]$", last):
-            lines.pop()
-            continue
-        break
+def collapse_trailing_repeats(text: str) -> str:
+    """Reduce a looping ending to one copy.
+
+    Whisper loops on credits and silence. Only a repeat is evidence of that: a
+    short last line is usually what the speaker said, so nothing is removed by
+    length, one copy always stays, and what was dropped is printed.
+    """
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    dropped = 0
+    # A block of 1-4 lines said three or more times in a row at the end.
+    for size in range(1, min(4, len(lines)) + 1):
+        block = lines[-size:]
+        copies = 1
+        while lines[-size * (copies + 1):len(lines) - size * copies] == block:
+            copies += 1
+        if copies >= 3:
+            lines = lines[:len(lines) - size * (copies - 1)]
+            dropped = size * (copies - 1)
+            break
+    # The same loop inside the last line.
+    if lines:
+        looped = TRAILING_LOOP_RE.match(lines[-1])
+        if looped:
+            lines[-1] = looped.group("long") or looped.group("short")
+            dropped += 1
+    if dropped:
+        print(f"  Collapsed a repeated ending to one copy: {lines[-1][:60]!r}")
     return "\n".join(lines)
 
 
@@ -1396,7 +1428,7 @@ def clean_transcript(
     language = infer_language(lines, raw_language_hint)
     joined_text = "\n".join(lines)
 
-    replacements = dict(ZH_REPLACEMENTS)
+    replacements = dict(ZH_REPLACEMENTS if language == "zh" else EN_REPLACEMENTS)
     if extra_replacements:
         replacements.update(extra_replacements)
 
@@ -1417,7 +1449,9 @@ def clean_transcript(
         if unify_names:
             joined_text, _ = unify_proper_nouns(joined_text)
     else:
-        joined_text = apply_replacements(joined_text, EN_REPLACEMENTS)
+        if language not in UNSPACED_LANGUAGES:
+            joined_text = unicodedata.normalize("NFKC", joined_text)
+        joined_text = apply_replacements(joined_text, replacements)
         if llm_proofread_en and llm_backend != "none":
             print("  Running LLM proofreading for English transcript ...")
             joined_text = llm_proofread_full(
@@ -1426,7 +1460,7 @@ def clean_transcript(
                 asr_mode=asr_mode,
             )
 
-    joined_text = strip_trailing_garbage(joined_text)
+    joined_text = collapse_trailing_repeats(joined_text)
     cleaned_lines = normalize_lines(joined_text)
     sentences = join_lines(cleaned_lines, language)
     final_text = paragraphize(sentences, language)
@@ -1447,39 +1481,74 @@ def write_txt_output(final_text: str, output_path: Path) -> None:
     output_path.write_text(final_text, encoding="utf-8")
 
 
-def ensure_pdf_font(language: str) -> str:
-    if language != "zh":
-        return "Helvetica"
-    if PDF_CJK_FONT_NAME in pdfmetrics.getRegisteredFontNames():
-        return PDF_CJK_FONT_NAME
-    for font_path in PDF_CJK_FONT_CANDIDATES:
+def missing_characters(font: TTFont, text: str) -> list[str]:
+    """Characters of `text` this font cannot show correctly, repeats included."""
+    glyphs = font.face.charToGlyph
+    return [
+        c for c in text
+        if not c.isspace() and (ord(c) not in glyphs or PDF_UNSHAPED_SCRIPTS_RE.match(c))
+    ]
+
+
+def ensure_pdf_font(text: str, language: str, pdf_font: str | None = None) -> str:
+    """Register and return a font that covers `text`, or stop.
+
+    reportlab draws a missing glyph as a black box without any error, so
+    coverage has to be checked against the actual transcript.
+    """
+    if pdf_font:
+        candidates = [Path(pdf_font).expanduser()]
+    else:
+        try:
+            text.encode("cp1252")
+            return "Helvetica"
+        except UnicodeEncodeError:
+            pass
+        # CJK fonts draw Cyrillic and Greek at full width; try them last there.
+        candidates = PDF_FONT_CANDIDATES if language in UNSPACED_LANGUAGES else PDF_FONT_CANDIDATES[::-1]
+
+    best: tuple[list[str], TTFont] | None = None
+    for font_path in candidates:
         if not font_path.exists():
             continue
         try:
-            pdfmetrics.registerFont(TTFont(PDF_CJK_FONT_NAME, str(font_path)))
-            return PDF_CJK_FONT_NAME
-        except Exception:
+            font = TTFont(f"LocalTranscript-{font_path.stem.replace(' ', '')}", str(font_path))
+        except Exception as exc:
+            print(f"  PDF font skipped: {font_path} ({exc})")
             continue
-    fail(
-        "No supported Chinese PDF font found. Tried: "
-        + ", ".join(str(p) for p in PDF_CJK_FONT_CANDIDATES)
-    )
+        missing = missing_characters(font, text)
+        if best is None or len(missing) < len(best[0]):
+            best = (missing, font)
+        if not missing:
+            break
+    advice = "Use --format docx or txt, or pass --pdf-font with a TrueType font that covers the language."
+    if best is None:
+        fail(f"No usable PDF font found. Tried: {', '.join(map(str, candidates))}. {advice}")
+    missing, font = best
+    sample = " ".join(sorted(set(missing))[:10])
+    if len(missing) > PDF_MAX_MISSING_RATIO * len("".join(text.split())):
+        fail(f"No PDF font can show this transcript (for example: {sample}). {advice}")
+    if missing:
+        print(f"  WARNING: {len(missing)} character(s) will be missing from the PDF: {sample}")
+    pdfmetrics.registerFont(font)
+    return font.fontName
 
 
-def build_pdf_style(language: str) -> ParagraphStyle:
-    styles = getSampleStyleSheet()
-    font_name = ensure_pdf_font(language)
+def build_pdf_style(font_name: str, language: str) -> ParagraphStyle:
     return ParagraphStyle(
         "TranscriptBody",
-        parent=styles["BodyText"],
+        parent=getSampleStyleSheet()["BodyText"],
         fontName=font_name,
         fontSize=10.5,
-        leading=16 if language == "zh" else 14,
+        leading=16 if language in UNSPACED_LANGUAGES else 14,
     )
 
 
-def write_pdf_output(final_text: str, output_path: Path, input_path: Path, language: str) -> None:
-    body_style = build_pdf_style(language)
+def write_pdf_output(
+    final_text: str, output_path: Path, input_path: Path, language: str,
+    pdf_font: str | None = None,
+) -> None:
+    body_style = build_pdf_style(ensure_pdf_font(final_text, language, pdf_font), language)
     doc = SimpleDocTemplate(str(output_path), pagesize=LETTER)
     story = []
     for paragraph in split_paragraphs(final_text):
@@ -1501,13 +1570,15 @@ def write_docx_output(final_text: str, output_path: Path, input_path: Path, lang
 
 def write_final_outputs(
     final_text: str, output_paths: dict[str, Path], input_path: Path, language: str,
+    pdf_font: str | None = None,
 ) -> None:
-    for fmt, output_path in output_paths.items():
+    # PDF last: it is the only format that can refuse a language.
+    for fmt, output_path in sorted(output_paths.items(), key=lambda item: item[0] == "pdf"):
         output_path.parent.mkdir(parents=True, exist_ok=True)
         if fmt == "txt":
             write_txt_output(final_text, output_path)
         elif fmt == "pdf":
-            write_pdf_output(final_text, output_path, input_path, language)
+            write_pdf_output(final_text, output_path, input_path, language, pdf_font)
         elif fmt == "docx":
             write_docx_output(final_text, output_path, input_path, language)
         else:
@@ -1542,6 +1613,16 @@ def main() -> None:
     if not input_path.is_file():
         fail(f"Input path is not a file: {input_path}")
 
+    # Read before the slow part: a typo in a path should not cost a transcription.
+    # The contents are also part of the clean cache key.
+    extra_replacements = None
+    if args.replacements_file:
+        rpath = Path(args.replacements_file).expanduser().resolve()
+        extra_replacements = load_replacements(rpath)
+        print(f"  Loaded {len(extra_replacements)} extra replacements from {rpath}")
+    if args.pdf_font and not Path(args.pdf_font).expanduser().is_file():
+        fail(f"PDF font not found: {args.pdf_font}")
+
     ffmpeg = require_command("ffmpeg")
     formats = normalize_formats(args.formats)
     mode_config = resolve_mode_config(args.mode, args.backend, args.model_path)
@@ -1569,19 +1650,6 @@ def main() -> None:
         raw_transcript = transcribe_audio(mode_config, audio_cache_path, language_hint)
         save_raw_transcript_cache(raw_cache_path, raw_transcript)
         raw_status = "miss"
-
-    # The replacements file is read BEFORE the cache lookup: its contents are
-    # part of the cache identity, so resolving the key without them would let a
-    # changed table return the previous cleaning.
-    extra_replacements = None
-    if args.replacements_file:
-        rpath = Path(args.replacements_file).expanduser().resolve()
-        if rpath.exists():
-            raw = json.loads(rpath.read_text(encoding="utf-8"))
-            extra_replacements = {k: v for k, v in raw.items() if not k.startswith("_")}
-            print(f"  Loaded {len(extra_replacements)} extra replacements from {rpath}")
-        else:
-            print(f"  WARNING: replacements file not found: {rpath}")
 
     unify_names = args.unify_names
     clean_identity = build_clean_identity(
@@ -1616,7 +1684,7 @@ def main() -> None:
         print(f"  Raw ASR text written to {raw_out}")
 
     print("Step 4: Writing output files ...")
-    write_final_outputs(final_text, output_paths, input_path, language)
+    write_final_outputs(final_text, output_paths, input_path, language, args.pdf_font)
     maybe_preserve_debug_artifacts(args.keep_temp, output_paths, audio_cache_path, raw_cache_path)
 
     total_elapsed = time.time() - total_t0
@@ -1634,7 +1702,7 @@ def main() -> None:
     if not proofread_ran:
         skip_reason = (
             "disabled" if llm_backend == "none"
-            else "not enabled for English (pass --llm-proofread-en)"
+            else "not enabled for this language (pass --llm-proofread-en)"
         )
         print(f"LLM proofreading: none ({skip_reason})")
     elif llm_backend == "local":

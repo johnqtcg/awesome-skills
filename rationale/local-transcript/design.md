@@ -113,9 +113,9 @@ This is a direct design choice because "transcribe this" is not only a processin
 - `reportlab`,
 - `python-docx`,
 - optionally the `claude` CLI,
-- and CJK font availability for Chinese PDF output.
+- and a PDF font that has the transcript's characters.
 
-The value of this design is that it makes dependency requirements explicit and moves as much failure as possible earlier. Transcription tasks tend to be expensive in runtime, so discovering that `ffmpeg` is missing halfway through is costly. The implementation is layered, though: system-level prerequisites surface early, Python dependencies such as `mlx-whisper`, `mlx-lm`, and `faster-whisper` are loaded and validated only when their execution paths are entered, the `claude` CLI is an optional backend that currently degrades at runtime, and Chinese PDF font availability is checked when PDF writing happens. So the most accurate description is "dependency requirements are explicit; early checks happen where possible; branch-specific dependencies are validated on the path that needs them."
+The value of this design is that it makes dependency requirements explicit and moves as much failure as possible earlier. Transcription tasks tend to be expensive in runtime, so discovering that `ffmpeg` is missing halfway through is costly. The implementation is layered, though: system-level prerequisites surface early, Python dependencies such as `mlx-whisper`, `mlx-lm`, and `faster-whisper` are loaded and validated only when their execution paths are entered, the optional `claude` backend stops the run if its CLI is missing, and the PDF font is chosen when the PDF is written, after the other formats, because only then is the text known. Files the user names (`--replacements-file`, `--pdf-font`) are checked before transcription starts. So the most accurate description is "dependency requirements are explicit; early checks happen where possible; branch-specific dependencies are validated on the path that needs them."
 
 ### 4.4 The Default Backend Is `mlx` vs. a More General CPU Path
 
@@ -145,6 +145,8 @@ The key point here is that the main user decision in transcription is usually no
 
 Fixed presets hide unnecessary tuning complexity while still preserving understandable behavior differences. That makes delivery more stable and reduces trial-and-error.
 
+**Revised 2026-12-22.** On `mlx` the presets now differ only in the model: `whisper-small-mlx`, `whisper-large-v3-turbo`, `whisper-large-v3-mlx`. `accurate` used to be the turbo model with `beam_size=5`, but `mlx-whisper` 0.4.3 has no beam search and raises an error, so the mode never ran on the default backend. `fast` named a repository that does not exist. The suite was green because its fake ASR library accepted any argument, and one test even asserted that the beam size was passed. The fake now refuses beam search as the real library does, and an opt-in live test transcribes a real clip in every mode. Whether `accurate` is more accurate than `balanced` on real recordings is still unmeasured.
+
 ### 4.6 Three-Layer Caching Is a Core Engineering Choice
 
 `local-transcript` caches three layers:
@@ -159,7 +161,7 @@ This is especially important because transcription workflows naturally have high
 - then later ask for `pdf`,
 - or rerun the same transcription request for the same input.
 
-What the current script supports most clearly is reusing work for identical inputs and avoiding repeated audio extraction or ASR for format-only re-exports. It does not expose a standalone "refresh clean layer only" path, and the clean-cache key is not modeled around every cleanup option change. So the design should be understood as "reduce repeated work substantially" rather than "any stage can be rerun independently at will."
+What the current script supports most clearly is reusing work for identical inputs and avoiding repeated audio extraction or ASR for format-only re-exports. It does not expose a standalone "refresh clean layer only" path. The clean-cache key covers every cleanup option, the contents of a replacements file, and a hash of the script itself; the hand-kept version it replaces had not been raised when the cleaning code changed, so old text could be returned. So the design should be understood as "reduce repeated work substantially" rather than "any stage can be rerun independently at will."
 
 ### 4.7 Chinese Cleanup Is Designed as a Multi-Layer Pipeline
 
@@ -167,9 +169,9 @@ The Chinese cleanup path in `local-transcript` is deliberately layered:
 
 1. simplified-Chinese conversion,
 2. deterministic replacements,
-3. contextual LLM proofreading,
-4. post-LLM safety replacements,
-5. proper-noun unification.
+3. full-width punctuation,
+4. contextual LLM proofreading, followed by steps 2 and 3 again (opt-in),
+5. proper-noun unification (opt-in).
 
 This works well because Chinese transcription errors are not all the same kind of error:
 
@@ -188,7 +190,11 @@ The design value is that it separates two error families:
 - universal, cross-video Whisper bugs,
 - video-specific, domain-specific, or contextual mistakes.
 
-The first family is best handled by deterministic replacement because it is almost free and highly reliable. The second family needs LLM context. In the evaluation, examples such as `大便车` → `搭便车` and `配剂制` → `配给制` show the value of the rule-based layer, while the document-wide consistency around "哈萨尼" shows why contextual correction and post-processing still matter.
+The first family is best handled by deterministic replacement because it is almost free and highly reliable. The second family needs context, from an LLM or from the user.
+
+**Revised 2026-12-22.** The built-in table had 19 entries and now has 3. Replacement is plain substring matching, so an entry damages every correct sentence that happens to contain it. Most entries came from single videos and did exactly that: `百度人` → `摆渡人` turned `百度人工智能` into `摆渡人工智能`, `进入区` → `禁入区` broke `进入区块链`, and `虚视` → `叙事` broke `谦虚视为`. An entry may stay only if it cannot occur inside correct text. Corrections for one video or topic, including the `大便车` and `配剂制` examples from the evaluation, belong in a `--replacements-file`, where the user has decided that they fit.
+
+The same principle, not damaging correct text in order to fix wrong text, changed two more rules. The ending is no longer trimmed by length, which silently removed real last words such as "再见" or "forty two"; only a repeated ending is reduced, to one copy, and the run log says so. And punctuation is no longer turned into half-width by Unicode normalisation.
 
 ### 4.9 LLM Proofreading Is Opt-In (revised 2026-08-02)
 
@@ -276,7 +282,7 @@ Combining the current `SKILL.md`, script behavior, and the evaluation report, th
 |--------------|----------------------|------------------|
 | Raw ASR output is not reusable | End-to-end workflow + final export | Produces directly usable document artifacts |
 | Apple Silicon performance is wasted | Default `mlx` backend | Improves both speed and quality |
-| Chinese homophone and semantic errors remain | Deterministic replacements + LLM proofreading | Raises Chinese transcript accuracy systematically |
+| Chinese homophone and semantic errors remain | A small safe replacement table, a user replacements file, opt-in LLM proofreading | Fixes known errors without damaging correct text |
 | Simplified/traditional and punctuation are inconsistent | OpenCC + punctuation normalization | Makes output more natural for Chinese reading |
 | The same proper noun appears under many spellings | Proper-noun unification | Improves document-wide consistency |
 | Rerun cost is too high | Three-layer audio/raw/clean cache | Reduces rerun cost for repeated execution of the same input and for format re-exports |
@@ -295,7 +301,9 @@ This is the most important positioning difference in the skill. Its target is th
 
 ### 6.3 Its Chinese Cleanup Pipeline Is Unusually Complete
 
-Simplified conversion, deterministic replacements, LLM proofreading, post-LLM safety, and proper-noun unification form a very clear layered system.
+Simplified conversion, deterministic replacements, and punctuation always run; LLM proofreading and proper-noun unification are separate opt-in layers.
+
+Other languages take a simpler path. Cantonese is treated as Chinese, Japanese is joined without spaces, and the rest keep their spaces. For PDF output, reportlab draws a missing glyph as a black box without an error, so the font is chosen by checking it against the transcript, and a PDF that would be unreadable is refused.
 
 ### 6.4 Its Layered Cache Matches Real Repeat-Use Workflows
 
@@ -323,7 +331,7 @@ The evaluation differences were not limited to typo correction. They also covere
 
 ## 8. Conclusion
 
-The real strength of `local-transcript` is not that it can run Whisper locally once. It is that it systematizes the engineering judgments most often skipped in local transcription work: confirm the output format and dependencies first, choose the right ASR backend and mode, reduce rerun cost through layered cache reuse, then upgrade the raw recognition result into a finished transcript through simplified conversion, deterministic replacements, LLM proofreading, and proper-noun normalization, and finally explain the whole execution through structured output.
+The real strength of `local-transcript` is not that it can run Whisper locally once. It is that it systematizes the engineering judgments most often skipped in local transcription work: confirm the output format and dependencies first, choose the right ASR backend and mode, reduce rerun cost through layered cache reuse, then upgrade the raw recognition result into a finished transcript through simplified conversion, deterministic replacements, and optional LLM proofreading and proper-noun unification, and finally explain the whole execution through structured output.
 
 From a design perspective, the skill embodies a clear principle: **high-quality transcription is not just "recognize the words"; it is making the words fast enough, accurate enough, clean enough, and repeatable enough to become stable document output.** That is why it is especially well suited to Chinese local-media transcription and finished transcript delivery.
 
@@ -333,7 +341,7 @@ This document should be updated when:
 
 - the Workflow, Format Resolution Gate, Dependency Gate, Default Behavior, Cleaning Rules, or Output Contract in `skills/local-transcript/SKILL.md` change,
 - the default backend, mode presets, cache versions, LLM proofreading logic, proper-noun unification logic, output exporters, or dependency list in `skills/local-transcript/scripts/local_transcript.py` change,
-- key rules in `skills/local-transcript/scripts/zh_replacements.json` or the script's built-in replacement table change,
+- key rules in `skills/local-transcript/scripts/zh_replacements.json` change,
 - key supporting conclusions in `evaluate/local-transcript-skill-eval-report.md` or `evaluate/local-transcript-skill-eval-report.zh-CN.md` change.
 
 Review quarterly; review immediately if the backend default strategy, Chinese cleanup pipeline, or caching mechanism of `local-transcript` changes substantially.

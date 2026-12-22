@@ -1,33 +1,28 @@
 #!/usr/bin/env python3
 """Stand-in for local_transcript.py, used to exercise the quality evaluator.
 
-The evaluator's orchestration — argv construction, aggregation, regression
-detection, the summary — is the part that actually runs, and it cannot be
-covered by testing the CER function. This stub makes it runnable without audio,
-an ASR model or an LLM: it writes a canned transcript chosen by mode and by
-whether proofreading was disabled.
+Makes the evaluator's orchestration runnable without audio, an ASR model or an
+LLM, by writing canned text. Arguments go through the real script's own parser,
+so a flag it would reject, or a default that changes there, shows up here. (An
+earlier copy of the flags treated "no flag" as "proofread", which hid that the
+evaluator was comparing two identical runs.)
 
-It deliberately accepts exactly the flags the real transcriber accepts, so an
-evaluator that builds a command the real script would reject also fails here.
+Canned keys: "<mode>:raw" (--emit-raw-asr), "<mode>:clean" (no LLM) and
+"<mode>:llm" (with an LLM).
 """
 
-import argparse
 import json
 import pathlib
+import sys
 
-parser = argparse.ArgumentParser()
-parser.add_argument("input")
-parser.add_argument("--mode", default="balanced")
-parser.add_argument("--format", default="txt")
-parser.add_argument("--output", required=True)
-parser.add_argument("--no-llm-proofread", action="store_true")
-parser.add_argument("--language", default=None)
-parser.add_argument("--backend", default=None)
-parser.add_argument("--llm-backend", default=None)
-parser.add_argument("--llm-model", default=None)
-args = parser.parse_args()
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
+import local_transcript  # noqa: E402
 
-table = pathlib.Path(args.input).with_suffix(".stub.json")
-canned = json.loads(table.read_text(encoding="utf-8"))
-key = f"{args.mode}:{'raw' if args.no_llm_proofread else 'clean'}"
-pathlib.Path(args.output).write_text(canned[key], encoding="utf-8")
+args = local_transcript.parse_args()
+canned = json.loads(pathlib.Path(args.input).with_suffix(".stub.json").read_text(encoding="utf-8"))
+llm = args.llm_backend != "none" and not args.no_llm_proofread
+pathlib.Path(args.output).write_text(
+    canned[f"{args.mode}:{'llm' if llm else 'clean'}"], encoding="utf-8"
+)
+if args.emit_raw_asr:
+    pathlib.Path(args.emit_raw_asr).write_text(canned[f"{args.mode}:raw"], encoding="utf-8")

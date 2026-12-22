@@ -4,6 +4,8 @@
 > Evaluation date: 2026-03-14
 > Target: `local-transcript`
 
+> **Update, 2026-12-22.** The skill changed after this evaluation, and the evaluation was not re-run; the scores below describe the 2026-03-14 version. LLM proofreading is now off by default, so a default run no longer performs the corrections credited to it here. The built-in replacement table was cut from 19 entries to 3, because entries such as `百度人` → `摆渡人` also damaged correct text (`百度人工智能`); `大便车` and `配剂制` now need a `--replacements-file`. Proper-noun unification is opt-in (`--unify-names`). The `fast` and `accurate` modes failed on the default backend and have new models; this report describes no run of either.
+
 ---
 
 `local-transcript` is a local media transcription skill for turning audio and video files into cleaned final transcripts in `txt`, `pdf`, or `docx` form. Its three main strengths are: a practical end-to-end pipeline that combines fast local ASR with LLM proofreading instead of stopping at raw recognition output; Chinese-focused cleanup such as Simplified Chinese conversion, punctuation normalization, paragraphing, and proper-noun consistency; and real deliverables suitable for reuse, rather than intermediate transcripts that still require heavy manual editing.

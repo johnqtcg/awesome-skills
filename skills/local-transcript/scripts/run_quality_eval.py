@@ -1,29 +1,26 @@
 #!/usr/bin/env python3
 """Measure transcription quality against a hand-checked reference corpus.
 
-Everything in `scripts/tests/` proves the wiring: that `accurate` really asks for
-beam search, that a changed configuration really gets a different cache key, that
-a hallucinating chunk is really rejected. None of it proves the thing a user
-cares about — that `accurate` transcribes *better* than `balanced`, or that LLM
-proofreading removes more errors than it introduces.
+The regression suite checks the wiring with canned text. It cannot say whether
+`accurate` transcribes *better* than `balanced`, or whether a cleaning step
+removes more errors than it introduces. This does, given audio and a reference.
 
-This does, given audio and a human reference. Per mode it reports:
+Two texts are scored per sample and mode:
 
-* CER against the reference — character error rate, the standard metric for
-  Chinese ASR, since Chinese has no word boundaries to align on. Aggregated
-  across samples as total edit distance over total reference length, so a long
-  file cannot be outvoted by a short one.
-* proper-noun recall for terms the manifest marks as must-get-right, scored
-  before and after proofreading. A pass that lowers CER while corrupting names
-  is a regression, and is reported as one.
-* errors the proofreading pass *introduced*, by scoring two texts separately.
+* by default, the raw ASR text (`--emit-raw-asr`) against the final transcript,
+  which measures the cleaning every run gets;
+* with `--llm-backend local|claude`, the transcript without the LLM against the
+  one with it, which isolates what proofreading adds. `--true-raw` keeps the raw
+  ASR text as the baseline here too.
 
-The comparison is **baseline vs proofread**, not raw-ASR vs proofread. The
-baseline is produced with `--no-llm-proofread`, which still applies OpenCC
-conversion, deterministic replacements, punctuation normalisation and
-re-segmentation — it is the pipeline minus the LLM, which is the increment worth
-isolating. Pass `--true-raw` to score the untouched ASR output instead, using the
-transcriber's `--emit-raw-asr`.
+Reported for both:
+
+* CER, the character error rate, the standard metric for Chinese ASR since
+  Chinese has no word boundaries to align on. Aggregated as total edit distance
+  over total reference length, so a short file does not count as much as a long one.
+* recall of the terms the manifest marks as must-get-right. A pass that lowers
+  CER while corrupting names is reported as a regression.
+* characters the pass fixed and characters it broke, counted separately.
 
 No corpus ships with the skill: audio cannot be committed, and a reference
 transcript is only meaningful next to its audio. Point `--corpus` at your own.
@@ -124,7 +121,7 @@ def matched_reference_positions(reference: str, hypothesis: str) -> set[int]:
 
 
 def error_delta(reference: str, baseline: str, cleaned: str) -> tuple[int, int]:
-    """(fixed, introduced) character counts attributable to proofreading.
+    """(fixed, introduced) character counts between the two texts.
 
     Net CER cannot see a pass that repairs one error and creates another: the
     two cancel and the number is unchanged. Aligning each hypothesis to the
@@ -214,7 +211,8 @@ def run_transcription(
     language: str | None = None,
     passthrough: list[str] | None = None,
 ) -> str:
-    out = workdir / f"{audio.stem}.{mode}.{'baseline' if extra else 'clean'}.txt"
+    arm = "baseline" if "--no-llm-proofread" in extra else "clean"
+    out = workdir / f"{audio.stem}.{mode}.{arm}.txt"
     cmd = build_transcribe_command(
         transcriber, audio, mode, out, extra, use_uv, language, passthrough
     )
@@ -259,20 +257,17 @@ def evaluate(
         terms = entry.get("proper_nouns", [])
         language = entry.get("language")
         for mode in modes:
+            raw_path = workdir / f"{audio.stem}.{mode}.raw.txt"
+            raw_path.unlink(missing_ok=True)
             cleaned = run_transcription(
-                transcriber, audio, mode, [], workdir, use_uv, language, passthrough
+                transcriber, audio, mode,
+                ["--emit-raw-asr", str(raw_path)] if true_raw else [],
+                workdir, use_uv, language, passthrough,
             )
             if true_raw:
-                raw_path = workdir / f"{audio.stem}.{mode}.trueraw.txt"
-                run_transcription(
-                    transcriber, audio, mode,
-                    ["--no-llm-proofread", "--emit-raw-asr", str(raw_path)],
-                    workdir, use_uv, language, passthrough,
-                )
                 if not raw_path.exists():
                     raise RuntimeError(
-                        f"--true-raw requested but the transcriber wrote no raw ASR "
-                        f"file for {audio.name}"
+                        f"the transcriber wrote no raw ASR file for {audio.name}"
                     )
                 raw = raw_path.read_text(encoding="utf-8")
             else:
@@ -315,19 +310,19 @@ def judge(rows: list[dict], max_cer: float) -> list[tuple[dict, list[str]]]:
             reasons.append(f"CER {row['cer_cleaned']:.4f} > {max_cer}")
         if row["cer_cleaned"] > row["cer_baseline"]:
             reasons.append(
-                f"proofreading raised CER ({row['cer_baseline']:.4f} -> {row['cer_cleaned']:.4f})"
+                f"cleaning raised CER ({row['cer_baseline']:.4f} -> {row['cer_cleaned']:.4f})"
             )
         introduced = row.get("chars_introduced", 0)
         fixed = row.get("chars_fixed", 0)
         # Net CER hides a pass that repairs one character and breaks another.
         if introduced and introduced >= fixed:
             reasons.append(
-                f"proofreading introduced {introduced} character error(s) "
+                f"cleaning introduced {introduced} character error(s) "
                 f"while fixing {fixed}"
             )
         if row["nouns_total"] and row["nouns_found"] < row["nouns_found_baseline"]:
             reasons.append(
-                f"proofreading lost proper nouns "
+                f"cleaning lost proper nouns "
                 f"({row['nouns_found_baseline']}/{row['nouns_total']} -> "
                 f"{row['nouns_found']}/{row['nouns_total']})"
             )
@@ -399,8 +394,8 @@ def main(argv: list[str]) -> int:
     )
     parser.add_argument(
         "--true-raw", action="store_true",
-        help="Score the untouched ASR text as the baseline instead of the "
-             "no-LLM cleaned output, via the transcriber's --emit-raw-asr.",
+        help="With --llm-backend, use the untouched ASR text as the baseline "
+             "instead of the no-LLM transcript. Without an LLM it always is.",
     )
     parser.add_argument(
         "--no-uv", action="store_true",
@@ -446,10 +441,20 @@ def main(argv: list[str]) -> int:
         passthrough += ["--llm-model", args.llm_model]
     passthrough += args.transcriber_arg
 
+    # Without an LLM, `--no-llm-proofread` changes nothing and both texts would be equal.
+    true_raw = args.true_raw or args.llm_backend in (None, "none")
+    print(
+        "Comparing: "
+        + ("raw ASR text" if true_raw else "transcript without the LLM")
+        + " -> "
+        + ("final transcript" if args.llm_backend in (None, "none")
+           else f"transcript with --llm-backend {args.llm_backend}")
+    )
+
     try:
         rows = evaluate(
             corpus, [m.strip() for m in args.modes.split(",") if m.strip()],
-            workdir, transcriber, use_uv, passthrough, args.true_raw,
+            workdir, transcriber, use_uv, passthrough, true_raw,
         )
     except (RuntimeError, OSError, KeyError, json.JSONDecodeError) as exc:
         print(f"setup: {exc}", file=sys.stderr)
