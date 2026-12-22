@@ -120,6 +120,23 @@ class TestScenarioCommands(unittest.TestCase):
                     )
 
 
+class TestArchiveIsForPlaylistsOnly(unittest.TestCase):
+    """The archive stores only the video ID.
+
+    On a single video it skipped every later request for another version (MP3,
+    720p, H.264) with exit code 0. Checked on every documented command, not only
+    the templates, because the recovery and example files repeat them.
+    """
+
+    def test_archive_goes_with_yes_playlist(self):
+        downloads = [(s, c) for s, c in ec.extract_commands() if " -o " in c]
+        self.assertGreater(len(downloads), 10)
+        self.assertTrue(any("--yes-playlist" in c for _, c in downloads))
+        for source, command in downloads:
+            with self.subTest(source=source, command=command):
+                self.assertEqual("--yes-playlist" in command, "--download-archive" in command)
+
+
 @unittest.skipUnless(shutil.which("yt-dlp"), "yt-dlp not installed")
 class TestCommandsAreWellFormed(unittest.TestCase):
     """Run every documented command through yt-dlp's own parser.

@@ -31,9 +31,9 @@ DOC_FILES = [SKILL_DIR / "SKILL.md", *sorted((SKILL_DIR / "references").glob("*.
 FLAG_RE = re.compile(r"(?<![\w-])--[a-z][a-z0-9-]+")
 
 # Flags documented for other tools or as deliberate placeholders, not yt-dlp
-# options. Keep this list short and justified. Currently empty: every flag
-# the docs mention is a real yt-dlp option.
-NOT_YT_DLP_FLAGS: set[str] = set()
+# options. Keep this list short and justified.
+# --pre: pip's flag for installing the nightly build (safety-and-recovery.md §5).
+NOT_YT_DLP_FLAGS: set[str] = {"--pre"}
 
 
 @lru_cache(maxsize=1)
@@ -108,7 +108,7 @@ class BinaryProvenanceTests(unittest.TestCase):
             print(
                 "  It may not match the latest release. Flag EXISTENCE is verified\n"
                 "  against this build; flag SEMANTICS are verified only as of it.\n"
-                "  Run `yt-dlp -U` before reading a green suite as agreement with\n"
+                "  Update yt-dlp before reading a green suite as agreement with\n"
                 "  current yt-dlp behaviour."
             )
         # Never fails on age: a stale binary is a caveat to report, not a defect

@@ -21,9 +21,14 @@ else
   echo "  yt-dlp not installed: no command was parsed by the real binary."
   BINARY_VERIFIED=no
 fi
+# test_template_behavior.py runs the templates on local media and needs ffmpeg.
+if ! command -v ffmpeg >/dev/null 2>&1; then
+  echo "  ffmpeg not installed: no template will be executed."
+  BINARY_VERIFIED=no
+fi
 echo ""
 
-echo "--- All test files (contract + golden + flags-against-binary) ---"
+echo "--- All test files (contract + golden + flags-against-binary + template behavior) ---"
 # unittest discover picks up every test_*.py so newly added test files can
 # never be silently skipped (an explicit per-file list once missed the
 # binary-validation tests while 17 corrupted flags shipped green).
@@ -36,7 +41,9 @@ if [ "$BINARY_VERIFIED" = yes ]; then
   echo "  Verified: every documented command parses cleanly through the installed"
   echo "  yt-dlp, each scenario template carries its required flags and none of its"
   echo "  forbidden ones, and the anti-example catalog is numbered 1..9 across both"
-  echo "  files with the totals in SKILL.md agreeing."
+  echo "  files with the totals in SKILL.md agreeing. The single-video, resolution,"
+  echo "  audio, subtitle, playlist, merge-retry and HLS commands were run on local"
+  echo "  media, including repeat requests for the same video."
   echo ""
   echo "  NOT verified: that any command succeeds against a live site, or that its"
   echo "  semantics match the CURRENT yt-dlp — the oracle is whichever build is"
@@ -44,10 +51,9 @@ if [ "$BINARY_VERIFIED" = yes ]; then
 else
   echo "=== Text-level checks passed; command verification did NOT run ==="
   echo ""
-  echo "  yt-dlp is not installed, so no flag, flag argument, argument value or"
-  echo "  -f expression was validated against the real parser, and the"
-  echo "  binary-dependent tests were skipped rather than run."
+  echo "  yt-dlp or ffmpeg is not installed, so the tests that parse or execute the"
+  echo "  documented commands were skipped rather than run."
   echo ""
-  echo "  Do not read this as a full pass. Install yt-dlp and re-run."
+  echo "  Do not read this as a full pass. Install both and re-run."
   exit 3
 fi

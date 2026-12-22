@@ -28,6 +28,17 @@ The `-f` flag accepts a format selection expression. Key operators:
 -f "bv*[height<=480]+ba/b[height<=480]"
 ```
 
+These are for landscape video. In portrait video (Shorts, Reels, TikTok) the height is
+the long side, so use `width` instead:
+```bash
+-f "bv*[width<=1080]+ba/b[width<=1080]"
+```
+
+A playlist can mix both. This keeps the limit for each orientation:
+```bash
+-f "bv*[aspect_ratio<1][width<=1080]+ba/bv*[aspect_ratio>=1][height<=1080]+ba/b[aspect_ratio<1][width<=1080]/b[aspect_ratio>=1][height<=1080]"
+```
+
 ### Specific codec
 ```bash
 -f "bv[vcodec~='^(h264|avc)'][height<=1080]+ba[acodec~='^(mp4a|aac)']"
@@ -48,7 +59,7 @@ The `-f` flag accepts a format selection expression. Key operators:
 The `-S` flag provides a more intuitive alternative to complex `-f` expressions:
 
 ```bash
-# Prefer h264, max 1080p, prefer mp4a audio
+# Rank 1080p, h264 and mp4a highest (a preference, not a limit)
 -S "res:1080,vcodec:h264,acodec:mp4a"
 
 # Best quality overall
@@ -65,7 +76,7 @@ The `-S` flag provides a more intuitive alternative to complex `-f` expressions:
 
 | Field | Description |
 |-------|-------------|
-| `res` | Resolution (e.g., `res:1080` = max 1080p) |
+| `res` | Resolution, by the shorter side (e.g., `res:1080` ranks 1080p highest; not a limit) |
 | `vcodec` | Video codec preference |
 | `acodec` | Audio codec preference |
 | `fps` | Frame rate |
@@ -121,7 +132,11 @@ Format IDs are **video-specific**, not universal. Never hardcode them.
 | webm | YouTube native | Limited player support |
 
 Use `--merge-output-format mp4` for maximum compatibility.
-Use `--merge-output-format mkv` when the source uses VP9/AV1 + Opus (avoids transcoding).
+Use `--merge-output-format mkv` when the player supports it and the streams do not fit in MP4.
+
+Merging copies the streams and never transcodes, so the container does not affect quality.
+A codec that MP4 cannot hold (VP8, for example) makes the merge fail; see
+`safety-and-recovery.md` for the retry.
 
 ## Output Template Variables
 
@@ -141,4 +156,4 @@ Common variables for `-o` templates:
 | `%(chapter)s` | Chapter name |
 | `%(chapter_number)s` | Chapter number |
 
-**Truncation**: `%(title).200s` limits to 200 characters (prevents filesystem errors).
+**Truncation**: `%(title).180B` limits the title to 180 bytes. Do not use `.200s`: it counts characters, so a long Chinese title still exceeds the 255-byte limit on Linux.

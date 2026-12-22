@@ -1,7 +1,8 @@
 {
   "template_section": "8) SponsorBlock Integration",
   "required_flags": [
-    "--sponsorblock-remove"
+    "--sponsorblock-remove",
+    "[%(id)s] no-sponsors."
   ],
   "forbidden_flags": [],
   "scenario": "Using SponsorBlock to remove sponsor segments"

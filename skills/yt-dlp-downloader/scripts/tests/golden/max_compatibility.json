@@ -4,7 +4,8 @@
   "required_flags": [
     "--no-playlist",
     "--merge-output-format",
-    "-f"
+    "-f",
+    "[%(id)s] h264."
   ],
   "forbidden_flags": [
     "--yes-playlist",

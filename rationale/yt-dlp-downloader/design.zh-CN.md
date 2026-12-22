@@ -151,11 +151,11 @@ applicable_versions: current repository version
 
 这个 skill 的默认参数不是零散建议，而是一组固定默认值：
 
-- `--download-archive`
 - `--continue`
 - `--no-overwrites`
 - `--retries 10 --fragment-retries 10`
-- `-o "<dir>/%(title).200s [%(id)s].%(ext)s"`
+- `-o "<dir>/%(title).180B [%(id)s].%(ext)s"`，不是默认版本时在文件名里注明（`720p`、`h264`、`audio`）
+- `--download-archive`，只用于播放列表和批量下载
 
 在 batch、troubleshooting、unstable network 场景下，它还建议把日志通过 `tee` 留存。
 
@@ -167,6 +167,10 @@ applicable_versions: current repository version
 - 批量任务失败后没有日志可追
 
 评估里 `archive / retries / truncation` 是最稳定的 skill-only 优势之一，说明这些默认值带来的不是语法正确性，而是执行韧性。
+
+**为什么单视频默认参数不再使用 archive（2026-12-22）。** archive 只记录视频 ID，`--no-overwrites` 只比较文件名。两者一起使用时，同一视频的第二次请求（例如改要 MP3、720p 或 H.264 版本）会被跳过，而且退出码是 0。把版本写进文件名就能解决，不需要追踪以前下载过什么；重复执行同一条命令时，已有文件仍会保留。没有采用“音频单独用一个 archive”的做法：在只提供音视频合一格式的网站上，yt-dlp 会转换并删除已经下载的视频。
+
+**为什么按字节截断标题。** Linux 上多数文件系统的文件名上限是 255 字节。`.200s` 按字符计数，200 个汉字就是 600 字节。
 
 ### 4.7 Auth Safety Gate 要把“能做”和“该不该做”分开
 
@@ -279,6 +283,7 @@ yt-dlp 的真实使用里，用户很少只提一个条件，常见的是：
 | 没探测就猜格式或字幕 | Probe Gate | 参数选择更可靠 |
 | 单视频误触整条 playlist | `--no-playlist` / `--yes-playlist` 规则 | 安全性更高 |
 | 重跑、断点、路径问题 | Safe defaults | 执行韧性更强 |
+| 同一视频换个版本再下载 | 文件名注明版本；archive 只用于播放列表；执行真实性检查跳过提示 | 第二次请求得到自己的文件，跳过不会被报告成下载成功 |
 | cookies 使用越界 | Auth Safety Gate | 安全边界更清晰 |
 | 命令没跑却像跑过一样 | 执行真实性 + Honest Degradation | 报告更诚实 |
 
@@ -294,7 +299,7 @@ yt-dlp 的真实使用里，用户很少只提一个条件，常见的是：
 
 ### 6.3 safe defaults 不是装饰，而是执行可靠性的核心
 
-archive、resume、retries、title truncation 共同解决了重复下载、网络波动、路径溢出等现实问题。
+resume、retries、注明版本的文件名、标题截断，以及用于播放列表的 archive，共同解决了重复下载、网络波动、路径溢出等现实问题。
 
 ### 6.4 honest degradation 让命令推荐和真实执行严格分离
 

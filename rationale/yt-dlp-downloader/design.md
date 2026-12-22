@@ -151,11 +151,11 @@ That is why `--no-playlist` is not treated as a cosmetic recommendation. It is a
 
 The skill's defaults are not a loose grab bag. They are a stable set:
 
-- `--download-archive`,
 - `--continue`,
 - `--no-overwrites`,
 - `--retries 10 --fragment-retries 10`,
-- `-o "<dir>/%(title).200s [%(id)s].%(ext)s"`.
+- `-o "<dir>/%(title).180B [%(id)s].%(ext)s"`, with the version added to the name when it is not the default (`720p`, `h264`, `audio`),
+- `--download-archive` for playlists and batches only.
 
 For batches, troubleshooting, or unstable networks, it also recommends `tee`-based logging.
 
@@ -167,6 +167,10 @@ This is mature design because many yt-dlp problems are not failures to run the c
 - large runs fail without useful logs.
 
 In the evaluation, archive / retries / truncation were among the most stable skill-only advantages. That shows these defaults improve execution reliability rather than just command syntax.
+
+**Why the archive left the single-video defaults (2026-12-22).** The archive records only the video ID, and `--no-overwrites` compares only the file name. Together they skipped any second request for the same video, such as an MP3, a 720p copy, or an H.264 copy, with exit code 0. Moving the version into the file name fixes this without tracking what was downloaded before, and a plain re-run still keeps the existing file. A separate archive for audio was rejected: on sites that only offer combined files, yt-dlp then converts and deletes the video that is already there.
+
+**Why truncation counts bytes.** Linux limits file names to 255 bytes in most file systems. `.200s` counts characters, so 200 Chinese characters take 600 bytes.
 
 ### 4.7 The Auth Safety Gate Separates "Can" from "Should"
 
@@ -279,6 +283,7 @@ Combining the current `SKILL.md`, key references, and the evaluation report, the
 | Formats or subtitles are guessed | Probe Gate | Parameter choice becomes more reliable |
 | Single-video intent triggers full-playlist download | `--no-playlist` / `--yes-playlist` rules | Safety improves sharply |
 | Repeat runs, interrupted transfers, or path issues | Safe defaults | Execution resilience improves |
+| The same video requested again in another version | Version in the file name; archive for playlists only; skip messages checked in Execution Integrity | The second request produces its own file, and a skip is not reported as a download |
 | Cookie advice drifts out of bounds | Auth Safety Gate | Safety boundaries stay clear |
 | Recommended commands look like completed downloads | Execution Integrity + Honest Degradation | Reporting stays honest |
 
@@ -294,7 +299,7 @@ It turns "inspect available formats and subtitles first" into a hard workflow ra
 
 ### 6.3 Safe Defaults Are Core Reliability Infrastructure, Not Decoration
 
-Archive, resume, retries, and title truncation directly address repeatability, resilience, and filesystem safety.
+Resume, retries, version-carrying file names, title truncation, and an archive for playlists directly address repeatability, resilience, and filesystem safety.
 
 ### 6.4 Honest Degradation Rigidly Separates Recommendation from Execution
 

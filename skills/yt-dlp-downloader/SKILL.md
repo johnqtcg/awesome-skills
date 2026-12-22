@@ -20,6 +20,7 @@ Probe-driven download workflow with explicit format selection and safe retry def
 | Handle specific resolution, codec, HDR, or AV1 | Load `references/format-selection-guide.md` |
 | Handle private / age-gated / login-required content | §5 Auth Safety Gate + Load `references/safety-and-recovery.md` |
 | Fix extraction errors, throttling, or YouTube failures | Load `references/safety-and-recovery.md` |
+| Download a video again in another quality, codec, or as audio | §Defaults (file names) + Load `references/decision-rules.md` § 12 |
 | Check the output contract fields (Scenario / Probe / Command…) | §Output Contract |
 
 ## Mandatory Gates
@@ -86,9 +87,13 @@ developing ejs itself):
 | bun | `>=1.2.11, <=1.3.14` | **deprecated** |
 | quickjs | see the ejs README | supported, lowest priority |
 
+Each yt-dlp release needs a matching `yt-dlp-ejs`, so install the two together
+instead of adding `yt-dlp-ejs` on its own. With pip, `"yt-dlp[default]"` pins the
+right version; the Homebrew build already includes it (checked on 2026.12.12).
+See which runtime and ejs version are actually in use:
+
 ```bash
-pip install yt-dlp-ejs
-# deno >= 2.3 recommended; node >= 22 also works
+yt-dlp -v 2>&1 | grep -E "JS runtimes|yt_dlp_ejs"
 ```
 
 Version floors move with ejs releases — confirm against
@@ -152,6 +157,18 @@ Auto-select mode based on environment:
 
 Never claim a download succeeded unless the command actually ran.
 
+**Exit code 0 does not prove that anything was downloaded.** yt-dlp also exits 0
+when it skips. Before reporting success, read the output and confirm that the
+expected file exists:
+
+| Output contains | What happened | Report |
+|---|---|---|
+| `has already been recorded in the archive` | Nothing was downloaded; the file may not even exist | Skipped, not downloaded |
+| `has already been downloaded`, naming the final file (not a `.f<id>` stream being reused) | An existing file with that name was kept, whatever its quality | Skipped; say which file was kept |
+| Only `.part` or `.f<id>.<ext>` files remain | A stream or the merge failed | Failed |
+
+If the user wanted a different version of that file, see `references/decision-rules.md` § 12.
+
 **If executed**: report final command, destination path, success/failure, key stderr/stdout summary.
 **If not executed**: report `Not run in this environment`, reason, exact command to run.
 
@@ -160,12 +177,21 @@ Never claim a download succeeded unless the command actually ran.
 Apply these unless the user requests otherwise:
 
 ```bash
---download-archive "<dir>/.yt-dlp-archive.txt"
 --continue
 --no-overwrites
 --retries 10 --fragment-retries 10
--o "<dir>/%(title).200s [%(id)s].%(ext)s"
+-o "<dir>/%(title).180B [%(id)s].%(ext)s"
 ```
+
+- **File names carry the version.** When the request is for anything other than the
+  default best quality, put the difference after the ID: `[%(id)s] 720p`,
+  `[%(id)s] h264`, `[%(id)s] audio`. Otherwise `--no-overwrites` finds the earlier
+  file under the same name and keeps it.
+- **`--download-archive` is for playlists and batches only.** It records the video ID,
+  not the quality or whether the file still exists, so on a single video it blocks
+  later requests for another version.
+- **`B` in `.180B` counts bytes.** `.200s` counts characters, and 200 Chinese
+  characters are 600 bytes, over the usual 255-byte file name limit on Linux.
 
 When logging is useful (batch, troubleshooting, unstable network), tee the output —
 but set `pipefail` first, or the shell reports **tee's** exit status and a failed
@@ -230,7 +256,7 @@ Every response must include these 7 fields:
 2. **Inputs** — URL, output dir, format preference, subtitle needs, auth method
 3. **Probe** — probe command + results summary, or "skipped" with reason
 4. **Final command** — one complete, copy-pasteable command
-5. **Execution status** — ran successfully / failed (with key error) / not run (with reason)
+5. **Execution status** — ran successfully / skipped (existing file or archive entry) / failed (with key error) / not run (with reason)
 6. **Output location** — expected file path pattern
 7. **Next step** — corrective action if failed, or confirmation if succeeded
 
@@ -242,9 +268,8 @@ nothing:
 
 ```bash
 yt-dlp --no-playlist -f "bv*+ba/b" --merge-output-format mp4 \
-  --download-archive "<dir>/.yt-dlp-archive.txt" --continue --no-overwrites \
-  --retries 10 --fragment-retries 10 \
-  -o "<dir>/%(title).200s [%(id)s].%(ext)s" "<url>"
+  --continue --no-overwrites --retries 10 --fragment-retries 10 \
+  -o "<dir>/%(title).180B [%(id)s].%(ext)s" "<url>"
 ```
 
 For any other scenario — playlist, audio, subtitles, auth, live, SponsorBlock,
@@ -272,4 +297,5 @@ When reviewing or self-checking a generated command for common mistakes:
 
 - Contract tests: `scripts/tests/test_skill_contract.py`
 - Golden scenario tests: `scripts/tests/test_golden_scenarios.py`
+- Behavior tests that run the documented commands on local media: `scripts/tests/test_template_behavior.py`
 - Regression runner: `scripts/run_regression.sh`

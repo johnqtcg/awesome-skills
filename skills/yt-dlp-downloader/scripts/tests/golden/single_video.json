@@ -4,7 +4,6 @@
     "--no-playlist",
     "-f",
     "--merge-output-format",
-    "--download-archive",
     "-o"
   ],
   "forbidden_flags": [

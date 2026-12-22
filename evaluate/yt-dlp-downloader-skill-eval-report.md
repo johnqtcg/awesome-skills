@@ -4,6 +4,8 @@
 > Evaluation date: 2026-03-12
 > Evaluation subject: `yt-dlp-downloader`
 
+> **Update, 2026-12-22.** The skill changed after this evaluation, and the evaluation was not re-run; the scores below describe the 2026-03-12 version. Single-video commands no longer use `--download-archive`, and titles are truncated with `%(title).180B` instead of `%(title).200s`. Assertions that require the old forms in single-video scenarios (such as A4 and A6) no longer match the skill. The reason: the archive and a shared file name made a second request for the same video (MP3, 720p, H.264) skip with exit code 0. `scripts/tests/test_template_behavior.py` now runs these cases offline.
+
 ---
 
 `yt-dlp-downloader` is a skill for generating and running yt-dlp download commands. It is suited for single videos, playlists, audio extraction, subtitle downloads, SponsorBlock, resolution limits, and authenticated download scenarios. Its three standout strengths are: probe-first, using format lists and subtitle info to decide command combinations instead of guessing parameters; safe defaults including `--no-playlist`, retries, output naming, and archive to reduce accidental full-playlist downloads, re-downloads, and runaway commands; and structured execution reports, especially useful for complex combined requests to reuse, review, and adjust.

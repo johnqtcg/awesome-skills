@@ -180,6 +180,38 @@ class TestVolatileFactsAreSourced(unittest.TestCase):
         self.assertIn("--no-js-runtimes", text)
 
 
+class TestInstallAndUpdateAdvice(unittest.TestCase):
+    """`yt-dlp -U` is refused by pip and Homebrew installs, and a separately
+    installed `yt-dlp-ejs` can mismatch the version yt-dlp pins."""
+
+    def _docs(self):
+        return [SKILL_MD, *sorted((SKILL_DIR / "references").glob("*.md"))]
+
+    def test_self_update_is_only_offered_for_the_release_binary(self):
+        for path in self._docs():
+            for line in _read(path).splitlines():
+                if re.search(r"yt-dlp (-U\b|--update)", line):
+                    with self.subTest(file=path.name, line=line):
+                        self.assertRegex(line, r"(?i)standalone|only works for")
+
+    def test_every_install_method_has_an_update_command(self):
+        text = _read(SAFETY_RECOVERY)
+        for command in ("brew upgrade yt-dlp", 'pip install -U "yt-dlp[default]"', "pipx upgrade yt-dlp"):
+            self.assertIn(command, text)
+
+    def test_ejs_is_not_installed_on_its_own(self):
+        for path in self._docs():
+            self.assertNotRegex(_read(path), r"pip install (-U )?yt-dlp-ejs", path.name)
+
+
+class TestSkippedIsNotSuccess(unittest.TestCase):
+    def test_execution_gate_names_both_skip_messages(self):
+        gate = _read(SKILL_MD).split("### 7) Execution Integrity Gate", 1)[1].split("\n## ", 1)[0]
+        self.assertIn("has already been recorded in the archive", gate)
+        self.assertIn("has already been downloaded", gate)
+        self.assertRegex(gate, r"Exit code 0 does not prove")
+
+
 class TestFormatSortIsNotAFilter(unittest.TestCase):
     """`-S` ranks; it never excludes.
 
@@ -202,6 +234,16 @@ class TestFormatSortIsNotAFilter(unittest.TestCase):
                 line, r'\bnot\b[^"]*"hard filter \+ soft sort"',
                 f"phrase used as a description, not a correction: {line.strip()}",
             )
+
+    def test_no_document_calls_a_sort_value_a_limit(self):
+        """Fixing the guide's one sentence left the same claim in four other
+        places, so this reads every document."""
+        for path in [SKILL_MD, *sorted((SKILL_DIR / "references").glob("*.md"))]:
+            for line in _read(path).splitlines():
+                with self.subTest(file=path.name, line=line):
+                    self.assertNotRegex(line, r"\bfor hard filter \+ soft sort")
+                    if re.search(r"(?i)\bmax(imum)? \d+p|res:\d+.*\b(max|cap|limit|up to)\b", line):
+                        self.assertRegex(line, r"(?i)\bnot\b|cannot")
 
     def test_sort_is_described_as_preference_only(self):
         self.assertRegex(self.text, r"never a filter|only a preference|preference\*\*, never")
@@ -464,10 +506,15 @@ class TestGoldenExamples(unittest.TestCase):
         count = len(re.findall(r"(?m)^## \d+\)", self.text))
         self.assertGreaterEqual(count, 5)
 
-    def test_examples_have_7_fields(self):
-        for field in ["Scenario", "Inputs", "Probe", "Final command",
-                       "Execution status", "Output location", "Next step"]:
-            self.assertIn(field, self.text)
+    def test_every_example_has_all_7_fields(self):
+        """Per example: searching the whole file passed while 4 of 6 lacked one."""
+        examples = re.split(r"(?m)^## (?=\d+\))", self.text)[1:]
+        self.assertGreaterEqual(len(examples), 6)
+        for example in examples:
+            for field in ["Scenario", "Inputs", "Probe", "Final command",
+                          "Execution status", "Output location", "Next step"]:
+                with self.subTest(example=example.splitlines()[0], field=field):
+                    self.assertRegex(example, rf"(?m)^- \*\*{field}\*\*")
 
     def test_has_sponsorblock_example(self):
         self.assertIn("SponsorBlock", self.text)

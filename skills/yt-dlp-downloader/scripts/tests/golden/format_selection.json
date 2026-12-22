@@ -3,7 +3,9 @@
   "required_flags": [
     "--no-playlist",
     "-S",
-    "--merge-output-format"
+    "--merge-output-format",
+    "[%(id)s] %(height)sp.",
+    "[%(id)s] %(width)sp."
   ],
   "forbidden_flags": [
     "--yes-playlist"

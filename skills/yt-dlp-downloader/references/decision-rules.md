@@ -27,7 +27,9 @@ Probe with `-F` first when:
 **Use format sorting** (`-S "res:1080,vcodec:h264"`) when:
 - the user expresses a preference rather than a hard constraint
 - multiple quality/codec preferences need to be balanced
-- combining with `-f` for hard filter + soft sort
+- ordering what is left after an `-f` filter has set the hard limit
+
+`-S "res:1080"` is not a limit: with nothing at or below 1080p it downloads a larger format.
 
 See `references/format-selection-guide.md` for detailed `-S` usage.
 
@@ -83,7 +85,7 @@ Do not extract audio when the user only wants to preserve the original media and
 Use `--cookies-from-browser <browser>` when:
 - the user is on the same machine with an authenticated browser session
 - the site requires login or age verification
-- supported browsers: chrome, firefox, opera, edge, brave, vivaldi, safari
+- supported browsers: brave, chrome, chromium, edge, firefox, opera, safari, vivaldi, whale
 
 Use `--cookies /path/to/cookies.txt` when:
 - the user already has a cookie file
@@ -95,11 +97,15 @@ Do not recommend cookies unless auth is plausibly required.
 
 Use a flat template for one-off downloads:
 
-- `%(title).200s [%(id)s].%(ext)s`
+- `%(title).180B [%(id)s].%(ext)s`
 
 Use a nested template for playlists:
 
-- `%(playlist_title).120s/%(playlist_index)05d - %(title).200s [%(id)s].%(ext)s`
+- `%(playlist_title).120B/%(playlist_index)05d - %(title).180B [%(id)s].%(ext)s`
+
+Truncate with `B` (bytes), not `s` (characters): Linux file names are usually limited to
+255 bytes, and one Chinese character takes three. 180 leaves room for the ID, the version
+suffix, and temporary endings such as `.f616.mp4.part`.
 
 Add `--restrict-filenames` when the target filesystem is strict or cross-platform portability matters.
 
@@ -112,13 +118,13 @@ Use `--sponsorblock-mark` when the user wants non-destructive chapter markers in
 **Category selection by user intent:**
 
 - "skip sponsors" / "remove sponsors" → `sponsor,selfpromo,interaction` (conservative — keeps intros, outros, filler)
-- "skip ALL sponsor segments" / "remove everything" / "no ads at all" → `all` (aggressive — includes intro, outro, filler, preview, music_offtopic, poi_highlight)
+- "skip ALL sponsor segments" / "remove everything" / "no ads at all" → `all` (aggressive — also removes intro, outro, filler, preview, hook, music_offtopic)
 
 Default to the conservative set unless the user's phrasing clearly implies removing all categories.
 
 ## 10) Live Streams
 
-Use `--live-from-start` for ongoing live streams when the user wants the complete recording from the beginning. This is experimental (YouTube, Twitch, TVer only).
+Use `--live-from-start` for ongoing live streams when the user wants the complete recording from the beginning. This is experimental and works on a few sites only; `scenario-templates.md § 7` lists them.
 
 Default behavior (without `--live-from-start`) records from the current position.
 
@@ -129,3 +135,20 @@ Use `--wait-for-video 30` for scheduled premieres/streams that haven't started y
 Use `--impersonate chrome` when a site blocks yt-dlp's default User-Agent or uses TLS fingerprinting. Requires `curl_cffi` package.
 
 Do not use impersonation by default — only when downloads fail with 403 or the site is known to require it.
+
+## 12) Archive File and Repeat Downloads
+
+`--download-archive` records **only the video ID**. It does not know the quality, the
+codec, whether it was audio, or whether the file still exists. `--no-overwrites`
+compares **only the file name**. Both skip silently with exit code 0.
+
+| Request | Archive | File name |
+|---|---|---|
+| Single video | No | Plain for default quality; otherwise add what differs (`720p`, `h264`, `audio`) |
+| Playlist or list of URLs | Yes: skips finished items on a re-run | Nested playlist template |
+| Same playlist, another quality or audio only | Yes, but a **separate file** such as `.yt-dlp-archive-720p.txt` | Add the same suffix |
+| "Download it again, replace the old one" | No | Same name as before, with `--force-overwrites` instead of `--no-overwrites` |
+
+If an earlier run or the user's own yt-dlp config already uses an archive and a single
+video is skipped because of it, add `--no-download-archive`. Do not edit or delete the
+archive file.

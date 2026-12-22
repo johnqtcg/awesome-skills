@@ -10,9 +10,8 @@ These examples show the expected answer shape. Keep the final response compact.
 - **Final command**:
   ```bash
   yt-dlp --no-playlist -f "bv*+ba/b" --merge-output-format mp4 \
-    --download-archive "~/Downloads/video/.yt-dlp-archive.txt" \
     --continue --no-overwrites --retries 10 --fragment-retries 10 \
-    -o "~/Downloads/video/%(title).200s [%(id)s].%(ext)s" "<url>"
+    -o "~/Downloads/video/%(title).180B [%(id)s].%(ext)s" "<url>"
   ```
 - **Execution status**: Not run in this environment
 - **Output location**: `~/Downloads/video/`
@@ -30,12 +29,12 @@ These examples show the expected answer shape. Keep the final response compact.
   ```bash
   yt-dlp --no-playlist -f "bv*[height<=1080]+ba/b[height<=1080]" \
     --merge-output-format mp4 \
-    --download-archive "<dir>/.yt-dlp-archive.txt" \
     --continue --no-overwrites --retries 10 --fragment-retries 10 \
-    -o "<dir>/%(title).200s [%(id)s].%(ext)s" "<url>"
+    -o "<dir>/%(title).180B [%(id)s] %(height)sp.%(ext)s" "<url>"
   ```
 - **Execution status**: Not run in this environment
-- **Next step**: if the probe shows a better exact match, replace the selector with the chosen format ID
+- **Output location**: `<dir>/<title> [<id>] 1080p.mp4` (the suffix shows the height actually chosen)
+- **Next step**: for a portrait video, cap `width` instead of `height`; if the probe shows a better exact match, replace the selector with the chosen format ID
 
 ## 3) Authenticated Download
 
@@ -49,11 +48,12 @@ These examples show the expected answer shape. Keep the final response compact.
   ```bash
   yt-dlp --cookies-from-browser chrome --no-playlist \
     -f "bv*+ba/b" --merge-output-format mp4 \
-    --download-archive "<dir>/.yt-dlp-archive.txt" \
     --continue --no-overwrites --retries 10 --fragment-retries 10 \
-    -o "<dir>/%(title).200s [%(id)s].%(ext)s" "<url>"
+    -o "<dir>/%(title).180B [%(id)s].%(ext)s" "<url>"
   ```
-- **Execution status**: run only after the probe succeeds
+- **Execution status**: Not run in this environment — run only after the probe succeeds
+- **Output location**: `<dir>/<title> [<id>].mp4`
+- **Next step**: if the probe still asks for login, sign in to the site in Chrome and run the probe again
 
 ## 4) Audio Extraction (MP3)
 
@@ -64,12 +64,11 @@ These examples show the expected answer shape. Keep the final response compact.
   ```bash
   yt-dlp --no-playlist -x --audio-format mp3 --audio-quality 0 \
     --embed-metadata --embed-thumbnail \
-    --download-archive "~/Music/.yt-dlp-archive.txt" \
     --continue --no-overwrites --retries 10 --fragment-retries 10 \
-    -o "~/Music/%(title).200s [%(id)s].%(ext)s" "<url>"
+    -o "~/Music/%(title).180B [%(id)s] audio.%(ext)s" "<url>"
   ```
 - **Execution status**: Not run in this environment
-- **Output location**: `~/Music/`
+- **Output location**: `~/Music/<title> [<id>] audio.mp3`
 - **Next step**: run the command as-is
 
 ## 5) Playlist With Subtitle Probe
@@ -87,10 +86,11 @@ These examples show the expected answer shape. Keep the final response compact.
     --write-subs --sub-langs "zh-Hans" --sub-format vtt --embed-subs \
     --download-archive "<dir>/.yt-dlp-archive.txt" \
     --continue --no-overwrites --retries 10 --fragment-retries 10 \
-    -o "<dir>/%(playlist_title).120s/%(playlist_index)05d - %(title).200s [%(id)s].%(ext)s" \
+    -o "<dir>/%(playlist_title).120B/%(playlist_index)05d - %(title).180B [%(id)s].%(ext)s" \
     "<playlist_url>"
   ```
 - **Execution status**: Not run in this environment
+- **Output location**: `<dir>/<playlist title>/00001 - <title> [<id>].mp4`, one file per item
 - **Next step**: verify subtitle language code from `--list-subs` output before running
 
 ## 6) SponsorBlock — Remove Sponsors
@@ -102,9 +102,9 @@ These examples show the expected answer shape. Keep the final response compact.
   ```bash
   yt-dlp --no-playlist -f "bv*+ba/b" --merge-output-format mp4 \
     --sponsorblock-remove sponsor,selfpromo,interaction \
-    --download-archive "<dir>/.yt-dlp-archive.txt" \
     --continue --no-overwrites --retries 10 --fragment-retries 10 \
-    -o "<dir>/%(title).200s [%(id)s].%(ext)s" "<url>"
+    -o "<dir>/%(title).180B [%(id)s] no-sponsors.%(ext)s" "<url>"
   ```
 - **Execution status**: Not run in this environment
+- **Output location**: `<dir>/<title> [<id>] no-sponsors.mp4`
 - **Next step**: run the command as-is; SponsorBlock data is community-sourced so coverage varies

@@ -4,7 +4,8 @@
     "-x",
     "--audio-format",
     "--embed-thumbnail",
-    "--embed-metadata"
+    "--embed-metadata",
+    "[%(id)s] audio."
   ],
   "forbidden_flags": [
     "--merge-output-format"

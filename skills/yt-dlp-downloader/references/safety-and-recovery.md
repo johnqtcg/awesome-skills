@@ -8,12 +8,13 @@ Use this file for auth handling, output-path safety, error recovery, and version
 - Prefer `--cookies-from-browser` over copying raw cookie contents
 - Do not ask the user to paste cookies into chat
 - If cookies are required but unavailable, stop at a recommendation and say auth is the blocker
-- Supported browsers for `--cookies-from-browser`: chrome, firefox, opera, edge, brave, vivaldi, safari
+- Supported browsers for `--cookies-from-browser`: brave, chrome, chromium, edge, firefox, opera, safari, vivaldi, whale
 
 ## 2) Output Safety
 
-- Prefer ASCII output templates with title truncation: `%(title).200s`
-- Use `--download-archive` for repeatable runs (prevents re-downloading)
+- Truncate titles by bytes: `%(title).180B`
+- Use `--download-archive` for playlists and batches only (`decision-rules.md § 12`)
+- Put the version in the file name (`720p`, `h264`, `audio`) so an earlier file is not mistaken for it
 - Use `--no-overwrites` unless the user explicitly wants replacement
 - Use `--continue` so partial files can resume
 - Use `--restrict-filenames` when portability matters (replaces spaces and special chars)
@@ -38,7 +39,13 @@ Use logs when:
 
 ### `HTTP Error 403` — Forbidden
 
-Likely causes: auth required, geo-restriction, or bot detection.
+**On YouTube, check the warnings above the 403 first.** If the output contains
+`n challenge solving failed`, `Signature solving failed`, or
+`No supported JavaScript runtime could be found`, the cause is the JavaScript
+challenge, not auth. Cookies and rate limits will not help; go to
+"YouTube JavaScript challenge failures" below.
+
+Otherwise the likely causes are auth, geo-restriction, or bot detection:
 
 ```bash
 # Try with cookies
@@ -79,20 +86,55 @@ brew install ffmpeg
 sudo apt install ffmpeg
 ```
 
-### YouTube extraction errors / `Sign in to confirm` / `nsig` errors
+### `Postprocessing: Conversion failed!` while merging into MP4
 
-Often caused by outdated yt-dlp or missing yt-dlp-ejs:
+MP4 cannot hold one of the codecs. Re-run the same command with MKV as a fallback; the
+downloaded streams are still on disk and are reused:
 
 ```bash
-# Update yt-dlp to latest
-yt-dlp -U
-
-# Or switch to nightly for latest fixes
-yt-dlp --update-to nightly
-
-# Install yt-dlp-ejs for full YouTube support
-pip install yt-dlp-ejs
+yt-dlp --no-playlist -f "bv*+ba/b" --merge-output-format mp4/mkv \
+  --continue --no-overwrites --retries 10 --fragment-retries 10 \
+  -o "<dir>/%(title).180B [%(id)s].%(ext)s" "<url>"
 ```
+
+A `.temp.mp4` file left by the failed merge is not a usable video.
+
+### YouTube JavaScript challenge failures
+
+**Symptom**: a warning such as `n challenge solving failed: Some (or all) formats may be
+missing`, often followed by a 403 on the audio or video stream. Sometimes one stream
+downloads and the other does not, which leaves a lone `.f<id>.<ext>` file.
+
+Work through these in order:
+
+1. See which runtime and ejs version are in use. If either is missing, install it
+   (`SKILL.md`, Dependency Gate).
+   ```bash
+   yt-dlp -v 2>&1 | grep -E "JS runtimes|yt_dlp_ejs"
+   ```
+2. Update yt-dlp the way it was installed (§5). This also updates the matching `yt-dlp-ejs`.
+3. If the runtime itself crashes, try another installed one:
+   ```bash
+   yt-dlp --no-js-runtimes --js-runtimes node -F "<url>"
+   ```
+4. If it still fails, use HLS streams for both video and audio. Check with `-F` that
+   formats with protocol `m3u8` exist:
+   ```bash
+   yt-dlp --no-playlist \
+     -f "bv[protocol^=m3u8]+ba[protocol^=m3u8]/b[protocol^=m3u8]" \
+     --merge-output-format mp4 \
+     --continue --no-overwrites --retries 10 --fragment-retries 10 \
+     -o "<dir>/%(title).180B [%(id)s].%(ext)s" "<url>"
+   ```
+
+**Seen in practice** (2026-12-19): the deno solver crashed, the HLS video stream finished,
+and the non-HLS audio stream returned 403. Choosing HLS audio as well (616+234) completed
+the download. Those IDs belong to that video; select by protocol, not by ID.
+
+### Other YouTube extraction errors / `Sign in to confirm`
+
+Update yt-dlp first (§5). If `Sign in to confirm` remains, the video needs a signed-in
+session: use `--cookies-from-browser` for content the user is allowed to access.
 
 ### Frequent timeout / connection reset
 
@@ -106,20 +148,19 @@ yt-dlp --retries 20 --fragment-retries 20 --concurrent-fragments 1 "<url>"
 
 **Root cause**: YouTube's CDN aggressively throttles downloads that exceed an undisclosed burst budget. High parallelism and full-speed requests trigger this most reliably.
 
-**Fix**: Re-run the same command with rate limiting — `--continue` will resume from the partial `.part` file:
+**Fix**: Re-run the same command with rate limiting — `--continue` will resume from the partial `.part` file. Keep the original `-f` and `-o`: with another format or file name, yt-dlp does not find the `.part` file and starts over.
 
 ```bash
 yt-dlp \
   --no-playlist \
-  --download-archive "<dir>/.yt-dlp-archive.txt" \
+  -f "bv*+ba/b" --merge-output-format mp4 \
   --continue \
   --no-overwrites \
   --retries 20 --fragment-retries 20 \
   --concurrent-fragments 1 \
   --limit-rate 2M \
   --sleep-requests 1 \
-  -o "%(title).200s [%(id)s].%(ext)s" \
-  -P "<dir>" \
+  -o "<dir>/%(title).180B [%(id)s].%(ext)s" \
   "<url>"
 ```
 
@@ -152,30 +193,32 @@ yt-dlp --yes-playlist --download-archive "<dir>/.yt-dlp-archive.txt" ...
 
 ## 5) Version Management
 
-yt-dlp is updated frequently. Sites change their anti-bot measures, so using the latest version is critical.
+yt-dlp is updated frequently. Sites change their anti-bot measures, so an old version is a
+common cause of failures. **Update it the way it was installed**: `yt-dlp -U` only works for
+the standalone release binary, and pip or Homebrew installs refuse it.
 
 ```bash
-# Check current version
+# Version and location (a path under Homebrew's Cellar means Homebrew)
 yt-dlp --version
-
-# Update to latest stable
-yt-dlp -U
-
-# Switch to nightly (recommended for active users)
-yt-dlp --update-to nightly
-
-# Switch to master (bleeding edge, may have regressions)
-yt-dlp --update-to master
+ls -l "$(command -v yt-dlp)"
 ```
 
-When a download fails unexpectedly, **always try updating first** before debugging further.
+| Installed with | Update | Nightly build |
+|---|---|---|
+| Standalone release binary | `yt-dlp -U` | `yt-dlp --update-to nightly` |
+| Homebrew | `brew upgrade yt-dlp` | — |
+| pip | `python -m pip install -U "yt-dlp[default]"` | `python -m pip install -U --pre "yt-dlp[default]"` |
+| pipx | `pipx upgrade yt-dlp` | — |
+
+When extraction fails unexpectedly, **update before debugging further**. Updating changes the
+user's system, so say which command you are about to run.
 
 ## 6) What To Report After Execution
 
 If execution ran, report:
 
 - command used
-- whether the download succeeded
+- whether the download succeeded, was skipped, or failed (exit code 0 alone is not success; see the Execution Integrity Gate in `SKILL.md`)
 - where the file was written
 - the key failure line if it failed
 - the next corrective command

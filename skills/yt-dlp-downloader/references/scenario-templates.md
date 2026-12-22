@@ -2,14 +2,21 @@
 
 Use one template as the base, then add only the extra flags required by the request.
 
+File names say which version a file is (`720p`, `h264`, `audio`, `no-sponsors`).
+When combining templates, combine the suffixes too: `[%(id)s] %(height)sp h264`.
+`decision-rules.md § 12` explains why.
+
 ## 1) Single Video — Best Quality, MP4 Container When Possible
 
 `bv*+ba/b` picks the best streams by quality, not by codec, so the result may be
 VP9 or AV1 video and Opus audio remuxed into MP4. That plays everywhere modern
 but is **not** guaranteed to be the maximally compatible H.264/AAC MP4. Two
 further caveats: `--merge-output-format` applies only when two streams are
-merged, so the `/b` fallback can still yield WebM; and if a codec cannot be
-remuxed into MP4, yt-dlp keeps the original container rather than failing.
+merged, so the `/b` fallback can still yield WebM; and if a codec cannot go into
+MP4 (VP8, for example), the merge **fails** with `Conversion failed!` and a
+non-zero exit code. See `safety-and-recovery.md` for the retry. Do not make
+`mp4/mkv` the default to avoid this: common VP9 + Opus downloads would then
+become MKV.
 
 For "must be MP4/H.264" use template 1b. For "best quality, any container" this
 template is correct as written.
@@ -17,10 +24,9 @@ template is correct as written.
 ```bash
 yt-dlp --no-playlist \
   -f "bv*+ba/b" --merge-output-format mp4 \
-  --download-archive "<dir>/.yt-dlp-archive.txt" \
   --continue --no-overwrites \
   --retries 10 --fragment-retries 10 --concurrent-fragments 4 \
-  -o "<dir>/%(title).200s [%(id)s].%(ext)s" \
+  -o "<dir>/%(title).180B [%(id)s].%(ext)s" \
   "<url>"
 ```
 
@@ -44,10 +50,9 @@ a video-only stream, which forces the audio constraint to be honoured.
 yt-dlp --no-playlist \
   -f "bv[vcodec^=avc1]+ba[acodec^=mp4a]/b[ext=mp4][vcodec^=avc1][acodec^=mp4a]" \
   --merge-output-format mp4 \
-  --download-archive "<dir>/.yt-dlp-archive.txt" \
   --continue --no-overwrites \
   --retries 10 --fragment-retries 10 --concurrent-fragments 4 \
-  -o "<dir>/%(title).200s [%(id)s].%(ext)s" \
+  -o "<dir>/%(title).180B [%(id)s] h264.%(ext)s" \
   "<url>"
 ```
 
@@ -58,22 +63,37 @@ the bracket filter above is what makes it a constraint.
 ## 2) Fixed Resolution MP4
 
 Probe first with `yt-dlp -F "<url>"`, then use a bounded selector or format ID.
+The probe also shows whether the video is landscape or portrait.
 
 ```bash
 yt-dlp --no-playlist \
   -f "bv*[height<=1080]+ba/b[height<=1080]" --merge-output-format mp4 \
-  --download-archive "<dir>/.yt-dlp-archive.txt" \
   --continue --no-overwrites \
   --retries 10 --fragment-retries 10 \
-  -o "<dir>/%(title).200s [%(id)s].%(ext)s" \
+  -o "<dir>/%(title).180B [%(id)s] %(height)sp.%(ext)s" \
   "<url>"
 ```
 
-**Alternative using format sorting** (prefer h264 codec, max 1080p):
+**Portrait video** (Shorts, Reels, TikTok): "1080p" means 1080 pixels *wide*, so cap
+the width. The height cap above would skip 1080x1920 and pick 608x1080.
 ```bash
 yt-dlp --no-playlist \
-  -S "res:1080,vcodec:h264" --merge-output-format mp4 \
-  -o "<dir>/%(title).200s [%(id)s].%(ext)s" \
+  -f "bv*[width<=1080]+ba/b[width<=1080]" --merge-output-format mp4 \
+  --continue --no-overwrites \
+  --retries 10 --fragment-retries 10 \
+  -o "<dir>/%(title).180B [%(id)s] %(width)sp.%(ext)s" \
+  "<url>"
+```
+
+**Prefer H.264 within the cap.** The cap must stay in `-f`; `-S` only ranks what is
+left, and `-S "res:1080"` alone still downloads 1440p when nothing smaller exists:
+```bash
+yt-dlp --no-playlist \
+  -f "bv*[height<=1080]+ba/b[height<=1080]" -S "vcodec:h264" \
+  --merge-output-format mp4 \
+  --continue --no-overwrites \
+  --retries 10 --fragment-retries 10 \
+  -o "<dir>/%(title).180B [%(id)s] %(height)sp.%(ext)s" \
   "<url>"
 ```
 
@@ -85,20 +105,23 @@ yt-dlp --yes-playlist \
   --download-archive "<dir>/.yt-dlp-archive.txt" \
   --continue --no-overwrites \
   --retries 10 --fragment-retries 10 --concurrent-fragments 4 \
-  -o "<dir>/%(playlist_title).120s/%(playlist_index)05d - %(title).200s [%(id)s].%(ext)s" \
+  -o "<dir>/%(playlist_title).120B/%(playlist_index)05d - %(title).180B [%(id)s].%(ext)s" \
   "<playlist_url>"
 ```
 
 ## 4) Audio Extraction
 
+Keep ` audio` in the file name. On sites that only offer combined video+audio
+files, yt-dlp would otherwise pick up a video already downloaded under the same
+name, convert it, and **delete the video**.
+
 ```bash
 yt-dlp --no-playlist \
   -x --audio-format mp3 --audio-quality 0 \
   --embed-metadata --embed-thumbnail \
-  --download-archive "<dir>/.yt-dlp-archive.txt" \
   --continue --no-overwrites \
   --retries 10 --fragment-retries 10 \
-  -o "<dir>/%(title).200s [%(id)s].%(ext)s" \
+  -o "<dir>/%(title).180B [%(id)s] audio.%(ext)s" \
   "<url>"
 ```
 
@@ -115,29 +138,29 @@ your installed build; yt-dlp may adjust preset contents between releases.
 ```bash
 yt-dlp --no-playlist --preset-alias mp3 \
   --audio-quality 0 --embed-thumbnail --embed-metadata \
-  --download-archive "<dir>/.yt-dlp-archive.txt" \
   --continue --no-overwrites \
   --retries 10 --fragment-retries 10 \
-  -o "<dir>/%(title).200s [%(id)s].%(ext)s" \
+  -o "<dir>/%(title).180B [%(id)s] audio.%(ext)s" \
   "<url>"
 ```
 
 The alias replaces only the format selector and the two extraction flags. The
-skill's defaults (archive, continue, no-overwrites, retries, output template)
+skill's defaults (continue, no-overwrites, retries, output template)
 and the metadata/thumbnail flags are not part of it and must still be appended.
 
 ## 5) Download With Embedded Subtitles
 
-Probe subtitle availability first with `yt-dlp --list-subs "<url>"`.
+Probe subtitle availability first with `yt-dlp --list-subs "<url>"`. The plain file
+name is intentional: if the video is already there, yt-dlp keeps it and embeds the
+subtitles into it.
 
 ```bash
 yt-dlp --no-playlist \
   -f "bv*+ba/b" --merge-output-format mp4 \
   --write-subs --sub-langs "en,zh-Hans" --sub-format "vtt" --embed-subs \
-  --download-archive "<dir>/.yt-dlp-archive.txt" \
   --continue --no-overwrites \
   --retries 10 --fragment-retries 10 \
-  -o "<dir>/%(title).200s [%(id)s].%(ext)s" \
+  -o "<dir>/%(title).180B [%(id)s].%(ext)s" \
   "<url>"
 ```
 
@@ -149,10 +172,9 @@ Prefer browser cookies if available:
 yt-dlp --cookies-from-browser chrome \
   --no-playlist \
   -f "bv*+ba/b" --merge-output-format mp4 \
-  --download-archive "<dir>/.yt-dlp-archive.txt" \
   --continue --no-overwrites \
   --retries 10 --fragment-retries 10 \
-  -o "<dir>/%(title).200s [%(id)s].%(ext)s" \
+  -o "<dir>/%(title).180B [%(id)s].%(ext)s" \
   "<url>"
 ```
 
@@ -161,7 +183,7 @@ Or use a cookie file the user already has:
 ```bash
 yt-dlp --cookies "/path/to/cookies.txt" \
   --no-playlist -f "bv*+ba/b" --merge-output-format mp4 \
-  -o "<dir>/%(title).200s [%(id)s].%(ext)s" "<url>"
+  -o "<dir>/%(title).180B [%(id)s].%(ext)s" "<url>"
 ```
 
 ## 7) Live Stream Download
@@ -170,15 +192,14 @@ yt-dlp --cookies "/path/to/cookies.txt" \
 yt-dlp --no-playlist \
   --live-from-start \
   -f "bv*+ba/b" --merge-output-format mp4 \
-  --download-archive "<dir>/.yt-dlp-archive.txt" \
   --continue --no-overwrites \
   --retries 20 --fragment-retries 20 \
-  -o "<dir>/%(title).200s [%(id)s].%(ext)s" \
+  -o "<dir>/%(title).180B [%(id)s].%(ext)s" \
   "<url>"
 ```
 
 Without `--live-from-start`, downloads from the current position (default). `--live-from-start` is experimental and supported on a small, changing set of
-sites — YouTube, Twitch, TVer and mellow-fan as of yt-dlp 2026.07. Read the
+sites — YouTube, Twitch, TVer, mellow-fan and WhoWatch as of yt-dlp 2026.12. Read the
 current list from `yt-dlp --help` rather than trusting this line; support tables
 for fast-moving software go stale between releases.
 
@@ -203,10 +224,9 @@ Remove sponsor segments from the downloaded file:
 yt-dlp --no-playlist \
   -f "bv*+ba/b" --merge-output-format mp4 \
   --sponsorblock-remove sponsor,selfpromo,interaction \
-  --download-archive "<dir>/.yt-dlp-archive.txt" \
   --continue --no-overwrites \
   --retries 10 --fragment-retries 10 \
-  -o "<dir>/%(title).200s [%(id)s].%(ext)s" \
+  -o "<dir>/%(title).180B [%(id)s] no-sponsors.%(ext)s" \
   "<url>"
 ```
 
@@ -216,7 +236,7 @@ Mark sponsor segments as chapters (non-destructive):
 --sponsorblock-mark sponsor,selfpromo
 ```
 
-SponsorBlock categories: `sponsor`, `intro`, `outro`, `selfpromo`, `preview`, `filler`, `interaction`, `music_offtopic`, `poi_highlight`, `chapter`, `all`.
+SponsorBlock categories: `sponsor`, `intro`, `outro`, `selfpromo`, `preview`, `filler`, `interaction`, `music_offtopic`, `hook`, `all`. `poi_highlight` and `chapter` can only be marked; `--sponsorblock-remove` rejects them.
 
 ## 9) Metadata / Probe Only
 
@@ -231,7 +251,7 @@ yt-dlp --flat-playlist --print "%(playlist_index)s %(title)s" "<url>"
 
 ```bash
 --restrict-filenames              # Safe filenames for strict filesystems
---no-mtime                        # Don't set file modification time to upload date
+--mtime                           # Set file modification time from the server's Last-modified header
 --sleep-requests 1                # Delay between requests (rate limit avoidance)
 --limit-rate 2M                   # Bandwidth cap
 --proxy "http://host:port"        # HTTP/HTTPS/SOCKS proxy
