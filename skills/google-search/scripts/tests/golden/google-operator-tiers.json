@@ -1,6 +1,6 @@
 {
   "scenario": "Skill must grade Google operators by support level, not present all as stable",
-  "scope": "programmer-search-patterns.md",
+  "scope": "google-syntax.md",
   "section": "Tier A — documented in Google's own help page",
   "required_keywords": [
     "site:",

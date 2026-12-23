@@ -1,16 +1,20 @@
 # Programmer Search Patterns
 
-Use these patterns when the search category is "Programmer search" — error debugging, API docs, code examples, benchmarks, RFCs, or technical troubleshooting.
+Use these patterns when the search category is "Programmer search" — error debugging, API docs, code examples, benchmarks, RFCs, or technical troubleshooting. This file stands alone: a programmer search does not need `query-patterns.md`.
+
+**The patterns are Google syntax, for the queries you hand back.** When you run one yourself, move
+the `site:` host into `allowed_domains` (`-site:` into `blocked_domains`) and drop `filetype:` and
+`after:`: `WebSearch` ignores them (SKILL.md § Execution Environment).
 
 ## Error Debugging
 
-Copy the error message, strip personal paths and variable names, keep the generic error description and error codes.
+Copy the error message, strip secrets (SKILL.md § Safety Rules), personal paths and variable names, keep the generic error description and error codes.
 
 ### Patterns
 
 - `"<exact error message>"` — full error, exact match
 - `"<exact error message>" <language>` — add language to narrow scope
-- `"<exact error message>" site:stackoverflow.com` — high-quality Q&A
+- `"<exact error message>" site:stackoverflow.com` — for the user to run; the search tool cannot reach it
 - `"<exact error message>" site:github.com` — issue discussions and fix PRs
 - `"<error code>" <library> <symptom>` — error code with context
 - `"<error message>" "解决方案" OR "解决办法"` — Chinese troubleshooting articles
@@ -31,7 +35,7 @@ Copy the error message, strip personal paths and variable names, keep the generi
 
 ## Official Documentation
 
-Use `site:` to search within official docs directly — more accurate than third-party tutorials.
+Limit the search to the official host — more accurate than third-party tutorials. `pkg.go.dev` also hosts every third-party module's docs, so check the import path before calling a page the standard library's.
 
 ### Patterns
 
@@ -54,7 +58,8 @@ Use `site:` to search within official docs directly — more accurate than third
 
 Search real production code, not tutorials.
 
-GitHub runs **two search engines with different qualifier sets**. Code search matches file
+GitHub's searches have **different qualifier sets**; two are covered here (issues and pull
+requests have a third). Code search matches file
 content and paths; repository search matches repo metadata. A qualifier from the wrong engine
 does not error — it is reinterpreted as plain search text, so the query silently returns junk.
 
@@ -126,12 +131,8 @@ dashboard — never a repository's issues, which live at `github.com/<org>/<repo
 
 ## Stack Overflow
 
-High-quality Q&A, but noisy at volume. Use Google + `site:` for better filtering than SO's native search.
-
-**Not reachable from `WebSearch`.** `site:stackoverflow.com` returns other hosts in its place and
-`allowed_domains: ["stackoverflow.com"]` is refused (SKILL.md § Execution Environment). The
-patterns below are for the user to run in Google; mark them accordingly and do not cite Stack
-Overflow content you could not open.
+**Not reachable from `WebSearch`** (SKILL.md § Execution Environment). The patterns below are for
+the user to run in Google: mark them `not run`, and attribute nothing to a Stack Overflow page.
 
 ### Patterns
 
@@ -156,7 +157,7 @@ environment either.
 
 1. Prefer answers with code examples and explicit version numbers
 2. Check answer dates — a 2018 Go answer may be obsolete
-3. For Go-specific questions, also try `site:forum.golangbridge.org`
+3. For Go questions you can search yourself, use `site:forum.golangbridge.org` and the project's GitHub issues
 
 ## RFC and Technical Standards
 
@@ -167,13 +168,13 @@ For protocol specifications, use authoritative standards bodies.
 - `site:ietf.org RFC <number>` — IETF RFC lookup
 - `"RFC <number>" <topic>` — RFC by number with topic context
 - `site:ietf.org <protocol> specification` — find the relevant RFC
-- `filetype:pdf RFC <number>` — download RFC as PDF
+- Number already known: open `https://www.rfc-editor.org/rfc/rfc<number>.html`, no search needed
 - `site:w3.org <web standard>` — W3C web standards
 - `site:unicode.org <encoding topic>` — Unicode standards
 
 ### Examples
 
-- `site:ietf.org RFC 9110 HTTP semantics` — HTTP/1.1 semantics
+- `site:ietf.org RFC 9110 HTTP semantics` — HTTP semantics for every version; HTTP/1.1's message syntax is RFC 9112
 - `"RFC 6455" WebSocket` — WebSocket protocol
 - `site:ietf.org TLS 1.3 specification` — TLS 1.3 standard
 
@@ -215,74 +216,6 @@ goes stale like any other.
 
 ## Common Mistakes in Programmer Search
 
-1. **Searching error messages without exact quotes** — `context deadline exceeded gRPC` returns noise; `"context deadline exceeded" gRPC` returns targeted discussions.
-2. **Not constraining to official docs** when the answer is in stdlib — always try `site:go.dev` or `site:pkg.go.dev` before community sources.
-3. **Using the full error text** when only the distinctive substring matters — strip variable names, paths, and timestamps before searching.
-4. **Trusting an old answer about a fast-moving library** — a 2020 gRPC answer may be obsolete. Check the version and the date on the page itself. An `after:` bound in the reusable query drops pages nobody has updated, but it cannot show that an answer describes current behaviour.
-5. **Searching GitHub issues without `site:github.com/<org>/<repo>`** — broad `site:github.com` returns too many unrelated repos.
-
-## Quick-Reference: Google Search Syntax
-
-Operators are graded by support level. Google documents operators on two official pages: the
-Search Help page "Refine web searches" (support.google.com/websearch/answer/2466433) lists the
-seven Tier A rows below, and Search Central's "Debugging with Google Search Operators"
-(developers.google.com/search/docs/monitor-debug/search-operators) adds two that work in Google
-**Images** only — `imagesize:` and `src:`. Everything else is community knowledge that Google may
-change or drop without notice — the `+` operator was removed outright. Build the evidence chain on Tier A operators; treat Tier B as convenience and
-Tier C as expendable.
-
-### Tier A — documented in Google's own help page
-
-| Syntax | Effect | Example |
-|--------|--------|---------|
-| `"phrase"` | Exact match | `"fatal error: concurrent map writes"` |
-| `site:` | Restrict to domain | `site:go.dev context.WithTimeout` |
-| `-keyword` | Exclude results with keyword | `苹果 -水果 -食谱` |
-| `-site:` | Exclude a domain | `Go教程 -site:csdn.net` |
-| `filetype:` | Restrict to file format | `Go最佳实践 filetype:pdf` |
-| `before:YYYY-MM-DD` | Document last updated before date | `<topic> before:YYYY-MM-DD` |
-| `after:YYYY-MM-DD` | Document last updated after date | `Go release notes after:YYYY-MM-DD` |
-
-**`before:` / `after:` filter on when the document was last updated, not when the event
-happened.** A 2019 tutorial re-published today passes an `after:` bound set to the first of this
-year; a correct 2024 spec page that has not been touched since fails it. Use them to cut stale pages out of a noisy
-result set — never as proof that a claim is current. To date the *claim*, read the date printed
-on the page itself. Both `2026-01-01` and `2026/01/01` are accepted, as is a bare year.
-
-### Tier B — undocumented but generally working
-
-| Syntax | Effect | Example |
-|--------|--------|---------|
-| `OR` | Logical OR (must be uppercase) | `(Redis OR Memcached) 缓存方案` |
-| `intitle:` | Title must contain keyword | `intitle:性能优化 Go` |
-| `allintitle:` | Title must contain all keywords | `allintitle:Redis 持久化 RDB` |
-| `intext:` | Body must contain keyword | `intext:"连接池调优"` |
-| `inurl:` | URL must contain keyword | `inurl:issues site:github.com` |
-| `*` | Wildcard for unknown words | `"best * for Go"` |
-
-If a Tier B operator returns obviously unfiltered results, it is being ignored — fall back to a
-quoted phrase plus `site:` rather than assuming the filter applied.
-
-### Documented for Google Images only
-
-| Syntax | Effect | Note |
-|--------|--------|------|
-| `imagesize:WxH` | Images of exactly that size | Ignored in web search; the Images Tools → Size filter overrides it |
-| `src:` | Pages whose `src` attribute references an image URL | Images only; matches pages on any domain |
-
-### Tier C — unreliable, verify before relying on it
-
-| Syntax | Status |
-|--------|--------|
-| `related:` | Frequently returns nothing; do not build a source list on it |
-| `define:` | Redirects into the dictionary panel, not a document search |
-| `link:` | Removed by Google — always empty |
-| `+keyword` | Removed by Google — use `"keyword"` |
-
-### Combination Examples
-
-- Official docs on time-limited topic: `Go context 最佳实践 site:go.dev after:YYYY-MM-DD`
-- Exclude noise, target community: `Redis集群 踩坑 site:zhihu.com -广告 -培训`
-- Error in specific project: `"connection reset by peer" site:github.com/redis/go-redis` — the
-  repository moved from the `go-redis` org to `redis`; a stale prefix silently misses its issues
-- Multiple frameworks comparison: `(Gin OR Echo OR Fiber) benchmark Go after:YYYY-MM-DD`
+1. **Using the full error text** when only the distinctive substring matters — strip variable names, paths, and timestamps, then quote what is left: `"context deadline exceeded" gRPC`.
+2. **Trusting an old answer about a fast-moving library** — a 2020 gRPC answer may be obsolete. Check the version and the date on the page itself. An `after:` bound in the reusable query drops pages nobody has updated, but it cannot show that an answer describes current behaviour.
+3. **Handing over a bare `site:github.com`** — name the repository: `site:github.com/<org>/<repo>`.

@@ -2,6 +2,11 @@
 
 Google is the default, but significant Chinese-language content lives in walled gardens that Google cannot index well. Adapt the source path when the topic is China-centric or the user is searching in Chinese.
 
+**`site:` and `-site:` below are Google syntax, for the queries you hand back.** In a query you run,
+`site:zhihu.com` returned no Zhihu page at all, while `allowed_domains: ["zhihu.com"]` returned only
+Zhihu; `juejin.cn` and `stats.gov.cn` worked the same way (2026-12-23). Pass hosts as
+`allowed_domains` / `blocked_domains`.
+
 ## When to go beyond Google
 
 | Content Type | Where It Lives | How to Search |
@@ -79,17 +84,17 @@ These require searching on the platform directly, not via Google:
 | Baidu Netdisk (百度网盘) | Shared file resources | Follow a link the publisher itself posts; do not use netdisk search engines for copyrighted material |
 
 Tactics:
-- Always try Google first with `site:` constraints — some Chinese platform content is partially indexed
-- If Google returns nothing, tell the user which platform to search directly and suggest keywords
+- Try the platform's host in `allowed_domains` once — some of this content is partially indexed
+- If nothing comes back, tell the user which platform to search directly and suggest keywords
 - For technical topics, search both English and Chinese — English for official docs, Chinese for real-world experience reports from domestic teams
 
 ## Chinese Domain Quality Filtering
 
-Chinese-language Google results are heavily polluted by SEO content farms that repost, translate, or auto-generate content. Actively filter these to avoid contaminating your evidence.
+Chinese-language results are heavily polluted by SEO content farms that repost, translate, or auto-generate content. Actively filter these to avoid contaminating your evidence.
 
 ### Known Low-Quality Domains (Exclude by Default)
 
-Add these `-site:` exclusions when Chinese search results are dominated by reposts:
+Exclude these when Chinese results are dominated by reposts — as `blocked_domains` in a query you run, as `-site:` in one you hand back:
 
 ```
 -site:csdn.net -site:csdnimg.cn
@@ -133,7 +138,7 @@ If a source was not pre-excluded, check for these red flags before trusting:
 - Publication date is missing or obviously faked
 - Code examples contain errors that a real developer would catch
 
-When you find content-farm results, switch to positive `site:` targeting (zhihu.com, juejin.cn, official docs) instead of trying to blacklist every farm
+When you find content-farm results, switch to `allowed_domains` (zhihu.com, juejin.cn, official docs) instead of trying to blacklist every farm
 
 ### Language-switching query pairs
 

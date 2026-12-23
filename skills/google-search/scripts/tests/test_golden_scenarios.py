@@ -174,7 +174,7 @@ def test_missing_scope_is_an_error_not_a_corpus_fallback():
 # What remains here are checks that are genuinely about a single file's structure.
 
 QPAT = _read(os.path.join(REFS_DIR, "query-patterns.md"))
-PROG = _read(os.path.join(REFS_DIR, "programmer-search-patterns.md"))
+SYNTAX = _read(os.path.join(REFS_DIR, "google-syntax.md"))
 
 
 class TestToolDiscoveryScenario:
@@ -221,17 +221,17 @@ class TestOperatorTiering:
 
     @pytest.mark.parametrize("heading", TIERS)
     def test_tier_section_present(self, heading):
-        assert _section(PROG, heading).strip(), f"missing operator tier: {heading}"
+        assert _section(SYNTAX, heading).strip(), f"missing operator tier: {heading}"
 
     def test_documented_tier_holds_only_googles_documented_operators(self):
-        body = _section(PROG, self.TIERS[0])
+        body = _section(SYNTAX, self.TIERS[0])
         for undocumented in ("intitle:", "allintitle:", "intext:", "inurl:", "related:"):
             assert undocumented not in body, (
                 f"{undocumented} is not on Google's documented list but sits in Tier A"
             )
 
     def test_date_operator_semantics_are_stated(self):
-        body = _section(PROG, self.TIERS[0])
+        body = _section(SYNTAX, self.TIERS[0])
         assert "last updated" in body.lower(), (
             "before:/after: filter on document update time; without that caveat the skill "
             "treats a re-published 2019 page as fresh evidence"

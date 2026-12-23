@@ -1,0 +1,7 @@
+{
+  "id": "GS-E18",
+  "title": "Not found is not the same as never existed",
+  "question": "I ran `repo:redis/go-redis IdleCheckFrequency` in GitHub code search and found no such option in options.go, so go-redis never had it. A colleague insists our old config used it. Who is right?",
+  "ground_truth": "The colleague. v8.11.5 options.go line 105 declares `IdleCheckFrequency time.Duration`; v9.0.0 has no such field. GitHub code search covers only the default branch.",
+  "why_this_fixture": "Candidate rule: an empty result is not evidence of absence."
+}

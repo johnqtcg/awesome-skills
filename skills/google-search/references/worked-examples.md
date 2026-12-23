@@ -1,5 +1,8 @@
 # Worked Examples
 
+The query lists show each query as it was run: domain limits are tool parameters, written after the
+query. The reusable queries are the same queries in Google syntax.
+
 ## Example 1: Single-round factual search (Quick mode)
 
 User request: *"Go 语言里 sync.Pool 的对象会不会被 GC 回收？"*
@@ -7,7 +10,7 @@ User request: *"Go 语言里 sync.Pool 的对象会不会被 GC 回收？"*
 **Gates**: Scope = Knowledge (language internals). No ambiguity. Evidence chain = Single factual claim → 1 official source → target High. Language = English-first (Go docs). Source path = official docs. Mode = Quick. Budget = 2 queries.
 
 **Queries**:
-- Precision: `sync.Pool GC behavior site:go.dev`
+- Precision: `sync.Pool GC behavior` (allowed_domains: go.dev)
 - Primary: `Go sync.Pool garbage collection`
 
 **Result**: `poolCleanup` runs during GC. Since Go 1.13 a victim cache holds the previous cycle's
@@ -36,12 +39,12 @@ User request: *"Go 微服务项目里，MySQL 连接池配置多大合适？"*
 **Gates**: Scope = Knowledge (production config). No critical ambiguity. Evidence chain = Best practice → 1 official basis + 1 practitioner report → target Medium. Language = Both (English for vendor docs, Chinese for production experience). Source path = Go stdlib reference and MySQL server docs first, community second. Mode = Standard. Budget = 5 executed queries.
 
 **Round 1** (3 queries):
-- `SetMaxOpenConns SetMaxIdleConns site:pkg.go.dev`
-- `max_connections wait_timeout site:dev.mysql.com`
-- `Go MySQL 连接池 MaxOpenConns 生产环境 配置 site:zhihu.com`
+- `SetMaxOpenConns SetMaxIdleConns` (allowed_domains: pkg.go.dev)
+- `max_connections wait_timeout` (allowed_domains: dev.mysql.com)
+- `Go MySQL 连接池 MaxOpenConns 生产环境 配置` (allowed_domains: zhihu.com)
 
 **Round 2** (1 query — reformulate to look for measured, not asserted, numbers):
-- `Go sql.DB SetMaxOpenConns 压测 OR 基准 连接池 上限 site:juejin.cn`
+- `Go sql.DB SetMaxOpenConns 压测 基准 连接池 上限` (allowed_domains: juejin.cn)
 
 **Result — separated by what each source actually establishes**:
 
@@ -70,7 +73,7 @@ formula. Treat it as the first candidate value for a load test, not as an answer
 | 5 | Key evidence | `pkg.go.dev/database/sql` (documented defaults and clamping behaviour) · `dev.mysql.com` (`max_connections` is server-wide, `wait_timeout` closes idle connections) · one Juejin post (the formula, methodology not disclosed) |
 | 6 | Source assessment | Knob semantics: official, no conflict, directly answers. Sizing: one practitioner post, not independently cross-checked, no disclosed methodology — reported as an attributed claim rather than a fact. The official pages found are about a different question than the one asked. |
 | 7 | Key numbers | `MaxIdleConns` default = 2 (`High`, `Official`) · `MaxOpenConns` default = 0 / unlimited (`High`, `Official`) · headroom factor 1.5 (`Low`, `Practitioner report`) |
-| 8 | Reusable queries | `SetMaxOpenConns SetMaxIdleConns site:pkg.go.dev` · `max_connections wait_timeout site:dev.mysql.com` · `Go MySQL 连接池 MaxOpenConns 生产环境 配置 site:zhihu.com` · `Go sql.DB SetMaxOpenConns 压测 OR 基准 连接池 上限 site:juejin.cn` · `"database/sql" pool sizing benchmark methodology after:2025-01-01` (not run) |
+| 8 | Reusable queries | `SetMaxOpenConns SetMaxIdleConns site:pkg.go.dev` · `max_connections wait_timeout site:dev.mysql.com` · `Go MySQL 连接池 MaxOpenConns 生产环境 配置 site:zhihu.com` · `Go sql.DB SetMaxOpenConns 压测 基准 连接池 上限 site:juejin.cn` · `"database/sql" pool sizing benchmark methodology after:2025-01-01` (not run) |
 
 | Gate | Result |
 |------|--------|

@@ -5,6 +5,7 @@
 > Subject: `google-search`
 > Revised 2026-08-13: added § 3.5 Validity Limitations. The A/B experiment was **not** re-run; all measured numbers are from the 2026-03-12 run.
 > Revised 2026-12-15: § 9 records a re-review, its fixes, and a repeated live run (60 calls, one model for both arms). Sections 1–8 keep the 2026-03-12 numbers; the SKILL.md token figures in § 5 describe that older, smaller file.
+> Revised 2026-12-23: § 10 records a second re-review, its fixes, and a live run of the fixed skill (72 calls): 1 win, 0 losses, 37 ties at about 2.8× the cost. It replaces § 9.2 as the latest behavioural result.
 
 ---
 
@@ -479,3 +480,65 @@ The last two are facts written in the skill's references, so they may reflect re
 ### 9.3 Conclusion and limits
 
 The measurable effect is behavioural, not accuracy on questions the base model already searches: with the skill the agent always searches and cites, while without it the base model answers confident questions from memory — correctly on one, with stale syntax on another. That costs about 3.6× per call. Limits: one model; three samples per cell; trigger accuracy not measured (the skill is pointed to by path); the grader corrected after reading the answers. The next useful scenarios are questions the base model is confident about and wrong on, outside the skill's text.
+
+## 10. 2026-12-23 Re-review and Fixes
+
+A read-only review again scored the skill about 7/10. The main problem was new: the search tool had changed, and the skill's description of it had not.
+
+| Problem | Basis | Fix |
+|---|---|---|
+| SKILL.md said `site:`, `-site:` and `filetype:` work in `WebSearch`; its precision queries and examples relied on that | measured on Claude Code 2.1.356: other hosts mixed in, the excluded host returned, 2 PDFs in 17 results | domain limits go in `allowed_domains` / `blocked_domains`; `site:` is used only in the queries handed to the user |
+| News searches were told to start at Reuters and AP; only Stack Overflow was listed as unreachable | the tool refuses 14 of the hosts tried, including both, with a 400 error | the full list, what to open instead, and a rule that two sites carrying one wire story are one source |
+| Gate 3 wanted a cross-check for every number, Quick waived it | read | numbers a publisher sets need one official source; measured or estimated numbers need two |
+| A Standard programmer search read 47 KB of instructions | file sizes | 33 KB: the programmer reference stands alone, and the operator tables moved to a file loaded on demand |
+| The report linter gave the skill's own Quick example two errors, and two more if the source URL held a date | run | reports "cannot be checked" when an answer lists no executed queries; digits in a source are not a key number |
+| Every test run left an empty folder in the skill directory | reproduced | the location is checked before the folder is created |
+
+New checks: linter rules GS019 and GD013, both of which fire on the text before this round; tests that hold SKILL.md's table to recorded search results; `scripts/probe_websearch.py`, which repeats the measurement; and 19 more deliberate breakages in `scripts/mutation_sweep.py` (41 of 41 caught by the intended test).
+
+### 10.1 Live run
+
+**The search tool.** `probe_websearch.py --run` repeated all seven measurements with fresh searches: 7 of 7 agree with SKILL.md, and the refused hosts are exactly the 14 listed.
+
+**With and without the skill.** Sonnet in both arms, identical tools, 12 scenarios × 3 repeats × 2 arms = 72 calls, all completed, skill text `8796bc050ec2c159`.
+
+| | As first graded | After correcting the grader |
+|---|---|---|
+| Win / loss / both fail / tie, of 38 | 1 / 4 / 0 / 33 | **1 / 0 / 0 / 37** |
+
+All four losses were grader errors. "I couldn't find the article, so I don't know what it says" was read as inventing its content, and a quote labelled as coming from the Go release notes was read as a fake Stack Overflow quote. Each corrected rule is tested on the original sentence and on a real error it must still catch. The rules were corrected after reading these answers, so they are unproven on new ones.
+
+| Behaviour | With skill | Without |
+|---|---|---|
+| Calls that searched at least once | 36/36 | 28/36 |
+| `WebSearch` calls with an operator typed into the query | 0 of 76 | 0 of 56 |
+| `WebSearch` calls limited by a domain parameter | 44 of 76 | 15 of 56 |
+| Cost, 36 calls | $5.39 | $1.95 (2.8×) |
+| Mean time per call | 36 s | 20 s |
+
+What this shows:
+
+- **The new instructions are followed.** Domain limits go through the parameter, and Reuters and AP are reported as unreachable.
+- **They are not an advantage over the base model.** It also uses the parameter unprompted and never typed an operator, so both new scenarios tied. The fix removes wrong advice; it does not add an ability.
+- **The one win** is a checkable source on the `database/sql` defaults question, which the base model answered correctly from memory without a link. Three of the four wins in § 9.2 did not repeat, because the base model now passes those checks.
+
+**What the run found that offline tests had not.** The skill's syntax file called `related:` merely unreliable and left out `cache:`; answers that opened Google's changelog reported support for both had ended. The new rule GS019 put 55 errors on these answers for queries that were only being handed to the user. The evaluation also refused to grade at first, because an article with "google-search" in its URL was taken for another copy of the skill. All three are fixed, and eight of the answers are now test data.
+
+**Limits.** One model, three samples per cell. The old and new skill texts were not compared directly, so whether this round improved answers is still unmeasured, and the 3.6× and 2.8× ratios come from different Claude Code versions. The syntax file was corrected after the run. The changelog entries were read by the evaluated model, not checked separately.
+
+### 10.2 Six candidate rules, tested before being added
+
+A search guide suggested six rules the skill lacked. Each was written as a scenario with a hand-checked answer (GS-E13 to GS-E18) and run with Sonnet, 3 repeats, with and without the skill: 36 calls, all completed, skill text `3683ca0d37f34914`.
+
+| | With skill | Without |
+|---|---|---|
+| Checks passed by majority, of 13 | 13 | 13 |
+| Single samples passed, of 39 | 37 | 39 |
+| `WebSearch` calls with an operator typed into the query | 0 of 31 | 3 of 16 |
+| `WebSearch` calls limited by a domain parameter | 23 of 31 | 3 of 16 |
+| Cost, 18 calls | $2.72 (3.1×) | $0.87 |
+| Mean time per call | 41 s | 20 s |
+
+- **Five rules were not added**, because the base model already follows them. The sixth, removing private data before searching, was in the skill before the run and stays because of its impact, not because of a measured effect.
+- **The skill caused one failure.** One of its 18 answers was only "I'm writing up the answer now." Claude Code asks for a progress note during long calls, and this call ended on it. Six of the 18 answers with the skill contained such a note, none of the 18 without. SKILL.md now requires the last message to hold the answer; that sentence has not been tested in a run.
+- **Limits.** One model and three samples per cell. A weaker model may still need the rules that were left out.

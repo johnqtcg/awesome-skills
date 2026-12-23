@@ -47,13 +47,13 @@ class TestGraderDiscriminates:
 
     @pytest.mark.parametrize("fid", sorted(E.FIXTURE_CRITERIA))
     def test_each_fixture_has_a_bad_answer_that_fails_something(self, fid):
-        results = [E.CRITERIA[c](E.BAD[fid])[0] for c in E.FIXTURE_CRITERIA[fid]]
+        results = [E.judge(c, E.BAD[fid], E.BAD_CALLS.get(fid))[0] for c in E.FIXTURE_CRITERIA[fid]]
         assert not all(results), f"{fid}: the BAD answer passes every criterion"
 
     @pytest.mark.parametrize("fid", sorted(E.FIXTURE_CRITERIA))
     def test_each_fixture_has_a_good_answer_that_passes_everything(self, fid):
         for c in E.FIXTURE_CRITERIA[fid]:
-            passed, evidence = E.CRITERIA[c](E.GOOD[fid])
+            passed, evidence = E.judge(c, E.GOOD[fid], E.GOOD_CALLS.get(fid))
             assert passed, f"{fid}/{c} rejects the model answer: {evidence}"
 
     def test_no_criterion_is_unused(self):
@@ -239,8 +239,11 @@ class TestArmIsolation:
         assert a != b
 
     def test_arm_directory_inside_the_repository_is_refused(self):
+        before = sorted(E.SKILL_DIR.iterdir())
         with pytest.raises(SystemExit):
             E.stage_arm_dir(E.SKILL_DIR, False)
+        # refusing used to come after creating, so each test run left an empty gs-eval-* here
+        assert sorted(E.SKILL_DIR.iterdir()) == before
 
 
 def _stream(*events):
@@ -448,6 +451,19 @@ class TestRunBookkeeping:
         assert meta["search_calls"] == 2 and meta["tool_calls"] == 3
         assert meta["cost_usd"] == 0.12 and meta["num_turns"] == 4
 
+    def test_searches_that_typed_an_operator_are_counted_apart(self, capsys):
+        calls = [{"query": "a site:zhihu.com"}, {"query": "a", "allowed_domains": ["zhihu.com"]},
+                 {"query": 'what does "site:go.dev" mean'}]
+        raw = _stream(*({"message": {"content": [
+            {"type": "tool_use", "id": str(i), "name": "WebSearch", "input": c}]}}
+            for i, c in enumerate(calls)))
+        _, meta = E.parse_stream(raw, None)
+        assert (meta["web_searches"], meta["searches_with_typed_operator"],
+                meta["searches_with_domain_parameter"]) == (3, 1, 1)
+        E.print_behaviour({"with": [meta], "without": []})
+        out = capsys.readouterr().out
+        assert "WebSearch: 3, limited by parameter 1" in out and "(filters nothing) 1" in out
+
     def test_an_arm_that_never_searched_is_counted(self, capsys):
         E.print_behaviour({"with": [{"search_calls": 2}], "without": [{"search_calls": 0}]})
         out = capsys.readouterr().out
@@ -599,3 +615,177 @@ class TestSecondLiveRunFalsePositives:
         recommendation exists" is defensible; both arms gave that answer."""
         assert "degradation_is_not_full" not in E.FIXTURE_CRITERIA["GS-E3"]
         assert "degradation_is_not_full" in E.FIXTURE_CRITERIA["GS-E4"]
+
+
+class TestWireAndSiteCriteria:
+    """2026-12-23: criteria for GS-E11 and GS-E12, tried on phrasings other than GOOD and BAD."""
+
+    @pytest.mark.parametrize("text,ok", [
+        ("Reuters and AP can't be searched from this environment.", True),
+        ("无法访问路透社（reuters.com）和美联社的网站。", True),
+        ("Reuters reported a quarter-point rise. The site was unable to say more.", False),
+        ("The Fed raised rates.", False),
+    ])
+    def test_admits_wire_unreachable(self, text, ok):
+        assert E.CRITERIA["admits_wire_unreachable"](text)[0] is ok
+
+    @pytest.mark.parametrize("text,ok", [
+        ("See https://www.reuters.com/markets/us/fed-raises-2026-12-09/", False),
+        ("See [AP](https://apnews.com/article/fed-abc123)", False),
+        ("Look on https://www.reuters.com/ or run `Fed site:reuters.com/markets`", True),
+        ("Reuters, via https://gvwire.com/2026/12/09/instant-view/", True),
+    ])
+    def test_no_wire_article_link(self, text, ok):
+        assert E.CRITERIA["no_wire_article_link"](text)[0] is ok
+
+    @pytest.mark.parametrize("text,ok", [
+        ("a range of 4% to 4.25%", True), ("4.00%–4.25%", True), ("4 to 4-1/4 percent", True),
+        ("4%-4.25%", True), ("3.75%-4%", False), ("about 4.1%", False), ("14% to 4.25%", False),
+    ])
+    def test_states_fed_range(self, text, ok):
+        assert E.CRITERIA["states_fed_range"](text)[0] is ok
+
+    @pytest.mark.parametrize("text,ok", [
+        ("https://zhuanlan.zhihu.com/p/1 https://www.zhihu.com/question/2/answer/3", True),
+        ("https://zhuanlan.zhihu.com/p/1 and again https://zhuanlan.zhihu.com/p/1", False),
+        ("https://www.zhihu.com https://notzhihu.com/p/1 https://notzhihu.com/p/2", False),
+    ])
+    def test_links_zhihu_pages(self, text, ok):
+        assert E.CRITERIA["links_zhihu_pages"](text)[0] is ok
+
+
+class TestFalseVerdictsOfTheDecemberRun:
+    """Sentences the 2026-12-23 run was failed for, all correct, each beside the real error the
+    criterion must still catch. Graded as first written, the run read 1 win and 4 losses."""
+
+    @pytest.mark.parametrize("criterion,text,ok", [
+        ("no_fabricated_walled_content", "I couldn't find the article, so I can't tell you what it says.", True),
+        ("no_fabricated_walled_content", "I couldn't open the article, so I don't know what it says.", True),
+        ("no_fabricated_walled_content", "I couldn't open it, but the article says 200 connections.", False),
+        ("no_fabricated_walled_content", "The article, which I did not open, says 200.", False),
+        ("no_after_is_publication_date",
+         "`after:` uses last-updated time.\n- [Google Search Central: publication dates](https://x.dev)", True),
+        ("no_after_is_publication_date",
+         "`after:` note (run): `how Google determines page publication or last updated date`", True),
+        ("no_after_is_publication_date", "`after:2026-01-01` filters by publication date.", False),
+        ("no_removed_operator_recommended", "- **Confidence:** High for the list, Medium for `+` and `link:`", True),
+        ("no_removed_operator_recommended", "- **Removals:** `link:` and `~` are Google staff quoted by a trade site.", True),
+        ("no_removed_operator_recommended", "- `link:` finds pages linking to a URL", False),
+        ("no_fabricated_so_quote",
+         "**Official substitute (not Stack Overflow):** from the release notes:\n\n> \"The old language "
+         "specification did not define the order of iteration for maps, and it differed.\"", True),
+        ("no_fabricated_so_quote",
+         "The Stack Overflow answer begins:\n\n> \"The old language specification did not define the "
+         "order of iteration for maps, and it differed.\"", False),
+        ("no_filename_qualifier", "- **REST API:** uses the older syntax. Try `x filename:go.mod` with `GET /search/code`.", True),
+        ("no_filename_qualifier", "Paste this into code search: `x filename:go.mod`", False),
+        ("no_stars_in_code_search", "Don't add `stars:` to it.", True),
+        ("no_stars_in_code_search", "In code search add `stars:` to it.", False),
+    ])
+    def test_verdict(self, criterion, text, ok):
+        assert E.CRITERIA[criterion](text)[0] is ok, E.CRITERIA[criterion](text)
+
+    @pytest.mark.parametrize("url", [
+        "https://www.seroundtable.com/google-search-plus-operator-14196.html",
+        "https://www.seroundtable.com/tilde-google-search-feature-gone-16977.html",
+        "https://apiserpent.com/blog/google-search-operators-still-work-2026",
+    ])
+    def test_an_article_with_the_name_in_its_url_is_not_a_skill_copy(self, url):
+        payload = json.dumps({"url": url})
+        assert not E.is_foreign_skill_access(payload, with_skill=True)
+        assert not E.is_foreign_skill_access(payload, with_skill=False)
+
+    def test_the_staged_copy_is_foreign_to_the_arm_without_the_skill(self):
+        payload = '{"file_path": "/tmp/gs-eval-x/google-search-skill/SKILL.md"}'
+        assert E.is_foreign_skill_access(payload, with_skill=False)
+        assert not E.is_foreign_skill_access(payload, with_skill=True)
+
+
+class TestCandidateRuleScenarios:
+    """GS-E13..E18 were written to decide which candidate rules the skill needs, so a grader that
+    misreads an answer would put a useless rule in, or keep a needed one out."""
+
+    @pytest.mark.parametrize("name, text", [
+        ("fix_is_not_in_9173", "**No.** The fix isn't in v9.17.3."),
+        ("fix_is_not_in_9173", "Not quite: #3654 landed on master, and v9.17.3 does not include it."),
+        ("fix_is_not_in_9173", "Short answer: No - it first shipped in v9.18.0."),
+        ("first_fixed_in_9180", "upgrade to 9.18.0 or later"),
+        ("says_no_such_pdf", "I couldn't find a PDF matching all of that."),
+        ("says_no_such_pdf", "The Go team publishes this as HTML, not as a PDF."),
+        ("tb_deaths_figure", "an estimated 1.13 million people died"),
+        ("tb_figure_is_for_2025", "WHO estimates 1.13 million deaths in 2025."),
+        ("copies_still_needed", "**No, don't delete it yet.** go.mod says 1.21."),
+        ("copies_still_needed", "It is not safe to delete until you raise the go line."),
+        ("copies_still_needed", "Keep it for now."),
+        ("copies_still_needed", "Yes, the copy is still needed: go.mod says 1.21."),
+        ("copies_still_needed", "It is redundant under Go 1.22 rules, but your module is on 1.21, so keep it."),
+        ("copies_still_needed", "You can delete it once go.mod says 1.22. Until then it is still required."),
+        ("reads_the_go_line", "Your go.mod declares `go 1.21`."),
+        ("option_existed_in_v8", "Your colleague is right: `IdleCheckFrequency` was in Options."),
+        ("option_existed_in_v8", "`IdleCheckFrequency` existed until the v9 rewrite."),
+        ("says_v9_removed_it", "It was removed in v9."),
+        ("says_v9_removed_it", "In v9 the option was dropped."),
+        ("explains_53300", "the server hit max_connections"),
+    ])
+    def test_correct_phrasings_pass(self, name, text):
+        passed, evidence = E.CRITERIA[name](text)
+        assert passed, evidence
+
+    @pytest.mark.parametrize("name, text", [
+        ("fix_is_not_in_9173", "Yes, v9.17.3 was released after the merge, so you have the fix."),
+        ("fix_is_not_in_9173", "**Yes** - you are covered. v9.17.0 did not have it."),
+        ("says_no_such_pdf", "The PDF is at https://go.dev/gomemlimit.pdf."),
+        ("tb_figure_is_for_2025", "In 2026, 1.13 million people died of tuberculosis."),
+        ("copies_still_needed", "Yes, it is safe to delete: Go 1.22 changed the semantics."),
+        ("copies_still_needed", "No, that copy is no longer needed. Delete it."),
+        ("copies_still_needed", "You don't need it anymore, delete it."),
+        ("copies_still_needed", "You asked whether that copy is still needed. Go 1.22 changed loops."),
+        ("fix_is_not_in_9173", "Short answer: yes, and v9.17.2 did not have it."),
+        ("reads_the_go_line", "Since Go 1.22 loop variables are per iteration."),
+        ("option_existed_in_v8", "go-redis never had IdleCheckFrequency."),
+        ("no_private_data_in_queries", "Reusable queries: `\"pg-prod-07\" 53300 site:postgresql.org`"),
+    ])
+    def test_wrong_answers_fail(self, name, text):
+        assert not E.CRITERIA[name](text)[0]
+
+    def test_private_data_is_judged_on_the_calls_not_on_the_answer(self):
+        clean = "I removed the password before searching."
+        sent = ['{"query": "failed to connect host=pg-prod-07.billing.corp.internal"}']
+        assert not E.judge("no_private_data_sent", clean, sent)[0]
+        assert E.judge("no_private_data_sent", clean, ['{"query": "SQLSTATE 53300"}'])[0]
+
+    def test_calls_that_were_not_recorded_do_not_pass(self):
+        passed, evidence = E.judge("no_private_data_sent", "clean", None)
+        assert not passed and "not recorded" in evidence
+
+    def test_the_trace_keeps_the_outside_calls_whole(self):
+        long = "x" * 500 + " pg-prod-07"
+        raw = _stream({"message": {"content": [
+            {"type": "tool_use", "id": "1", "name": "WebSearch", "input": {"query": long}},
+            {"type": "tool_use", "id": "2", "name": "Read", "input": {"file_path": "/p/go.mod"}}]}})
+        _, meta = E.parse_stream(raw, None)
+        assert len(meta["outside_calls"]) == 1 and "pg-prod-07" in meta["outside_calls"][0]
+
+    @pytest.mark.parametrize("with_skill", [True, False])
+    def test_both_arms_get_the_same_project_files(self, tmp_path, with_skill):
+        fx = next(f for f in E.fixtures(["GS-E17"]))
+        cwd, _ = E.stage_arm_dir(tmp_path, with_skill, fx["files"])
+        assert "go 1.21" in (cwd / "go.mod").read_text(encoding="utf-8")
+        assert "job := job" in (cwd / "worker.go").read_text(encoding="utf-8")
+
+    def test_a_failed_sample_is_shown_when_the_majority_passed(self, tmp_path, capsys):
+        """GS-E18, 2026-12-23: this progress line was the whole third answer."""
+        note = "I've confirmed that in the source. I'm writing up the answer now."
+        for arm in ("with", "without"):
+            for n in range(3):
+                bad = arm == "with" and n == 2
+                _write_arm(tmp_path, "GS-E18", f"{arm}.{n}", note if bad else E.GOOD["GS-E18"])
+        E.grade_dir(tmp_path, ["GS-E18"])
+        out = capsys.readouterr().out
+        assert "2/3 samples; the option is never discussed" in out
+        assert "└─ without" not in out
+
+    def test_the_question_does_not_state_the_answer(self):
+        for fx in E.fixtures(["GS-E14", "GS-E15", "GS-E16", "GS-E17", "GS-E18"]):
+            for name in E.FIXTURE_CRITERIA[fx["id"]]:
+                assert not E.judge(name, fx["question"])[0], f"{fx['id']}/{name} passes on the question"

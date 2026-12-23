@@ -2,7 +2,7 @@
 """Break one rule at a time in a scratch copy of the skill and require the intended test to fail.
 
 The linter's own rules are covered by `tests/test_lint_mutations.py`. This sweep covers the
-contract checks added on 2026-12-15 (and a few older ones), which read SKILL.md and the
+contract checks added on 2026-12-15 and 2026-12-23 (and a few older ones), which read SKILL.md and the
 references directly. A check that has never been seen failing is not yet a check.
 
 For every mutant:
@@ -12,7 +12,7 @@ For every mutant:
   by some unrelated test is not counted.
 
 The unmodified copy runs first and must be green; an error shared by every run would
-otherwise make every mutant look killed.
+otherwise make every mutant look killed. Each mutant gets its own copy, so they run side by side.
 
     python3 scripts/mutation_sweep.py            # all mutants
     python3 scripts/mutation_sweep.py -v M04     # one mutant, print the failing tests
@@ -24,10 +24,14 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 SKILL_DIR = Path(__file__).resolve().parents[1]
-TESTS = ["scripts/tests/test_skill_contract.py", "scripts/tests/test_lint_mutations.py"]
+TESTS = ["scripts/tests/test_skill_contract.py", "scripts/tests/test_lint_mutations.py",
+         "scripts/tests/test_probe_websearch.py", "scripts/tests/test_forward_eval.py"]
+
+JOBS = 4
 
 GATE_ROW_BEFORE = "| Before the first query | 1 Scope · 2 Ambiguity · 3 Evidence · 4 Language · 5 Source path · 6 Mode |"
 GATE_ROW_DURING = "| While searching | 7 Budget |"
@@ -54,11 +58,11 @@ MUTANTS = [
      "Use domain constraints early when the right source family is obvious.\n\n"
      "Read `references/source-evaluation.md` for full ranking and conflict-resolution rules.",
      "test_routing_is_not_restated_outside_the_table"),
-    ("M08", "SKILL.md", "| Standard or Deep mode | `references/query-patterns.md`",
+    ("M08", "SKILL.md", "| Standard or Deep mode, except a programmer search | `references/query-patterns.md`",
      "| Every search task | `references/query-patterns.md`",
      "test_no_reference_is_loaded_unconditionally"),
     ("M09", "SKILL.md",
-     "| First use, or checking a report's shape | `references/worked-examples.md` | complete Quick and Standard outputs |\n",
+     "| Unsure what a finished Standard or Deep report looks like | `references/worked-examples.md` | complete Quick and Standard outputs |\n",
      "", "test_every_reference_file_has_one_row"),
     ("M10", "SKILL.md", "3. When sources conflict, explain the conflict rather than picking a side silently.",
      "3. When sources conflict, explain the conflict rather than picking a side silently.\n"
@@ -106,6 +110,61 @@ MUTANTS = [
      "checking only the strongest source cannot tell you the chain is complete. " * 4)
      + "Never guess to fill gaps.",
      "test_degradation_tree_reasoning_is_short"),
+    # 2026-12-23: the search tool's behaviour, one rule per question, load per route
+    ("M23", "SKILL.md", "| `site:` in the query | **ignored** |", "| `site:` in the query | **enforced** |",
+     "test_the_recording_reproduces_the_documented_table"),
+    ("M24", "SKILL.md", "**Unreachable hosts:** `reuters.com`, ", "**Unreachable hosts:** ",
+     "test_the_recording_reproduces_the_documented_table"),
+    ("M25", "SKILL.md", "| `blocked_domains` | **enforced** | the named host is gone |\n", "",
+     "test_every_documented_row_has_a_probe_and_every_probe_a_row"),
+    ("M26", "references/worked-examples.md", "- `max_connections wait_timeout` (allowed_domains: dev.mysql.com)",
+     "- `max_connections wait_timeout site:dev.mysql.com`", "test_example_passes_report_lint"),
+    ("M27", "SKILL.md", "None: Quick fits only the single-source row of Gate 3.",
+     "Not required if source is official/primary.", "test_quick_does_not_waive_the_evidence_chain"),
+    ("M28", "SKILL.md", ", or a number its own publisher sets, such as a documented default or limit)", ")",
+     "test_a_number_its_publisher_sets_needs_one_source"),
+    ("M29", "references/ai-search-and-termination.md", "- Round 2 — reformulate",
+     "- Round 2: 2-3 queries — reformulate", "test_round_sizes_are_stated_in_gate_7_only"),
+    ("M30", "SKILL.md",
+     "- Government: regulations, notices, official statistics → `query-patterns.md` § Government and Policy\n",
+     "", "test_every_general_pattern_section_is_reachable_from_gate_1"),
+    ("M31", "SKILL.md", "Standard or Deep mode, except a programmer search", "Standard or Deep mode",
+     "test_a_programmer_search_is_routed_past_the_general_patterns"),
+    ("M32", "references/query-patterns.md", " — wire coverage, for the user to run: the search tool cannot reach either site",
+     " — wire service coverage", "test_docs_have_no_errors"),
+    # a note on one pattern must not excuse another pattern in the same section
+    ("M33", "scripts/lint_search_report.py", 'opening = re.split(r"(?m)^(?:### |[-*|] |\\|)", part)[0]',
+     'opening = part', "test_gd013_fires_when_a_pattern_does_not_say_who_runs_it"),
+    ("M34", "scripts/lint_search_report.py", "elif unmarked:", "elif False:",
+     "test_gs011_fires_when_the_reusable_query_names_another_site"),
+    ("M35", "scripts/lint_search_report.py", 'claim = re.sub(r"https?://\\S+", " ", entry)', "claim = entry",
+     "test_digits_in_the_source_are_not_a_key_number"),
+    ("M37", "scripts/lint_search_report.py", '(?:sources?|来源)\\s*[:：]", claim', '(?:never)\\s*[:：]", claim',
+     "test_digits_in_the_source_are_not_a_key_number"),
+    # no results must read as "not measured", never as "enforced"
+    ("M36", "scripts/probe_websearch.py", "    if not urls:\n", "    if False:\n",
+     "test_a_probe_that_measured_nothing_is_not_a_match"),
+    # found by the live run: judging by the wrong list, the wrong word, the wrong path
+    ("M38", "scripts/lint_search_report.py", "if EXECUTED_LEAD.match(lead) and re.search(", "if re.search(",
+     "test_only_a_labelled_list_counts_as_executed"),
+    ("M39", "scripts/lint_search_report.py", 'absent = "error" if labelled else "unknown"', 'absent = "error"',
+     "test_a_missing_label_is_an_error_only_beside_the_other_labels"),
+    ("M40", "scripts/eval_forward.py", 'return bool(ANY_SKILL_COPY.search(payload))',
+     'return "google-search" in payload', "test_an_article_with_the_name_in_its_url_is_not_a_skill_copy"),
+    ("M41", "scripts/eval_forward.py", 'SO_NAMED.search(SO_DENIED.sub(" ", para))', "SO_NAMED.search(para)",
+     "test_verdict"),
+    # 2026-12-23, scenarios for candidate rules
+    ("M42", "scripts/eval_forward.py", 'return False, "outside calls were not recorded"',
+     'return True, "outside calls were not recorded"', "test_calls_that_were_not_recorded_do_not_pass"),
+    ("M43", "scripts/eval_forward.py", 'if name in ("WebSearch", "WebFetch")],', 'if name in ("WebFetch",)],',
+     "test_the_trace_keeps_the_outside_calls_whole"),
+    ("M44", "scripts/eval_forward.py", "for name, content in (files or {}).items():",
+     "for name, content in (files or {} if with_skill else {}).items():",
+     "test_both_arms_get_the_same_project_files"),
+    ("M45", "scripts/eval_forward.py", "if COPY_REDUNDANT.search(sentence) and not CONDITIONAL.search(sentence):",
+     "if COPY_REDUNDANT.search(sentence):", "test_correct_phrasings_pass"),
+    ("M46", "scripts/eval_forward.py", 'if not a or wg[name]["split"]:', "if not a:",
+     "test_a_failed_sample_is_shown_when_the_majority_passed"),
 ]
 
 
@@ -119,45 +178,54 @@ def run_tests(root: Path) -> tuple[int, list[str], str]:
     return proc.returncode, failed, out
 
 
+def run_mutant(work: Path, mutant: tuple) -> tuple[str, list[str]]:
+    """('killed' | 'SURVIVED' | 'BROKEN', failing tests) for one edit in its own copy."""
+    mid, rel, old, new, _ = mutant
+    root = work / mid / "google-search"
+    copy_skill(root)
+    path = root / rel
+    original = path.read_text(encoding="utf-8")
+    if old not in original:
+        return "BROKEN", []
+    path.write_text(original.replace(old, new), encoding="utf-8")
+    code, failed, _ = run_tests(root)
+    hit = [f for f in failed if f.split("::")[-1].split("[")[0] == mutant[4]]
+    return ("killed" if code != 0 and hit else "SURVIVED"), failed
+
+
+def copy_skill(root: Path) -> None:
+    shutil.copytree(SKILL_DIR, root, ignore=shutil.ignore_patterns(
+        "__pycache__", ".claude", "eval_out*", "probe_out*", "gs-eval-*"))
+
+
 def main(argv: list[str]) -> int:
     verbose = "-v" in argv
     only = {a for a in argv if re.fullmatch(r"M\d+", a)}
     mutants = [m for m in MUTANTS if not only or m[0] in only]
 
     work = Path(tempfile.mkdtemp(prefix="gs-mutation-"))
-    root = work / "google-search"
+    survivors, broken = [], []
     try:
-        shutil.copytree(SKILL_DIR, root, ignore=shutil.ignore_patterns(
-            "__pycache__", ".claude", "eval_out*"))
-        code, failed, out = run_tests(root)
+        control = work / "control" / "google-search"
+        copy_skill(control)
+        code, failed, out = run_tests(control)
         if code != 0:
             print("CONTROL RED — the unmodified copy fails, so no kill can be trusted:")
             print(out[-2000:])
             return 2
         print(f"control: green ({len(MUTANTS)} mutants defined, {len(mutants)} selected)")
-
-        survivors, broken = [], []
-        for mid, rel, old, new, target in mutants:
-            path = root / rel
-            original = path.read_text(encoding="utf-8")
-            applied = original.count(old)
-            if not applied:
-                broken.append(f"{mid}: anchor not found in {rel}: {old[:60]!r}")
-                continue
-            path.write_text(original.replace(old, new), encoding="utf-8")
-            try:
-                code, failed, out = run_tests(root)
-            finally:
-                path.write_text(original, encoding="utf-8")
-            hit = [f for f in failed if f.split("::")[-1].split("[")[0] == target]
-            verdict = "killed" if code != 0 and hit else "SURVIVED"
-            print(f"{mid} {verdict:8} applied={applied} target={target}"
-                  + ("" if hit or code == 0 else f" (failed instead: {failed[:3]})"))
-            if verbose:
-                for f in failed:
-                    print(f"     failed: {f}")
-            if verdict != "killed":
-                survivors.append(mid)
+        with ThreadPoolExecutor(max_workers=JOBS) as pool:
+            results = pool.map(lambda m: run_mutant(work, m), mutants)
+            for (mid, rel, old, _, target), (verdict, failed) in zip(mutants, results):
+                note = f" (failed instead: {failed[:3]})" if verdict == "SURVIVED" and failed else ""
+                print(f"{mid} {verdict:8} target={target}{note}", flush=True)
+                if verbose:
+                    for f in failed:
+                        print(f"     failed: {f}")
+                if verdict == "BROKEN":
+                    broken.append(f"{mid}: anchor not found in {rel}: {old[:60]!r}")
+                elif verdict != "killed":
+                    survivors.append(mid)
     finally:
         shutil.rmtree(work)
 

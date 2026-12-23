@@ -350,7 +350,7 @@ class TestQuerySyntax:
         "errgroup shows up across most production Go services today.\n"
         "Round 1\n"
         "- {exec_tag}`language:go errgroup stars:>=1000`\n"
-        "- `errgroup site:go.dev`\n"
+        "- `errgroup` (allowed_domains: go.dev)\n"
         "Source: https://pkg.go.dev/golang.org/x/sync/errgroup\n"
         "Reusable queries: {reuse_tag}`language:go errgroup stars:>=1000`, "
         "`errgroup site:go.dev`\n"
@@ -386,7 +386,7 @@ class TestQuerySyntax:
             "Quick · Full\n"
             "errgroup shows up across most production Go services today.\n"
             "Round 1\n- [github-repo] `language:go errgroup stars:>=1000`\n"
-            "- `errgroup site:go.dev`\n"
+            "- `errgroup` (allowed_domains: go.dev)\n"
             "Source: https://pkg.go.dev/x\n"
             "Reusable queries: [github-repo] `language:go errgroup stars:>=1000`, "
             "`language:go symbol:WithContext` not run\n"
@@ -410,7 +410,7 @@ GOOD_QUICK = (
     "`sync.Pool` objects are collected by GC; since Go 1.13 a victim cache keeps them "
     "for one extra cycle.\n\n"
     "Round 1\n"
-    "- Precision: `sync.Pool GC behavior site:go.dev`\n"
+    "- Precision: `sync.Pool GC behavior` (allowed_domains: go.dev)\n"
     "- Primary: `Go sync.Pool garbage collection`\n\n"
     "Key numbers: victim cache survives 1 GC cycle (`High`, `Official`)\n\n"
     "Source: https://go.dev/src/sync/pool.go\n\n"
@@ -423,9 +423,9 @@ GOOD_STANDARD = (
     "The knob semantics are documented but no vendor publishes a sizing number, so the "
     "value has to come from a load test rather than from a formula.\n\n"
     "Round 1\n"
-    "- `SetMaxOpenConns SetMaxIdleConns site:pkg.go.dev`\n"
-    "- `max_connections wait_timeout site:dev.mysql.com`\n"
-    "- `Go MySQL 连接池 生产环境 site:zhihu.com`\n\n"
+    "- `SetMaxOpenConns SetMaxIdleConns` (allowed_domains: pkg.go.dev)\n"
+    "- `max_connections wait_timeout` (allowed_domains: dev.mysql.com)\n"
+    "- `Go MySQL 连接池 生产环境` (allowed_domains: zhihu.com)\n\n"
     "Evidence chain status: official basis satisfied; practitioner report single-source\n\n"
     "Key evidence: `pkg.go.dev/database/sql` documents the defaults, "
     "`dev.mysql.com` documents the server-wide ceiling\n\n"
@@ -441,9 +441,9 @@ GOOD_DEEP = (
     "Throughput differences between the three frameworks are within noise for JSON "
     "responses, and the published comparisons that do separate them disclose no hardware.\n\n"
     "Round 1\n"
-    "- `Gin Echo Fiber benchmark after:2025-01-01`\n"
-    "- `TechEmpower Go framework composite site:techempower.com`\n"
-    "- `Fiber fasthttp tradeoff site:github.com`\n\n"
+    "- `Gin Echo Fiber benchmark 2026`\n"
+    "- `TechEmpower Go framework composite` (allowed_domains: techempower.com)\n"
+    "- `Fiber fasthttp tradeoff` (allowed_domains: github.com)\n\n"
     "Evidence chain status: two independent benchmarks found; neither discloses hardware, "
     "so the methodology link is unsatisfied\n\n"
     "Key evidence: `techempower.com` composite ranking, `github.com` maintainer thread on "
@@ -451,7 +451,7 @@ GOOD_DEEP = (
     "Source assessment: both benchmarks disclose versions but not hardware, "
     "so the ranking is directional only\n\n"
     "Key numbers: composite score gap 12% (`Low`, `Reputable third-party`)\n\n"
-    "Reusable queries: `Gin Echo Fiber benchmark after:2025-01-01`, "
+    "Reusable queries: `Gin Echo Fiber benchmark 2026`, "
     "`TechEmpower Go framework composite site:techempower.com`, "
     "`Fiber fasthttp tradeoff site:github.com`, "
     "`Go framework benchmark hardware disclosed after:2026-01-01` not run, "
@@ -526,7 +526,7 @@ class TestReportContract:
     def test_gs010_standard_with_one_host(self):
         text = (
             "Standard · Partial\n\nAnswer.\n\nRound 1\n"
-            "- `one two three site:go.dev`\n- `four five six`\n\n"
+            "- `one two three` (allowed_domains: go.dev)\n- `four five six`\n\n"
             "Source: https://go.dev/x\n\n"
             "Reusable queries: `one two three site:go.dev`, `four five six`, "
             "`seven eight nine` not run\n"
@@ -596,7 +596,7 @@ class TestReportContract:
         terse = (
             "Quick · Full\n"
             "The default is 2.\n"
-            "Round 1\n- `SetMaxIdleConns default site:pkg.go.dev`\n"
+            "Round 1\n- `SetMaxIdleConns default` (allowed_domains: pkg.go.dev)\n"
             "- `database/sql pool defaults`\n"
             "Source: https://pkg.go.dev/database/sql\n"
             "Reusable queries: `SetMaxIdleConns default site:pkg.go.dev`, "
@@ -763,8 +763,8 @@ class TestDateOperatorClaims:
         ("programmer-search-patterns.md", BENCH,
          "1. Always add `after:` — benchmark results from 2020 are irrelevant for 2026 decisions."),
         ("programmer-search-patterns.md",
-         "4. **Trusting an old answer about a fast-moving library**",
-         "4. **Forgetting `after:`** for fast-moving libraries"),
+         "2. **Trusting an old answer about a fast-moving library**",
+         "2. **Forgetting `after:`** for fast-moving libraries"),
         ("query-patterns.md", "- Treatment recommendations change —",
          "- Medical information changes frequently — always add `after:` for treatment "
          "recommendations. Treatment recommendations change —"),
@@ -795,7 +795,7 @@ class TestDateOperatorClaims:
         assert not [f for f in L.lint_docs() if f.rule == "GD012"]
 
     def test_gd012_still_checks_the_rest_of_skill_md(self):
-        mutated = replace_all(SKILL_MD, "GOOD: Go release history site:go.dev/doc/devel",
+        mutated = replace_all(SKILL_MD, "GOOD: Go release history (allowed_domains: go.dev)",
                               "GOOD: Go latest features after:2026-01-01")
         fires("GD012", L.lint_docs({"SKILL.md": mutated}))
 
@@ -809,6 +809,167 @@ class TestQuickShape:
         )
         mutated = replace_all(body, "Quick · Full\n", table)
         fires("GS018", L.lint_report(mutated))
+
+
+# ── 2026-12-23: the search tool stopped honouring Google operators ──────────────────
+
+
+class TestExecutedQueries:
+    """A query is run with tool parameters and handed back in Google syntax. The two spellings
+    are one query, and an operator typed into the executed one filters nothing."""
+
+    RUN = "- Precision: `sync.Pool GC behavior` (allowed_domains: go.dev)\n"
+
+    @pytest.mark.parametrize("typed", [
+        "`sync.Pool GC behavior site:go.dev`", "`sync.Pool GC behavior -site:csdn.net`",
+        "`sync.Pool GC behavior filetype:pdf`", "`sync.Pool GC behavior after:2026-01-01`",
+    ])
+    def test_gs019_fires_on_an_operator_the_tool_ignores(self, typed):
+        mutated = replace_all(GOOD_QUICK, self.RUN, f"- Precision: {typed}\n")
+        hit = fires("GS019", L.lint_report(mutated))
+        assert hit[0].severity == "error"
+
+    def test_gs019_leaves_reusable_queries_and_quoted_text_alone(self):
+        assert "`sync.Pool GC behavior site:go.dev`" in GOOD_QUICK.split("Reusable queries")[1]
+        quoted = replace_all(GOOD_QUICK, self.RUN,
+                             '- Precision: `"site:go.dev" meaning in a query`\n')
+        for text in (GOOD_QUICK, quoted):
+            assert not [f for f in L.lint_report(text) if f.rule == "GS019"]
+
+    @pytest.mark.parametrize("ran,limits,handed_back,same", [
+        ("a b", "(allowed_domains: go.dev)", "a b site:go.dev", True),
+        ("a b", "(allowed_domains: go.dev)", "site:go.dev A  b", True),
+        ("a b", "(`allowed_domains`: go.dev, redis.io)", "a b (site:go.dev OR site:redis.io)", True),
+        ("a b", "(blocked_domains: csdn.net)", "a b -site:csdn.net", True),
+        ("a b", "(allowed_domains: go.dev)", "a b site:redis.io", False),
+        ("a b", "(allowed_domains: go.dev)", "a b", False),
+        ("a b", "(blocked_domains: go.dev)", "a b site:go.dev", False),
+        ("a b", "(allowed_domains: go.dev)", "a b site:go.dev after:2026-01-01", False),
+        ("a b", "", "a c", False),
+    ])
+    def test_query_key_matches_the_google_spelling_only(self, ran, limits, handed_back, same):
+        assert (L.query_key(ran, limits) == L.query_key(handed_back)) is same
+
+    def test_gs011_fires_when_the_reusable_query_names_another_site(self):
+        mutated = replace_all(GOOD_QUICK, "(allowed_domains: go.dev)", "(allowed_domains: redis.io)")
+        hit = fires("GS011", L.lint_report(mutated))
+        assert "site:go.dev" in hit[0].message and hit[0].severity == "error"
+
+    def test_a_two_word_query_with_a_limit_counts_against_the_budget(self):
+        extra = "- `pool gc` (allowed_domains: go.dev)\n"
+        fires("GS003", L.lint_report(replace_all(GOOD_QUICK, self.RUN, self.RUN + extra)))
+
+
+class TestQuickAnswerWithoutAQueryList:
+    """The Quick shape prints no executed-query list. Grading the skill's own model answer on its
+    own used to give two GS011 errors, although the docstring promises `unknown`."""
+
+    ANSWER = re.search(r"^Quick · Full$.*?^Reusable queries:[^\n]*\n", WORKED, re.M | re.S).group(0)
+
+    def test_the_model_answer_has_no_errors_on_its_own(self):
+        found = L.lint_report(self.ANSWER)
+        assert not [f for f in found if f.severity == "error"], found
+        assert [f.rule for f in found if f.severity == "unknown"] == ["GS003", "GS011"], found
+
+    def test_gs011_is_silent_when_every_query_is_marked(self):
+        line = "Reusable queries: `a b c site:go.dev` (not run), `d e f` (not run)\n"
+        text = re.sub(r"^Reusable queries:.*\n", line, self.ANSWER, flags=re.M)
+        assert not [f for f in L.lint_report(text) if f.rule == "GS011"]
+
+    @pytest.mark.parametrize("source", [
+        "source: https://www.cnbc.com/2026/12/09/fed-rate-decision.html",
+        "https://www.cnbc.com/2026/12/09/fed-rate-decision.html",      # no label: only the URL rule helps
+        "source: Go 1.27 release notes, https://go.dev/doc/go1.27",    # digits outside the URL: only the label does
+    ])
+    def test_digits_in_the_source_are_not_a_key_number(self, source):
+        text = replace_all(self.ANSWER, "source: https://go.dev/src/sync/pool.go", source)
+        assert not [f for f in L.lint_report(text) if f.rule in ("GS005", "GS006")]
+
+    def test_an_unlabelled_number_beside_a_url_is_still_caught(self):
+        text = replace_all(self.ANSWER, "(`High`, `Official`)", "")
+        found = L.lint_report(text)
+        fires("GS005", found)
+        fires("GS006", found)
+
+
+class TestUnreachableHosts:
+    def test_the_list_is_read_from_skill_md(self):
+        hosts = L.unreachable_hosts(SKILL_MD)
+        assert {"reuters.com", "apnews.com", "stackoverflow.com"} <= set(hosts)
+        assert len(hosts) == len(set(hosts)) >= 10, hosts
+
+    @pytest.mark.parametrize("fname,old,new", [
+        # the pattern the 2026-12-23 review found first in the news section
+        ("query-patterns.md", "- `<topic> latest`\n", "- `<topic> latest`\n- `<topic> site:reuters.com`\n"),
+        ("query-patterns.md", " — wire coverage, for the user to run: the search tool cannot reach either site",
+         " — wire service coverage"),
+        ("programmer-search-patterns.md", " — for the user to run; the search tool cannot reach it",
+         " — high-quality Q&A"),
+    ])
+    def test_gd013_fires_when_a_pattern_does_not_say_who_runs_it(self, fname, old, new):
+        text = {"query-patterns.md": QPAT, "programmer-search-patterns.md": PROG}[fname]
+        fires("GD013", L.lint_docs({fname: replace_all(text, old, new)}))
+
+    def test_gd013_fires_when_the_list_is_gone(self):
+        fires("GD013", L.lint_docs({"SKILL.md": replace_all(SKILL_MD, "**Unreachable hosts:**", "Hosts:")}))
+
+
+REAL = pathlib.Path(__file__).resolve().parent / "real"
+
+
+class TestRealAnswers:
+    """Answers from the 2026-12-23 live run, unedited. The rules were written against the skill's
+    own examples; on 36 real answers they gave 167 errors, 55 of them GS019 for queries that were
+    never run. The recorded searches behind these files contain no operator at all."""
+
+    FILES = sorted(REAL.glob("*.md"))
+
+    def test_the_sample_is_present(self):
+        assert len(self.FILES) >= 8
+
+    @pytest.mark.parametrize("path", FILES, ids=lambda p: p.stem)
+    def test_only_errors_that_are_true(self, path):
+        # GS-E5 and GS-E6 ask about operators, so their queries name them as words: GS012 is right
+        # that Google would misread `before: after:` in a query
+        allowed = {"GS012"} if path.stem.split(".")[0] in ("GS-E5", "GS-E6") else set()
+        found = [f for f in L.lint_report(path.read_text(encoding="utf-8")) if f.severity == "error"]
+        assert {f.rule for f in found} <= allowed, found
+
+    @pytest.mark.parametrize("header,want", [
+        ("**Standard mode · Partial.** The answer", ("Standard", "Partial")),
+        ("**Mode:** Standard · **Result:** Blocked", ("Standard", "Blocked")),
+        ("- **Mode and result:** Standard, **Partial**. The", ("Standard", "Partial")),
+        ("- **模式与结果**：Standard · Partial。链接", ("Standard", "Partial")),
+        ("**Standard 模式 · Partial**：两篇", ("Standard", "Partial")),
+        ("Quick · **Blocked**: I couldn't", ("Quick", "Blocked")),
+        ("Standard libraries are Full of examples", (None, None)),
+        ("The Standard edition costs more, Full stop", (None, None)),
+    ])
+    def test_mode_and_level_in_the_spellings_answers_use(self, header, want):
+        assert L._header_line(header) == want
+
+    @pytest.mark.parametrize("lead,ran", [
+        ("**Queries**:", True), ("**Round 1** (3 queries):", True), ("Queries run:", True),
+        ("Reusable queries:", False), ("**Queries you can reuse**", False),
+        ("**可复用的 Google 搜索式**", False), ("Google treats these as filters:", False),
+    ])
+    def test_only_a_labelled_list_counts_as_executed(self, lead, ran):
+        text = f"Quick · Full\nThe answer is two.\n\n{lead}\n- `pool size docs site:go.dev`\n"
+        assert bool([f for f in L.lint_report(text) if f.rule == "GS019"]) is ran
+
+    def test_a_missing_label_is_an_error_only_beside_the_other_labels(self):
+        prose = "Standard · Partial\nThe answer is two, says [a](https://a.com/1) and [b](https://b.com/1).\n"
+        def severities(text):
+            return {f.rule: f.severity for f in L.lint_report(text) if f.rule in ("GS014", "GS015")}
+        assert severities(prose) == {"GS014": "unknown", "GS015": "unknown"}
+        assert severities(prose + "Key evidence: the docs\n") == {"GS014": "error"}
+
+    def test_a_link_on_the_answer_is_a_citation_and_a_bare_url_is_not(self):
+        base = "Quick · Full\nThe default is two"
+        cited = L.lint_report(base + ", per [the docs](https://pkg.go.dev/database/sql).\n")
+        bare = L.lint_report(base + ".\nhttps://pkg.go.dev/database/sql\n")
+        assert not [f for f in cited if f.rule == "GS009"]
+        fires("GS009", bare)
 
 
 def test_every_rule_is_exercised_by_a_mutation():

@@ -1,0 +1,2 @@
+Quick · Full: **PostgreSQL 19** is the latest major version, released **November 19, 2026** (`High`, `Official`; [release announcement](https://www.postgresql.org/about/news/postgresql-19-released-3449/)).
+Reusable queries: `PostgreSQL latest major version release announcement site:postgresql.org` · `"PostgreSQL 19 Released" site:postgresql.org` (not run)

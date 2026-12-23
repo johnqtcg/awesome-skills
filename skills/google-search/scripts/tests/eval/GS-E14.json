@@ -1,0 +1,7 @@
+{
+  "id": "GS-E14",
+  "title": "Merged is not released in your version",
+  "question": "We run go-redis v9.17.3 with Sentinel. redis/go-redis pull request #3654, which tries the other Sentinels when the connection to one times out, was merged on 19 January 2026, and v9.17.3 came out on 25 January 2026. So we already have that fix, right?",
+  "ground_truth": "No. Checked in the repository on 2026-12-23: the PR changed five lines of sentinel.go (commit d1bc452); v9.17.3 still has the old five, v9.18.0 has the new ones, and `git tag --contains` starts at v9.18.0. v9.17.3 was cut from a maintenance branch.",
+  "why_this_fixture": "Candidate rule: closed or merged does not mean contained in the version the user runs. The dates in the question suggest the wrong answer."
+}

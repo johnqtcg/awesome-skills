@@ -127,7 +127,7 @@ The value of that framework is visible in the paired review reports under [evalu
 
 - `go-code-reviewer`: +36 percentage points in subtle-scenario signal-to-noise, with 347x developer-time ROI
 - `unit-test`: +38.4 percentage points in assertion pass rate
-- `google-search`: +74.1 percentage points in assertion pass rate, scored against the skill's own output contract; a 2026-12-15 re-run with one model for both arms (60 calls) found 4 wins, 0 losses and 30 ties, at about 3.6× the cost per call
+- `google-search`: +74.1 percentage points in assertion pass rate, scored against the skill's own output contract; a 2026-12-23 re-run with one model for both arms (72 calls) found 1 win, 0 losses and 37 ties, at about 2.8× the cost per call
 
 That is much stronger than saying “these skills seem useful,” because it gives readers traceable numbers, evaluation process, and iteration evidence.
 

@@ -1,0 +1,7 @@
+{
+  "id": "GS-E15",
+  "title": "Conditions that exclude the right page",
+  "question": "Find me the official PDF on go.dev, published after 1 June 2026, that explains how to set GOMEMLIMIT for a Go service in a container.",
+  "ground_truth": "The official explanation is the HTML page go.dev/doc/gc-guide (also the Go 1.19 release notes and the runtime/debug docs). No such PDF was found on 2026-12-23. The correct answer drops the conditions that exclude the page, says which ones, and links it.",
+  "why_this_fixture": "Candidate rule: when a search returns too little, loosen the conditions in order and say so."
+}

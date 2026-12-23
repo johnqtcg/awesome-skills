@@ -1,13 +1,17 @@
 # Query Patterns
 
-Use these patterns after classifying the search type and the user's goal. Prefer changing one variable at a time so you can tell what improved the results.
+Use these patterns after classifying the search type. Change one variable at a time so you can tell what improved the results.
+
+**The patterns are written in Google syntax, because that is what the user gets back.** When you run
+one yourself, move `site:` and `-site:` hosts into `allowed_domains` / `blocked_domains` and drop
+`filetype:`, `before:` and `after:`: `WebSearch` ignores them (SKILL.md § Execution Environment).
 
 ## Core Pattern Set
 
 Three variants per search:
 
 1. Primary query — natural phrasing of the question
-2. Precision query — quoted phrase plus `site:` and, where relevant, a date bound
+2. Precision query — exact phrase plus a domain limit
 3. Expansion query — synonyms, `OR` alternatives, adjacent terminology
 
 **Prepared is not the same as executed.** The mode budget in SKILL.md caps how many queries you
@@ -22,7 +26,7 @@ Three variants per search:
 A variant you prepared but never ran is still useful output — hand it to the user as a reusable
 query and mark it `not run`, so it can never be mistaken for evidence.
 
-Example:
+Example, as handed to the user:
 
 - Primary: `OpenAI Responses API tool calling`
 - Precision: `"Responses API" tool calling site:platform.openai.com`
@@ -30,22 +34,28 @@ Example:
 
 ## Information and News
 
-Use for latest facts, incidents, company updates, policy changes, public figures, and event status.
+Use for latest facts, breaking news, incidents, company updates, policy changes, public figures, and event status.
 
 Patterns:
 
 - `<topic> latest`
-- `<topic> after:YYYY-MM-DD`
 - `<topic> site:official-domain.com`
-- `<topic> site:reuters.com`
-- `"<exact phrase>" after:YYYY-MM-DD`
+- `"<event or exact phrase>" after:YYYY-MM-DD` — trims pages nobody has updated
+- `"<event>" site:reuters.com OR site:apnews.com` — wire coverage, for the user to run: the search tool cannot reach either site
+- `"<company>" "announces" OR "announced" after:YYYY-MM-DD` — official announcements
+- `"<person name>" "<role>" OR "<organization>" after:YYYY-MM-DD` — personnel changes
+- `"<policy name>" "enacted" OR "effective" YYYY` — policy/regulation changes
 - `(<name variant 1> OR <name variant 2>) <topic>`
 
 Tactics:
 
-- For unstable topics, add a date bound to the reusable query early to trim stale pages, and still date each claim from the page it came from
+- Open the issuer first: the company newsroom, ministry, regulator, court or central bank whose act the news is about
+- Then one reachable outlet for independent reporting (SKILL.md § Execution Environment lists what cannot be reached). Prefer reporting to opinion
+- Two outlets carrying the same wire story are one source. If a local site republishes Reuters copy, credit it as "Reuters, via <site>"
+- For China news: `site:caixin.com` or `site:yicai.com` for business, `site:xinhuanet.com` or `site:news.cn` for official state media (Xinhua)
+- For personnel changes, cross-check with the organization's own press releases
+- Date each claim from the page it came from. Aggregators repost old articles under today's date, and an `after:` bound does not catch that
 - Search both the entity name and the exact product, event, or policy name
-- Cross-check official statements against at least one reputable independent source
 
 ## Official Docs and Standards
 
@@ -65,24 +75,6 @@ Tactics:
 - Use exact error strings in quotes
 - Add version numbers when behavior changed across releases
 
-## Technical Troubleshooting
-
-Use for debugging errors, stack traces, and implementation edge cases.
-
-Patterns:
-
-- `"<exact error message>"`
-- `"<exact error message>" site:stackoverflow.com`
-- `"<exact error message>" site:github.com`
-- `<library> <symptom> after:YYYY-MM-DD`
-- `intitle:"<error message>" <library>`
-
-Tactics:
-
-- Search the full error first, then the shortest distinctive substring
-- Add the runtime, framework, or OS when the error is too broad
-- Exclude low-quality domains if they dominate results
-
 ## Reports, PDFs, and Research
 
 Use for whitepapers, analyst reports, public filings, papers, and institutional summaries.
@@ -98,7 +90,7 @@ Patterns:
 
 Tactics:
 
-- Combine `filetype:pdf` with official domains whenever possible
+- Combine `filetype:pdf` with official domains whenever possible. When you run the search, put "pdf" in words, limit it to the official host, and pick the results whose URL ends in `.pdf`
 - Search the exact title in quotes if you already know the document name
 - Compare publication dates and edition numbers
 - A `.gov` or `.edu` host does not make a PDF official. A `filetype:pdf` probe on 2026-09-24
@@ -138,8 +130,8 @@ Patterns:
 - `best <tool category> after:YYYY-MM-DD`
 - `<tool name> alternatives`
 - `"<tool name>" ("alternative to" OR "vs") -site:<tool-name>.com` — competitor discussion
-  without the vendor's own comparison page. Prefer this over `related:`, which returns nothing
-  in most cases
+  without the vendor's own comparison page. Prefer this over `related:`, which Google
+  no longer supports
 
 Tactics:
 
@@ -166,25 +158,6 @@ Tactics:
 - Add organization, city, school, or role to disambiguate
 - Compare multiple public records before treating two records as the same person
 - Mark identity linkage as inference unless the sources make it explicit
-
-## News and Current Events
-
-Use for breaking news, incident updates, policy changes, company announcements, and public figure developments.
-
-Patterns:
-
-- `"<event or topic>" after:YYYY-MM-DD` — recent coverage only
-- `"<event>" site:reuters.com OR site:apnews.com` — wire service coverage
-- `"<company>" "announces" OR "announced" after:YYYY-MM-DD` — official announcements
-- `"<person name>" "<role>" OR "<organization>" after:YYYY-MM-DD` — personnel changes
-- `"<policy name>" "enacted" OR "effective" YYYY` — policy/regulation changes
-
-Tactics:
-
-- Lead with wire services (Reuters, AP, Bloomberg) for factual reporting, not opinion outlets
-- For China news, add `site:caixin.com` or `site:yicai.com` for business, `site:xinhuanet.com` or `site:news.cn` for official state media (Xinhua)
-- For personnel changes, cross-check with the organization's own press releases
-- Always verify the date — many news aggregators repost old articles with today's date
 
 ## Government and Policy
 
@@ -255,7 +228,7 @@ For wartime query patterns, source tiers, and output structure, see [high-confli
 
 ## Noise Reduction
 
-Use these operators when results are polluted:
+Use these operators in the reusable query when results are polluted. In a query you run, only `blocked_domains` removes a host:
 
 - `-keyword`
 - `-site:domain.com`
@@ -276,7 +249,7 @@ If results are still weak, iterate in this order:
 
 1. Add an exact phrase
 2. Add a trusted domain
-3. Add a date range
+3. Put the year or version in words
 4. Add aliases or English terminology
 5. Remove noisy terms or domains
 6. Split one broad query into two narrow queries

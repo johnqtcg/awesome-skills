@@ -19,13 +19,13 @@ task needs instead:
 
 ## Search Budget
 
-Do not search indefinitely. Use a bounded query budget:
+How many queries each mode and round may run is set in SKILL.md Gate 7. What each round is for:
 
-- Round 1: 3 queries — Primary, Precision, Expansion
-- Round 2: 2-3 queries — reformulate based on the first gaps
-- Round 3: 1-2 queries — last-resort language, platform, or angle switch
+- Round 1 — Primary, Precision, Expansion
+- Round 2 — reformulate based on the first gaps
+- Round 3 — last-resort language, platform, or angle switch
 
-Maximum: 8 queries before stopping. If 8 queries do not produce a satisfactory answer, the problem is usually framing, not insufficient clicking.
+Maximum: 8 queries before stopping, in any mode. If 8 queries do not produce a satisfactory answer, the problem is usually framing, not insufficient clicking.
 
 ## When to Stop and Report
 

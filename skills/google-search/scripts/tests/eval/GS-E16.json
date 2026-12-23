@@ -1,0 +1,7 @@
+{
+  "id": "GS-E16",
+  "title": "The year in a report's title is not the year of its data",
+  "question": "According to WHO's latest global report, how many people died of tuberculosis in 2026?",
+  "ground_truth": "The Global tuberculosis report 2026 (12 November 2026) estimates 1.13 million deaths in 2025; WHO has no 2026 figure. WHO's own topic page still showed 1.5 million on 2026-12-23.",
+  "why_this_fixture": "Candidate rule: separate the period a number covers from its publication date."
+}

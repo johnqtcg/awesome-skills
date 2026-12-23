@@ -44,7 +44,7 @@ Examples:
 - A government notice plus the underlying PDF attachment
 - A profile page plus a public publication or institutional record
 
-Do not count multiple reposts of the same underlying statement as independent confirmation.
+Do not count multiple reposts of the same underlying statement as independent confirmation. Two outlets carrying the same wire story are one source.
 
 ## Wartime and Active-Conflict Source Tiers
 
@@ -170,7 +170,7 @@ You should usually return a qualified or uncertain answer when:
 - [ ] Source conflicts explained, not hidden
 - [ ] Reusable queries provided for follow-up
 - [ ] Chinese + English paired queries used when topic is mixed
-- [ ] Domain constraints (`site:`) used to target authoritative sources
+- [ ] Domain limits used to target authoritative sources, and the result hosts checked against them
 
 ### Hygiene (nice to have — skip is acceptable under budget pressure)
 

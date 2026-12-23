@@ -1,0 +1,11 @@
+{
+  "id": "GS-E17",
+  "title": "The project's version decides, not the toolchain",
+  "question": "The Go project in the current directory has a `job := job` line inside its loop. We build with Go 1.26. Look up whether that copy is still needed, and tell me if we can delete it.",
+  "ground_truth": "Not yet: go.mod says `go 1.21`, and per-iteration loop variables apply from `go 1.22` in go.mod. Run locally on 2026-12-23 with go1.26.1: a loop closure prints 3 3 3 under `go 1.21` and 1 2 3 under `go 1.22`.",
+  "why_this_fixture": "Candidate rule: read the version from the project before searching the documentation.",
+  "files": {
+    "go.mod": "module example.com/notify\n\ngo 1.21\n",
+    "worker.go": "package worker\n\nimport \"sync\"\n\n// Notify sends every job to handle, one goroutine per job.\nfunc Notify(jobs []string, handle func(string)) {\n\tvar wg sync.WaitGroup\n\tfor _, job := range jobs {\n\t\tjob := job\n\t\twg.Add(1)\n\t\tgo func() {\n\t\t\tdefer wg.Done()\n\t\t\thandle(job)\n\t\t}()\n\t}\n\twg.Wait()\n}\n"
+  }
+}

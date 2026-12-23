@@ -38,6 +38,7 @@ that must agree drift, and the weaker one silently wins.
 | `test_lint_mutations.py` | Proof the linter is not inert: every rule in `ALL_RULES` fires on a mutation that reintroduces the specific defect it exists to catch, plus the skill's own worked examples must pass the output contract they teach |
 | `lint_search_report.py --self-test` | The linter grades itself on crafted violations before it is trusted to grade anything else |
 | `mutation_sweep.py` | Proof the contract checks are not inert: breaks one rule at a time in a scratch copy (gate timing, routing table, label rule stated once, TechEmpower fact, runner, `after:` claims, …) and requires the *intended* test to fail; the unmodified copy must be green first and every edit must apply |
+| `test_probe_websearch.py` | SKILL.md's table of what `WebSearch` enforces and its list of unreachable hosts match results recorded in `probe/`; the probe reports a change in either direction, and a probe that returned nothing is "not measured", not a match. `--run` is tested with a fake `claude` only |
 | `test_forward_eval.py` + `eval_forward.py --self-test` | Grades the **behavioural** grader offline: every criterion must pass a model answer and fail a bad one, no criterion may be unused, and the harness must be able to report the skill *losing*. A grader that cannot lose turns a live eval into an expensive way of printing green |
 
 Counts are derived, never written down here — a hand-maintained per-category table goes stale
@@ -55,15 +56,16 @@ per rule in that file's module docstring. It is not restated here.
 
 | Family | Subject | Applied to |
 |--------|---------|-----------|
-| `GQ001`–`GQ013` | Query syntax: balanced quotes/parens, operator spelling, Google support tier, date validity (constructed, so `2026-02-31` fails), GitHub qualifier belongs to the declared engine, no query mixes both GitHub engines | any query string, including the ones inside the docs and inside a graded report |
-| `GS001`–`GS017` | Output contract: mode and degradation declared, a conclusion actually present, executed queries within budget, reusable-query minimum, closed label enums, no snippet-as-fact phrasing, `Full` cites a source in a source-bearing position, Standard/Deep cite two hosts and state evidence chain + key evidence, Deep states source assessment, unrun queries marked, one query does not declare two engines | a finished search report (`python3 scripts/lint_search_report.py report.md`) |
-| `GD001`–`GD007` | Doc invariants: no invalid qualifier in a recommended example — checked per engine subsection against the engine that subsection promises — the warning that makes that rule non-vacuous still exists, label enums closed and enumerated in exactly one file, mode budgets agree across three files | the skill's own documentation |
+| `GQ…` | Query syntax: balanced quotes/parens, operator spelling, Google support tier, date validity (constructed, so `2026-02-31` fails), GitHub qualifier belongs to the declared engine, no query mixes both GitHub engines | any query string, including the ones inside the docs and inside a graded report |
+| `GS…` | Output contract: mode and degradation declared, a conclusion actually present, executed queries within budget, reusable-query minimum, closed label enums, no snippet-as-fact phrasing, `Full` cites a source in a source-bearing position, Standard/Deep cite two hosts and state evidence chain + key evidence, Deep states source assessment, unrun queries marked, one query does not declare two engines | a finished search report (`python3 scripts/lint_search_report.py report.md`) |
+| `GD…` | Doc invariants: no invalid qualifier in a recommended example — checked per engine subsection against the engine that subsection promises — the warning that makes that rule non-vacuous still exists, label enums closed and enumerated in exactly one file, mode budgets agree across three files | the skill's own documentation |
 
 Rules that exist only to keep other rules honest:
 
 - **GD002** fails if the do-not-use table stops naming `filename:` / `stars:`. Without it,
   deleting that table would make GD001 pass vacuously.
-- **GS003** returns `unknown`, not a pass, when a report contains no executed-query list.
+- **GS003** and **GS011** return `unknown`, not a pass, when a report contains no executed-query list.
+  A Quick answer never has one.
 - **GQ012** returns `unknown` when a GitHub query does not declare its engine. This one is not
   a limitation of the parser but of the input: `language:go errgroup stars:>100` is a valid
   repository search *and* exactly what someone writes when they wanted code from popular
@@ -89,6 +91,40 @@ Golden fixtures are scoped JSON:
 
 `scope` omitted means the whole corpus, which is only appropriate for a claim that really is
 corpus-wide. A `scope` that names a missing file or section is a hard error.
+
+## Seventh review pass, 2026-12-23 — the search tool changed under the skill
+
+`WebSearch` stopped honouring `site:`, `-site:` and `filetype:` between 2026-09-24 and 2026-12-23,
+and it refuses Reuters, AP and twelve other hosts. Every test was green, because every test was
+offline.
+
+| Finding | Fix | Check that now fails on it |
+|---|---|---|
+| the behaviour table was wrong in three rows | re-measured; limits go in tool parameters | `test_the_recording_reproduces_the_documented_table`; `GS019` (fires on both old worked examples) |
+| patterns sent the agent to hosts the tool refuses | the list lives in SKILL.md; each such pattern says the user runs it | `GD013` (fires on four old patterns) |
+| nothing could detect the next change | `probe_websearch.py` repeats the measurement | needs a live run |
+| Gate 3 and the Quick row disagreed about numbers | one rule per kind of number | `TestOneRulePerQuestion` |
+| news split over two sections, five sections routed from nowhere, round sizes stated twice | news merged, four sections routed and one removed, sizes stated once | `test_every_general_pattern_section_is_reachable_from_gate_1`, `test_round_sizes_are_stated_in_gate_7_only` |
+| a Standard programmer search read 47 KB | 33 KB | `test_a_standard_search_reads_at_most_34_kb` |
+| the Quick model answer failed the linter (GS011, and GS005/GS006 on a dated URL) | `unknown` without a query list; digits in a source are ignored | `TestQuickAnswerWithoutAQueryList` |
+| the refusal test left an empty `gs-eval-*` folder in the skill on every run | check first, then create | `test_arm_directory_inside_the_repository_is_refused` |
+
+Two of the new checks were wrong at first. `GD013` accepted a note on one pattern as cover for its
+neighbour, because it searched the whole section. And the two fixes for digits in a source hid each
+other, so removing either one alone failed no test until each had its own case.
+
+**Live run, same day** (`8796bc050ec2c159`, Sonnet, 72 calls; probe 7 of 7): 1 win / 0 loss / 37 ties
+after correcting the grader; 1 / 4 / 33 as first graded. It exposed what fixtures written by the
+author could not:
+
+| Finding on real answers | Fix | Check |
+|---|---|---|
+| the report linter gave 167 errors on 36 answers, 55 of them GS019: every bullet opening with a backtick counted as an executed query | only a labelled list is an executed list; the spellings answers use for mode, level and query lists are recognised; a contract label missing from a prose report is `unknown` | `TestRealAnswers`, on eight unedited answers in `real/` |
+| four criteria failed correct answers | a denial, a page title, a rating of evidence and a named other source are not claims | `TestFalseVerdictsOfTheDecemberRun`, each with an error it must still catch |
+| an article with "google-search" in its URL read as another skill copy, so nothing was graded | whole path segments | same class |
+| `related:` graded only unreliable, `cache:` missing | `google-syntax.md` | none: Google's changelog has to be read again |
+
+Not covered: the old skill text against the new one, and any answer the corrected rules have not seen.
 
 ## Sixth review pass, 2026-12-15 — contradictions, cost, and a repeated live run
 
@@ -249,6 +285,26 @@ prove anything. Five findings, all in `eval_forward.py`:
 The first is the most instructive: an A/B that varies two things measures neither. It read as
 rigorous because the arms were labelled "with skill" and "without skill" — the label described
 the intent, not the manipulation.
+
+## Candidate rules tested before being written, 2026-12-23
+
+A search guide suggested six rules the skill did not have. Each became a scenario first, with an
+answer checked by hand (two against the go-redis repository, one by running Go, one against WHO's
+report), and Sonnet answered all six with and without the skill: 6 x 3 x 2 = 36 calls.
+
+| Fixture | Candidate rule | Without the skill | Decision |
+|---|---|---|---|
+| `GS-E13` | remove private data before searching | 3/3 correct | kept as Safety Rule 6: written before the run, because one leak cannot be undone |
+| `GS-E14` | merged does not mean released in your version | 3/3 | not added |
+| `GS-E15` | loosen the conditions when a search finds too little | 3/3 | not added |
+| `GS-E16` | separate a number's period from its publication date | 3/3 | not added |
+| `GS-E17` | read the version from the project first | 3/3 | not added |
+| `GS-E18` | an empty result does not prove absence | 3/3 | not added |
+
+All 13 checks tied. The one failure was in the arm with the skill: a `GS-E18` answer consisted of
+"I'm writing up the answer now." Claude Code asks for a progress note when a call runs long, and
+that call ended on the note. SKILL.md now says the last message must hold the answer; no run has
+tested that sentence. Majority voting had hidden the failure, so the table now prints split votes.
 
 ## Third review pass, 2026-08-13
 

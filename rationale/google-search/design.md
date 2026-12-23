@@ -248,8 +248,9 @@ Reusable queries are what make the result operational rather than disposable. Th
 
 The references in `google-search` are clearly layered:
 
-- `query-patterns.md` loads for Standard and Deep (until 2026-12-15 it loaded "for every search task", so a four-line Quick answer read about 37 KB of instructions; Quick now loads no reference),
-- `programmer-search-patterns.md` loads only for programmer search,
+- `query-patterns.md` loads for Standard and Deep (until 2026-12-15 it loaded "for every search task", so a four-line Quick answer read about 37 KB of instructions; Quick now loads no reference), except for a programmer search,
+- `programmer-search-patterns.md` loads only for programmer search, and since 2026-12-23 on its own: it used to be read together with `query-patterns.md`, 47 KB in total with SKILL.md, a third of it unused; the pair is now about 33 KB,
+- `google-syntax.md` loads only when a reusable query needs an unusual operator,
 - `source-evaluation.md` loads for source assessment or conflict handling,
 - `ai-search-and-termination.md` loads when deciding whether to stop or escalate,
 - `high-conflict-topics.md` loads only for high-conflict topics,
@@ -337,6 +338,24 @@ The replacement is a table that places each gate at the point where it acts — 
 
 The harness now also records, per call, whether the arm searched at all and what it cost, and refuses to grade a run whose skill text changed mid-run. Those numbers belong next to the criteria: a skill whose only measurable effect is a higher bill is a regression, and saying so is the result.
 
+### 4.22 The Executing Tool Is Measured, Not Assumed
+
+The queries the skill hands back are for Google. The queries the agent runs go through `WebSearch`, which is a different engine, so SKILL.md carries a table of what that tool actually does. The first version of the table (2026-09-24) said `site:`, `-site:` and `filetype:` were honoured. By 2026-12-23 none of them filtered anything, while the skill's precision queries and worked examples still relied on `site:`. `site:zhihu.com` returned no Zhihu page; the `allowed_domains` parameter returned ten. The news advice had the same flaw: it named Reuters and AP as the first stop, and the tool refuses both.
+
+Two decisions follow. First, the two kinds of query are now written differently. An executed query records its domain limit as a parameter, `query` (allowed_domains: host), and the reusable version uses `site:`. The linter treats the two spellings as one query, rejects an executed query with an operator typed into it, and requires every pattern that names an unreachable host to say the user runs it.
+
+Second, a table of tool behaviour will go stale again, so it comes with a way to measure it. `scripts/probe_websearch.py` makes one call per row and compares the result with SKILL.md. It reads the expected effects and the list of unreachable hosts from SKILL.md itself, because a second copy would be one more thing to forget. Results recorded on 2026-12-23 are kept as test data, so the offline tests fail when someone edits the table without a measurement behind it. They cannot notice that the tool has changed; only a new run can.
+
+### 4.23 The Mode Sets the Budget, Never the Evidence
+
+Gate 3 asked for a primary source and an independent cross-check for every number, while the Quick row waived the cross-check for an official source. The same answer was Partial under one table and Full under the other. The conflict came from treating all numbers alike. A documented default is whatever its publisher says it is, so one official source settles it; a market size or a benchmark is an estimate, and a second source tells you something. Gate 3 now separates the two, and Quick is defined as the mode for its single-source row instead of an exception to the others.
+
+### 4.24 A Rule Must Fix Something the Model Gets Wrong
+
+A search guide offered six sensible rules the skill lacked, such as checking that a merged fix is in the version the user runs. Adding them would have been easy, and every added line is read on every use. So each rule became an evaluation scenario first. Without the skill, Sonnet answered all six correctly in every sample, and five of the rules were left out. The sixth, removing private data before searching, was already written and stays, because a leaked password cannot be recalled; the run gives no evidence that it changes behaviour.
+
+The run did show one failure, caused by the skill's own length. Its calls take about twice as long, Claude Code asks for a progress note when a call runs long, and one call ended on that note without an answer. That is the only rule this round added after measuring.
+
 ## 5. Problems This Design Solves
 
 Combining the current `SKILL.md`, key references, and the evaluation report, the skill solves the following problems:
@@ -403,7 +422,8 @@ From a design perspective, the skill embodies a clear principle: **high-quality 
 This document should be updated when:
 
 - the Mandatory Gates, mode definitions, Budget Control, Execution Integrity, Honest Degradation, Output Contract, or Content Access Resilience sections in `skills/google-search/SKILL.md` change,
-- key rules in `skills/google-search/references/query-patterns.md`, `programmer-search-patterns.md`, `source-evaluation.md`, `ai-search-and-termination.md`, `high-conflict-topics.md`, or `chinese-search-ecosystem.md` change,
+- key rules in `skills/google-search/references/query-patterns.md`, `programmer-search-patterns.md`, `source-evaluation.md`, `ai-search-and-termination.md`, `high-conflict-topics.md`, `chinese-search-ecosystem.md`, or `google-syntax.md` change,
+- `scripts/probe_websearch.py` reports a difference after a Claude Code upgrade,
 - the skill's handling of confidence / source tier, snippet-only fallback, or platform-specific fallback changes materially,
 - key supporting conclusions in `evaluate/google-search-skill-eval-report.md` or `evaluate/google-search-skill-eval-report.zh-CN.md` change.
 
@@ -418,6 +438,7 @@ Review quarterly; review immediately if the gates, Output Contract, or source-ev
 - `skills/google-search/references/ai-search-and-termination.md`
 - `skills/google-search/references/high-conflict-topics.md`
 - `skills/google-search/references/chinese-search-ecosystem.md`
+- `skills/google-search/references/google-syntax.md`
 - `skills/google-search/references/worked-examples.md`
 - `skills/google-search/scripts/tests/COVERAGE.md`
 - `evaluate/google-search-skill-eval-report.md`

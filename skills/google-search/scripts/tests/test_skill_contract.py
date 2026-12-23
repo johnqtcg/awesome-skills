@@ -381,6 +381,8 @@ class TestReferenceFiles:
         "high-conflict-topics.md",
         "ai-search-and-termination.md",
         "programmer-search-patterns.md",
+        "google-syntax.md",
+        "worked-examples.md",
     ]
 
     @pytest.mark.parametrize("ref", REQUIRED_REFS)
@@ -412,14 +414,14 @@ class TestProgrammerSearchPatterns:
         "Stack Overflow",
         "RFC and Technical Standards",
         "Performance Benchmarks",
-        "Quick-Reference: Google Search Syntax",
     ]
 
     @pytest.mark.parametrize("section", REQUIRED_SECTIONS)
     def test_section_present(self, content, section):
         assert section in content, f"Missing section: {section}"
 
-    def test_syntax_table(self, content):
+    def test_syntax_table(self):
+        content = _read(os.path.join(REFS_DIR, "google-syntax.md"))
         for syntax in ['`"phrase"`', '`site:`', '`filetype:`', '`intitle:`', '`after:`']:
             assert syntax in content, f"Syntax table missing: {syntax}"
 
@@ -664,11 +666,52 @@ class TestSizeBudget:
     """A ceiling, not a target. On 2026-12-15 SKILL.md was 26 KB and query-patterns.md
     (10.7 KB) was loaded for every search, so a Quick question read ~37 KB of instructions.
     After the cleanup SKILL.md is ~21.5 KB and Quick loads no reference; this stops it from
-    growing back unnoticed."""
+    growing back unnoticed. On 2026-12-23 a Standard programmer search still read 47 KB, a third
+    of it query patterns and operator tables it did not use."""
 
     def test_skill_md_byte_ceiling(self):
         size = os.path.getsize(SKILL_MD)
-        assert size <= 23_000, f"SKILL.md is {size} bytes; move rationale or history out"
+        assert size <= 22_000, f"SKILL.md is {size} bytes; move rationale or history out"
+
+    @pytest.mark.parametrize("route", ["query-patterns.md", "programmer-search-patterns.md"])
+    def test_a_standard_search_reads_at_most_34_kb(self, route):
+        size = os.path.getsize(SKILL_MD) + os.path.getsize(os.path.join(REFS_DIR, route))
+        assert size <= 34_000, f"SKILL.md + {route} is {size} bytes"
+
+    def test_a_programmer_search_is_routed_past_the_general_patterns(self):
+        rows = [l for l in _skill_section("References").split("\n") if "query-patterns.md" in l]
+        assert len(rows) == 1 and "except a programmer search" in rows[0], rows
+
+
+class TestOneRulePerQuestion:
+    """2026-12-23: Gate 3 asked a cross-check for every number while the Quick row waived it for an
+    official source, so one answer was Partial by one table and Full by the other."""
+
+    def test_quick_does_not_waive_the_evidence_chain(self):
+        row = next(l for l in SKILL_TEXT.split("\n") if re.match(r"^\|\s*Quick\s*\|", l))
+        assert "single-source row of Gate 3" in row and "Not required" not in row, row
+
+    def test_a_number_its_publisher_sets_needs_one_source(self):
+        rows = [l for l in SKILL_TEXT.split("\n") if l.startswith("| ") and "primary" in l]
+        single = next(l for l in rows if "Single factual claim" in l)
+        numeric = next(l for l in rows if "Numeric claim" in l)
+        assert "documented default" in single and "| 1 official or primary source |" in single
+        assert "measured or estimated" in numeric and "cross-check" in numeric
+
+    def test_round_sizes_are_stated_in_gate_7_only(self):
+        aiterm = _read(os.path.join(REFS_DIR, "ai-search-and-termination.md"))
+        assert not re.search(r"Round \d[^\n]{0,4}\d+(?:-\d+)? quer", aiterm)
+
+    def test_every_general_pattern_section_is_reachable_from_gate_1(self):
+        """News was split over two sections and only one was routed; the government, health,
+        finance and asset sections were routed from nowhere."""
+        gate1 = SKILL_TEXT.split("### 1) Scope Classification Gate")[1].split("\n### ")[0]
+        qpat = _read(os.path.join(REFS_DIR, "query-patterns.md"))
+        parts = re.split(r"(?m)^## ", qpat)[1:]
+        owned = [p.split("\n")[0].strip() for p in parts if "\nPatterns:\n" in p]
+        assert len(owned) >= 8, owned
+        missing = [h for h in owned if f"§ {h}\n" not in gate1]
+        assert not missing, missing
 
 
 class TestRegressionRunner:

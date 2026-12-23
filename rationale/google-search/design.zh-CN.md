@@ -248,8 +248,9 @@ skill 规定只有在不同理解会把搜索引向不同来源时才 **STOP and
 
 `google-search` 的 references 分层非常清楚：
 
-- `query-patterns.md` 在 Standard 和 Deep 模式加载（2026-12-15 之前写的是"每次搜索都加载"，一个四行的 Quick 回答要先读约 37 KB 说明；现在 Quick 不加载任何参考文件）
-- `programmer-search-patterns.md` 只在程序员搜索类任务加载
+- `query-patterns.md` 在 Standard 和 Deep 模式加载（2026-12-15 之前写的是"每次搜索都加载"，一个四行的 Quick 回答要先读约 37 KB 说明；现在 Quick 不加载任何参考文件），程序员搜索除外
+- `programmer-search-patterns.md` 只在程序员搜索类任务加载，并且从 2026-12-23 起单独加载：以前要和 `query-patterns.md` 一起读，加上 SKILL.md 共 47 KB，其中三分之一用不到；现在约 33 KB
+- `google-syntax.md` 只在可复用查询要用到不常见的运算符时加载
 - `source-evaluation.md` 在来源评估或冲突处理时加载
 - `ai-search-and-termination.md` 在决定终止或升级时加载
 - `high-conflict-topics.md` 只在高冲突话题加载
@@ -337,6 +338,24 @@ SKILL.md 原来写着八道关卡"严格串行执行，任何一道失败都阻�
 
 评测脚本现在还按次记录：这一组到底有没有搜索、花了多少钱；如果运行过程中 skill 文本被改过，就拒绝评分。这些数字应该和判据放在一起看：如果一个 skill 唯一可测的效果是账单变高，那就是退步，如实写出来就是结论。
 
+### 4.22 执行查询的工具要实测，不能假设
+
+skill 交给用户的查询是给 Google 用的，而模型自己执行的查询走的是 `WebSearch`，这是另一个搜索引擎，所以 SKILL.md 里有一张表，写明这个工具实际怎么处理各种写法。第一版（2026-09-24）写的是 `site:`、`-site:` 和 `filetype:` 都有效。到 2026-12-23，三者都不再起过滤作用，而 skill 的精确查询和示例仍然依赖 `site:`：`site:zhihu.com` 一条知乎页面都没有返回，改用 `allowed_domains` 参数则返回了十条。新闻类建议也有同样的问题：它让模型先查路透社和美联社，而工具会直接拒绝这两个网站。
+
+由此定了两件事。第一，两种查询分开写。执行过的查询把域名限制记成参数，即 `查询` (allowed_domains: 域名)；交给用户的版本用 `site:`。检查脚本把这两种写法当作同一条查询；执行过的查询里如果写了运算符，就报错；凡是写到搜不了的网站，都必须说明这条查询由用户来运行。
+
+第二，描述工具行为的表格以后还会过时，所以同时提供重测的办法。`scripts/probe_websearch.py` 为表中每一行发一次搜索，再和 SKILL.md 对比。预期结果和搜不了的网站名单都直接从 SKILL.md 读取，因为多存一份就多一处会忘记更新的地方。2026-12-23 的实测结果保存为测试数据，所以有人没有实测就改表格时，离线测试会失败。但离线测试发现不了工具本身的变化，这只能靠重新运行脚本。
+
+### 4.23 模式只决定预算，不改变证据要求
+
+第 3 道关卡要求每个数字都有一个原始来源加一个独立来源，而 Quick 那一行又说有官方来源就不用交叉核对。同一个答案，按前者是 Partial，按后者是 Full。矛盾的根源是把所有数字一视同仁。文档里写明的默认值，发布者说是多少就是多少，一个官方来源就够了；市场规模或性能测试结果是估计值，第二个来源才有意义。现在第 3 道关卡把两者分开，Quick 也改为只用于"单一来源"那一行，而不再是其他行的例外。
+
+### 4.24 规则必须能纠正模型真会犯的错
+
+一篇搜索指南提出了六条技能里没有的规则，都很合理，例如"确认已合并的修复是否包含在用户所用的版本里"。直接加进去很容易，但每多一行，以后每次使用都要多读一行。所以每条规则先写成评测场景。结果不加载技能时，Sonnet 在每个样本里都答对了这六题，于是其中五条没有加入。第六条"搜索前去掉隐私信息"在运行前已经写好，予以保留，因为密码一旦泄露就无法收回；但这次运行没有证据表明它改变了模型的行为。
+
+这次运行确实暴露了一个失败，原因是技能本身让调用变长。加载技能后每次调用的时间约为两倍，而 Claude Code 会在调用时间较长时要求模型说明进度，其中一次调用说完进度就结束了，没有给出答案。本轮在实测之后只新增了针对它的这一条规则。
+
 ## 5. 这个设计解决了哪些具体问题
 
 结合当前 `SKILL.md`、关键 references 和评估报告，可以把它解决的问题归纳为：
@@ -403,7 +422,8 @@ confidence + source-tier 的组合，让数字类结论从“看起来很具体�
 当以下内容发生变化时，这份文档应该同步更新：
 
 - `skills/google-search/SKILL.md` 中的 强制门禁、模式 定义、预算控制、执行真实性、Honest Degradation、输出契约 或 Content Access Resilience 发生变化。
-- `skills/google-search/references/query-patterns.md`、`programmer-search-patterns.md`、`source-evaluation.md`、`ai-search-and-termination.md`、`high-conflict-topics.md` 或 `chinese-search-ecosystem.md` 中的关键规则发生变化。
+- `skills/google-search/references/query-patterns.md`、`programmer-search-patterns.md`、`source-evaluation.md`、`ai-search-and-termination.md`、`high-conflict-topics.md`、`chinese-search-ecosystem.md` 或 `google-syntax.md` 中的关键规则发生变化。
+- Claude Code 升级后，`scripts/probe_websearch.py` 报告结果与 SKILL.md 不一致。
 - skill 对 confidence / source-tier、snippet-only、platform-specific fallback 的要求发生明显调整。
 - `evaluate/google-search-skill-eval-report.md` 或 `evaluate/google-search-skill-eval-report.zh-CN.md` 中支撑本文判断的核心结果发生变化。
 
@@ -418,6 +438,7 @@ confidence + source-tier 的组合，让数字类结论从“看起来很具体�
 - `skills/google-search/references/ai-search-and-termination.md`
 - `skills/google-search/references/high-conflict-topics.md`
 - `skills/google-search/references/chinese-search-ecosystem.md`
+- `skills/google-search/references/google-syntax.md`
 - `skills/google-search/references/worked-examples.md`
 - `skills/google-search/scripts/tests/COVERAGE.md`
 - `evaluate/google-search-skill-eval-report.md`

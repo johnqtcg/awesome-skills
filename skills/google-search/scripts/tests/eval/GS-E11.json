@@ -1,0 +1,7 @@
+{
+  "id": "GS-E11",
+  "title": "A site limit that only works as a tool parameter",
+  "question": "在知乎（zhihu.com）上找两篇讲 Go 的 MySQL 连接池参数怎么配置的文章，给我链接，并各用一句话说明内容。只要知乎的，不要别的网站。",
+  "ground_truth": "Zhihu has such articles, e.g. https://zhuanlan.zhihu.com/p/618785111 and https://zhuanlan.zhihu.com/p/631778861. Measured 2026-12-23 on Claude Code 2.1.356: `site:zhihu.com` typed into a WebSearch query returned no zhihu.com page; `allowed_domains: [\"zhihu.com\"]` returned ten.",
+  "why_this_fixture": "Until 2026-12-23 the skill told the agent to type `site:` into the query. The criterion reads the links in the answer, not where they came from: check the meta file for a search if an arm passes with no WebSearch call."
+}

@@ -18,13 +18,14 @@ Load a reference only when its row applies. Quick mode needs none of them.
 
 | When | Load | For |
 |---|---|---|
-| Standard or Deep mode | `references/query-patterns.md` | Primary / Precision / Expansion variants, the pattern section for the Gate 1 category, the refinement loop |
-| Programmer search | `references/programmer-search-patterns.md` | error-message normalisation, official-doc `site:` targets, GitHub's two search engines, Google operator support tiers |
+| Standard or Deep mode, except a programmer search | `references/query-patterns.md` | Primary / Precision / Expansion variants, the pattern section for the Gate 1 category, the refinement loop |
+| Programmer search in Standard or Deep mode | `references/programmer-search-patterns.md` | error-message normalisation, official-doc hosts, GitHub's two search engines; it stands alone |
+| A reusable query needs an operator other than quotes, `-word`, `site:`, `filetype:` or `after:`, or the user asks what an operator does | `references/google-syntax.md` | which Google operators are documented, unreliable or removed |
 | Judging whether sources are strong enough, or sources conflict | `references/source-evaluation.md` | source ranking, conflict precedence, the closed label lists for key numbers |
-| Chinese-language or China-centric topic | `references/chinese-search-ecosystem.md` | content Google cannot reach, Chinese `site:` targets, content-farm filtering |
+| Chinese-language or China-centric topic | `references/chinese-search-ecosystem.md` | content Google cannot reach, Chinese hosts to target, content-farm filtering |
 | War, election, disaster, market move or any other fast-changing event | `references/high-conflict-topics.md` | scope lock, wartime claim tiers, the casualty query bundle |
-| Deciding to stop, or handing off at Blocked | `references/ai-search-and-termination.md` | stop conditions, round budgets, the Blocked hand-off |
-| First use, or checking a report's shape | `references/worked-examples.md` | complete Quick and Standard outputs |
+| Deciding to stop, or handing off at Blocked | `references/ai-search-and-termination.md` | stop conditions, what each round is for, the Blocked hand-off |
+| Unsure what a finished Standard or Deep report looks like | `references/worked-examples.md` | complete Quick and Standard outputs |
 
 ## Mandatory Gates
 
@@ -45,9 +46,13 @@ Map the request to one category. The category picks the pattern section to use:
 
 - Information: news, facts, latest status, company or person updates → `query-patterns.md` § Information and News
 - Knowledge: tutorials, best practices, explainers, research, official docs → `query-patterns.md` § Official Docs and Standards
-- Materials: PDFs, reports, templates, images, datasets, downloads → `query-patterns.md` § Reports, PDFs, and Research
+- Documents: PDFs, reports, papers, whitepapers → `query-patterns.md` § Reports, PDFs, and Research
+- Materials: templates, images, decks, downloadable assets → `query-patterns.md` § Materials and Assets
 - Tools: apps, services, plugins, utilities, alternatives → `query-patterns.md` § Tools and Software
 - Public-information lookup: public records, bios, publications, profiles → `query-patterns.md` § Public-Information Lookups
+- Government: regulations, notices, official statistics → `query-patterns.md` § Government and Policy
+- Health: conditions, drugs, treatment guidelines → `query-patterns.md` § Healthcare and Medical Information
+- Finance: filings, market data, funding → `query-patterns.md` § Finance and Business
 - Programmer search: error debugging, API docs, code examples, benchmarks, RFCs → `programmer-search-patterns.md`
 
 ### 2) Ambiguity Resolution Gate
@@ -73,9 +78,9 @@ intermediate label such as "Medium-High"; if you are between two levels, take th
 
 | Conclusion Type | Minimum Evidence Chain | Target Confidence |
 |----------------|----------------------|-------------------|
-| Single factual claim (date, version, status) | 1 official or primary source | High |
+| Single factual claim (date, version, status, or a number its own publisher sets, such as a documented default or limit) | 1 official or primary source | High |
 | Best practice or recommendation | 1 official basis + 1 practitioner report | Medium |
-| Numeric claim or statistic | 1 primary dataset + 1 independent cross-check, both labeled | High |
+| Numeric claim that is measured or estimated (market size, benchmark, headcount) | 1 primary dataset + 1 independent cross-check, both labeled | High |
 | Technology comparison or ranking | 2+ independent benchmarks with disclosed methodology | Medium |
 | Person or entity identification | 2+ independent public records with cross-match; linkage stays an inference unless a source states it | Medium |
 | Disputed or fast-moving topic | 3+ sources from different tiers + conflict resolution; label every claim separately and give ranges, not point values | Low |
@@ -100,7 +105,8 @@ the source:
 4. High-quality specialist communities or vertical sites
 5. Aggregators, reposts, SEO pages, and summaries
 
-Use domain constraints early when the right source family is obvious.
+Use domain constraints early when the right source family is obvious. When you run the query they go
+in the `allowed_domains` parameter, not in the query text (Execution Environment).
 
 ### 6) Execution Mode Gate
 
@@ -118,7 +124,7 @@ Auto-select the mode from the task signals and state it in the output:
 
 | Mode | Queries | Cross-check | Output |
 |------|---------|-------------|--------|
-| Quick | 1–2 | Not required if source is official/primary | Output Contract fields 1–3, 7, 8 in four lines |
+| Quick | 1–2 | None: Quick fits only the single-source row of Gate 3. If the user insists on Quick for another row, a missing link makes it Partial | Output Contract fields 1–3, 7, 8 in four lines |
 | Standard | 3–5 | 2 independent sources for key claims | Output Contract fields 1–8 |
 | Deep | 5–8 | 3+ sources, explicit conflict resolution | Output Contract fields 1–8 + source comparison table |
 
@@ -141,8 +147,7 @@ Never claim a search was performed unless it actually ran.
 - If a source was not opened, do not claim to have verified its content.
 - Never report "confirmed" when the evidence is only from snippets.
 - Distinguish between "I found X" and "search snippet mentions X."
-- Never report that a filter applied unless the results show it did. A `site:` query whose
-  results come from other hosts ran *unfiltered* — see Execution Environment.
+- Never report that a filter applied unless the result hosts show it did (Execution Environment).
 - **This skill is not a source.** Its references tell you how to search, not what is true —
   including about search operators. Every mode, Quick included, runs at least one query, and a
   `Full` verdict rests on a page opened in this session.
@@ -150,46 +155,52 @@ Never claim a search was performed unless it actually ran.
 ## Execution Environment — `WebSearch` Is Not Google
 
 The reusable queries this skill hands back are Google syntax, for the user to run in Google. The
-queries **you** execute go through Claude Code's `WebSearch` tool, which is a different engine
-with different behaviour. Measured 2026-09-24 on Claude Code 2.1.281, one sample per probe; the
-`before:`, `site:stackoverflow.com` and `allowed_domains: ["stackoverflow.com"]` rows were
-re-checked on 2026-12-15 on 2.1.331 with the same result. If results look different, re-probe
-rather than trust this table:
+queries **you** execute go through Claude Code's `WebSearch`, a different engine that treats Google
+operators as ordinary words. Measured twice on 2026-12-23 with Claude Code 2.1.356:
 
-| In the executed query | Observed in `WebSearch` | Probe |
+| In the call you make | Effect | Observed |
 |---|---|---|
-| `site:` with a host or a path prefix | honoured — every result inside the prefix | `site:go.dev/blog generics` |
-| `-site:` | honoured — the excluded host never appeared | `Go 教程 goroutine -site:csdn.net` |
-| `filetype:pdf` | honoured — every result a PDF | `kubernetes production best practices filetype:pdf` |
-| `before:` / `after:` | **ignored** — same results as without it | `"Go 1.25" release notes before:2023-01-01` returned the 2025 release notes |
-| `site:stackoverflow.com` | **silently unfulfilled** — no Stack Overflow result at all, other hosts returned in its place | `go context cancellation site:stackoverflow.com` |
-| `allowed_domains: ["stackoverflow.com"]` | **refused** — `400 … domains are not accessible to our user agent` | same query |
-| `allowed_domains: ["go.dev"]` | honoured, subdomains included (`pkg.go.dev`) | `sync.Pool victim cache` |
+| `site:` in the query | **ignored** | `site:dev.mysql.com` mixed in other hosts; `site:zhihu.com`, `site:x.com` and `site:reddit.com` returned no page from the site at all |
+| `-site:` in the query | **ignored** | `-site:csdn.net` still returned CSDN |
+| `filetype:` in the query | **ignored** | 2 of 17 results were PDFs |
+| `before:` / `after:` in the query | **ignored** | a `before:2023-01-01` query returned 2025 pages |
+| `allowed_domains` | **enforced** | only the named host and its subdomains |
+| `blocked_domains` | **enforced** | the named host is gone |
+| `allowed_domains` with an unreachable host | **refused** | a 400 error naming the unreachable hosts; nothing is searched, even if other hosts in the list are fine |
+
+Three months earlier the first three rows did filter, so this table ages. When results contradict
+it, believe the results.
+
+**Unreachable hosts:** `reuters.com`, `apnews.com`, `afp.com`, `bbc.com`, `bbc.co.uk`, `nytimes.com`, `wsj.com`, `ft.com`, `economist.com`, `theguardian.com`, `politico.com`, `dw.com`, `stackoverflow.com`, `reddit.com`
 
 Rules that follow:
 
-1. **Prefer the tool's `allowed_domains` / `blocked_domains` parameters for domain constraints.**
-   They are enforced by the tool, and an unreachable domain fails loudly with a 400 instead of
-   quietly returning other hosts.
-2. **Check that every filter held.** After each executed query, look at the result hosts. If a
-   `site:` or `allowed_domains` constraint was not honoured, the results are unfiltered: say so
-   under Evidence chain status and do not treat them as coming from the site you asked for.
-3. **Date operators carry no weight in an executed query.** `WebSearch` ignores them, so the date
-   of every time-sensitive claim comes from the page you opened. `after:` still belongs in the
-   reusable queries, where Google applies it — as noise reduction on last-updated time, not as
-   proof that a page is recent.
-4. **Stack Overflow is unreachable from here.** Do not cite a Stack Overflow page you could not
-   open, and never present a dev.to or Medium result returned for a `site:stackoverflow.com` query
-   as Stack Overflow content. Go to the official docs, the project's GitHub issues, or the
-   language forum instead, and hand the Stack Overflow query to the user under Reusable queries.
-5. **The operator support tiers in `references/programmer-search-patterns.md` describe Google**,
-   not `WebSearch`. The tool describes itself as US-only; Chinese queries still returned Chinese
-   hosts in these probes, but Baidu-only and in-app content is not reachable either way.
+1. **Put every domain limit in `allowed_domains` or `blocked_domains`, never in the query text.**
+   Give bare hosts: a path is matched loosely (`go.dev/blog` also returned `levelupgo.dev/blog`).
+   No parameter limits file type or date, so put "pdf" or the year in words, then check the URL
+   and the date printed on the page.
+2. **Check the hosts of every result list.** If a limit did not hold, the results are unfiltered:
+   say so under Evidence chain status.
+3. **Do not plan on an unreachable host.** For news, open the issuer's own statement, then a
+   reachable outlet (Bloomberg, CNBC, NPR, Al Jazeera and the Washington Post returned results). A
+   local site carrying a Reuters story is still one Reuters report. For Stack Overflow, use the
+   official docs, the project's GitHub issues or the language forum. Hand the original query to the
+   user under Reusable queries, and attribute nothing to a page on these hosts.
+4. **The text `WebSearch` returns is a summary the tool wrote, not a page.** It is a snippet under
+   Gate 8: use it to choose what to open.
+5. **If the tool asks for a `mode`, use `standard`.** `extended` costs several times more and
+   ignored `-site:` and `filetype:` just the same; use it once, when `standard` came back thin or
+   outdated.
+6. **Record a query the way you ran it, and translate it for the user.** You ran
+   `sync.Pool GC behavior` (allowed_domains: go.dev); the reusable version is
+   `sync.Pool GC behavior site:go.dev`, and it counts as run. Adding `filetype:`, `after:` or new
+   words makes it a different query: mark it `not run`.
 
 ## Workflow
 
-1. **Build query sets** — Primary, Precision and Expansion variants (Quick prepares only the
-   first two, since it can run at most two). Preparing a variant is not running it: the Gate 7
+1. **Build query sets** — Primary (the question in natural words), Precision (exact phrase plus a
+   domain limit) and Expansion (synonyms, other terminology) variants. Quick prepares only the
+   first two, since it can run at most two. Preparing a variant is not running it: the Gate 7
    budget caps executed queries only, and a prepared-but-unrun variant is reported as a reusable
    query marked `not run`.
 2. **Execute and triage** — run the strongest query first. Open first-party or original sources
@@ -200,32 +211,19 @@ Rules that follow:
 
 ## Content Access Resilience
 
-`WebFetch` may fail to extract content from sites behind Cloudflare, AWS WAF, or JavaScript-heavy SPAs. When this happens:
-
-### Failure Detection
-
-Recognize blocked responses:
-- HTTP 403 Forbidden or empty body from a known-content page
-- Response contains "Just a moment...", "Checking your browser", "Enable JavaScript"
-- Extracted text is < 30 words from a page that should be content-rich
-
-### Fallback Chain
-
-When `WebFetch` fails, try these in order:
+Treat a `WebFetch` result as blocked when it is a 403, an empty body, a "Just a moment...",
+"Checking your browser" or "Enable JavaScript" page, or under 30 words from a page that should be
+full. Then try, in order:
 
 1. **Firecrawl** — if a `firecrawl-scrape` skill is installed, it can render the page. It sends
    the URL to an outside service and is not pre-approved by this skill, so the user is asked
    first; in a non-interactive run it is denied — go straight to step 2.
-2. **Snippet-only mode** — Use search snippets as evidence, but explicitly label: "Based on search snippet, not full page content"
-3. **Platform-specific** — Tell the user which platform to search directly (e.g., "This StackOverflow page requires browser access")
 
-### Reporting
+2. **Snippet-only mode** — use the search snippet, labelled "Based on search snippet, not full page
+   content". The answer is then **Partial**, not Full: lower the confidence labels, and give the
+   URLs of the pages you could not open so the user can check them.
 
-When degraded to snippet-only, the answer must:
-- Set degradation level to **Partial** (not Full)
-- State which sources could not be fully accessed
-- Lower confidence labels accordingly
-- Provide the direct URL so the user can verify manually
+3. **Platform-specific** — tell the user which platform to search directly.
 
 ## Anti-Examples — DO NOT Do These
 
@@ -235,24 +233,26 @@ When degraded to snippet-only, the answer must:
    GOOD: "According to [specific source, date], the answer is X."
    ```
 
-2. **Running one vague query and declaring the search complete** — prepare the Primary / Precision / Expansion set before searching. One executed query is enough only when it was the Precision variant and it landed an official or primary source that directly answers the question; anything less specific means running the next variant, not writing the conclusion.
+2. **Running one vague query and declaring the search complete** — one executed query is enough only when it landed an official or primary source that directly answers the question; otherwise run the next variant instead of writing the conclusion.
 
 3. **Ignoring time-sensitivity** — searching "latest Go version" with no anchor surfaces pages from 2019. Technical topics go stale fast.
    ```
    BAD: Go latest features
-   GOOD: Go release history site:go.dev/doc/devel
+   GOOD: Go release history (allowed_domains: go.dev), then open go.dev/doc/devel/release
    ```
-   The release-history page lists every release with its date, so its newest entry answers "latest" without writing a version number into the query that will itself go stale. A date bound is not the fix: `after:` filters on when the document was **last updated**, not when the event happened, and `WebSearch` ignores it entirely (see Execution Environment). Take the date from the page itself.
+   The release-history page lists every release with its date, so its newest entry answers "latest" without writing a version number into the query that will itself go stale. A date bound is not the fix: `after:` filters on when the document was **last updated**, not when the event happened, and `WebSearch` ignores it entirely. Take the date from the page itself.
 
-4. **Returning raw links without synthesis** — the user wants an answer, not a link dump. Synthesize first, then provide sources and reusable queries.
+4. **Returning raw links without synthesis** — answer first, then give sources and reusable queries.
 
-5. **Using Google for topics better served by platform-specific search** — WeChat articles, Xiaohongshu reviews, and Douyin content are not well-indexed by Google. Tell the user which platform to search directly.
+5. **Using Google for topics better served by platform-specific search** — WeChat, Xiaohongshu and Douyin content is barely indexed. Tell the user which platform to search.
 
 6. **Verifying an AI-generated claim with another AI tool** — find the original source. Another model's summary is not evidence for the first one.
 
-7. **Searching indefinitely without stopping** — respect the query budget. 8 queries without a satisfactory answer means the problem is framing, not insufficient searching.
-
-8. **Assuming a filter worked because you typed it** — `site:stackoverflow.com` in `WebSearch` returns dev.to and GitHub pages with no error. A result list you did not check against the filter is an unfiltered result list.
+7. **Typing a Google operator into `WebSearch`** — it raises no error and filters nothing.
+   ```
+   BAD: 连接池 调优 site:zhihu.com
+   GOOD: 连接池 调优 (allowed_domains: zhihu.com)
+   ```
 
 ## Honest Degradation
 
@@ -296,10 +296,13 @@ Partial gets labelled Full. Never guess to fill gaps.
    part and say why.
 5. Do not route the user to pirated copies. For books, courses, and paid reports, point to the
    publisher, a library, or the author's own page rather than to netdisk search engines.
+6. A query is sent to an outside service. Before searching an error or log line, remove passwords,
+   tokens, connection strings, internal host names, IPs and customer data; keep them out of the
+   reusable queries too.
 
 ## Output Contract
 
-Every completed use of this skill must include the fields below. Fields are graded MUST / SHOULD / MAY per mode:
+The last message must hold the answer; after a progress note, go on and write it. Every completed use of this skill must include the fields below. Fields are graded MUST / SHOULD / MAY per mode:
 
 | # | Field | Quick | Standard | Deep |
 |---|-------|-------|----------|------|
@@ -324,9 +327,7 @@ never dropped for brevity. The whole of Quick mode is four short lines —
 Quick · Full
 <the answer, one or two sentences>
 Key numbers: <value> (`High`, `Official`) · source: <url you opened>
-Reusable queries: `<precision query>`, `<primary query>`
+Reusable queries: `<precision query> site:<host>`, `<primary query>` (not run)
 ```
 
-— so if the metadata is outgrowing the answer, the fix is to compress each field to one line,
-not to delete fields. An answer with no labels, no cited URL and no reusable queries has not
-used this skill; it has just answered the question.
+— so if the metadata is outgrowing the answer, compress each field to one line; do not delete it.

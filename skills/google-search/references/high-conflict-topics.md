@@ -42,13 +42,17 @@ If no stable consensus exists, answer with ranges or multiple attributed figures
 
 Use for active wars, air campaigns, missile exchanges, insurgencies, and other armed conflicts where casualty and damage numbers change quickly and are often disputed.
 
+The patterns are Google syntax, for the queries you hand back. In a query you run, pass every
+`site:` / `-site:` host as `allowed_domains` / `blocked_domains` (SKILL.md § Execution Environment).
+`x.com` and `t.me` can be searched that way; Reuters, AP, AFP and the BBC cannot be reached at all.
+
 Build a fixed query bundle that always includes:
 
 1. `as of <Month D>` — the date in the form the press writes it (see below)
 2. `casualties`
 3. `losses`
 4. `official statement`
-5. `site:` constraints for likely primary sources
+5. A domain limit for likely primary sources
 6. Exclusion terms for repost and low-value domains
 
 ### Required query bundle
@@ -71,6 +75,8 @@ Start with at least these four query shapes:
 Use these when the first pass is weak:
 
 - `("<country A>" OR "<operation name>") casualties "as of <Month D>" Reuters`
+  — finds sites that republish Reuters copy; credit it as "Reuters, via <site>", one source however
+  many sites carry it
 - `("<country A>" OR "<country B>") losses "official statement" site:mil.tld`
 - `site:gov.<tld> "<country or city>" casualties "as of <Month D>"`
 - `site:icrc.org OR site:reliefweb.int OR site:who.int OR site:un.org "<country or city>" casualties`
@@ -86,7 +92,7 @@ Prefer source families that fit the claim:
 
 - Own-side military or government domains for admitted losses and official updates
 - Local health ministry, hospital network, emergency service, or local government domains for civilian casualty counts
-- Reputable wire services for attributed third-party summaries
+- Humanitarian bodies (`icrc.org`, `reliefweb.int`, `un.org`) and reachable news outlets for attributed third-party summaries
 - OSINT analysts only after primary-source searching has started to converge
 
 ### Noise reduction

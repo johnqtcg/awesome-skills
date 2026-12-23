@@ -55,6 +55,7 @@ So the rules here check **values, structure, and scope** rather than vocabulary:
     GS016  Deep states source assessment
     GS017  one query does not declare two different engines in two places
     GS018  a Quick report contains no table (the Quick output shape)
+    GS019  no executed query carries a Google operator that `WebSearch` ignores
 
   Docs -- lint_docs()
     GD001  no recommended query example uses an invalid qualifier
@@ -69,10 +70,11 @@ So the rules here check **values, structure, and scope** rather than vocabulary:
     GD010  every recommended Google example is valid Google syntax
     GD011  no instruction makes `before:`/`after:` mandatory or calls it proof of recency
     GD012  no literal date inside a date operator (outside dated samples and probe records)
+    GD013  a `site:` pattern for a host the search tool cannot reach says the user runs it
 
 Three rules deliberately return `unknown` instead of a pass, because the input does not let
-them decide: GS003 and GS011 need an explicit executed-query list, and GQ012 needs to know
-which GitHub engine a query targets. `language:go errgroup stars:>100` is a valid repository
+them decide: GS003 and GS011 need an explicit executed-query list (a Quick answer has none), and
+GQ012 needs to know which GitHub engine a query targets. `language:go errgroup stars:>100` is a valid repository
 search *and* the exact thing someone writes when they wanted code from popular projects and
 did not know `stars:` is unavailable there; no property of the string separates those. So the
 engine is declared by the author (`[github-code]` / `[github-repo]` before the query) or the
@@ -207,6 +209,7 @@ VERIFIED_SITES = {
         "nhc.gov.cn", "cninfo.com.cn", "yicai.com", "segmentfault.com", "shuzhiduo.com",
         "un.org", "gov.au", "europa.eu",
     )},
+    "reddit.com": "named in WebSearch's 400 refusal, 2026-12-23",
     # a top-level domain, not a host: `.gov` and `.edu` are US registries
     "gov": "US TLD — never matches gov.uk / gov.cn",
     "edu": "US TLD",
@@ -222,6 +225,16 @@ PLACEHOLDER_SITES = {
     "official-domain.com", "vendor.com", "vendor.com/docs", "domain.com",
     "publisher-domain.com", "repost-domain.com", "low-value-domain.com",
 }
+
+# Operators `WebSearch` treats as ordinary words (SKILL.md § Execution Environment). In a query the
+# agent ran they claim a limit that never applied. `probe_websearch.py` re-measures this.
+IGNORED_BY_TOOL = re.compile(r"(?<![\w/.])-?(?:site|filetype|before|after):(?=\S)", re.IGNORECASE)
+# How a domain limit is recorded after an executed query: (allowed_domains: go.dev, pkg.go.dev)
+TOOL_LIMIT = re.compile(r"(allowed|blocked)_domains`?\s*[:=]\s*([^()\n;]+)", re.IGNORECASE)
+HOST_NAME = re.compile(r"[a-z0-9-]+(?:\.[a-z0-9-]+)+", re.IGNORECASE)
+UNREACHABLE_LINE = re.compile(r"^\*\*Unreachable hosts:\*\*(.+)$", re.MULTILINE)
+FOR_THE_USER = re.compile(
+    r"for\s+the\s+user\s+to\s+run|cannot\s+(?:be\s+)?reach|not\s+reachable", re.IGNORECASE)
 
 SNIPPET_AS_FACT = re.compile(
     r"according to (?:the )?search results"
@@ -564,7 +577,7 @@ def _field_value(text: str, label: str) -> str:
     # tolerate trailing words before the colon: the contract calls field 4 "Evidence chain
     # status", and a report may write "Sources opened:" or "Key evidence and gaps:"
     m = re.search(
-        rf"^\s*(?:[-*]\s*)?\**{re.escape(label)}[^:：\n]{{0,24}}\**\s*[:：]\s*(.+)$",
+        rf"^\s*(?:[-*]\s*)?\**{re.escape(label)}[^:：\n]{{0,24}}\**\s*[:：][^\S\n]*(.*[^\s*].*)$",
         text,
         re.IGNORECASE | re.MULTILINE,
     )
@@ -573,15 +586,38 @@ def _field_value(text: str, label: str) -> str:
     body = section(text, label)
     if body:
         return body.strip()
+    return _led_block(text, re.compile(rf"^\W*{re.escape(label)}\b", re.IGNORECASE))
+
+
+def _led_block(text: str, lead: re.Pattern) -> str:
+    """The list or table under the first line that matches `lead`. A line ending in a colon
+    ("Not run:") divides the list; any other prose ends it."""
+    lines = text.split("\n")
+    for i, line in enumerate(lines):
+        if not lead.search(line) or any(_looks_like_query(q) for q in _backticked(line)):
+            continue
+        block = []
+        for nxt in lines[i + 1:]:
+            if LIST_LINE.match(nxt):
+                block.append(nxt)
+            elif nxt.strip() and not re.search(r"[:：]\W*$", nxt):
+                break
+        if block:
+            return "\n".join(block)
     return ""
 
 
+# The mode and level as people write them: `Quick · Full`, `**Standard mode · Partial.**`,
+# `**Mode:** Standard · **Result:** Blocked`, `- **模式与结果**：Standard · Partial`.
+HEADER = re.compile(
+    rf"^[^\n`|]{{0,30}}?\b({'|'.join(MODES)})\b(?:\s*(?:mode|模式))?\**\s*[·|/,，]\s*"
+    rf"(?:\**\w+\**\s*[:：]\**\s*)?\**({'|'.join(DEGRADATION)})\b\**",
+    re.MULTILINE,
+)
+
+
 def _header_line(text: str):
-    m = re.search(
-        rf"^\**({'|'.join(MODES)})\**\s*[·|/]\s*\**({'|'.join(DEGRADATION)})\**",
-        text,
-        re.MULTILINE,
-    )
+    m = HEADER.search(text)
     return (m.group(1), m.group(2)) if m else (None, None)
 
 
@@ -596,12 +632,16 @@ def _split_items(text: str, seps: str = "\n,;·") -> list[str]:
     fragments with no complete backtick pair -- the query would then be skipped entirely
     and the rule would fail open on exactly the input it exists to check.
     """
-    items, buf, in_ticks = [], [], False
+    items, buf, in_ticks, depth = [], [], False, 0
     for ch in text:
+        if ch == "\n":
+            depth = 0
+        elif not in_ticks:
+            depth = max(0, depth + (ch in "(（") - (ch in ")）"))
         if ch == "`":
             in_ticks = not in_ticks
             buf.append(ch)
-        elif ch in seps and not in_ticks:
+        elif ch in seps and not in_ticks and not depth:
             items.append("".join(buf))
             buf = []
         else:
@@ -611,9 +651,18 @@ def _split_items(text: str, seps: str = "\n,;·") -> list[str]:
 
 
 def _looks_like_query(s: str) -> bool:
+    if re.fullmatch(r"-?[\w-]+:", s.strip()):
+        return False        # `after:` on its own is the operator's name
     if OPERATOR_RE.search(strip_quoted(s)):
         return True
     return len(s.split()) >= 3 or '"' in s
+
+
+def _run_queries(line: str) -> list[str]:
+    """Queries on one line of an executed-query list. With the domain moved into a parameter a
+    real query may be a word or two, so a recorded limit marks the span before it as a query."""
+    spans = _backticked(line)
+    return spans[:1] if TOOL_LIMIT.search(line) else [q for q in spans if _looks_like_query(q)]
 
 
 def _query_instances(text: str) -> list[tuple[str, str | None, str]]:
@@ -638,6 +687,16 @@ def _query_instances(text: str) -> list[tuple[str, str | None, str]]:
     return out
 
 
+LIST_LINE = re.compile(r"^\s*(?:[-*+]\s|\d+[.)]\s|\|)")
+# Which list holds queries the agent ran. Only a labelled one: real answers also list, with the
+# same bullets, queries for the user, operators they explain and files they mention. The first
+# version took every such bullet as executed and put 55 GS019 errors on 36 answers whose recorded
+# searches held no operator at all (2026-12-23).
+EXECUTED_LEAD = re.compile(
+    r"^\W*(?:Round \d|Quer(?:y|ies)(?: (?:executed|run))?\W*(?:[:：]|$)|已执行)", re.IGNORECASE)
+REUSABLE_LEAD = re.compile(r"\breus(?:e|able)\b|可复用", re.IGNORECASE)
+HAND_OFF_LEAD = re.compile(r"\bGoogle\b.{0,12}(?:[:：]|\*\*)\s*$|other queries", re.IGNORECASE)
+MARKDOWN_LINK = re.compile(r"\[[^\]\n]+\]\((https?://[^)\s]+)\)")
 HOST_IN_URL = re.compile(r"https?://([^/\s)\]`]+)")
 HOST_IN_TICKS = re.compile(r"`([a-z0-9][a-z0-9.-]*\.[a-z]{2,})(?:/[^`]*)?`")
 SOURCE_CONTEXT = re.compile(
@@ -655,6 +714,27 @@ FIELD_LABEL = re.compile(
     r"Gates?|Conclusion|来源)[^:：\n]{0,24}[:：])",
     re.IGNORECASE,
 )
+
+
+def unreachable_hosts(skill_text: str) -> list[str]:
+    """The hosts SKILL.md says the search tool refuses. SKILL.md holds the only copy: the agent
+    reads it there, and GD013 and `probe_websearch.py` parse it."""
+    m = UNREACHABLE_LINE.search(skill_text)
+    return [h.lower() for h in _backticked(m.group(1))] if m else []
+
+
+def query_key(query: str, limits: str = "") -> tuple[str, frozenset[str], frozenset[str]]:
+    """(words, allowed hosts, blocked hosts): the same key for a query run with tool parameters
+    and for its Google spelling, so `x` (allowed_domains: go.dev) equals `x site:go.dev`."""
+    hosts: dict[str, set[str]] = {"allowed": set(), "blocked": set()}
+    for kind, value in TOOL_LIMIT.findall(limits):
+        hosts[kind.lower()] |= {h.lower() for h in HOST_NAME.findall(value)}
+    for m in SITE_VALUE.finditer(query):
+        kind = "blocked" if m.group(0).startswith("-") else "allowed"
+        hosts[kind].add(m.group(1).split("/")[0].lower())
+    words = re.sub(r"\bOR\b|[()]", " ", SITE_VALUE.sub(" ", query))
+    return (re.sub(r"\s+", " ", words).strip().lower(),
+            frozenset(hosts["allowed"]), frozenset(hosts["blocked"]))
 
 
 def _hosts(text: str) -> set[str]:
@@ -687,7 +767,8 @@ def _prose_residue(body: str) -> str:
         s = line.strip()
         if not s or s.startswith("|") or s.startswith("#"):
             continue
-        if _header_line(s)[0] or FIELD_LABEL.match(s):
+        s = HEADER.sub("", s, count=1).strip()     # the answer may follow on the same line
+        if not s or FIELD_LABEL.match(s):
             continue
         if re.match(r"^\s*[-*]\s*(?:\[[a-z-]+\]\s*)?`", s):
             continue
@@ -712,24 +793,27 @@ def lint_report(text: str) -> list[Finding]:
     if not deg_name:
         findings.append(Finding("GS002", "no degradation level declared"))
 
-    reusable_block = _field_value(body, "Reusable queries")
+    reusable_block = _field_value(body, "Reusable queries") or _led_block(body, REUSABLE_LEAD) \
+        or _led_block(body, HAND_OFF_LEAD)
     reusable = [q for q in _backticked(reusable_block) if _looks_like_query(q)]
-    executed_lines = [
-        line for line in body.split("\n")
+    executed_lines, lead = [], ""
+    for line in body.split("\n"):
+        if line.strip() and not LIST_LINE.match(line):
+            lead = line
         # an engine tag or a variant name may sit between the bullet and the query
-        if re.search(
+        if EXECUTED_LEAD.match(lead) and re.search(
             r"^\s*[-*]\s*(?:\[[a-z-]+\]\s*)?(?:(?:Primary|Precision|Expansion)\s*[:：]\s*)?"
             r"(?:\[[a-z-]+\]\s*)?`",
             line,
             re.IGNORECASE,
-        )
-    ]
-    executed = [q for q in _backticked("\n".join(executed_lines)) if _looks_like_query(q)]
-    declared_rounds = bool(re.search(r"\*{0,2}Round \d|\bQueries\b|已执行查询", body))
+        ):
+            executed_lines.append(line)
+    executed = [q for line in executed_lines for q in _run_queries(line)]
+    has_query_list = any(EXECUTED_LEAD.match(line) for line in body.split("\n"))
 
     if mode_name:
         max_exec, min_reuse = MODE_BUDGET[mode_name]
-        if not declared_rounds and not executed:
+        if not has_query_list:
             findings.append(
                 Finding(
                     "GS003",
@@ -758,7 +842,11 @@ def lint_report(text: str) -> list[Finding]:
     if numbers:
         # no comma separator here: a single entry contains one ("(`High`, `Official`)")
         for entry in _split_items(numbers, "\n;·"):
-            if not entry.strip() or not re.search(r"\d", entry):
+            # "source: https://…/2026-12-09/…" cites a number, it is not one
+            claim = re.sub(r"https?://\S+", " ", entry)
+            if re.match(r"\s*(?:sources?|来源)\s*[:：]", claim, re.IGNORECASE):
+                continue
+            if not re.search(r"\d", claim):
                 continue
             labels = _backticked(entry)
             if not any(l in CONFIDENCE for l in labels):
@@ -794,6 +882,8 @@ def lint_report(text: str) -> list[Finding]:
     for line in body.split("\n"):
         if SOURCE_CONTEXT.search(line):
             source_hosts |= _hosts(line)
+        # a link on the words it supports is a citation: "[released …](https://…)"
+        source_hosts |= {h for url in MARKDOWN_LINK.findall(line) for h in _hosts(url)}
     if deg_name == "Full" and not source_hosts:
         findings.append(
             Finding(
@@ -826,13 +916,18 @@ def lint_report(text: str) -> list[Finding]:
                     "does not answer the question",
                 )
             )
+    # Without any of the contract's own labels, a missing label does not show that the content is
+    # missing: all 20 Standard answers of the 2026-12-23 run wrote "Evidence:", "Checked:" or prose.
+    labelled = any(_field_value(body, label) for label in
+                   ("Execution mode", "Evidence chain", "Key evidence", "Conclusion"))
+    absent = "error" if labelled else "unknown"
     if mode_name in ("Standard", "Deep"):
         if not _field_value(body, "Evidence chain").strip():
             findings.append(
                 Finding(
                     "GS014",
                     f"{mode_name} mode requires evidence chain status (which links are "
-                    f"satisfied, which are missing)",
+                    f"satisfied, which are missing)", absent,
                 )
             )
         if not _field_value(body, "Key evidence").strip():
@@ -840,7 +935,7 @@ def lint_report(text: str) -> list[Finding]:
                 Finding(
                     "GS015",
                     f"{mode_name} mode requires key evidence (what each strongest source "
-                    f"contributed)",
+                    f"contributed)", absent,
                 )
             )
     if mode_name == "Quick" and any(True for _ in table_rows(body)):
@@ -863,21 +958,33 @@ def lint_report(text: str) -> list[Finding]:
     def norm(q: str) -> str:
         return re.sub(r"\s+", " ", q).strip().lower()
 
-    executed_norm = {norm(q) for q in executed}
+    executed_keys = {query_key(q, line) for line in executed_lines for q in _run_queries(line)}
+    for q in executed:
+        hit = IGNORED_BY_TOOL.search(strip_quoted(q))
+        if hit:
+            findings.append(
+                Finding("GS019", f"`{hit.group(0)}` in an executed query filters nothing in "
+                                 f"WebSearch; use allowed_domains / blocked_domains, or words", where=q)
+            )
+    unmarked = []
     # Bind the `not run` marker to the item that carries the query. Accepting the marker
     # anywhere in the block would let one marked query vouch for every unmarked one.
     for item in _split_items(reusable_block):
         for q in _backticked(item):
-            if not _looks_like_query(q) or norm(q) in executed_norm:
+            if not _looks_like_query(q) or query_key(q) in executed_keys:
                 continue
             if "not run" not in item.lower():
-                findings.append(
-                    Finding(
-                        "GS011",
-                        f"reusable query was never executed and is not marked "
-                        f"`not run`: {q}",
-                    )
-                )
+                unmarked.append(q)
+    if unmarked and not has_query_list:
+        findings.append(
+            Finding("GS011", f"no executed-query list found, so whether {len(unmarked)} unmarked "
+                             f"reusable queries were run cannot be checked", "unknown")
+        )
+    elif unmarked:
+        findings += [
+            Finding("GS011", f"reusable query was never executed and is not marked `not run`: {q}")
+            for q in unmarked
+        ]
 
     instances = _query_instances(body)
     declared: dict[str, set[str]] = {}
@@ -1190,6 +1297,27 @@ def lint_docs(overrides: dict[str, str] | None = None) -> list[Finding]:
                 Finding("GD012", f"`{m.group(0)}` will go stale; write `YYYY-MM-DD`",
                         where=name)
             )
+
+    # GD013 -- the skill told the agent to start news searches at Reuters and AP, which the
+    # search tool refuses. Such a pattern is still useful to the user, so it may stay if the
+    # line, or the opening of its section, says who runs it.
+    unreachable = set(unreachable_hosts(skill))
+    if not unreachable:
+        findings.append(Finding("GD013", "SKILL.md has no **Unreachable hosts:** line"))
+    for name, text in all_docs:
+        if name == "SKILL.md":
+            continue
+        for part in re.split(r"(?m)^(?=## )", text):
+            # only the prose before the first list: a note on one pattern must not cover another
+            opening = re.split(r"(?m)^(?:### |[-*|] |\|)", part)[0]
+            for line in part.split("\n"):
+                named = {m.group(1).split("/")[0].lower() for m in SITE_VALUE.finditer(line)
+                         if not m.group(0).startswith("-")} & unreachable
+                if named and not FOR_THE_USER.search(line) and not FOR_THE_USER.search(opening):
+                    findings.append(
+                        Finding("GD013", f"{', '.join(sorted(named))} cannot be reached by the "
+                                         f"search tool; say the user runs this", where=f"{name}: {line.strip()}")
+                    )
     return findings
 
 
@@ -1197,8 +1325,8 @@ def lint_docs(overrides: dict[str, str] | None = None) -> list[Finding]:
 
 ALL_RULES = (
     [f"GQ{n:03d}" for n in range(1, 15)]
-    + [f"GS{n:03d}" for n in range(1, 19)]
-    + [f"GD{n:03d}" for n in range(1, 13)]
+    + [f"GS{n:03d}" for n in range(1, 20)]
+    + [f"GD{n:03d}" for n in range(1, 14)]
 )
 
 
@@ -1306,6 +1434,12 @@ def self_test() -> int:
             "Source: https://go.dev/x\n"
             "Reusable queries: `one two three`, `four five six`"
         ),
+        "GS019": (
+            "Quick · Full\nThe default is 2 idle connections.\n"
+            "Round 1\n- `SetMaxIdleConns default site:pkg.go.dev`\n"
+            "Source: https://pkg.go.dev/database/sql\n"
+            "Reusable queries: `SetMaxIdleConns default site:pkg.go.dev`, `a b c` not run"
+        ),
         "GS016": (
             "Deep · Partial\nThe three frameworks differ mostly under keep-alive load, "
             "and no benchmark published this year discloses its hardware.\n"
@@ -1324,7 +1458,7 @@ def self_test() -> int:
         "Yes — pooled objects are collected by GC, and since Go 1.13 a victim cache keeps "
         "them for one extra cycle before that happens.\n"
         "Round 1\n"
-        "- Precision: `sync.Pool GC behavior site:go.dev`\n"
+        "- Precision: `sync.Pool GC behavior` (allowed_domains: go.dev)\n"
         "- Primary: `Go sync.Pool garbage collection`\n"
         "Key numbers: victim cache survives 1 GC cycle (`High`, `Official`)\n"
         "Source: https://go.dev/src/sync/pool.go\n"
@@ -1344,7 +1478,7 @@ def self_test() -> int:
     covered = {r for r, _, fs in cases for f in fs if f.rule == r}
     # GD rules are exercised by the doc mutations in tests/test_lint_mutations.py, which
     # feed lint_docs() overrides; the self-test only runs them against the live docs.
-    doc_rules = {f"GD{n:03d}" for n in range(1, 13)}
+    doc_rules = {f"GD{n:03d}" for n in range(1, 14)}
     uncovered = sorted(set(ALL_RULES) - covered - doc_rules)
     if uncovered:
         failed.append(f"rules never exercised by self-test: {uncovered}")
