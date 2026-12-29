@@ -148,7 +148,7 @@ When context is incomplete, degrade gracefully — never fabricate information.
 | Only migration SQL, no context | **Minimal** | Static DDL analysis, flag all unknowns | Version-specific advice, replication assessment |
 | No SQL (planning request) | **Planning** | Generate migration plan from requirements | Review existing SQL |
 
-**Hard rule**: Never claim "SAFE" without evidence. In Degraded/Minimal mode, mark items as "SAFE (assumed — verify against production)" and list all assumptions in §9.9 Uncovered Risks.
+**Hard rule**: Never claim "SAFE" without evidence. An item that would be SAFE only under an assumption (for example, an assumed PostgreSQL version) is WARN: label it "WARN (assumed — verify against production)". A lock held for a scan or rewrite on a table of unknown size stays UNSAFE (Gate 3). List all assumptions in §9.9 Uncovered Risks.
 
 ---
 

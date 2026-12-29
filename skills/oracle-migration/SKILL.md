@@ -142,7 +142,7 @@ When context is incomplete, degrade gracefully — never fabricate information.
 | Only migration SQL, no context | **Minimal** | Static DDL analysis, flag all unknowns | Edition-specific features, UNDO assessment |
 | No SQL (planning request) | **Planning** | Generate migration plan from requirements | Review existing SQL |
 
-**Hard rule**: Never claim "SAFE" without evidence. In Degraded/Minimal mode, mark as "SAFE (assumed — verify against production)" and list all assumptions in §9.9.
+**Hard rule**: Never claim "SAFE" without evidence. A statement that would be SAFE only under an assumption (for example, a widening `MODIFY` whose current column type could not be read) is WARN: label it "WARN (assumed — verify against production)". An unknown edition is not such a case: it counts as SE2, where `ONLINE` fails (Gate 1). A lock held for a scan or rewrite on a table of unknown size stays UNSAFE (Gate 3). List all assumptions in §9.9 Uncovered Risks.
 
 ---
 

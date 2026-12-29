@@ -94,7 +94,13 @@ class TestDegradationModes:
         assert "never" in lower and "claim" in lower
 
     def test_assumptions_documented(self):
-        assert "Uncovered Risk" in SKILL_MD or "uncovered risk" in SKILL_MD.lower()
+        hard_rule = next(ln for ln in SKILL_MD.split("\n") if ln.startswith("**Hard rule**"))
+        assert "Uncovered Risks" in hard_rule, hard_rule
+        # An assumption is no evidence, so it cannot make anything SAFE (Gate 3 already
+        # rates an unknown row count as UNSAFE).
+        band = re.search(r"only under an assumption.*?\b(SAFE|WARN|UNSAFE)\b", hard_rule)
+        assert band and band.group(1) == "WARN", hard_rule
+        assert re.search(r"unknown size stays UNSAFE", hard_rule), hard_rule
 
 
 class TestDDLSafetyChecklist:
