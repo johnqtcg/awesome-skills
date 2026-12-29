@@ -45,6 +45,19 @@ So `-fuzz='^Fuzz'` is only valid when the package has a single fuzz target. Use 
 anchored per-target regex (`-fuzz='^FuzzParseConfig$'`) and one step per target.
 This does **not** apply to `-run='^Fuzz'`, which replays every target's corpus in one go.
 
+A regex matching **no** target passes: go prints `testing: warning: no fuzz tests to fuzz` and
+exits 0, so renaming a target would leave a green step that fuzzes nothing. Every fuzz step
+below therefore keeps its output in `fuzz.log` and checks it:
+
+```bash
+awk '$4 == "execs:" && $5 > $11 - $9 {ran = 1} END {exit !ran}' fuzz.log
+```
+
+The check reads go's status line and applies the rule of SKILL.md §Execution Integrity Gate. In
+`fuzz: elapsed: 9s, execs: 48231 (5359/sec), new interesting: 12 (total: 18)`, `$5` is 48231, and
+`$11 - $9` is 18 - 12, the inputs the run started with. It also fails for the other ways to pass
+without fuzzing (`advanced-tuning.md` §Passed Without Fuzzing).
+
 ## Pinned Actions
 
 Every `uses:` below is pinned to a commit SHA, with the release in a trailing comment: a tag
@@ -86,11 +99,22 @@ jobs:
 
       # optional: short fuzz for low-cost targets only, one step per target.
       # `continue-on-error` keeps a time-boxed SEARCH from gating the merge queue — but on
-      # its own it also discards a real crash, which is why the next two steps exist.
+      # its own it also discards a real crash, which is why the upload and report steps exist.
+      # `pipefail` is off by default in a `run:` step; without it, `tee` would hide the crash.
       - name: Quick fuzz (low-cost target)
         id: quickfuzz
-        run: go test -run='^$' -fuzz='^FuzzParseConfig$' -fuzztime=10s ./pkg/parser/
+        run: |
+          set -o pipefail
+          go test -run='^$' -fuzz='^FuzzParseConfig$' -fuzztime=10s ./pkg/parser/ | tee fuzz.log
         continue-on-error: true
+
+      # a run that fuzzed nothing is a mistake in this workflow, not a search result, so this
+      # step does fail the PR
+      - name: Check that the quick fuzz ran
+        if: steps.quickfuzz.outcome == 'success'
+        run: |
+          awk '$4 == "execs:" && $5 > $11 - $9 {ran = 1} END {exit !ran}' fuzz.log ||
+            { echo "::error::FuzzParseConfig was not fuzzed: check its name and package"; exit 1; }
 
       # a crasher is written to the target package's testdata/fuzz and dies with the
       # workspace unless it is uploaded. `**/` is required — see the scheduled lane.
@@ -117,6 +141,8 @@ jobs:
 
 Rules:
 - Corpus replay is **mandatory** — fail the PR on deterministic replay failures.
+- If the fuzz files carry a build tag, give the replay the same `-tags`: without it, the replay
+  passes and replays nothing.
 - Short fuzz is **optional** — only `Low` cost targets, max 10-15s.
 - Never run long fuzz in the PR lane (blocks the merge queue).
 - `continue-on-error: true` on the quick-fuzz step is a **merge-queue** decision, not an
@@ -165,8 +191,14 @@ jobs:
 
       - name: Deep fuzz
         run: |
-          go test -run='^$' -fuzz='^FuzzParseConfig$'   -fuzztime=5m ./pkg/parser/
-          go test -run='^$' -fuzz='^FuzzRoundTripEvent$' -fuzztime=5m ./pkg/codec/
+          set -o pipefail
+          fuzz() {   # fuzz <target> <package>
+            go test -run='^$' -fuzz="^$1\$" -fuzztime=5m "$2" | tee fuzz.log
+            awk '$4 == "execs:" && $5 > $11 - $9 {ran = 1} END {exit !ran}' fuzz.log ||
+              { echo "::error::$1 was not fuzzed: check its name and package"; exit 1; }
+          }
+          fuzz FuzzParseConfig    ./pkg/parser/
+          fuzz FuzzRoundTripEvent ./pkg/codec/
 
       # a crash writes to the TARGET PACKAGE's testdata/fuzz, e.g.
       # pkg/parser/testdata/fuzz/FuzzParseConfig/ — not the repo root. The leading `**/`
@@ -177,7 +209,9 @@ jobs:
         with:
           name: fuzz-crashes-${{ github.run_id }}
           path: '**/testdata/fuzz/**'
-          if-no-files-found: error   # a failed fuzz run with no crasher means the glob is wrong
+          # nothing to upload: the run failed without a crasher (read the step above), or the
+          # glob is wrong
+          if-no-files-found: error
 ```
 
 Rules:
@@ -228,6 +262,7 @@ Always report in CI output:
 | Targets run | list | list |
 | Targets skipped | list + reason | list + reason |
 | Duration budget | per-target | per-target |
+| Proof that it fuzzed | last `execs:` line per target | last `execs:` line per target |
 | Committed corpus size | count from `testdata/fuzz` | count from `testdata/fuzz` |
 | Failures | crash details | crash details + artifact link |
 | New cached corpus entries | N/A | count from `$GOCACHE/fuzz` (before/after) |
@@ -238,9 +273,18 @@ Always report in CI output:
 fuzz-ci: ## Run corpus replay (PR lane)
 	$(GO) test -run='^Fuzz' ./...
 
+# $(call fuzz,<target>,<package>) fails on a crash, and when the run fuzzed nothing.
+# It needs bash (sh may have no pipefail) and leaves fuzz.log behind: git-ignore that file.
+define fuzz
+	set -o pipefail; $(GO) test -run='^$$' -fuzz='^$(1)$$' -fuzztime=5m $(2) | tee fuzz.log
+	@awk '$$4 == "execs:" && $$5 > $$11 - $$9 {ran = 1} END {exit !ran}' fuzz.log || \
+	  { echo "$(1) was not fuzzed: check its name and package"; exit 1; }
+endef
+
+fuzz-nightly: SHELL := bash
 fuzz-nightly: ## Run deep fuzz (scheduled lane), one target per invocation
-	$(GO) test -run='^$$' -fuzz='^FuzzParseConfig$$'   -fuzztime=5m ./pkg/parser/
-	$(GO) test -run='^$$' -fuzz='^FuzzRoundTripEvent$$' -fuzztime=5m ./pkg/codec/
+	$(call fuzz,FuzzParseConfig,./pkg/parser/)
+	$(call fuzz,FuzzRoundTripEvent,./pkg/codec/)
 
 fuzz-cache-path: ## Print the directory CI should cache
 	@echo "$$($(GO) env GOCACHE)/fuzz"

@@ -93,4 +93,5 @@ go test -run='^FuzzParseFrame$' .                                    # corpus re
 go test -run='^$' -fuzz='^FuzzParseFrame$' -fuzztime=30s .           # short fuzz
 ```
 
-Execution status: `Not run in this environment` — commands above are exact and ready to run.
+Execution status: `Not run in this environment` — this session has no shell. The commands above
+are exact and ready to run.

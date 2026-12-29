@@ -150,6 +150,31 @@ MUTATIONS = [
              "**its fields are decoded from bytes**",
              "test_004_struct_aware_rules_coverage", (GOLDEN,),
              why="Template D loses the rule golden 004 depends on"),
+
+    # --- round 4 (2026-12-29): a pass is not proof that anything was fuzzed ---
+    Mutation("M24", "SKILL.md", "shows more execs than inputs it started",
+             "shows no fewer execs than inputs it started",
+             "test_gate_accepts_only_a_status_line_that_proves_fuzzing", (CONTRACT,),
+             why="the gate accepts a run that only replayed its seeds"),
+    Mutation("M25", "references/ci-strategy.md", "$5 > $11 - $9 {", "$5 > 0 {",
+             "test_the_documented_check_accepts_only_a_run_that_fuzzed", (CONTRACT,), count=3,
+             why="the CI check accepts a run that only replayed its seeds"),
+    Mutation("M26", "references/ci-strategy.md",
+             "          set -o pipefail\n          go test", "          go test",
+             "test_every_documented_fuzz_step_checks_that_it_fuzzed", (CONTRACT,),
+             why="`tee` hides a crash in the PR lane"),
+    Mutation("M27", "scripts/tests/test_llm_fuzz_eval.py",
+             "return (None, proc.stdout.strip()[-200:], totals)", 'return (True, "", totals)',
+             "test_grader_says_that_a_harness_was_never_fuzzed",
+             (f"{EVAL}.GraderSelfTest.test_grader_says_that_a_harness_was_never_fuzzed",),
+             go=True, why="grader reads exit 0 as a clean fuzz run"),
+    Mutation("M28", "references/applicability-checklist.md", "⚠️ Check 5 WARN", "❌ Check 5 FAIL",
+             "test_checklist_examples_reject_only_on_a_blocking_check", (GOLDEN,),
+             why="a slow target is rejected instead of rescheduled"),
+    Mutation("M29", "SKILL.md", "`target-priority.md` — §Priority Tiers",
+             "`target-priority.md` — §Worked Tie-Breaks",
+             "test_quick_reference_promises_only_headings_of_the_named_file", (CONTRACT,),
+             why="SKILL.md promises content that the reference does not have"),
 ]
 
 DRIVER = r"""

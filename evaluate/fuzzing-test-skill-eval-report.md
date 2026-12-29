@@ -18,10 +18,12 @@ This evaluation reviews the fuzzing-test skill along two dimensions: **actual ta
 | **Applicability Gate correctness** | 3/3 scenarios correct | 0/3 with formal gate | Skill-only |
 | **Rejection of unsuitable targets** | Correct rejection + alternatives | Built workaround instead | Largest single delta |
 | **Output Contract structured report** | 3/3 | 0/3 | Skill-only |
-| **Size guard coverage** | 100% (all harnesses) | ~25% (partial harnesses) | Skill systematic |
+| **Size guard coverage** | 100% (all harnesses) | 0% (0/5 harnesses) | Skill systematic |
 | **Skill Token cost (SKILL.md only)** | ~4,100 tokens | 0 | — |
 | **Skill Token cost (typical load)** | ~6,500 tokens | 0 | — |
 | **Token cost per 1% pass-rate gain** | ~75 tok (SKILL.md only) / ~120 tok (typical) | — | — |
+
+> Correction (2026-12-29): the size-guard row gave "~25% (partial harnesses)" for the run without the skill. The assertion tables record no guard in any of its five graded harnesses (A1.7: none; A3.10: 0/4), so the value is 0%. They do not record whether the harness it wrote in Eval 2 had a guard.
 
 ---
 
@@ -347,10 +349,12 @@ These recommendations both reject the unsuitable approach and steer users toward
 | Tokens per 1% (typical) | ~120 tok | ~132 tok | ~68 tok | ~136 tok |
 
 **Analysis**:
-- `fuzzing-test` has the **largest delta** (+54.3%), mainly from Eval 2's +100pp extreme delta
-- SKILL.md cost-effectiveness (~75 tok/1%) is mid-range: higher than create-pr (38) and go-ci-workflow (45), lower than go-makefile-writer (63)
+- `fuzzing-test` has the second-largest delta (+54.3%) after create-pr (+71.0%), mainly from Eval 2's +100pp extreme delta
+- SKILL.md cost (~75 tok/1%) is the highest of the four: go-makefile-writer needs 63, go-ci-workflow 45, create-pr 38
 - Typical-load cost-effectiveness (~120 tok/1%) is better than go-makefile-writer and go-ci-workflow, worse than create-pr
-- SKILL.md size (679 lines / ~4,100 tokens) is the largest among evaluated skills, but its delta is also the largest
+- SKILL.md size (679 lines / ~4,100 tokens) is the largest among evaluated skills; its delta is the second largest
+
+> Correction (2026-12-29): this analysis called +54.3% the largest delta and ~75 tok/1% mid-range. The table above it shows a larger delta for create-pr, and no higher cost than ~75.
 
 ---
 
@@ -400,13 +404,15 @@ These recommendations both reject the unsuitable approach and steer users toward
 
 | Dimension | Weight | Score | Rationale | Weighted |
 |-----------|--------|-------|-----------|----------|
-| Assertion pass-rate delta | 25% | 10.0/10 | +54.3pp is highest delta among evaluated skills | 2.50 |
+| Assertion pass-rate delta | 25% | 10.0/10 | +54.3pp, second to create-pr's +71pp | 2.50 |
 | Applicability Gate correctness | 20% | 10.0/10 | 3/3 scenarios gate correct; Eval 2 shows Hard Stop value | 2.00 |
 | Rejection + alternative recommendations | 15% | 10.0/10 | +100pp single-scenario delta; 4 concrete alternatives | 1.50 |
 | Structured report (Output Contract) | 15% | 10.0/10 | 3/3 scenarios full contract; Quality Scorecard | 1.50 |
 | Token cost-effectiveness | 15% | 6.0/10 | SKILL.md ~4,100 tok large; ~950 tok low-leverage; ~1,040 tok refs unused | 0.90 |
 | Fuzz code quality | 10% | 8.0/10 | Code quality similar to baseline; main gain is size guard | 0.80 |
 | **Weighted total** | **100%** | | | **9.20/10** |
+
+> Correction (2026-12-29): the 10.0/10 for the pass-rate delta was given because +54.3pp was taken for the highest delta. create-pr has +71pp. The score and the weighted total stay as recorded.
 
 ### 7.3 Comparison with Other Skills
 
@@ -419,7 +425,7 @@ These recommendations both reject the unsuitable approach and steer users toward
 
 **Analysis**:
 - `fuzzing-test` **rejection** (+5.0 delta) is the **largest single-dimension delta** among evaluated skills
-- +54.3pp delta is also the highest, proving Applicability Gate value
+- The +54.3pp delta is the second highest, after create-pr (+71pp); it shows the value of the Applicability Gate (corrected on 2026-12-29: it was called the highest)
 - Token cost-effectiveness score (6.0/10) is lower due to SKILL.md size (679 lines) and ~950 tokens low-leverage content
 
 ---

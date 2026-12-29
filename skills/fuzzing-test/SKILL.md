@@ -14,19 +14,19 @@ Read the section named below first; load the reference only when its trigger app
 
 | When you need to… | Section | Load on demand |
 |---|---|---|
-| Decide if a target is suitable | §Applicability Gate (**run first, always**) | `applicability-checklist.md` — full decision tree, oracle forms, version gate, borderline cases |
-| Choose among 3+ candidate targets | §Target Priority Gate | `target-priority.md` — bug-yield ranking and tie-breaks |
+| Decide if a target is suitable | §Applicability Gate (**run first, always**) | `applicability-checklist.md` — §Concrete Judgment Examples, §Oracle Forms, §Go Version Gate |
+| Choose among 3+ candidate targets | §Target Priority Gate | `target-priority.md` — §Priority Tiers, §Multi-Target Selection |
 | Write the harness | §Minimal Templates | — |
-| Handle a discovered crash | §Crash Handling | `crash-handling.md` — triage steps, corpus policy, report template |
-| Set up CI | §CI Strategy | `ci-strategy.md` — Actions config, corpus caching, budgets |
-| Diagnose a slow/ineffective run, OOM, leak, or flake | §Tuning | `advanced-tuning.md` — skip-rate measurement, seed quality, allocation profiling |
+| Handle a discovered crash | §Crash Handling | `crash-handling.md` — §Crash Report Template, §Crash Classification, §Post-Fix Checklist |
+| Set up CI | §CI Strategy | `ci-strategy.md` — §PR Lane, §Scheduled Lane, §Makefile Integration |
+| Diagnose a slow/ineffective run, OOM, leak, flake, or a pass that fuzzed nothing | §Tuning | `advanced-tuning.md` — §Coverage Feedback, §Skip Rate Monitoring, §Troubleshooting |
 | Avoid or check for common mistakes | §Quality Scorecard | `anti-examples.md` — 9 BAD/GOOD harness patterns |
 
 ## Applicability Gate (Must Run First)
 
 Before writing any fuzz code, evaluate suitability. If the target fails this gate, the entire remaining workflow is skipped — output the verdict, suggest alternatives, and stop.
 
-Mark each item `Pass` / `Fail`:
+Mark items `1`-`3` `Pass` / `Fail` and items `4`-`5` `Pass` / `Warn`:
 
 1. Target has meaningful input space (not trivial fixed-path logic).
 2. Target can be driven by Go fuzz-supported parameter types.
@@ -48,12 +48,11 @@ triggers it. On any of those:
 - stop (do not write fuzz tests)
 
 Items `4` and `5` are **soft warnings**, never hard stops: proceed, flag the risk, and adjust
-the cost class. Full decision tree in `references/applicability-checklist.md`.
+the cost class. Worked verdicts: `references/applicability-checklist.md`.
 
 **Soft warning ≠ fuzz the live dependency.** Item `4` grades *determinism*; the Guardrails
 rule ("do not fuzz targets requiring live DB/network") grades *what the harness body does*.
-They resolve in one order, and this is the binding statement — a reference file that reads
-otherwise is stale:
+This is the binding statement; a reference file that reads otherwise is stale:
 
 | Situation | Verdict |
 |---|---|
@@ -68,7 +67,7 @@ otherwise is stale:
 With multiple candidates, fuzz in yield order: parsers/decoders/protocol handlers →
 serialization round-trip paths → state transitions with strict invariants → differential
 candidates. If only low-yield targets exist, say so before writing broad fuzz suites.
-Tiers, examples, and tie-breaks: `references/target-priority.md`.
+Tiers and examples: `references/target-priority.md`.
 
 ### Risk and Cost Gate
 
@@ -89,9 +88,18 @@ Set budget policy per class:
 Never claim fuzz commands ran unless actually executed. If not run, output
 `Not run in this environment`, the reason, and the exact commands to run.
 
+**Exit 0, `PASS` and `ok` do not prove that anything was fuzzed.** A misspelled `-fuzz` name
+passes with `testing: warning: no fuzz tests to fuzz`; other mistakes pass with no message. A
+run counts as executed only if its last status line shows more execs than inputs it started
+with, because seeds and cached inputs are replayed first and count as execs. For example,
+`fuzz: elapsed: 30s, execs: 48231 (1607/sec), new interesting: 12 (total: 18)`
+started with 18 - 12 = 6 inputs. Quote that line in the report. Without it, the run counts as
+not executed: find the cause in `references/advanced-tuning.md` (§Passed Without Fuzzing),
+then run the corrected command.
+
 A failed run is a **finding** only if go prints `Failing input written to …` or an assertion
 line (`xxx_test.go:NN: …`). A bare `FAIL` is the environment. The common one under an agent
-sandbox: fuzzing writes to `$(go env GOCACHE)/fuzz`, and a read-only cache fails with
+sandbox: go saves new inputs in `$(go env GOCACHE)/fuzz`, and a read-only cache fails with
 `mkdir …/fuzz/…: operation not permitted` (or `permission denied`). Re-run with a writable
 cache, `GOCACHE="${TMPDIR:-/tmp}/fuzz-gocache" go test …` (this form asks for approval), or
 report `Not run in this environment` with that error.
@@ -104,10 +112,7 @@ Always start with:
 2. `Why` (2-6 concrete bullets)
 3. `Action`
 
-Then:
-
-- If unsuitable: stop.
-- If suitable: implement fuzz tests and report execution status.
+Then stop if unsuitable; if suitable, implement fuzz tests and report execution status.
 
 ## Implementation Workflow (Only If Suitable)
 
@@ -120,8 +125,7 @@ Then:
 3. Seed with `f.Add(...)` per §Seed Mining Strategy below — mined, never invented.
 4. Implement `FuzzXxx` in `*_test.go`.
 5. Add harness guards:
-- add a **Size guard**
-- bound max length/size
+- add a **Size guard**: bound max length/size
 - skip impossible combos with `t.Skip` — every skip counts against `S3`
 - avoid external side effects
 6. Run checks:
@@ -171,8 +175,8 @@ reproducer either way, and never relax an assertion to restore green.
 
 ## CI Strategy
 
-Use two-lane strategy (workflows, cache keys and artifact globs in
-`references/ci-strategy.md`):
+Use two-lane strategy (workflows, cache keys, artifact globs, and the check that a green step
+really fuzzed: `references/ci-strategy.md`):
 
 - **PR lane** — corpus replay (`go test -run=^Fuzz`), plus a short fuzz only for low-cost
   targets.
@@ -299,7 +303,7 @@ and only the second command catches the first one:
 
 ```bash
 go test -run='^FuzzRoundTripXxx$' -v .                        # seeds must pass, and RUN
-go test -run='^$' -fuzz='^FuzzRoundTripXxx$' -fuzztime=10s .  # must stay clean
+go test -run='^$' -fuzz='^FuzzRoundTripXxx$' -fuzztime=10s .  # must stay clean, and fuzz
 ```
 
 Use `-v` on the first one: a seed the domain guard skips prints `--- SKIP: FuzzXxx/seed#2`
@@ -406,8 +410,9 @@ expected path rather than a skip.
 Go writes fuzz inputs to **two** locations. Conflating them is the most common
 fuzz-workflow error:
 
-| Input kind | Written to | Fate |
+| Input kind | Location | Fate |
 |---|---|---|
+| Seed corpus file you write by hand | `<pkg>/testdata/fuzz/FuzzXxx/` | Commit it; it is replayed like an `f.Add` seed |
 | Failing input | `<pkg>/testdata/fuzz/FuzzXxx/` — **only on failure** | Commit it; it becomes a regression test |
 | Coverage-growing "interesting" input | `$GOCACHE/fuzz/<module>/<pkg>/FuzzXxx/` | Never committed; cache it in CI |
 
@@ -415,8 +420,8 @@ So a clean 30-minute run reporting `new interesting: 2000` adds **nothing** to
 `testdata/fuzz` — count them with `find "$(go env GOCACHE)/fuzz" -type f | wc -l`. `<pkg>`
 is the tested package's own directory, not the repo root. Clean with `go clean -fuzzcache`.
 
-→ `references/ci-strategy.md` (§Corpus Sharing Between Lanes) owns the cache keys, the
-artifact glob, and who commits a crasher.
+→ `references/ci-strategy.md` owns the cache keys and the artifact glob (§Scheduled Lane), and
+who commits a crasher (§Corpus Sharing Between Lanes).
 
 ## Go Version Gate
 
@@ -437,10 +442,9 @@ per-release behaviour worth knowing when tuning.
 ### Tuning: race, parallelism, structured input, baseline
 
 Record a baseline (`execs/sec`, skip rate, measurement window) before scaling any budget.
-All five knobs live in `references/advanced-tuning.md`, so the numbers stay in one place:
-`-race` with fuzz, worker parallelism (`GOMAXPROCS`/`-parallel`), skip-rate measurement,
-structured input (including the measured `go-fuzz-headers` result), and the `execs/sec`
-baseline table.
+`references/advanced-tuning.md` covers `-race` with fuzz, worker parallelism (`GOMAXPROCS` /
+`-parallel`), skip-rate measurement, structured input (with the measured `go-fuzz-headers`
+result), and the baseline table.
 
 ## Quality Scorecard
 
@@ -500,13 +504,11 @@ Scoring:
 - One target fuzz: `go test -run='^$' -fuzz='^FuzzXxx$' -fuzztime=30s .`
 - Replay committed corpus for **all** targets: `go test -run='^Fuzz' ./...`
 - Replay one target's corpus: `go test -run='^FuzzXxx$' .`
-- Where interesting corpus accumulates: `find "$(go env GOCACHE)/fuzz" -type f`
-- Clean fuzz cache: `go clean -fuzzcache`
 
-`-fuzz` must match **exactly one** target — `-fuzz='^Fuzz'` fails with
-`will not fuzz, -fuzz matches more than one fuzz test` in any package with two or more
-targets. Anchor it per target and loop in the shell to cover a package. `-run='^Fuzz'`
-has no such restriction and is the correct way to replay every target's corpus at once.
+`-fuzz` must match **exactly one** target: several matches (`-fuzz='^Fuzz'`) fail with
+`will not fuzz, -fuzz matches more than one fuzz test`, and no match passes without fuzzing.
+Anchor it per target and loop in the shell to cover a package. `-run='^Fuzz'` has no such
+restriction and is the correct way to replay every target's corpus at once.
 
 ## Skill Maintenance
 

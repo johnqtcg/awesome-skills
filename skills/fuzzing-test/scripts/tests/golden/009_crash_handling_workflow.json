@@ -11,6 +11,6 @@
   "skill_rules_that_must_fire": [
     "Crash Handling (Mandatory)",
     "retain corpus under",
-    "Always commit"
+    "Commit it; it becomes a regression test"
   ]
 }

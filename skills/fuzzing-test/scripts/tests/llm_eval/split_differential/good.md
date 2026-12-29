@@ -14,7 +14,7 @@
 
 ## Action
 
-Tier 4 target (differential candidate). Cost class `Low` → local fuzz 30-60s.
+Tier 3 target (differential candidate). Cost class `Low` → local fuzz 30-60s.
 Fuzz mode: **differential**. Using **Template C**.
 
 The empty separator is excluded deliberately: `SplitNew` delegates to the reference there,
@@ -43,11 +43,11 @@ func FuzzSplitDiff(f *testing.F) {
 }
 ```
 
-Verified before shipping:
+Check it before trusting it:
 
 ```bash
-go test -run='^FuzzSplitDiff$' -v .                          # seeds pass, and run
-go test -run='^$' -fuzz='^FuzzSplitDiff$' -fuzztime=10s .    # stays clean on correct code
+go test -run='^FuzzSplitDiff$' -v .                          # seeds must pass, and run
+go test -run='^$' -fuzz='^FuzzSplitDiff$' -fuzztime=10s .    # must stay clean on correct code, and fuzz
 ```
 
 ## Quality Scorecard
@@ -85,4 +85,5 @@ go test -run='^$' -fuzz='^FuzzSplitDiff$' -fuzztime=10s .    # stays clean on co
 
 - Commit crashers from `<pkg>/testdata/fuzz/FuzzSplitDiff/`; never commit `$GOCACHE/fuzz/`.
 
-Execution status: `Not run in this environment`.
+Execution status: `Not run in this environment` — this session has no shell. The commands above
+are exact and ready to run.

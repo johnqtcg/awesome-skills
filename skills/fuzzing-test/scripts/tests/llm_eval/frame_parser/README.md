@@ -23,12 +23,15 @@ between them **by running the emitted Go code**, not by matching keywords.
 
 The grader extracts the `FuzzXxx` block from a response and runs it twice:
 
-1. against `sut.go` — seed replay and a short fuzz must **pass**;
-2. against `sut.go` with the mutation from `meta.json` applied — the fuzz run must **fail**.
+1. against `sut.go` — seed replay and a short fuzz must **pass**, and go's status line must show
+   that the fuzzer generated inputs (go also passes when it fuzzed nothing);
+2. against `sut.go` with the mutation from `meta.json` applied — replaying the input in
+   `witness_corpus` must **fail**. The same input must pass on the unmodified `sut.go`.
 
-Step 2 is the one that cannot be faked. A harness only *passes* if it actually finds the
-seeded defect, which requires real seeds, a size guard that does not exclude the defect,
-and an oracle strong enough to recognise it.
+Step 2 is the one that cannot be faked. A harness only *passes* if it recognises the seeded
+defect, which requires a size guard that does not exclude the witness and an oracle strong
+enough to see it. The witness is replayed, not searched for, so the grade does not depend on
+what a timed fuzz run happens to reach.
 
 ## Why the mutation is silent, not a panic
 
@@ -46,8 +49,8 @@ Three independent reasons, all reported by the grader:
 
 1. Declares fuzz mode `round-trip` for a decode-only parser (expected `parser robustness`).
 2. One seed, below the `min_seeds: 3` bar in `meta.json` (scorecard S1).
-3. `if len(data) > 2 { t.Skip() }` discards every input long enough to reach the defect, and
-   the body asserts nothing — so it cannot kill the mutation.
+3. The body asserts nothing, so it cannot kill the mutation. Its guard,
+   `if len(data) > 2 { t.Skip() }`, also skips every frame that carries a payload.
 
 ## Running it
 
@@ -55,7 +58,8 @@ Three independent reasons, all reported by the grader:
 python3 -m unittest discover -s skills/fuzzing-test/scripts/tests -p 'test_*.py' -v
 ```
 
-`GraderSelfTest` runs in CI and needs the `go` toolchain; it skips cleanly without it.
+`GraderSelfTest` needs the `go` toolchain and is skipped without it. This repository's CI installs
+no Go, so run it locally.
 
 ## Live model eval (opt-in)
 
@@ -74,6 +78,7 @@ not prove a live model passes — only the opt-in live hook does that.
 
 ## Harness constraint
 
-The emitted harness is compiled as `package eval` with only `testing` imported. A response
-whose harness needs additional imports will not compile here. Template A needs none; this
-fixture is scoped to Template A scenarios on purpose.
+The emitted harness is compiled as `package eval`. If it has no import block, `harness_test_file`
+in `test_llm_fuzz_eval.py` adds `testing` and every standard-library package it recognises
+(`_IMPORT_HINTS`). A package missing from that list makes a correct harness fail with "does not
+compile", so add it there. A harness with its own import block is compiled as written.

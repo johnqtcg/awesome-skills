@@ -59,6 +59,15 @@ class GoldenFixtureIntegrityTests(unittest.TestCase):
                 self.assertIn("expected_alternative", data, f"{path.name} not_suitable but missing expected_alternative")
                 self.assertIn("failed_hard_stop", data, f"{path.name} not_suitable but missing failed_hard_stop")
 
+    def test_every_rule_a_fixture_expects_is_in_the_skill_text(self) -> None:
+        """009 and 014 still expected "Always commit" and "Selectively commit" after the skill
+        had dropped both rules. Their own tests never read the list."""
+        text = combined_text()
+        for path in sorted(GOLDEN_DIR.glob("*.json")):
+            for rule in json.loads(path.read_text())["skill_rules_that_must_fire"]:
+                with self.subTest(fixture=path.name, rule=rule):
+                    self.assertIn(rule, text)
+
 
 class GoldenSuitableParserTests(unittest.TestCase):
     def test_001_parser_rules_coverage(self) -> None:
@@ -237,15 +246,61 @@ class GoldenNestedStructTests(unittest.TestCase):
 class GoldenHardStopConsistencyTests(unittest.TestCase):
     """The two documents disagreed on whether check 1 is blocking. Pin them together."""
 
-    def test_hard_stop_items_agree_across_documents(self) -> None:
-        skill = SKILL_MD.read_text()
-        ref = APP_REF.read_text()
+    CHECKS = ("meaningful_input_space", "fuzz_compatible_types", "clear_oracle",
+              "deterministic_local", "fast_per_call")
+
+    def _hard_stop_declaration(self) -> str:
         # Match the DECLARATION, not its formatting: the table became a sentence when the
         # duplicated rationale moved to the checklist, and a layout change is not a rule
         # change. What must hold is that both documents name 1, 2 and 3 as blocking.
-        m = re.search(r"Hard stop — items (.+?)(?:\n\n|On any of those)", skill, re.S)
+        m = re.search(r"Hard stop — items (.+?)(?:\n\n|On any of those)", SKILL_MD.read_text(), re.S)
         self.assertIsNotNone(m, "SKILL.md must declare which items are hard stops")
-        declaration = m.group(1)
+        return m.group(1)
+
+    def _blocking(self) -> set:
+        return set(re.findall(r"`(\d)`", self._hard_stop_declaration()))
+
+    def test_fixtures_reject_only_on_a_blocking_check(self) -> None:
+        """007 said "check 4 fails" in its description and marked checks 4 and 5 `Fail`, although
+        SKILL.md says those two never block."""
+        blocking = self._blocking()
+        for path in sorted(GOLDEN_DIR.glob("*.json")):
+            data = json.loads(path.read_text())
+            if "expected_checks" not in data:
+                continue
+            marks = {str(n): data["expected_checks"][name] for n, name in enumerate(self.CHECKS, 1)}
+            failed = {n for n, mark in marks.items() if mark == "Fail"}
+            with self.subTest(fixture=path.name):
+                self.assertLessEqual(failed, blocking, "a soft check is `Warn`, never `Fail`")
+                self.assertTrue(blocking.isdisjoint(n for n, mark in marks.items() if mark == "Warn"),
+                                "a blocking check has no `Warn`")
+                self.assertLessEqual(set(re.findall(r"(?i)check (\d) fails", data["description"])),
+                                     failed, "the description names another check than the marks")
+                if data["applicability_verdict"] == "not_suitable":
+                    self.assertIn(data["failed_hard_stop"], failed)
+                else:
+                    self.assertEqual(set(), failed, "a failed check rejects the target")
+
+    def test_checklist_examples_reject_only_on_a_blocking_check(self) -> None:
+        """Two examples that broke only check 4 or 5 were filed under "NOT Suitable", as if those
+        checks could reject. A reader would refuse a target that only needs a stub."""
+        blocking, ref = self._blocking(), APP_REF.read_text()
+        for heading, verdict in (("NOT Suitable for Fuzzing", "FAIL"), ("Borderline Cases", "WARN")):
+            section = re.split(r"\n#{2,3} ", ref.split(f"### {heading}", 1)[1], maxsplit=1)[0]
+            examples = section.split("\n#### ")[1:]
+            self.assertGreaterEqual(len(examples), 2, heading)
+            for example in examples:
+                with self.subTest(example=example.split("\n", 1)[0]):
+                    marks = re.findall(r"Check (\d) ([A-Z]+)\b", example)
+                    self.assertTrue(marks, "the example does not say which check decides it")
+                    for check, mark in marks:
+                        self.assertEqual(verdict, mark)
+                        self.assertEqual(mark == "FAIL", check in blocking,
+                                         f"check {check} cannot be a {mark}")
+
+    def test_hard_stop_items_agree_across_documents(self) -> None:
+        ref = APP_REF.read_text()
+        declaration = self._hard_stop_declaration()
         for item in ("1", "2", "3"):
             self.assertIn(f"`{item}`", declaration,
                           f"SKILL.md hard-stop declaration must list blocking item {item}")

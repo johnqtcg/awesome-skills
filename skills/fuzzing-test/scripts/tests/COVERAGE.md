@@ -6,11 +6,14 @@ Four test layers, in increasing strength of evidence:
 |-------|------|----------------|----------------------------|
 | 1. Contract | `test_skill_contract.py` | The skill document contains the required sections, rules, and thresholds, and its rules do not contradict each other | Nothing about behaviour |
 | 2. Golden fixtures | `test_golden_scenarios.py` | Each scenario's expected verdict/mode/template is internally consistent, and the rules it depends on exist in the text | That a model driven by the skill actually produces those verdicts |
-| 3. Template compile + replay + **short fuzz** | `test_templates_compile.py` | The four harness templates are valid Go, satisfy the regex-decidable scorecard items, every seed passes **and actually runs** (no guard-skipped dead seeds), and a 5s fuzz run against a correct implementation **stays clean** | That they find bugs |
+| 3. Template compile + replay + **short fuzz** | `test_templates_compile.py` | The four harness templates are valid Go, satisfy the regex-decidable scorecard items, every seed passes **and actually runs** (no guard-skipped dead seeds), and a 5s fuzz run against a correct implementation **stays clean**. The CI and Make recipes fail when nothing was fuzzed | That they find bugs |
 | 4. **Behavioral eval** | `test_llm_fuzz_eval.py` | A graded response's emitted harness **compiles, passes seed replay, stays clean under fuzzing on the correct implementation, and finds a seeded defect** | That a live model passes — that needs the opt-in live hook |
 
 Layer 2 is keyword- and structure-level by construction: it reads fixture JSON and the
 skill text, with no model in the loop. Layer 4 is where behaviour is actually verified.
+
+The tables below explain tests; they do not list all of them. Every test they name exists
+(`test_every_test_it_names_exists`).
 
 ## Contract Tests (test_skill_contract.py)
 
@@ -41,11 +44,7 @@ skill text, with no model in the loop. Layer 4 is where behaviour is actually ve
 | ScorecardTests | test_scorecard_hygiene_tier | H1-H4 items |
 | ScorecardTests | test_scorecard_pass_fail_rule | Critical-fail → overall FAIL |
 | GoVersionAndAdvancedTests | test_version_gate_section | Section heading |
-| GoVersionAndAdvancedTests | test_version_table_entries | 1.18/1.20/1.21/1.22 |
-| GoVersionAndAdvancedTests | test_race_detection_fuzz | Section heading + -race flag |
-| GoVersionAndAdvancedTests | test_worker_parallelism | GOMAXPROCS + -parallel |
 | GoVersionAndAdvancedTests | test_tuning_topics_live_in_the_reference_and_are_linked | Skip-rate measurement (`countSkip`), native-argument composition, `-race`, parallelism and the baseline live in `advanced-tuning.md`, and SKILL.md routes there |
-| GoVersionAndAdvancedTests | test_performance_baseline | Section heading + execs/sec |
 | FuzzVsPropertyTests | test_comparison_table | Section heading + rapid/gopter |
 | FuzzVsPropertyTests | test_decision_rules | Use fuzz/property-based/both |
 | ReferenceDepthTests | test_applicability_has_concrete_examples | Suitable/NOT Suitable/Borderline sections |
@@ -75,10 +74,12 @@ skill text, with no model in the loop. Layer 4 is where behaviour is actually ve
 | CrashArtifactGlobTests | test_subpackage_path_documented | `pkg/parser/testdata/fuzz` example present |
 | CoverageDocConsistencyTests | test_declared_anti_example_count_matches_reference | This document's anti-example count is not hand-drifted |
 | CoverageDocConsistencyTests | test_skill_md_anti_example_count_matches_reference | SKILL.md's cited anti-example count matches the reference |
-
+| CoverageDocConsistencyTests | test_every_test_it_names_exists | Every test and class named in this document exists |
 | RuleConsistencyTests | test_no_document_offers_more_seeds_as_the_skip_rate_fix | The disproved "add valid seeds" remedy stays out of all four places it used to be |
 | ShippedSurfaceIntegrityTests | test_every_section_reference_resolves | Every `§Name` lands on a heading in its file or a file its paragraph names |
 | ShippedSurfaceIntegrityTests | test_the_section_resolver_still_detects | The resolver flags a dangling name (synthetic input) |
+| ShippedSurfaceIntegrityTests | test_quick_reference_promises_only_headings_of_the_named_file | SKILL.md's Quick Reference promises only headings that the named file has |
+| ShippedSurfaceIntegrityTests | test_every_table_row_belongs_to_a_table | No blank line cuts a table in SKILL.md, a reference, or this document |
 | ShippedSurfaceIntegrityTests | test_every_action_is_pinned_to_a_commit_with_its_release | Each `uses:` is `owner/repo@<40-hex> # vX.Y.Z`, one pin per action |
 | ShippedSurfaceIntegrityTests | test_the_pin_detector_still_detects | A tag or an uncommented SHA is flagged |
 | ShippedSurfaceIntegrityTests | test_no_wildcard_on_go_commands_that_delete_or_rewrite_config | No `go clean*` (reaches `-modcache`) or `go env*` (reaches `-w`) on the auto-approval list |
@@ -86,11 +87,13 @@ skill text, with no model in the loop. Layer 4 is where behaviour is actually ve
 | ShippedSurfaceIntegrityTests | test_commands_the_version_gate_runs_are_pre_approved | `go version`, `go env GOTOOLCHAIN`, `go env GOCACHE`, `go clean -fuzzcache` are exact entries |
 | ExecutionIntegrityTests | test_gate_separates_findings_from_environment_failures | A read-only fuzz cache is named, and told apart from a finding |
 | ExecutionIntegrityTests | test_no_shipped_template_decodes_the_fuzz_input | Static half of S3: no SKILL.md template decodes its input |
-
+| ExecutionIntegrityTests | test_gate_accepts_only_a_status_line_that_proves_fuzzing | The gate names the pass that fuzzed nothing, and its example line satisfies its own rule |
+| ExecutionIntegrityTests | test_the_documented_check_accepts_only_a_run_that_fuzzed | The `awk` line of `ci-strategy.md`, run on recorded go output: one real run, six that passed without fuzzing |
+| ExecutableCommandTests | test_every_documented_fuzz_step_checks_that_it_fuzzed | Every fuzz command in the CI and Make recipes keeps its output and checks it |
 | MutationSweepIntegrityTests | test_every_mutation_still_applies_exactly_as_declared | Each sweep mutation still matches its file the declared number of times |
 | MutationSweepIntegrityTests | test_every_expected_killer_is_a_real_test | Each mutation names a test that exists |
 
-**Contract test count: 98**
+**Contract test count: 104**
 
 ## Golden Fixture Tests (test_golden_scenarios.py)
 
@@ -113,14 +116,16 @@ skill text, with no model in the loop. Layer 4 is where behaviour is actually ve
 | 015_toolchain_below_118_hard_stop.json | Effective toolchain 1.17 | Not suitable | The genuine Go Version Gate hard stop |
 
 **Golden fixture count: 15**
-**Golden test count: 39**
+**Golden test count: 42**
 
 Cross-cutting guards in this layer:
 
 - `GoldenFixtureScenarioCoverageTests` — every fixture must be named by a scenario-specific
   test, so a new fixture cannot ride along on the generic integrity sweep alone.
 - `GoldenHardStopConsistencyTests` — SKILL.md and `applicability-checklist.md` must agree on
-  which checks are blocking (they previously disagreed about check 1).
+  which checks are blocking (they previously disagreed about check 1). Fixtures and checklist
+  examples reject only on a blocking check; checks 4 and 5 are `Warn`.
+- `test_every_rule_a_fixture_expects_is_in_the_skill_text` reads the rule list of every fixture.
 - `GoldenVersionGateTests` — requires one `proceed` and one `hard_stop` version fixture.
 - `GoldenCorpusLocationTests` — pins the corpus storage model and the top-level `on: schedule`.
 
@@ -134,7 +139,7 @@ Cross-cutting guards in this layer:
 | test_documented_measurement_flags_a_decode_and_skip_harness | The §Skip Rate Monitoring bash block, run as printed, reports >90% for the old Template D |
 | test_every_shipped_harness_keeps_its_skip_rate_under_s3 | **S3 measured**: every shipped harness skips <50% under a 5s fuzz run |
 | test_no_template_seed_is_dead | No seed is skipped by its own guard |
-| test_read_only_fuzz_cache_is_an_environment_failure_not_a_finding | Read-only `$GOCACHE/fuzz` fails with `mkdir …` and no failing input; a writable GOCACHE fixes it |
+| test_read_only_fuzz_cache_is_an_environment_failure_not_a_finding | Read-only `$GOCACHE/fuzz` fails with `mkdir …` and no failing input; making it writable fixes the run |
 | test_seed_replay_would_catch_a_broken_implementation | Anti-vacuity: a decoder that drops a field fails seed replay |
 | test_short_fuzz_check_would_catch_a_missing_domain_guard | Anti-vacuity: deleting Template B's domain guard turns the fuzz run red |
 | test_templates_stay_clean_under_short_fuzz | A 5s fuzz run against the correct stubs stays clean |
@@ -142,8 +147,10 @@ Cross-cutting guards in this layer:
 | test_c2_every_template_asserts_a_property | Every shipped harness carries an explicit assertion |
 | test_c3_every_byte_or_string_harness_bounds_size | Every shipped harness bounds input size |
 | test_corruption_word_absent | No `outputexample` global-replace artefact |
+| DocumentedFuzzRunTests.test_go_passes_without_fuzzing_in_every_documented_case | One real run per row of `advanced-tuning.md` §Passed Without Fuzzing |
+| DocumentedFuzzRunTests.test_documented_recipes_fail_when_nothing_was_fuzzed | The PR lane, nightly and Make recipes, run as printed: they pass as written, and fail for a renamed target and for a crash |
 
-**Template test count: 14** (10 skip without the `go` toolchain)
+**Template test count: 16** (12 skip without the `go` toolchain)
 
 Why seed replay exists: `go vet` type-checks but does not run. A Template B seed containing
 invalid UTF-8 once shipped green — `encoding/json` rewrites it to U+FFFD, so the round-trip
@@ -182,16 +189,17 @@ fails on every input also kills it. Only `fuzz_stays_clean` separates the two.
 | GraderUnitTests.test_ignores_non_fuzz_go_blocks | `func Test` blocks are not mistaken for harnesses |
 | GraderUnitTests.test_target_name_parsed | Target name parsing |
 | GraderUnitTests.test_fixture_metadata_is_self_consistent | `mutation.find` exists verbatim in each `sut.go` |
-| GraderUnitTests.test_fixtures_cover_every_fuzz_mode | Parser + round-trip are both graded |
+| GraderUnitTests.test_fixtures_cover_every_fuzz_mode | Every mode SKILL.md offers has a fixture |
 | GraderUnitTests.test_each_fixture_grades_a_distinct_defect | A fixture must add a grading axis, not repeat one |
 | GraderUnitTests.test_every_fixture_declares_expected_bad_reasons | Each fixture pins why its bad exemplar must fail |
 | GraderUnitTests.test_every_fixture_dir_is_registered | A fixture on disk but absent from `FIXTURES` is never silently ungraded |
 | GraderSelfTest.test_grader_fails_a_decode_and_skip_harness_on_s3 | **S3 is graded**: the pre-2026-12-10 struct_router good exemplar now fails on its measured skip rate |
+| GraderSelfTest.test_grader_says_that_a_harness_was_never_fuzzed | A harness that skips itself before `f.Fuzz` leaves go at exit 0; the grade names that |
 | GraderUnitTests.test_no_good_exemplar_decodes_and_skips | Static half of S3 for the exemplars, so CI checks it without Go |
 | GraderUnitTests.test_every_exemplar_harness_can_be_skip_rate_instrumented | S3 cannot silently go ungraded for an exemplar the instrumentation cannot enter |
 | LiveSkillEval.test_live_model_output_passes_grader | Opt-in live model run over every fixture (skipped unless configured) |
 
-**Behavioral eval count: 25** (9 skip without `go`, one of them the opt-in live run via `FUZZING_TEST_SKILL_EVAL_CMD`)
+**Behavioral eval count: 26** (10 skip without `go`, one of them the opt-in live run via `FUZZING_TEST_SKILL_EVAL_CMD`)
 
 The fixture *count* is not declared here: `test_fixtures_cover_every_fuzz_mode` derives the
 required set from SKILL.md's own mode list, so a mode added to the skill fails the suite
@@ -200,8 +208,8 @@ until it has a fixture. A hand-written number here would be a third copy of that
 What the grader checks, in order: declared applicability verdict → (for a refusal target:
 no harness, no fuzz command, an alternative named — and stop) → fuzz mode → scorecard
 present → harness extractable → ≥3 seeds → size guard → **compiles** → **seed replay passes
-on the correct implementation** → **a bounded fuzz run stays clean on the correct
-implementation** → **a known defect-exposing input fails on the mutated implementation**.
+on the correct implementation** → **a bounded fuzz run really fuzzes and stays clean on the
+correct implementation** → **a known defect-exposing input fails on the mutated implementation**.
 The kill check replays a declared witness rather than searching for one: a 10s search made
 the grade intermittently credit a no-oracle harness with a detection it had not made. The last three cannot be
 satisfied by text alone, and the middle one was the gap: grading only the mutant scores a
@@ -310,6 +318,29 @@ need Go and take about 2 minutes. The first draft of M13 renamed the references 
 and would have survived: resolution is case-insensitive, so it was not the 2026-09-14 defect.
 It now renames the heading, which is.
 
+## Round 4 (2026-12-29): a pass that fuzzed nothing
+
+`go test -fuzz` exits 0 when it fuzzes nothing. A misspelled target prints `testing: warning: no
+fuzz tests to fuzz`, then `PASS`. The Execution Integrity Gate did not mention this. The CI and
+Make recipes, the template tests and the grader all trusted the exit status.
+
+- The gate accepts only go's last status line as proof, and only if it shows more execs than the
+  run started with. `execs` above 0 is not enough: `-fuzztime=3x` with three seeds prints
+  `execs: 3 …, new interesting: 0 (total: 3)`.
+- The recipes check that line with one `awk` command. `fuzz_skiprate.fuzzed_inputs` reads it for
+  the template tests and the grader.
+- The read-only-cache test depended on luck. go writes to the cache only when a generated input
+  reaches new code, and the template stubs have no branches: the old harness exited 0 in 6 of 10
+  runs. The test now uses a harness with a branch that its only seed misses.
+- Checks 4 and 5 rejected targets in two checklist examples, in the alternatives table and in
+  golden 007. Golden 009 and 014 expected rules that the skill had dropped.
+- This document named four tests that no longer existed, and two blank lines cut its contract
+  table.
+
+M24–M29 cover this round. The 25 mutations that need no Go were all killed by the expected test.
+M11, M12, M19 and M27 need Go and were not swept in this round; for M27, the check was reverted by
+hand and its test failed as expected.
+
 ## Coverage Summary
 
 | Category | Total | Tested | Coverage |
@@ -330,7 +361,7 @@ It now renames the heading, which is.
 | Behavioral: harness compiles | 5 | 5 | 100% |
 | Behavioral: harness kills a real defect | 5 | 5 | 100% |
 
-**Total tests: 176** (98 contract + 39 golden + 14 template + 25 behavioral)
+**Total tests: 188** (104 contract + 42 golden + 16 template + 26 behavioral)
 
 Runtime is ~40s; the `go` build cache is shared across the session, since a per-module
 `GOCACHE` forced a cold stdlib recompile per invocation and doubled the wall clock.
@@ -354,7 +385,8 @@ Runtime is ~40s; the `go` build cache is shared across the session, since a per-
 4. Anti-example coverage is thematic (5 of 9), not one test per mistake.
 5. No fixture exercises `-race` combined with a fuzz run end to end.
 6. Crash-artifact and cache behaviour is pinned by string assertions on the YAML, not by
-   executing a workflow — an `act`-based run would be the stronger check.
+   executing a workflow — an `act`-based run would be the stronger check. Only the scripts of the
+   fuzz steps are executed.
 7. The repository CI runs without Go, so there only the contract and golden layers and the
    static S3 checks run. Measured S3, compile, replay, fuzz and the grader self-tests skip.
    The action pins are checked for shape, not freshness: re-run the `git ls-remote` command

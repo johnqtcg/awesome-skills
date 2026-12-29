@@ -1,4 +1,4 @@
-"""Behavioral tests for the SKILL.md harness templates.
+"""Behavioral tests for the SKILL.md harness templates and the commands the skill documents.
 
 The four fuzz templates are this skill's most-copied artifacts, yet nothing
 verified they were valid Go — a broken brace or parameter type would ship
@@ -11,6 +11,9 @@ the templates themselves (eating our own dogfood):
   C3 — every []byte/string harness bounds input size
 Mechanizing C3 immediately caught Templates B and C shipping without size
 guards — the fix that introduced these tests also fixed the templates.
+
+``DocumentedFuzzRunTests`` runs what the references say about ``go test -fuzz``: the cases that
+pass without fuzzing, and the CI and Make recipes that must not.
 """
 
 from __future__ import annotations
@@ -22,12 +25,14 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import textwrap
 import unittest
 from pathlib import Path
 
 SKILL_DIR = Path(__file__).resolve().parents[2]
 SKILL_MD = SKILL_DIR / "SKILL.md"
 TUNING_REF = SKILL_DIR / "references" / "advanced-tuning.md"
+CI_REF = SKILL_DIR / "references" / "ci-strategy.md"
 
 _spec = importlib.util.spec_from_file_location(
     "fuzzing_test_skiprate", Path(__file__).with_name("fuzz_skiprate.py"))
@@ -111,6 +116,22 @@ DECODE_AND_SKIP = '''func FuzzDecodeAndSkip(f *testing.F) {
 '''
 
 
+# go writes `$GOCACHE/fuzz` only when a generated input reaches new code. The template stubs have
+# no branches, so with them that is luck. Here the only seed misses a branch that practically
+# every generated input takes.
+GROWS_COVERAGE = '''var grown int
+
+func FuzzGrowsCoverage(f *testing.F) {
+	f.Add([]byte{})
+	f.Fuzz(func(t *testing.T, data []byte) {
+		if len(data) > 0 {
+			grown++
+		}
+	})
+}
+'''
+
+
 def fuzz_templates() -> list[str]:
     """Every harness the skill ships for copying: the SKILL.md templates, plus the
     composed-struct example in advanced-tuning.md §Structured Input."""
@@ -174,8 +195,30 @@ def _go_env(root: str) -> dict:
     return env
 
 
+class _GoModuleCase(unittest.TestCase):
+    """Runs a command in a throwaway module. A machine that cannot run it is a skip."""
+
+    def _exec(self, mod: Path, *argv: str, timeout: int = 180,
+              extra_env: dict | None = None) -> subprocess.CompletedProcess:
+        try:
+            return subprocess.run(
+                argv, cwd=mod, env={**_go_env(str(mod)), **(extra_env or {})},
+                capture_output=True, text=True, timeout=timeout,
+                # go echoes the failing input verbatim, so output is not always valid
+                # UTF-8 (a raw 0xff seed crashes strict decoding).
+                errors="replace",
+            )
+        except subprocess.TimeoutExpired:
+            self.skipTest(f"{' '.join(argv)} exceeded {timeout}s here")
+        except OSError as exc:
+            self.skipTest(f"cannot exec {argv[0]}: {exc}")
+
+    def _run(self, mod: Path, *args: str, **kwargs) -> subprocess.CompletedProcess:
+        return self._exec(mod, "go", *args, **kwargs)
+
+
 @unittest.skipUnless(shutil.which("go"), "go toolchain not installed")
-class TemplateCompileTests(unittest.TestCase):
+class TemplateCompileTests(_GoModuleCase):
     """`go vet` proves the templates parse and type-check. It does NOT run them, and that
     gap shipped a Template B seed containing invalid UTF-8: encoding/json rewrites it to
     U+FFFD, so the round-trip assertion failed on the CORRECT stub implementation. A
@@ -194,20 +237,23 @@ class TemplateCompileTests(unittest.TestCase):
         (mod / "templates_test.go").write_text(harness_file_source(src), encoding="utf-8")
         return mod
 
-    def _run(self, mod: Path, *args: str, timeout: int = 180,
-             extra_env: dict | None = None) -> subprocess.CompletedProcess:
-        try:
-            return subprocess.run(
-                ["go", *args], cwd=mod, env={**_go_env(str(mod)), **(extra_env or {})},
-                capture_output=True, text=True, timeout=timeout,
-                # go echoes the failing input verbatim, so output is not always valid
-                # UTF-8 (a raw 0xff seed crashes strict decoding).
-                errors="replace",
-            )
-        except subprocess.TimeoutExpired:
-            self.skipTest(f"go {' '.join(args)} exceeded {timeout}s here")
-        except OSError as exc:
-            self.skipTest(f"cannot exec go: {exc}")
+    def _finding(self, mod: Path, target: str, fuzztime: str) -> str:
+        """What a fuzz run of `target` reported, or "" if it fuzzed and stayed clean.
+
+        The exit status does not say which. go exits 0 when it fuzzed nothing, and it prints
+        `--- FAIL` for a saturated machine too ("context deadline exceeded"), with no failing
+        input."""
+        proc = self._run(mod, "test", "-run=^$", f"-fuzz=^{target}$", f"-fuzztime={fuzztime}", ".")
+        out = f"{proc.stdout}\n{proc.stderr}"
+        if proc.returncode == 0:
+            if skiprate.fuzzed_inputs(out) > 0:
+                return ""
+            if "fuzz: elapsed:" in out:
+                self.skipTest(f"{target} generated no input within {fuzztime} here")
+            self.fail(f"{target} was never fuzzed, although go exited 0:\n{out[-800:]}")
+        if "Failing input written to" in out or re.search(r"^\s*\S+_test\.go:\d+: ", out, re.M):
+            return out[-800:]
+        self.skipTest(f"environment failure while fuzzing {target}: {out.strip()[-300:]}")
 
     def test_all_templates_compile_with_stubs(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -239,22 +285,10 @@ class TemplateCompileTests(unittest.TestCase):
             mod = self._module(tmp)
             for target in self._template_targets():
                 with self.subTest(target=target):
-                    proc = self._run(mod, "test", "-run=^$", f"-fuzz=^{target}$",
-                                     "-fuzztime=5s", "./...", timeout=180)
-                    if proc.returncode == 0:
-                        continue
-                    combined = f"{proc.stdout}\n{proc.stderr}"
-                    # `--- FAIL` alone is not a result: go prints it for a saturated
-                    # machine too ("context deadline exceeded"), with no failing input.
-                    reported = ("Failing input written to" in combined
-                                or re.search(r"^\s*\S+_test\.go:\d+: ", combined, re.M))
-                    if not reported:
-                        self.skipTest(f"environment failure while fuzzing {target}: "
-                                      f"{combined.strip()[-300:]}")
-                    self.fail(
+                    self.assertEqual(
+                        "", self._finding(mod, target, "5s"),
                         f"{target} FAILS under a 5s fuzz run against the correct stub "
-                        f"implementation — a copied template would report a bug that is not "
-                        f"there:\n{combined[-800:]}")
+                        f"implementation — a copied template would report a bug that is not there")
 
     def test_short_fuzz_check_would_catch_a_missing_domain_guard(self) -> None:
         """Anti-vacuity: prove the fuzz-clean check above can fail, by deleting the domain
@@ -267,10 +301,8 @@ class TemplateCompileTests(unittest.TestCase):
             self.assertIn(guard, src, "round-trip template no longer carries a domain guard")
             # keep the import used so the file still compiles
             path.write_text(src.replace(guard, "_ = utf8.ValidString", 1), encoding="utf-8")
-            proc = self._run(mod, "test", "-run=^$", "-fuzz=^FuzzRoundTripXxx$",
-                             "-fuzztime=10s", "./...", timeout=180)
-            self.assertNotEqual(
-                0, proc.returncode,
+            self.assertIn(
+                "Failing input written to", self._finding(mod, "FuzzRoundTripXxx", "10s"),
                 "removing the domain guard did NOT make the round-trip template fail on the "
                 "correct implementation — the fuzz-clean check is vacuous")
 
@@ -400,28 +432,157 @@ class TemplateCompileTests(unittest.TestCase):
     def test_read_only_fuzz_cache_is_an_environment_failure_not_a_finding(self) -> None:
         """SKILL.md §Execution Integrity Gate: a read-only `$GOCACHE/fuzz` (the default under
         an agent sandbox) makes the run FAIL with no `Failing input written to` line, and a
-        writable GOCACHE is the remedy. Both halves are executed here."""
+        writable cache is the remedy. Both halves are executed here, and only the directory's
+        mode differs between them.
+
+        The run must find a new input to save (see GROWS_COVERAGE), or it never touches the cache
+        and passes. The first saved input ends it, so the time budget is only an upper bound."""
         if hasattr(os, "geteuid") and os.geteuid() == 0:
             self.skipTest("root ignores directory permissions")
         with tempfile.TemporaryDirectory() as tmp:
-            mod = self._module(tmp, harnesses=fuzz_templates()[0])
-            target = self._template_targets()[0]
-            cache = Path(tmp) / "ro-cache"
-            (cache / "fuzz").mkdir(parents=True)
-            (cache / "fuzz").chmod(0o555)
+            mod = self._module(tmp, harnesses=GROWS_COVERAGE)
+            saved = Path(tmp) / "cache" / "fuzz"
+            saved.mkdir(parents=True)
+
+            def fuzz(budget: str) -> tuple[int, str]:
+                proc = self._run(mod, "test", "-run=^$", "-fuzz=^FuzzGrowsCoverage$",
+                                 f"-fuzztime={budget}", ".",
+                                 extra_env={"GOCACHE": str(saved.parent)})
+                return proc.returncode, proc.stdout + proc.stderr
+
+            saved.chmod(0o555)
             try:
-                proc = self._run(mod, "test", "-run=^$", f"-fuzz=^{target}$", "-fuzztime=2s",
-                                 ".", extra_env={"GOCACHE": str(cache)})
+                status, out = fuzz("60s")
             finally:
-                (cache / "fuzz").chmod(0o755)
-            out = proc.stdout + proc.stderr
-            self.assertNotEqual(0, proc.returncode, "fuzzing into a read-only cache succeeded")
+                saved.chmod(0o755)
+            self.assertNotEqual(0, status, f"fuzzing into a read-only cache succeeded:\n{out}")
             self.assertRegex(out, r"mkdir \S*/fuzz/\S*: (permission denied|operation not permitted)")
             self.assertNotIn("Failing input written to", out)
-            ok = self._run(mod, "test", "-run=^$", f"-fuzz=^{target}$", "-fuzztime=2s", ".",
-                           extra_env={"GOCACHE": str(Path(tmp) / "fresh-cache")})
-            self.assertEqual(0, ok.returncode,
-                             f"a writable GOCACHE did not fix the run:\n{ok.stdout[-400:]}")
+
+            status, out = fuzz("1000x")
+            self.assertEqual(0, status, f"a writable cache did not fix the run:\n{out[-400:]}")
+            self.assertGreater(skiprate.fuzzed_inputs(out), 0)
+            self.assertTrue([f for f in saved.rglob("*") if f.is_file()],
+                            "the run saved no input, so it does not show that the cache is used")
+
+
+@unittest.skipUnless(shutil.which("go"), "go toolchain not installed")
+class DocumentedFuzzRunTests(_GoModuleCase):
+    """What the references say about `go test -fuzz` and its exit status, executed."""
+
+    HARNESS = '''package %s
+
+import (
+	"testing"
+	"time"
+)
+
+var pause time.Duration
+
+func %s(f *testing.F) {
+	f.Add([]byte("a"))
+	f.Add([]byte("b"))
+	f.Add([]byte("c"))
+	f.Fuzz(func(t *testing.T, data []byte) {
+		time.Sleep(pause)
+		if len(data) > 1 {
+			_ = data // CRASH
+		}
+	})
+}
+'''
+
+    def _package(self, mod: Path, path: str, target: str, *edits: tuple) -> None:
+        (mod / "go.mod").write_text("module docs\n\ngo 1.18\n", encoding="utf-8")
+        directory = mod / path
+        directory.mkdir(parents=True, exist_ok=True)
+        src = self.HARNESS % (directory.name, target)
+        for old, new in edits:
+            self.assertIn(old, src)
+            src = src.replace(old, new)
+        (directory / "code.go").write_text(f"package {directory.name}\n", encoding="utf-8")
+        (directory / "fuzz_test.go").write_text(src, encoding="utf-8")
+
+    def test_go_passes_without_fuzzing_in_every_documented_case(self) -> None:
+        """advanced-tuning.md §Passed Without Fuzzing, one run per table row. If go starts to
+        fail one of these, the row and the checks built on it are out of date."""
+        section = TUNING_REF.read_text(encoding="utf-8").split("### Passed Without Fuzzing", 1)[1]
+        rows = [ln for ln in section.split("\n### ", 1)[0].splitlines() if ln.startswith("| ")][1:]
+        skip = ('f.Add([]byte("a"))', 'f.Skip("not today")\n\tf.Add([]byte("a"))')
+        cases = (  # words that the row and go's output share, edits to the harness, go flags
+            ("no fuzz tests to fuzz", (), ("-fuzz=^FuzzParsee$",)),
+            ("PASS", (skip,), ("-fuzz=^FuzzParse$",)),
+            ("[no test files]", (("package", "//go:build fuzz\n\npackage"),), ("-fuzz=^FuzzParse$",)),
+            ("[no tests to run]", (), ("-fuzz=",)),
+            ("gathering baseline coverage", (("pause time.Duration", "pause = time.Second"),),
+             ("-fuzz=^FuzzParse$", "-fuzztime=50ms")),
+            ("new interesting: 0 (total: 3)", (), ("-fuzz=^FuzzParse$", "-fuzztime=3x")),
+        )
+        self.assertEqual(len(rows), len(cases), "a table row without a run, or the reverse")
+        with tempfile.TemporaryDirectory() as tmp:
+            mod = Path(tmp)
+            for row, (words, edits, flags) in zip(rows, cases):
+                with self.subTest(row=row):
+                    self.assertIn(words, row)
+                    self._package(mod, "p", "FuzzParse", *edits)
+                    proc = self._run(mod, "test", "-run=^$", *flags, "./p")
+                    out = proc.stdout + proc.stderr
+                    # The row on an expired budget says that go may fail it this way instead.
+                    if not ("context deadline exceeded" in out and "context deadline" in row):
+                        self.assertEqual(0, proc.returncode, out)
+                    self.assertIn(words, out)
+                    self.assertEqual(0, skiprate.fuzzed_inputs(out), out)
+            self._package(mod, "p", "FuzzParse")
+            proc = self._run(mod, "test", "-run=^$", "-fuzz=^FuzzParse$", "-fuzztime=50x", "./p")
+            self.assertGreater(skiprate.fuzzed_inputs(proc.stdout), 0,
+                               f"the control run did not fuzz:\n{proc.stdout}{proc.stderr}")
+
+    @staticmethod
+    def _scripts(first_step: str) -> list[list[str]]:
+        """The `run:` scripts of ci-strategy.md from `first_step` up to the crash upload."""
+        steps = CI_REF.read_text(encoding="utf-8").split(f"- name: {first_step}\n", 1)[1]
+        steps = steps.split("- name: Upload crash corpus\n", 1)[0]
+        scripts = re.findall(r"(?m)^ {8}run: (?:\|\n((?: {10}.*\n|\n)+)|(.+)\n)", steps)
+        # Without a `shell:` key, GitHub runs a script as `bash -e {0}`.
+        return [["bash", "-e", "-c", textwrap.dedent(block or line)] for block, line in scripts]
+
+    def _recipes(self):
+        """(name, commands that CI runs in this order until one fails)."""
+        yield "PR lane", self._scripts("Quick fuzz (low-cost target)")
+        yield "nightly", self._scripts("Deep fuzz")
+        if shutil.which("make"):
+            yield "make", [["make", "fuzz-nightly"]]
+
+    def test_documented_recipes_fail_when_nothing_was_fuzzed(self) -> None:
+        """The recipes trusted the exit status of `go test -fuzz`, so a renamed target left a
+        green step that fuzzed nothing. The added `| tee` must not hide a crash either."""
+        if not (shutil.which("bash") and shutil.which("awk")):
+            self.skipTest("bash or awk not available")
+        def short(text: str) -> str:
+            return re.sub(r"-fuzztime=\w+", "-fuzztime=200x", text)
+
+        makefile = re.search(r"```make\n(.*?)```", CI_REF.read_text(encoding="utf-8"), re.S).group(1)
+        crash = ("_ = data // CRASH", 't.Fatal("boom")')
+        renamed = ("FuzzParseConfig(", "FuzzParseSettings(")
+        with tempfile.TemporaryDirectory() as tmp:
+            mod = Path(tmp)
+            (mod / "Makefile").write_text("GO ?= go\n" + short(makefile), encoding="utf-8")
+            self._package(mod, "pkg/codec", "FuzzRoundTripEvent")
+            for case, edits, expected in (("as written", (), "PASS"),
+                                          ("target renamed", (renamed,),
+                                           "FuzzParseConfig was not fuzzed"),
+                                          ("crash", (crash,), "boom")):
+                self._package(mod, "pkg/parser", "FuzzParseConfig", *edits)
+                for recipe, commands in self._recipes():
+                    with self.subTest(recipe=recipe, case=case):
+                        out = ""
+                        for argv in commands:
+                            proc = self._exec(mod, *map(short, argv))
+                            out += proc.stdout + proc.stderr
+                            if proc.returncode:
+                                break
+                        self.assertEqual(case == "as written", proc.returncode == 0, out[-800:])
+                        self.assertIn(expected, out)
 
 
 if __name__ == "__main__":

@@ -1,4 +1,10 @@
+import ast
+import importlib.util
 import re
+import shutil
+import subprocess
+import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -11,6 +17,12 @@ CRASH_REF = SKILL_DIR / "references" / "crash-handling.md"
 TARGET_REF = SKILL_DIR / "references" / "target-priority.md"
 ANTI_EXAMPLES_REF = SKILL_DIR / "references" / "anti-examples.md"
 TUNING_REF = SKILL_DIR / "references" / "advanced-tuning.md"
+
+_spec = importlib.util.spec_from_file_location(
+    "fuzzing_test_skiprate", Path(__file__).with_name("fuzz_skiprate.py"))
+skiprate = importlib.util.module_from_spec(_spec)
+sys.modules[_spec.name] = skiprate
+_spec.loader.exec_module(skiprate)
 
 
 def frontmatter(text: str) -> str:
@@ -175,6 +187,30 @@ class ExecutableCommandTests(unittest.TestCase):
         self.assertIn("::warning", ci, "a swallowed crash must still be visible")
         self.assertIn("merge-queue", ci.lower(),
                       "the reference must say what continue-on-error does and does not mean")
+
+    def test_every_documented_fuzz_step_checks_that_it_fuzzed(self) -> None:
+        """`go test -fuzz` exits 0 when the target name matches nothing, so a CI step or Make
+        target that trusts the exit status stays green after a rename. Every fuzz command must
+        keep its output (without letting `tee` hide a crash) and check it before the next one
+        overwrites the log. test_templates_compile.py runs these recipes."""
+        ci = CI_REF.read_text().replace("$$", "$")
+        programs = set(re.findall(r"awk '([^']+)' fuzz\.log", ci))
+        self.assertEqual(1, len(programs), f"expected one check, the same everywhere: {programs}")
+        check = f"awk '{programs.pop()}' fuzz.log"
+        fuzz_steps = 0
+        for block in re.findall(r"```(?:yaml|make)\n(.*?)```", ci, re.S):
+            code = "\n".join(ln for ln in block.splitlines() if not ln.lstrip().startswith("#"))
+            commands = [m.start() for m in re.finditer(r"(?:go|\$\(GO\)) test [^\n]*-fuzz=", code)]
+            for start, end in zip(commands, commands[1:] + [len(code)]):
+                fuzz_steps += 1
+                command, after = code[start:end].split("\n", 1)
+                with self.subTest(command=command):
+                    self.assertTrue(command.rstrip().endswith("| tee fuzz.log"),
+                                    "the run must leave its output in fuzz.log")
+                    self.assertIn("set -o pipefail", code[max(0, start - 200):start],
+                                  "without pipefail, `tee` turns a crash into exit 0")
+                    self.assertIn(check, after, "nothing checks that this command fuzzed")
+        self.assertGreaterEqual(fuzz_steps, 3, "expected the PR lane, the nightly, and Make")
 
 
 class RuleConsistencyTests(unittest.TestCase):
@@ -710,6 +746,27 @@ class CoverageDocConsistencyTests(unittest.TestCase):
         self.assertEqual(total, int(m.group(1)),
                          f"COVERAGE.md total is {m.group(1)}, loader collects {total}")
 
+    def test_every_test_it_names_exists(self) -> None:
+        """Four contract tests stayed listed after they had been removed, so the document
+        claimed coverage nobody had."""
+        classes = {}
+        for path in sorted((SKILL_DIR / "scripts" / "tests").glob("test_*.py")):
+            for node in ast.parse(path.read_text()).body:
+                if isinstance(node, ast.ClassDef):
+                    for item in node.body:
+                        if isinstance(item, ast.FunctionDef) and item.name.startswith("test_"):
+                            classes.setdefault(item.name, set()).add(node.name)
+        text = self.COVERAGE.read_text()
+        named = set(re.findall(r"\btest_\w+\b(?!\.py)", text))
+        self.assertGreater(len(named), 50, "the scan for test names found almost nothing")
+        self.assertEqual([], sorted(named - set(classes)),
+                         "COVERAGE.md lists tests that no test file defines")
+        pairs = (re.findall(r"(?m)^\| (\w+) \| (test_\w+) \|", text)
+                 + re.findall(r"\b([A-Z]\w+)\.(test_\w+)", text))
+        for cls, test in pairs:
+            with self.subTest(test=test):
+                self.assertIn(cls, classes[test], f"{test} is not in {cls}")
+
     def test_declared_anti_example_count_matches_reference(self) -> None:
         actual = len(re.findall(r"(?m)^### Mistake \d+:", ANTI_EXAMPLES_REF.read_text()))
         text = self.COVERAGE.read_text()
@@ -908,10 +965,15 @@ class NormativeThresholdTests(unittest.TestCase):
     def test_skill_corpus_table_maps_each_input_kind_to_the_right_place(self) -> None:
         section = md_section(self.skill, "Corpus Management")
         rows = self._corpus_rows(md_tables(section)[0])
-        self.assertEqual({"failing", "interesting"}, set(rows),
-                         "the corpus table must distinguish failing from interesting inputs")
+        self.assertEqual({"seed", "failing", "interesting"}, set(rows),
+                         "the corpus table must tell apart hand-written seeds, failing inputs "
+                         "and interesting inputs")
 
-        failing, interesting = rows["failing"], rows["interesting"]
+        seed, failing, interesting = rows["seed"], rows["failing"], rows["interesting"]
+        self.assertIn("testdata/fuzz", seed[1])
+        self.assertIn("commit it", seed[2].lower(),
+                      "go replays every file in testdata/fuzz, so a hand-written seed belongs "
+                      "in git just like a crasher")
         self.assertIn("testdata/fuzz", failing[1])
         self.assertIn("only on failure", failing[1])
         self.assertIn("commit", failing[2].lower())
@@ -937,7 +999,8 @@ class NormativeThresholdTests(unittest.TestCase):
         self.assertIn("$GOCACHE/fuzz", rows["interesting"][1])
         self.assertIn("Yes", rows["interesting"][3])
         self.assertIn("testdata/fuzz", rows["failing"][1])
-        self.assertIn("No", rows["interesting"][2])
+        for kind, in_git in (("seed", "Yes"), ("failing", "Yes"), ("interesting", "No")):
+            self.assertTrue(rows[kind][2].startswith(in_git), f"{kind}: {rows[kind][2]}")
 
     # --- SKILL.md size ---
 
@@ -996,6 +1059,34 @@ class ShippedSurfaceIntegrityTests(unittest.TestCase):
         for ref in self.refs:
             with self.subTest(reference=ref.name):
                 self.assertIn(ref.name, pointed, f"references/{ref.name} is unreferenced")
+
+    def test_quick_reference_promises_only_headings_of_the_named_file(self) -> None:
+        """The table promised a "full decision tree" and "tie-breaks" that the named files never
+        had. A promise is now the name of a heading in the file it points at."""
+        section = md_section(self.texts["SKILL.md"], "Quick Reference — Load References Selectively")
+        promised = {}
+        for row in md_tables(section)[0]:
+            for ref in re.findall(r"`([\w-]+\.md)`", row[2]):
+                promised[ref] = [t.strip(" ,|") for t in row[2].split("§")[1:]]
+        self.assertEqual({p.name for p in self.refs}, set(promised))
+        for ref, headings in promised.items():
+            if ref == "anti-examples.md":  # promises a count, checked in CoverageDocConsistency
+                continue
+            self.assertTrue(headings, f"{ref}: the row names no heading")
+            titles = self._short_titles(self.texts[ref])
+            for heading in headings:
+                with self.subTest(reference=ref, heading=heading):
+                    self.assertIn(heading, titles)
+
+    def test_every_table_row_belongs_to_a_table(self) -> None:
+        """A blank line inside a table ends it, and the rows after it render as literal pipes.
+        That happened in ci-strategy.md and twice in COVERAGE.md."""
+        coverage = SKILL_DIR / "scripts" / "tests" / "COVERAGE.md"
+        for name, text in {**self.texts, coverage.name: coverage.read_text()}.items():
+            prose = re.sub(r"```.*?```", "", text, flags=re.S)
+            for table in re.findall(r"(?m)(?:^\|.*\n?)+", prose):
+                with self.subTest(file=name, row=table.split("\n", 1)[0][:60]):
+                    self.assertRegex(table, r"\A\|.*\n\|[-| :]+\|", "rows without a header")
 
     # An auto-approval surface is least-privilege: a listed pattern runs with no prompt.
     # `gh issue*` was listed for one optional line in ci-strategy.md, which pre-approved
@@ -1149,6 +1240,64 @@ class ExecutionIntegrityTests(unittest.TestCase):
         for phrase in ("Failing input written to", "operation not permitted",
                        "permission denied", "GOCACHE=", "Not run in this environment"):
             self.assertIn(phrase, gate)
+
+    def test_gate_accepts_only_a_status_line_that_proves_fuzzing(self) -> None:
+        """`go test -fuzz` with a misspelled target prints a warning, then PASS, and exits 0. The
+        gate did not mention that, so such a run could be reported as a clean fuzz run."""
+        gate = re.sub(r"\s+", " ", md_section(SKILL_MD.read_text(), "Execution Integrity Gate"))
+        self.assertIn("testing: warning: no fuzz tests to fuzz", gate)
+        self.assertIn("counts as executed only if its last status line shows more execs than "
+                      "inputs it started with", gate)
+        self.assertIn("counts as not executed", gate)
+        example = re.search(r"`(fuzz: elapsed: [^`]+)` started with (\d+) - (\d+) = (\d+) inputs",
+                            gate)
+        self.assertIsNotNone(example, "the gate must show the line and how to read it")
+        line, total, new, start = example.group(1), *map(int, example.groups()[1:])
+        execs = int(re.search(r"execs: (\d+)", line).group(1))
+        self.assertIn(f"new interesting: {new} (total: {total})", line)
+        self.assertEqual(start, total - new)
+        self.assertEqual(execs - start, skiprate.fuzzed_inputs(line))
+        self.assertGreater(execs, start, "the example must itself pass the rule")
+
+    # Output of real runs on Go 1.26.1. Every one of them exited 0.
+    FUZZED = ("fuzz: elapsed: 0s, gathering baseline coverage: 0/3 completed\n"
+              "fuzz: elapsed: 0s, gathering baseline coverage: 3/3 completed, now fuzzing with "
+              "10 workers\n"
+              "fuzz: elapsed: 3s, execs: 502387 (167434/sec), new interesting: 170 (total: 173)\n"
+              "fuzz: elapsed: 3s, execs: 502387 (0/sec), new interesting: 170 (total: 173)\n"
+              "PASS\nok  \tcount\t3.593s\n")
+    NOT_FUZZED = {
+        "misspelled target": "testing: warning: no fuzz tests to fuzz\nPASS\nok  \tp\t0.320s\n",
+        "no fuzz target, or f.Skip before f.Fuzz": "PASS\nok  \tp\t0.190s\n",
+        "no test files": "?   \tp\t[no test files]\n",
+        "empty -fuzz": "ok  \tp\t0.129s [no tests to run]\n",
+        "stopped while replaying": (
+            "fuzz: elapsed: 0s, gathering baseline coverage: 0/3 completed\n"
+            "fuzz: elapsed: 0s, gathering baseline coverage: 1/3 completed\nPASS\nok  \tp\t0.3s\n"),
+        "only the seeds": (
+            "fuzz: elapsed: 0s, gathering baseline coverage: 3/3 completed, now fuzzing with "
+            "3 workers\n"
+            "fuzz: elapsed: 0s, execs: 3 (24/sec), new interesting: 0 (total: 3)\n"
+            "PASS\nok  \tp\t0.342s\n"),
+    }
+
+    def test_the_documented_check_accepts_only_a_run_that_fuzzed(self) -> None:
+        """The `awk` line of ci-strategy.md, run on go's own output, and the helper the other
+        tests use. "Only the seeds" is why the check compares two numbers: a run that only
+        replayed 3 seeds prints `execs: 3`."""
+        if not shutil.which("awk"):
+            self.skipTest("awk not available")
+        shown = re.search(r"```bash\n(awk [^\n]+ fuzz\.log)\n```", CI_REF.read_text())
+        self.assertIsNotNone(shown, "ci-strategy.md shows no check for a run that fuzzed nothing")
+        cases = [("a run that fuzzed", self.FUZZED, True)]
+        cases += [(label, out, False) for label, out in self.NOT_FUZZED.items()]
+        with tempfile.TemporaryDirectory() as tmp:
+            for label, output, fuzzed in cases:
+                with self.subTest(case=label):
+                    (Path(tmp) / "fuzz.log").write_text(output)
+                    status = subprocess.run(["sh", "-c", shown.group(1)], cwd=tmp).returncode
+                    self.assertEqual(fuzzed, status == 0, f"the awk check exited {status}")
+                    self.assertEqual(fuzzed, skiprate.fuzzed_inputs(output) > 0)
 
     def test_no_shipped_template_decodes_the_fuzz_input(self) -> None:
         """Static half of S3, so CI checks it without Go: the old Template D decoded the

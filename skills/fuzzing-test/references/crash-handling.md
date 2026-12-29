@@ -9,9 +9,12 @@ When fuzz finds a failure, document using this structure:
 ```
 Package:  github.com/example/pkg
 Target:   FuzzParseXxx
-Command:  go test -run=FuzzParseXxx/corpus_entry_name ./pkg/
+Command:  go test -v -run='^FuzzParseXxx$/^<hash>$' ./pkg/
 Input:    testdata/fuzz/FuzzParseXxx/<hash>
 ```
+
+Keep the `-v`: a misspelled target or `<hash>` also ends in `ok`. The input was replayed only if
+the output has its own line, `--- FAIL: FuzzParseXxx/<hash>` (`--- PASS:` after the fix).
 
 ### 2. Failure Snapshot
 
@@ -67,10 +70,14 @@ Diff size:      <lines changed>
 ### 7. Verification
 
 ```
-Corpus replay:  PASS (go test -run=^FuzzParseXxx$ ./pkg/)
-Short fuzz:     PASS (go test -run=^$ -fuzz=^FuzzParseXxx$ -fuzztime=30s ./pkg/)
+Corpus replay:  PASS (go test -v -run='^FuzzParseXxx$' ./pkg/)
+  Evidence:     --- PASS: FuzzParseXxx/<hash>
+Short fuzz:     PASS (go test -run='^$' -fuzz='^FuzzParseXxx$' -fuzztime=30s ./pkg/)
+  Evidence:     <last status line, fuzz: elapsed: …, execs: …>
 Unit test:      <added regression test name, if applicable>
 ```
+
+A `PASS` without its evidence line does not count: SKILL.md §Execution Integrity Gate.
 
 ### 8. Prevention Guard
 
@@ -94,8 +101,8 @@ What was added to prevent this class of bug:
 
 - [ ] Crashing input saved to `<pkg>/testdata/fuzz/FuzzXxx/`
 - [ ] Triage verdict recorded with its contract clause (round-trip / differential only)
-- [ ] Corpus replay passes
-- [ ] Short fuzz run (30s) passes
+- [ ] Corpus replay passes, and `-v` lists the crashing input
+- [ ] Short fuzz run (30s) passes, and its status line proves that it fuzzed
 - [ ] Deterministic regression test added (if applicable)
 - [ ] Production code fix is minimal and targeted
 - [ ] Similar patterns checked elsewhere in codebase

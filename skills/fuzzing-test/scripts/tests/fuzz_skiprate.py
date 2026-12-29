@@ -1,4 +1,5 @@
-"""Skip-rate measurement shared by the template tests and the behavioural eval.
+"""What a fuzz run really did, for the template tests and the behavioural eval: how many
+generated inputs it ran, and how many inputs the harness skipped.
 
 Go's fuzzer never reports how many inputs a harness skipped: the status line counts
 executions, and `-v` lists only skipped seeds. Scorecard S3 ("skip rate <50%") was therefore
@@ -23,7 +24,25 @@ TUNING_REF = SKILL_DIR / "references" / "advanced-tuning.md"
 # S3's bar, as SKILL.md states it.
 S3_MAX_SKIP_RATE = 0.5
 
+# go's status line. The "new interesting" half is missing on platforms where go fuzzes
+# without coverage instrumentation.
+_STATUS_LINE = re.compile(r"^fuzz: elapsed: \S+, execs: (\d+) \([^)]*\)"
+                          r"(?:, new interesting: (\d+) \(total: (\d+)\))?", re.M)
+
 _FUZZ_BODY = re.compile(r"(f\.Fuzz\(func\(\s*(\w+)\s+\*testing\.T\b[^)]*\)\s*\{[ \t]*\n)")
+
+
+def fuzzed_inputs(output: str) -> int:
+    """How many inputs the fuzzer itself generated and ran, read from go's last status line.
+
+    `go test -fuzz` exits 0 and prints PASS when it fuzzed nothing, so the exit status cannot
+    answer this. Seeds and cached inputs are replayed first and count as execs; there are
+    `total - new interesting` of them. No status line means nothing was fuzzed."""
+    lines = _STATUS_LINE.findall(output)
+    if not lines:
+        return 0
+    execs, interesting, total = (int(n or 0) for n in lines[-1])
+    return max(0, execs - (total - interesting))
 
 
 def _section() -> str:

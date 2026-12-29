@@ -7,10 +7,11 @@ a response could name every rule and still emit a harness that never finds a bug
 file grades a response by RUNNING the Go code it emitted:
 
   1. `grade(output, fixture, runner)` scores declared verdict, fuzz mode, seed count, size
-     guard, and scorecard -- then compiles the emitted harness and requires it to PASS on
-     the correct implementation and FAIL on a mutated one (i.e. actually find the defect).
+     guard, and scorecard -- then compiles the emitted harness and requires it to fuzz and
+     PASS on the correct implementation and FAIL on a mutated one (i.e. actually find the
+     defect).
   2. Two hand-authored exemplars (good, bad) plus a self-test proving the grader PASSES the
-     good one and FAILS the bad one, for the right reasons. Runs in CI; needs `go`.
+     good one and FAILS the bad one, for the right reasons. Needs `go`; skipped without it.
   3. An opt-in live hook (FUZZING_TEST_SKILL_EVAL_CMD) that drives a real model and grades
      its output with the same grader.
 
@@ -242,8 +243,8 @@ class _GoRunner:
         )
         if self._run(root, "build", "./...").returncode != 0:
             return "go cannot compile in this environment"
-        probe = self._run(root, "test", "-run=^$", "-fuzz=^FuzzNoop$", "-fuzztime=1s", ".")
-        if probe.returncode != 0:
+        probe = self._run(root, "test", "-run=^$", "-fuzz=^FuzzNoop$", "-fuzztime=100x", ".")
+        if probe.returncode != 0 or not skiprate.fuzzed_inputs(probe.stdout):
             return f"go cannot fuzz in this environment: {probe.stdout[-300:]}"
         return True
 
@@ -256,8 +257,19 @@ class _GoRunner:
         root = self._mod(source, harness)
         return self._run(root, "test", f"-run=^{target}$", ".").returncode == 0
 
+    def _fuzzed(self, proc: subprocess.CompletedProcess, target: str, fuzztime: str) -> bool:
+        """Whether a run that exited 0 generated any input. go also exits 0 when the harness
+        skips itself or `-fuzz` matches nothing. If it started but was still replaying the seeds
+        when the time ran out, the machine was too slow, and that is not a result."""
+        if skiprate.fuzzed_inputs(proc.stdout):
+            return True
+        if "fuzz: elapsed:" in proc.stdout:
+            self.tc.skipTest(f"{target} generated no input within {fuzztime} here")
+        return False
+
     def fuzz_stays_clean(self, source: str, harness: str, target: str, fuzztime: str):
         """Return (clean, detail, totals) for a bounded fuzz run against the CORRECT source.
+        `clean` is None if go passed without fuzzing the target at all.
 
         `totals` is (skipped, inputs) from the documented skip-rate instrumentation
         (advanced-tuning.md §Skip Rate Monitoring), or None when the harness could not be
@@ -289,7 +301,9 @@ class _GoRunner:
             runs, skips = skiprate.read_totals(Path(out))
             totals = (skips, runs)
         if proc.returncode == 0:
-            return (True, "", totals)
+            if self._fuzzed(proc, target, fuzztime):
+                return (True, "", totals)
+            return (None, proc.stdout.strip()[-200:], totals)
         verdict, detail = fuzz_finding(f"{proc.stdout}\n{proc.stderr}", target)
         if verdict is True:
             return (False, detail, totals)
@@ -339,6 +353,7 @@ class _GoRunner:
         proc = self._run(root, "test", "-run=^$", f"-fuzz=^{target}$",
                          f"-fuzztime={fuzztime}", ".", timeout=secs + 120)
         if proc.returncode == 0:
+            self._fuzzed(proc, target, fuzztime)  # skips if the time ran out before it fuzzed
             return False
         verdict, detail = fuzz_finding(f"{proc.stdout}\n{proc.stderr}", target)
         if verdict is True:
@@ -421,7 +436,9 @@ def grade(output: str, fixture: dict, runner: "_GoRunner"):
     # Seeds passing is not enough: the oracle must also hold for inputs the FUZZER invents.
     clean, detail, totals = runner.fuzz_stays_clean(
         fixture["source"], harness, target, fixture.get("fuzztime_clean", "10s"))
-    if not clean:
+    if clean is None:
+        reasons.append(f"emitted harness was never fuzzed, although go exited 0: {detail}")
+    elif not clean:
         reasons.append(
             "emitted harness FAILS under fuzzing on the CORRECT implementation "
             f"(false positive — wrong oracle or missing domain guard): {detail}")
@@ -581,6 +598,18 @@ func FuzzProcessRequest(f *testing.F) {
         joined = " | ".join(reasons)
         self.assertIn("breaks scorecard S3", joined,
                       f"expected the measured skip-rate complaint; got {joined}")
+
+    def test_grader_says_that_a_harness_was_never_fuzzed(self) -> None:
+        """A harness that skips itself before `f.Fuzz` leaves `go test -fuzz` at exit 0. The
+        grader read that as "stays clean" and blamed the oracle for the missed defect."""
+        fx = _load_fixture("kv_codec")
+        good = self._read(fx, "good.md")
+        signature = "func FuzzRoundTripRecord(f *testing.F) {\n"
+        self.assertIn(signature, good)
+        passed, reasons = grade(
+            good.replace(signature, signature + '\tf.Skip("needs a corpus")\n'), fx, self.runner)
+        self.assertFalse(passed)
+        self.assertIn("was never fuzzed", " | ".join(reasons))
 
     def test_grader_fails_bad_exemplars(self) -> None:
         for name in FIXTURES:

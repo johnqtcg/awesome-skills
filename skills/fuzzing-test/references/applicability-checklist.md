@@ -1,10 +1,11 @@
 # Applicability Checklist
 
-Use before writing any fuzz test. Mark each item `Pass` / `Fail`.
+Use before writing any fuzz test. Mark checks 1-3 `Pass` / `Fail` and checks 4-5 `Pass` / `Warn`:
+only the first three can reject a target.
 
 ## Mandatory Checks
 
-| # | Check | Pass Criteria | Fail Example |
+| # | Check | Pass Criteria | Does Not Pass |
 |---|-------|--------------|--------------|
 | 1 | Meaningful input space | Target behavior varies significantly with input | Config loader that reads one fixed file |
 | 2 | Fuzz-compatible types | Can be driven by `[]byte`, `string`, `int`, `float`, `bool`, or a struct built from those (its fields as fuzz arguments — SKILL.md Template D) | Requires `chan`, `func`, or live connection as input |
@@ -20,8 +21,13 @@ Use before writing any fuzz test. Mark each item `Pass` / `Fail`.
 
 ## Soft Warnings (proceed with caution)
 
-- If `4` fails: can sometimes work with mocks/stubs, but flag as higher risk.
-- If `5` fails: classify as `High` cost, restrict to nightly runs with strict `-fuzztime`.
+Neither one rejects a target. They change its setup and its cost class.
+
+- `4` does not pass: flag the non-determinism and raise the cost class. If the harness would touch
+  a live DB, network, or clock, decide the scope first (SKILL.md §Applicability Gate): stub it, or
+  fuzz the pure layer.
+- `5` does not pass: classify as `High` cost: corpus replay in PRs, fuzzing only in nightly runs
+  with a strict `-fuzztime`.
 
 ## Oracle Forms — What Check 3 Accepts
 
@@ -141,7 +147,7 @@ func Add(a, b int) int {
 #### Example E: Database-Dependent Business Logic
 
 ```go
-// ❌ Check 4 FAIL — depends on live DB state
+// ❌ Check 2 FAIL — needs a live *sql.DB as input, which the fuzzer cannot generate
 func CreateOrder(ctx context.Context, db *sql.DB, req OrderRequest) (*Order, error) {
     user, err := db.QueryRow("SELECT ...").Scan(...)
     if err != nil {
@@ -149,7 +155,7 @@ func CreateOrder(ctx context.Context, db *sql.DB, req OrderRequest) (*Order, err
     }
     // ... business logic depends on DB row values
 }
-// Result varies with DB state — non-deterministic, can't reproduce.
+// The result also varies with DB state (check 4), but that alone would only be a warning.
 // → Fuzz the pure validation/parsing layer: ValidateOrderRequest(req)
 // → Use integration tests for the DB-dependent logic.
 ```
@@ -166,10 +172,12 @@ func LogRequest(r *http.Request) {
 // → Skip fuzzing. Code review + unit test for nil input is sufficient.
 ```
 
+### Borderline Cases (Soft Warning → Conditional Pass)
+
 #### Example G: Slow External Call
 
 ```go
-// ❌ Check 5 FAIL — HTTP call per iteration
+// ⚠️ Check 5 WARN — one HTTP call per execution (check 4 too: the server decides the result)
 func FetchAndParse(url string) (*Result, error) {
     resp, err := http.Get(url) // 50-200ms per call
     if err != nil {
@@ -178,17 +186,18 @@ func FetchAndParse(url string) (*Result, error) {
     defer resp.Body.Close()
     return Parse(resp.Body)
 }
-// At 100ms/call, fuzzer gets only 10 execs/sec — useless.
-// → Fuzz Parse(io.Reader) directly with in-memory readers.
+// At 100ms per call, one worker runs only 10 execs/sec. That is no reason to refuse, but the
+// harness must not call a live server, so decide the scope first:
+// → Fuzz Parse(io.Reader) with in-memory readers. It is local and fast: checks 4 and 5 pass.
+// → If Parse cannot be called alone, fuzz the response body behind a stubbed transport.
+// → Still slow after that? Keep the warning and classify it High: replay in PRs, fuzz nightly.
 // → Use integration tests for the full FetchAndParse path.
 ```
-
-### Borderline Cases (Soft Warning → Conditional Pass)
 
 #### Example H: Non-Deterministic but Stubbable
 
 ```go
-// ⚠️ Check 4 soft fail — depends on time.Now()
+// ⚠️ Check 4 WARN — depends on time.Now() and rand.Int63()
 func GenerateToken(userID string) Token {
     return Token{
         UserID:    userID,
@@ -196,17 +205,17 @@ func GenerateToken(userID string) Token {
         Random:    rand.Int63(),
     }
 }
-// Can fuzz if you inject a clock + deterministic random source.
-// Without injection: flaky, skip.
-// → Refactor to accept a clock interface, then fuzz the pure logic.
+// → Accept a clock and a random source, pass fixed ones from the harness, and fuzz that.
+// → Results still vary after stubbing? Proceed, flag it, and raise the cost class.
+// → The code can be neither stubbed nor split? Stop and say so. That is a scope decision about
+//   the live clock, not a failed check.
 ```
 
 ## Alternative Strategies When Fuzzing is Not Suitable
 
-| Failed Check | Alternative |
+| Reason | Alternative |
 |-------------|-------------|
 | No fuzz-compatible types | Property-based testing with `rapid`/`gopter` (custom generators) |
 | No clear oracle | Manual code review + integration tests with known edge cases |
-| Non-deterministic | Integration tests with controlled test fixtures |
-| Too slow | Table-driven unit tests with hand-picked boundary values |
 | Trivial input space | Exhaustive unit tests covering all cases |
+| Live dependency that can be neither stubbed nor split off (a scope decision, not a failed check) | Integration tests with controlled test fixtures |

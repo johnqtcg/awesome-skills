@@ -15,9 +15,7 @@ type Frame struct {
 }
 
 // ParseFrame decodes a length-prefixed frame laid out as
-// [kind:1][len:1][payload:len]. It is the correct implementation; the eval
-// mutates the bounds check to produce a slice-out-of-range panic that only a
-// harness with adequate seeds and no over-tight size guard will reach.
+// [kind:1][len:1][payload:len]. The payload must lie inside data.
 func ParseFrame(data []byte) (*Frame, error) {
 	if len(data) < 2 {
 		return nil, ErrTooShort

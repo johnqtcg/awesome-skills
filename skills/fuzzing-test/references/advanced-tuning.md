@@ -1,6 +1,6 @@
 # Advanced Fuzz Tuning
 
-Load this file only when diagnosing ineffective fuzz runs, debugging OOM/leak/flaky failures, or tuning fuzz performance.
+Load this file only when diagnosing ineffective fuzz runs or runs that passed without fuzzing, debugging OOM/leak/flaky failures, or tuning fuzz performance.
 
 ## Coverage Feedback
 
@@ -39,7 +39,7 @@ mkdir -p testdata/fuzz/FuzzXxx && cp "$CACHE"/* testdata/fuzz/FuzzXxx/   # do NO
 go test -run='^FuzzXxx$' -coverprofile=fuzz_cover.out .
 ```
 
-Those copies are throwaway analysis inputs — only a crasher belongs in git.
+Those copies are throwaway analysis inputs. What belongs in git: SKILL.md §Corpus Management.
 
 ### Signs of Ineffective Fuzzing
 
@@ -124,6 +124,29 @@ instead — §Structured Input below.
 
 ## Troubleshooting
 
+### Passed Without Fuzzing
+
+`go test -fuzz` exits 0 in every case below, although the fuzzer generated no input (each one
+run on Go 1.26.1). SKILL.md §Execution Integrity Gate says what proves a real run; for a script,
+use the `awk` check in `ci-strategy.md` §One Target Per `-fuzz` Invocation.
+
+| Output | Cause |
+|---|---|
+| `testing: warning: no fuzz tests to fuzz`, then `PASS` | `-fuzz` matches no target: the name is misspelled, or `-skip` hides it |
+| `PASS`, with no `fuzz:` line and no warning | The package has no fuzz target, or the harness calls `f.Skip` before `f.Fuzz` (`-v` prints the skip and its reason) |
+| `? <pkg> [no test files]` | Wrong package, or a build tag excludes the file: pass `-tags` |
+| `ok <pkg> … [no tests to run]` | `-fuzz=` is empty, for example from an unset shell variable |
+| The last `fuzz:` line is `gathering baseline coverage: 1/3 completed` | `-fuzztime` ended while seeds and cached inputs were still being replayed (go can also fail this with `context deadline exceeded`) |
+| `execs: 3 (…), new interesting: 0 (total: 3)` | Only the 3 inputs the run started with were executed. A count does this too: `-fuzztime=3x` with 3 seeds |
+
+The status line does not name its target: an unanchored `-fuzz=FuzzParse` also matches
+`FuzzParseHeader` if that is the only match. Anchor the name, or add `-v` and read
+`--- PASS: FuzzParseHeader`.
+
+A replay (`-run`) can pass without replaying, too. A misspelled target prints `[no tests to
+run]`, and a misspelled corpus entry prints a plain `ok`. With `-v`, an entry that ran has its
+own line, `--- PASS: FuzzXxx/<entry>`.
+
 ### Fuzz process OOM / killed
 
 ```go
@@ -174,10 +197,11 @@ f.Fuzz(func(t *testing.T, data []byte) {
 
 ### Flaky fuzz failures
 
-- Non-deterministic target (time, random, global state) → mock or skip.
+- Non-deterministic target (time, random, global state) → stub it, or fuzz the pure layer.
 - Map iteration order → use `sort` before comparison.
 - Floating-point comparison → use epsilon tolerance.
-- If flakiness persists, the target is not suitable for fuzzing (gate 4 failure).
+- Results still vary after stubbing → a soft warning (check 4), not a rejection: assert only
+  what holds on every run, flag the non-determinism, and raise the cost class.
 
 ## Go Version Details
 
@@ -290,10 +314,14 @@ harness ignores the error.
 Before investing in long fuzz runs, establish a baseline:
 
 ```bash
-# measure per-iteration cost
-go test -run=^$ -fuzz=^FuzzXxx$ -fuzztime=5s . 2>&1 | tail -1
-# output: "fuzz: elapsed: 5s, execs: 48231 (9646/sec), new interesting: 12 (total: 18)"
+go test -run=^$ -fuzz=^FuzzXxx$ -fuzztime=5s . | tail -3
+# fuzz: elapsed: 6s, execs: 821941 (0/sec), new interesting: 31 (total: 242)
+# PASS
+# ok  	example.com/pkg	6.191s
 ```
+
+`execs/sec` is execs ÷ elapsed, here 821941 / 6 ≈ 137 000. The rate in parentheses covers only
+the time since the previous status line, so on the last line it is often 0.
 
 | Metric | Healthy | Concern | Action |
 |--------|---------|---------|--------|

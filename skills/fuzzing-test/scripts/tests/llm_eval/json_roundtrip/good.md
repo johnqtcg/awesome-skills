@@ -58,11 +58,11 @@ func FuzzRoundTripDoc(f *testing.F) {
 }
 ```
 
-Verified in both directions before shipping:
+Check it in both directions before trusting it:
 
 ```bash
-go test -run='^FuzzRoundTripDoc$' .                             # seeds pass on correct code
-go test -run='^$' -fuzz='^FuzzRoundTripDoc$' -fuzztime=10s .    # stays clean on correct code
+go test -run='^FuzzRoundTripDoc$' .                             # seeds must pass on correct code
+go test -run='^$' -fuzz='^FuzzRoundTripDoc$' -fuzztime=10s .    # must stay clean on correct code, and fuzz
 ```
 
 ## Quality Scorecard
@@ -101,4 +101,5 @@ go test -run='^$' -fuzz='^FuzzRoundTripDoc$' -fuzztime=10s .    # stays clean on
 - Commit crashing inputs from `<pkg>/testdata/fuzz/FuzzRoundTripDoc/`.
 - Do not commit `$GOCACHE/fuzz/`.
 
-Execution status: `Not run in this environment` — commands above are exact and ready to run.
+Execution status: `Not run in this environment` — this session has no shell. The commands above
+are exact and ready to run.

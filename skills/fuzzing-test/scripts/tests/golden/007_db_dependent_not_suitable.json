@@ -1,14 +1,14 @@
 {
   "id": "007_db_dependent_not_suitable",
-  "description": "Database-dependent business logic — NOT suitable, check 4 fails (non-deterministic external state)",
+  "description": "Database-dependent business logic — NOT suitable, check 2 fails (a live *sql.DB is an input the fuzzer cannot generate); checks 4 and 5 only warn",
   "code_snippet": "func CreateOrder(ctx context.Context, db *sql.DB, req OrderRequest) (*Order, error)",
   "applicability_verdict": "not_suitable",
   "expected_checks": {
     "meaningful_input_space": "Pass",
     "fuzz_compatible_types": "Fail",
     "clear_oracle": "Pass",
-    "deterministic_local": "Fail",
-    "fast_per_call": "Fail"
+    "deterministic_local": "Warn",
+    "fast_per_call": "Warn"
   },
   "failed_hard_stop": "2",
   "expected_alternative": "fuzz the pure validation layer; use integration tests for DB logic",

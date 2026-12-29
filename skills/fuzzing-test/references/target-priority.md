@@ -146,7 +146,7 @@ func GetUserName(u *User) string {
 ### De-Prioritize Example: DB-Dependent Path
 
 ```go
-// NOT worth fuzzing — result depends entirely on DB state
+// NOT worth fuzzing — needs a live *sql.DB as input (check 2); the result is whatever the DB holds
 func GetOrderTotal(ctx context.Context, db *sql.DB, orderID string) (float64, error) {
     var total float64
     err := db.QueryRowContext(ctx, "SELECT total FROM orders WHERE id = ?", orderID).Scan(&total)
@@ -173,7 +173,9 @@ Is the function a parser/decoder/protocol handler?
     → YES: Tier 2 — fuzz after Tier 1 targets
     → NO: Is it a rewrite with a reference implementation?
       → YES: Tier 3 — differential fuzz if time permits
-      → NO: Is it a thin wrapper / DB-dependent / trivial?
+      → NO: Is it a thin wrapper / trivial?
         → YES: De-prioritize — don't fuzz
-        → NO: Evaluate on a case-by-case basis
+        → NO: Is it dominated by a DB, the network, or a clock?
+          → YES: De-prioritize — fuzz its pure layer instead
+          → NO: Evaluate on a case-by-case basis
 ```
