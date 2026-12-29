@@ -6,7 +6,8 @@ code 0, so these tests take each command out of the docs, swap only the URL for
 a local info-JSON, and look at the outcome. Offline: every stream is a file://
 URL to media generated here.
 
-NOT covered: real sites, SponsorBlock lookups, cookies, live streams.
+NOT covered: real sites, SponsorBlock lookups, cookies, recording a live stream (only
+the names of its files).
 """
 
 import hashlib
@@ -151,7 +152,7 @@ class RepeatRequestTests(BehaviorCase):
         self.assertEqual({"T [abc].mp4"}, self.files())
 
     def test_mp3_after_the_video(self):
-        self.download(template("4) ", "-x"), self.video)
+        self.download(template("4) ", " -x "), self.video)
         self.assertEqual({"T [abc].mp4", "T [abc] audio.mp3"}, self.files())
 
     def test_mp3_with_the_preset_alias_after_the_video(self):
@@ -309,7 +310,7 @@ class MuxedOnlySiteTests(BehaviorCase):
         info = self.info(muxed("only", 1280, 720))
         self.download(template("1) "), info)
         before = hashlib.sha256((self.out / "T [abc].mp4").read_bytes()).hexdigest()
-        self.download(template("4) ", "-x"), info)
+        self.download(template("4) ", " -x "), info)
         self.assertEqual({"T [abc].mp4", "T [abc] audio.mp3"}, self.files())
         after = hashlib.sha256((self.out / "T [abc].mp4").read_bytes()).hexdigest()
         self.assertEqual(before, after)
@@ -326,6 +327,84 @@ class PlaylistArchiveTests(BehaviorCase):
         code, text = self.run_doc(command, info, "--no-download-archive")
         self.assertEqual(0, code, text)
         self.assertEqual(2, len(self.files()), self.files())
+
+
+class LiveStreamFileNameTests(BehaviorCase):
+    """One name for both kinds of recording: the second one was skipped with exit code 0."""
+
+    def stream_info(self, live: bool, title: str = "T") -> Path:
+        formats = [stream("start", 1280, 720, "avc1", "mp4a.40.2", "muxed.mp4", "mp4"),
+                   stream("now", 1280, 720, "avc1", "mp4a.40.2", "muxed.mp4", "mp4")]
+        formats[0]["is_from_start"] = live
+        info = self.info(*formats, title=title)
+        data = json.loads(info.read_text(encoding="utf-8"))
+        info.write_text(json.dumps({**data, "is_live": live}), encoding="utf-8")
+        return info
+
+    def from_now(self) -> str:
+        """The change that the template's text describes."""
+        return template("7) ").replace("--live-from-start ", "").replace(" from-start", "")
+
+    def test_the_two_recordings_and_the_finished_video_have_three_names(self):
+        self.download(template("7) "), self.stream_info(live=True))
+        self.download(self.from_now(), self.stream_info(live=True))
+        self.download(template("1) "), self.stream_info(live=False))
+        names = self.files()
+        self.assertEqual(3, len(names), names)
+        self.assertLessEqual({"T [abc] from-start.mp4", "T [abc].mp4"}, names)
+
+    def test_a_long_title_hides_the_date_and_the_documented_addition_helps(self):
+        info = self.stream_info(live=True, title="直播" * 40)
+        def name(command):
+            code, text = self.run_doc(command, info, "--simulate", "--print", "filename")
+            self.assertEqual(0, code, text)
+            return Path(text.strip().splitlines()[-1]).name
+        self.assertEqual("直播" * 30 + " [abc].mp4", name(self.from_now()))
+        text = (REFERENCES / "scenario-templates.md").read_text(encoding="utf-8")
+        [addition] = re.findall(r"add\n` (%\([^`]+)` after the ID", text)
+        self.assertRegex(name(self.from_now().replace("[%(id)s]", f"[%(id)s] {addition}")),
+                         r"\[abc\] \d{10,}\.mp4$")
+
+
+@unittest.skipUnless(shutil.which("yt-dlp"), "yt-dlp not installed")
+class ForgedHeaderTests(unittest.TestCase):
+    """yt-dlp's default gets around a geographic restriction with a forged header."""
+
+    EXTRACTORS = """
+from yt_dlp.extractor.common import InfoExtractor
+
+class GeoDemoIE(InfoExtractor):
+    _VALID_URL = r'refuses:(?P<id>abc)'
+
+    def _real_extract(self, url):
+        if not self._x_forwarded_for_ip:
+            self.raise_geo_restricted(countries=['GB'])
+        return {'id': 'abc', 'title': 'T', 'url': 'http://example.invalid/a.mp4'}
+
+class GeoDemoFromTheStartIE(GeoDemoIE):
+    _VALID_URL = r'known:(?P<id>abc)'
+    _GEO_COUNTRIES = ['GB']
+"""
+
+    def test_only_the_documented_flag_stops_it(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            plugin = Path(tmp) / "demo" / "yt_dlp_plugins" / "extractor" / "demo.py"
+            plugin.parent.mkdir(parents=True)
+            plugin.write_text(self.EXTRACTORS, encoding="utf-8")
+            for command in (template("1) "), template("9) ", "-F")):
+                self.assertIn(" --xff never ", command)
+                for url in ("refuses:abc", "known:abc"):
+                    for documented in (True, False):
+                        with self.subTest(command=command, url=url, documented=documented):
+                            shown = command if documented else command.replace(" --xff never ", " ")
+                            argv = [a.replace("<dir>", tmp).replace("<url>", url)
+                                    for a in shlex.split(shown)[1:]]
+                            proc = subprocess.run(
+                                ["yt-dlp", "--ignore-config", "--plugin-dirs", tmp, "-v", "--simulate", *argv],
+                                capture_output=True, text=True, timeout=60)
+                            text = proc.stdout + proc.stderr
+                            self.assertEqual(not documented, "as X-Forwarded-For" in text, text)
+                            self.assertEqual(documented, "due to geo restriction" in text, text)
 
 
 class ResolutionCapTests(BehaviorCase):

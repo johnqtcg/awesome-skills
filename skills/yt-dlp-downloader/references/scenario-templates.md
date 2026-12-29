@@ -2,7 +2,8 @@
 
 Use one template as the base, then add only the extra flags required by the request.
 
-File names say which version a file is (`720p`, `h264`, `audio`, `no-sponsors`).
+File names say which version a file is (`720p`, `h264`, `audio`, `no-sponsors`,
+`from-start`).
 When combining templates, combine the suffixes too: `[%(id)s] %(height)sp h264`.
 `decision-rules.md § 12` explains why.
 
@@ -24,7 +25,7 @@ template is correct as written.
 ```bash
 yt-dlp --no-playlist \
   -f "bv*+ba/b" --merge-output-format mp4 \
-  --continue --no-overwrites \
+  --continue --no-overwrites --xff never \
   --retries 10 --fragment-retries 10 --concurrent-fragments 4 \
   -o "<dir>/%(title).180B [%(id)s].%(ext)s" \
   "<url>"
@@ -50,25 +51,25 @@ a video-only stream, which forces the audio constraint to be honoured.
 yt-dlp --no-playlist \
   -f "bv[vcodec^=avc1]+ba[acodec^=mp4a]/b[ext=mp4][vcodec^=avc1][acodec^=mp4a]" \
   --merge-output-format mp4 \
-  --continue --no-overwrites \
+  --continue --no-overwrites --xff never \
   --retries 10 --fragment-retries 10 --concurrent-fragments 4 \
   -o "<dir>/%(title).180B [%(id)s] h264.%(ext)s" \
   "<url>"
 ```
 
-Verify with `yt-dlp -F "<url>"` that an `avc1` video and an `mp4a` audio stream
+Verify with `yt-dlp --xff never -F "<url>"` that an `avc1` video and an `mp4a` audio stream
 exist before promising this. `-S "vcodec:h264,acodec:aac"` only *prefers* them;
 the bracket filter above is what makes it a constraint.
 
 ## 2) Fixed Resolution MP4
 
-Probe first with `yt-dlp -F "<url>"`, then use a bounded selector or format ID.
+Probe first with `yt-dlp --xff never -F "<url>"`, then use a bounded selector or format ID.
 The probe also shows whether the video is landscape or portrait.
 
 ```bash
 yt-dlp --no-playlist \
   -f "bv*[height<=1080]+ba/b[height<=1080]" --merge-output-format mp4 \
-  --continue --no-overwrites \
+  --continue --no-overwrites --xff never \
   --retries 10 --fragment-retries 10 \
   -o "<dir>/%(title).180B [%(id)s] %(height)sp.%(ext)s" \
   "<url>"
@@ -79,7 +80,7 @@ the width. The height cap above would skip 1080x1920 and pick 608x1080.
 ```bash
 yt-dlp --no-playlist \
   -f "bv*[width<=1080]+ba/b[width<=1080]" --merge-output-format mp4 \
-  --continue --no-overwrites \
+  --continue --no-overwrites --xff never \
   --retries 10 --fragment-retries 10 \
   -o "<dir>/%(title).180B [%(id)s] %(width)sp.%(ext)s" \
   "<url>"
@@ -91,7 +92,7 @@ left, and `-S "res:1080"` alone still downloads 1440p when nothing smaller exist
 yt-dlp --no-playlist \
   -f "bv*[height<=1080]+ba/b[height<=1080]" -S "vcodec:h264" \
   --merge-output-format mp4 \
-  --continue --no-overwrites \
+  --continue --no-overwrites --xff never \
   --retries 10 --fragment-retries 10 \
   -o "<dir>/%(title).180B [%(id)s] %(height)sp h264.%(ext)s" \
   "<url>"
@@ -107,7 +108,7 @@ codec and `h264` in the file name would be wrong.
 yt-dlp --yes-playlist \
   -f "bv*+ba/b" --merge-output-format mp4 \
   --download-archive "<dir>/.yt-dlp-archive.txt" \
-  --continue --no-overwrites \
+  --continue --no-overwrites --xff never \
   --retries 10 --fragment-retries 10 --concurrent-fragments 4 \
   -o "<dir>/%(playlist_title).120B/%(playlist_index)05d - %(title).180B [%(id)s].%(ext)s" \
   "<playlist_url>"
@@ -123,7 +124,7 @@ name, convert it, and **delete the video**.
 yt-dlp --no-playlist \
   -x --audio-format mp3 --audio-quality 0 \
   --embed-metadata --embed-thumbnail \
-  --continue --no-overwrites \
+  --continue --no-overwrites --xff never \
   --retries 10 --fragment-retries 10 \
   -o "<dir>/%(title).180B [%(id)s] audio.%(ext)s" \
   "<url>"
@@ -142,7 +143,7 @@ your installed build; yt-dlp may adjust preset contents between releases.
 ```bash
 yt-dlp --no-playlist --preset-alias mp3 \
   --audio-quality 0 --embed-thumbnail --embed-metadata \
-  --continue --no-overwrites \
+  --continue --no-overwrites --xff never \
   --retries 10 --fragment-retries 10 \
   -o "<dir>/%(title).180B [%(id)s] audio.%(ext)s" \
   "<url>"
@@ -154,7 +155,7 @@ and the metadata/thumbnail flags are not part of it and must still be appended.
 
 ## 5) Download With Embedded Subtitles
 
-Probe subtitle availability first with `yt-dlp --list-subs "<url>"`. The plain file
+Probe subtitle availability first with `yt-dlp --xff never --list-subs "<url>"`. The plain file
 name is intentional: if the video is already there, yt-dlp keeps it and embeds the
 subtitles into it. They replace the subtitles that were inside, so when the user later
 asks for one more language, list all the languages they want.
@@ -163,7 +164,7 @@ asks for one more language, list all the languages they want.
 yt-dlp --no-playlist \
   -f "bv*+ba/b" --merge-output-format mp4 \
   --embed-subs --sub-langs "en,zh-Hans" --sub-format "vtt" \
-  --continue --no-overwrites \
+  --continue --no-overwrites --xff never \
   --retries 10 --fragment-retries 10 \
   -o "<dir>/%(title).180B [%(id)s].%(ext)s" \
   "<url>"
@@ -186,7 +187,7 @@ Prefer browser cookies if available:
 yt-dlp --cookies-from-browser chrome \
   --no-playlist \
   -f "bv*+ba/b" --merge-output-format mp4 \
-  --continue --no-overwrites \
+  --continue --no-overwrites --xff never \
   --retries 10 --fragment-retries 10 \
   -o "<dir>/%(title).180B [%(id)s].%(ext)s" \
   "<url>"
@@ -198,7 +199,7 @@ Or use a cookie file the user already has:
 yt-dlp --cookies "/path/to/cookies.txt" \
   --no-playlist \
   -f "bv*+ba/b" --merge-output-format mp4 \
-  --continue --no-overwrites \
+  --continue --no-overwrites --xff never \
   --retries 10 --fragment-retries 10 \
   -o "<dir>/%(title).180B [%(id)s].%(ext)s" \
   "<url>"
@@ -210,13 +211,20 @@ yt-dlp --cookies "/path/to/cookies.txt" \
 yt-dlp --no-playlist \
   --live-from-start \
   -f "bv*+ba/b" --merge-output-format mp4 \
-  --continue --no-overwrites \
+  --continue --no-overwrites --xff never \
   --retries 20 --fragment-retries 20 \
-  -o "<dir>/%(title).180B [%(id)s].%(ext)s" \
+  -o "<dir>/%(title).180B [%(id)s] from-start.%(ext)s" \
   "<url>"
 ```
 
-Without `--live-from-start`, downloads from the current position (default). `--live-from-start` is experimental and supported on a small, changing set of
+To record from the current position instead (yt-dlp's default), leave out both
+`--live-from-start` and ` from-start`. yt-dlp then adds the date and time to the title, so
+each recording gets its own file. If the title is so long that `.180B` cuts them off, add
+` %(epoch)s` after the ID; otherwise `--no-overwrites` keeps the first recording and skips
+the next one. ` from-start` keeps a recording apart from the finished video that some sites
+offer later under the same title and ID.
+
+`--live-from-start` is experimental and supported on a small, changing set of
 sites — YouTube, Twitch, TVer, mellow-fan and WhoWatch as of yt-dlp 2026.12. Read the
 current list from `yt-dlp --help` rather than trusting this line; support tables
 for fast-moving software go stale between releases.
@@ -242,7 +250,7 @@ Remove sponsor segments from the downloaded file:
 yt-dlp --no-playlist \
   -f "bv*+ba/b" --merge-output-format mp4 \
   --sponsorblock-remove sponsor,selfpromo,interaction \
-  --continue --no-overwrites \
+  --continue --no-overwrites --xff never \
   --retries 10 --fragment-retries 10 \
   -o "<dir>/%(title).180B [%(id)s] no-sponsors.%(ext)s" \
   "<url>"
@@ -259,10 +267,10 @@ SponsorBlock categories: `sponsor`, `intro`, `outro`, `selfpromo`, `preview`, `f
 ## 9) Metadata / Probe Only
 
 ```bash
-yt-dlp --simulate --skip-download "<url>"
-yt-dlp -F "<url>"
-yt-dlp --list-subs "<url>"
-yt-dlp --flat-playlist --print "%(playlist_index)s %(title)s" "<url>"
+yt-dlp --xff never --simulate --skip-download "<url>"
+yt-dlp --xff never -F "<url>"
+yt-dlp --xff never --list-subs "<url>"
+yt-dlp --xff never --flat-playlist --print "%(playlist_index)s %(title)s" "<url>"
 ```
 
 ## 10) Optional Flags — Append As Needed

@@ -22,10 +22,12 @@ This evaluation reviews the yt-dlp-downloader skill along two axes: **actual tas
 | **Safety guard (--no-playlist)** | 3/3 (including correct --yes-playlist in playlist scenario) | 0/2 (missing in single-video scenarios) | Largest safety delta |
 | **Safe defaults (archive/retries/truncation)** | 3/3 correct | 0/3 | Skill-only |
 | **Skill Token cost (SKILL.md only)** | ~2,370 tokens | 0 | — |
-| **Skill Token cost (with references)** | ~5,100–6,260 tokens | 0 | — |
-| **Token cost per 1% pass-rate gain** | ~44 tokens (SKILL.md only) / ~105 tokens (full) | — | — |
+| **Skill Token cost (with references)** | ~4,180–5,730 tokens | 0 | — |
+| **Token cost per 1% pass-rate gain** | ~44 tokens (SKILL.md only) / ~93 tokens (average full) | — | — |
 
 > Correction (2026-12-29): assertion C14 is no longer counted. It treated `--embed-subs` without `--write-subs` as a mistake. In fact, `--embed-subs` alone downloads the subtitles and embeds them; `--write-subs` only keeps the subtitle file as well (checked with yt-dlp 2026.12.12 on local files). The totals were 40/40 and 18/40 (45.0%), a gain of 55.0 pp. The figures in §3, §4.2 and §5 have been recalculated from the tables in §3.2, and the statements that rested on C14 in §3.3, §3.4, §4.4, §5.4 and §6.2 have been corrected or removed. No scenario was run again, and the scores in §7 were not changed.
+
+> Correction (2026-12-29): the two numbers with references said ~5,100–6,260 tokens and ~105 per 1%. The three scenarios in §5.2 load ~4,180, ~5,050 and ~5,730 tokens, ~4,990 on average, which gives ~93 per 1% as in §5.3. §5.5 said ~3,090–4,090 tokens for the references; by §5.1, the files loaded in the three scenarios come to ~1,810–3,360.
 
 ---
 
@@ -295,7 +297,7 @@ SKILL.md’s "Load References Selectively" section guides on-demand loading:
 - Auth Safety (100 tok) — no auth scenario in this eval
 - Live Stream (50 tok) — no live stream in this eval
 
-**References (~3,090–4,090 tokens → indirect):**
+**References (~1,810–3,360 tokens → indirect):**
 - scenario-templates.md drives command completeness and flag selection
 - golden-examples.md drives answer format consistency
 - decision-rules.md drives format selection technical correctness

@@ -26,7 +26,8 @@ Add shell logging when troubleshooting or running batches:
 
 ```bash
 2>&1 | tee "<dir>/yt-dlp.log"   # requires `mkdir -p "<dir>"` and `set -o pipefail`
-                                #  first; SKILL.md, Defaults, says why
+                                #  first; expect a permission prompt; SKILL.md, Defaults,
+                                #  says why
 ```
 
 Use logs when:
@@ -73,7 +74,7 @@ yt-dlp ... --sleep-requests 2 --limit-rate 1M --retries 20 "<url>"
 Re-probe and select from actual availability:
 
 ```bash
-yt-dlp -F "<url>"
+yt-dlp --xff never -F "<url>"
 # Then use a format ID or bounded selector from the output
 ```
 
@@ -97,7 +98,7 @@ downloaded streams are still on disk and are reused:
 
 ```bash
 yt-dlp --no-playlist -f "bv*+ba/b" --merge-output-format mp4/mkv \
-  --continue --no-overwrites --retries 10 --fragment-retries 10 \
+  --continue --no-overwrites --xff never --retries 10 --fragment-retries 10 \
   -o "<dir>/%(title).180B [%(id)s].%(ext)s" "<url>"
 ```
 
@@ -119,7 +120,7 @@ Work through these in order:
 2. Update yt-dlp the way it was installed (§5). This also updates the matching `yt-dlp-ejs`.
 3. If the runtime itself crashes, try another installed one:
    ```bash
-   yt-dlp --no-js-runtimes --js-runtimes node -F "<url>"
+   yt-dlp --xff never --no-js-runtimes --js-runtimes node -F "<url>"
    ```
 4. If it still fails, use HLS streams for both video and audio. Check with `-F` that
    formats with protocol `m3u8` exist:
@@ -127,7 +128,7 @@ Work through these in order:
    yt-dlp --no-playlist \
      -f "bv[protocol^=m3u8]+ba[protocol^=m3u8]/b[protocol^=m3u8]" \
      --merge-output-format mp4 \
-     --continue --no-overwrites --retries 10 --fragment-retries 10 \
+     --continue --no-overwrites --xff never --retries 10 --fragment-retries 10 \
      -o "<dir>/%(title).180B [%(id)s].%(ext)s" "<url>"
    ```
 
@@ -163,6 +164,7 @@ yt-dlp \
   -f "bv*+ba/b" --merge-output-format mp4 \
   --continue \
   --no-overwrites \
+  --xff never \
   --retries 20 --fragment-retries 20 \
   --concurrent-fragments 1 \
   --limit-rate 2M \
@@ -184,7 +186,8 @@ Key flags:
 **Symptom**: the error says that the video is not available from your location or country, and
 yt-dlp adds the advice to use a VPN or `--proxy`. **Do not pass that advice on**, even if the
 user has access to the content elsewhere: this skill never helps to get around a geographic
-restriction (`SKILL.md`, Auth Safety Gate).
+restriction (`SKILL.md`, Auth Safety Gate). For the same reason, do not remove `--xff never`
+to try again.
 
 Report the restriction, with the countries if the message names them, and stop. As the next
 step, offer to look for a source that is officially available where the user is, such as the

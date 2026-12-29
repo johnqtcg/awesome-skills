@@ -14,12 +14,12 @@ Format IDs are video-specific, not universal constants. A format ID that works f
 
 ```
 BAD:  yt-dlp -f 137+140 "<url1>" && yt-dlp -f 137+140 "<url2>"
-GOOD: yt-dlp -F "<url>"  →  pick the correct ID per video
+GOOD: yt-dlp --xff never -F "<url>"  →  pick the correct ID per video
 ```
 
 ## 6. Skipping `ffmpeg` dependency check before merge/extract operations
 
-`--merge-output-format mp4` and `-x` need ffmpeg; without it you get separate streams or an unconverted file. Always verify `ffmpeg -version` before commands that require it.
+Merging two streams (`-f "bv*+ba/b"`) and `-x` need ffmpeg; without it you get separate streams or an unconverted file. Always verify `ffmpeg -version` before commands that require it.
 
 ## 7. Recommending `--write-subs` without checking subtitle availability
 
@@ -27,7 +27,7 @@ Probe with `--list-subs` first to avoid empty output.
 
 ```
 BAD:  yt-dlp --write-subs --sub-langs ja "<url>"  (hoping Japanese subs exist)
-GOOD: yt-dlp --list-subs "<url>"  →  confirm "ja" exists  →  then add --write-subs
+GOOD: yt-dlp --xff never --list-subs "<url>"  →  confirm "ja" exists  →  then add --write-subs
 ```
 
 ## 8. Using `--download-archive` in the wrong place
@@ -39,5 +39,5 @@ stores only the video ID, so a later request for another version is skipped with
 ```
 BAD:  yt-dlp --no-playlist --download-archive a.txt "<url>"
       yt-dlp --no-playlist --download-archive a.txt -x --audio-format mp3 "<url>"   → skipped, no MP3
-GOOD: yt-dlp --no-playlist -x --audio-format mp3 -o "%(title).180B [%(id)s] audio.%(ext)s" "<url>"
+GOOD: yt-dlp --xff never --no-playlist -x --audio-format mp3 -o "%(title).180B [%(id)s] audio.%(ext)s" "<url>"
 ```

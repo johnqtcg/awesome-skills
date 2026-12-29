@@ -5,7 +5,8 @@
     "--no-playlist",
     "--merge-output-format",
     "-f",
-    "[%(id)s] h264."
+    "[%(id)s] h264.",
+    "--xff never"
   ],
   "forbidden_flags": [
     "--yes-playlist",

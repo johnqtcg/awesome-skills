@@ -22,10 +22,12 @@
 | **安全防护 (--no-playlist)** | 3/3（含播放列表场景正确使用 --yes-playlist） | 0/2（单视频场景缺失） | 最大安全差异 |
 | **Safe defaults (archive/retries/truncation)** | 3/3 全对 | 0/3 | Skill 独有 |
 | **Skill Token 开销（SKILL.md 单文件）** | ~2,370 tokens | 0 | — |
-| **Skill Token 开销（含参考资料）** | ~5,100–6,260 tokens | 0 | — |
-| **每 1% 通过率提升的 Token 成本** | ~44 tokens（SKILL.md only）/ ~105 tokens（full） | — | — |
+| **Skill Token 开销（含参考资料）** | ~4,180–5,730 tokens | 0 | — |
+| **每 1% 通过率提升的 Token 成本** | ~44 tokens（SKILL.md only）/ ~93 tokens（average full） | — | — |
 
 > 更正（2026-12-29）：断言 C14 不再计入。它把只写 `--embed-subs`、不写 `--write-subs` 当作错误，而实际上单独使用 `--embed-subs` 就会下载字幕并嵌入视频，`--write-subs` 只是另外保留一份字幕文件（用 yt-dlp 2026.12.12 在本地文件上实测）。原来的总数是 40/40 和 18/40（45.0%），提升 55.0 个百分点。第三节、4.2 和第五节的数字已经按 3.2 的明细重新计算；3.3、3.4、4.4、5.4 和 6.2 中以 C14 为依据的说法已经改正或删除。没有重新运行任何场景，第七节的评分没有改动。
+
+> 更正（2026-12-29）：含参考资料的两个数字原来写的是 ~5,100–6,260 tokens 和每 1% 约 105。§5.2 中三个场景分别加载 ~4,180、~5,050 和 ~5,730 tokens，平均 ~4,990，每 1% 约 93，与 §5.3 一致。§5.5 原来说参考资料是 ~3,090–4,090 tokens；按 §5.1 计算，三个场景加载的参考文件是 ~1,810–3,360。
 
 ---
 
@@ -295,7 +297,7 @@ SKILL.md 的 "Load References Selectively" 区段指导按需加载：
 - Auth Safety（100 tok）— 本次评估无 auth 场景
 - Live Stream（50 tok）— 本次评估无直播场景
 
-**参考资料（~3,090–4,090 tokens → 间接贡献）:**
+**参考资料（~1,810–3,360 tokens → 间接贡献）:**
 - scenario-templates.md 驱动了命令的完整性和标志选择
 - golden-examples.md 驱动了回答格式的一致性
 - decision-rules.md 驱动了格式选择的技术正确性

@@ -115,10 +115,10 @@ Always probe before using format IDs or complex selectors:
 
 ```bash
 # List all available formats
-yt-dlp -F "<url>"
+yt-dlp --xff never -F "<url>"
 
 # Show format with metadata
-yt-dlp -F --print "%(id)s %(format)s %(vcodec)s %(acodec)s %(filesize_approx)s" "<url>"
+yt-dlp --xff never -F --print "%(id)s %(format)s %(vcodec)s %(acodec)s %(filesize_approx)s" "<url>"
 ```
 
 Format IDs are **video-specific**, not universal. Never hardcode them.

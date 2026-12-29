@@ -4,7 +4,8 @@
     "--no-playlist",
     "-f",
     "--merge-output-format",
-    "-o"
+    "-o",
+    "--xff never"
   ],
   "forbidden_flags": [
     "--yes-playlist",

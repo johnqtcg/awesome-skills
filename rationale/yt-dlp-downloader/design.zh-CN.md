@@ -107,7 +107,8 @@ applicable_versions: current repository version
 - embed subtitles
 - extract audio
 - embed thumbnail
-- `--merge-output-format`
+
+单独使用 `--merge-output-format` 并不需要它。这个参数只指定合并后的容器格式，如果选中的格式本身就包含视频和音频，它不起任何作用。
 
 它还补充了 `yt-dlp-ejs + JS runtime` 的 YouTube 支持要求，用来解释一些常见 extraction error。每个 yt-dlp 版本都需要与之匹配的 `yt-dlp-ejs`，所以 skill 要求两者一起安装，而不是单独补装 `yt-dlp-ejs`，还给出了一条命令，用来查看实际使用的运行时和版本。
 
@@ -158,11 +159,12 @@ applicable_versions: current repository version
 
 - `--continue`
 - `--no-overwrites`
+- `--xff never`（见 4.7）
 - `--retries 10 --fragment-retries 10`
 - `-o "<dir>/%(title).180B [%(id)s].%(ext)s"`，不是默认版本时在文件名里注明（`720p`、`h264`、`audio`）
 - `--download-archive`，只用于播放列表和批量下载
 
-在 batch、troubleshooting、unstable network 场景下，它还建议把日志通过 `tee` 留存，并要求先创建目标目录，再执行 `set -o pipefail`。目录不存在时，`tee` 打不开日志文件，下载成功了也会被报告为失败；不设置 `pipefail` 时，shell 返回的是 `tee` 的退出码，下载失败了看起来也像成功。
+目标目录由 yt-dlp 自己创建，所以普通下载不需要别的工具。在 batch、troubleshooting、unstable network 场景下，skill 还建议把日志通过 `tee` 留存。这条命令会弹出权限确认，因为 `allowed-tools` 有意不包含 `mkdir` 和 `tee`：`tee` 可以写任何文件。运行它之前要先创建目标目录，再执行 `set -o pipefail`。目录不存在时，`tee` 打不开日志文件，下载成功了也会被报告为失败；不设置 `pipefail` 时，shell 返回的是 `tee` 的退出码，下载失败了看起来也像成功。
 
 这层设计非常成熟，因为 yt-dlp 下载问题很多都不是“命令不能跑”，而是：
 
@@ -189,6 +191,8 @@ applicable_versions: current repository version
 - 绝不把 cookies 描述成绕过 paywall / DRM / geo restriction 的手段
 - 只有在确实可能需要认证时，才推荐使用 cookies
 - 需要认证但当前无法认证时，只给出推荐命令，不再往下执行
+
+关于地区限制的规则还需要一个参数来落实，因为 yt-dlp 默认就会设法绕过限制：对有些网站，它从一开始就发送伪造的 `X-Forwarded-For` 请求头；对另一些网站，它在视频被拒绝之后带上伪造的请求头再试一次。探测命令也是如此。所以文档里每条带 URL 的命令都加了 `--xff never`，缺少它时测试会失败。
 
 这层设计很关键，因为 yt-dlp 相关帮助天然容易滑向“技术上可行但不该帮助”的区域。`yt-dlp-downloader` 的做法是保留合法认证访问场景，同时把越界用途在规则层直接封死。
 
@@ -340,9 +344,9 @@ skill 自己的格式指南也曾经混淆两者：它把一条命令说成硬�
 
 - **解析。** `scripts/extract_commands.py` 从 bash 代码块里取出每一行以 `yt-dlp` 开头的命令，去掉 URL，其余部分交给本机安装的 yt-dlp。它的参数解析器不需要联网，就能检查选项、选项的值和 `-f` 表达式。`format-selection-guide.md` 里的选择器和排序值大多没有写成完整命令，所以由 `scripts/tests/test_format_expressions.py` 检查：一套简单的语法规则不依赖 yt-dlp，在 CI 里也能运行；装有 yt-dlp 时，每个表达式还必须能从一份示例格式列表里选出格式。
 - **参数名。** 每个 `--` 开头的长选项都必须与 `yt-dlp --help` 里的完整参数名一致。现在碰巧能用的缩写也不允许，因为一旦有别的参数使用相同的前缀，缩写就会失效。
-- **行为。** 单视频、分辨率、音频、字幕、播放列表、合并重试和保存日志的命令，会用本地生成的小媒体文件实际运行，其中包括对同一视频的第二次请求。
+- **行为。** 单视频、分辨率、音频、字幕、播放列表、合并重试和保存日志的命令，会用本地生成的小媒体文件实际运行，其中包括对同一视频的第二次请求。直播只检查文件名。另外，测试用一个按国家拒绝视频的本地小提取器证明：不加 `--xff never` 时 yt-dlp 会伪造请求头，加上之后就不会。
 
-缺少 yt-dlp 或 ffmpeg 时，`scripts/run_regression.sh` 不会报告全部通过，而是以退出码 3 结束，并说明命令没有得到验证。即使全部通过，结论也有限：它不能证明命令在真实网站上可用，也不能证明换成更新的 yt-dlp 后行为不变；本地运行也没有覆盖 SponsorBlock、cookies 和直播。JS 运行时的最低版本、支持 `--live-from-start` 的网站这类信息会随版本变化，而且都曾经过时，所以文档注明了去哪里复查。
+缺少 yt-dlp 或 ffmpeg 时，`scripts/run_regression.sh` 不会报告全部通过，而是以退出码 3 结束，并说明命令没有得到验证。即使全部通过，结论也有限：它不能证明命令在真实网站上可用，也不能证明换成更新的 yt-dlp 后行为不变；本地运行也没有覆盖 SponsorBlock、cookies 和直播录制。JS 运行时的最低版本、支持 `--live-from-start` 的网站这类信息会随版本变化，而且都曾经过时，所以文档注明了去哪里复查。
 
 ## 5. 这个设计解决了哪些具体问题
 

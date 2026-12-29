@@ -53,6 +53,13 @@ def load_fixtures():
     return {p.stem: json.loads(p.read_text(encoding="utf-8")) for p in sorted(GOLDEN_DIR.glob("*.json"))}
 
 
+def contains(part, command):
+    """A flag has to match as a whole word: `-x` is also the start of `--xff`."""
+    if part.startswith("-"):
+        return bool(re.search(rf"(?<!\S){re.escape(part)}(?!\S)", command))
+    return part in command
+
+
 class TestScenarioCommands(unittest.TestCase):
     """Each fixture names a template section and asserts its command's shape."""
 
@@ -82,8 +89,8 @@ class TestScenarioCommands(unittest.TestCase):
                 commands = self.scenario_commands(fixture)
                 joined = "\n".join(commands)
                 for flag in fixture["required_flags"]:
-                    self.assertIn(
-                        flag, joined,
+                    self.assertTrue(
+                        contains(flag, joined),
                         f"[{name}] '{flag}' missing from its own template section",
                     )
 
@@ -92,8 +99,8 @@ class TestScenarioCommands(unittest.TestCase):
             with self.subTest(fixture=name):
                 joined = "\n".join(self.scenario_commands(fixture))
                 for flag in fixture.get("forbidden_flags", []):
-                    self.assertNotIn(
-                        flag, joined, f"[{name}] '{flag}' must not appear in this scenario"
+                    self.assertFalse(
+                        contains(flag, joined), f"[{name}] '{flag}' must not appear in this scenario"
                     )
 
     def test_format_selector_matches_the_scenario(self):
@@ -162,6 +169,7 @@ class TestEveryDownloadCommandFollowsTheDefaults(unittest.TestCase):
         (r"vcodec(\^=avc1|:h264)", "h264"),
         (r" -x | --preset-alias mp3 ", "audio"),
         (r" --sponsorblock-remove ", "no-sponsors"),
+        (r" --live-from-start ", "from-start"),
     )
 
     def downloads(self):
@@ -201,13 +209,62 @@ class TestEveryDownloadCommandFollowsTheDefaults(unittest.TestCase):
 class TestGeoRestrictionsAreNotWorkedAround(unittest.TestCase):
     """SKILL.md § Auth Safety Gate forbids it without exception.
 
-    The recovery guide used to offer a proxy to users with "legal access".
+    The recovery guide used to offer a proxy to users with "legal access", and every
+    command left yt-dlp free to forge an `X-Forwarded-For` header, which is its default.
+    test_template_behavior.py shows that default and what `--xff never` changes.
     """
 
+    NAMES_A_URL = re.compile(r'"(?:<[^>]*url[^>]*>|https?://[^"]*)"')
+    CHANGES_LOCATION = re.compile(r"--(?:(?:geo-verification-)?proxy|geo-bypass[a-z-]*|xff(?! never\b))\b")
+
+    @staticmethod
+    def copyable_commands():
+        """[(where, command)] from the bash blocks, the code spans and the GOOD examples.
+
+        The probes in the tables and the text are commands too, and they are what meets
+        the restriction first. BAD examples are not for copying."""
+        found = [("block", command) for _, command in ec.extract_commands()]
+        for path in ec.DOC_FILES:
+            text = path.read_text(encoding="utf-8")
+            found += [("span", c) for c in re.findall(r"`(yt-dlp [^`\n]+)`", text)]
+            found += [("GOOD", c) for c in re.findall(r"(?m)^\s*GOOD: (yt-dlp .*)$", text)]
+        return found
+
+    def forges_the_header(self, command):
+        """`...` stands for the rest of the command, which has the defaults."""
+        return bool(self.NAMES_A_URL.search(command) and " ... " not in command
+                    and "--xff never" not in command)
+
     def test_no_command_changes_the_apparent_location(self):
-        for source, command in ec.extract_commands():
-            with self.subTest(source=source, command=command):
-                self.assertNotRegex(command, r"--(proxy|geo-verification-proxy|xff)\b")
+        for where, command in self.copyable_commands():
+            with self.subTest(where=where, command=command):
+                self.assertNotRegex(command, self.CHANGES_LOCATION)
+
+    def test_every_command_that_names_a_url_turns_the_forged_header_off(self):
+        checked = [(w, c) for w, c in self.copyable_commands() if self.NAMES_A_URL.search(c)]
+        for where, least in (("block", 30), ("span", 8), ("GOOD", 5)):
+            self.assertGreaterEqual(sum(w == where for w, _ in checked), least,
+                                    f"{where}: most commands are no longer found")
+        for where, command in checked:
+            with self.subTest(where=where, command=command):
+                self.assertFalse(self.forges_the_header(command))
+
+    def test_the_defaults_turn_the_forged_header_off(self):
+        """The short recovery commands say `...` for them."""
+        text = (SKILL_ROOT / "SKILL.md").read_text(encoding="utf-8")
+        block = next(ec.iter_command_blocks(text.split("\n## Defaults\n", 1)[1]))
+        self.assertIn("--xff never", block.splitlines())
+
+    def test_the_checks_notice_what_they_look_for(self):
+        for command in ('yt-dlp -F "<url>"', 'yt-dlp --no-playlist "https://example.invalid/v"',
+                        'yt-dlp --xff default --list-subs "<first_video_url>"'):
+            self.assertTrue(self.forges_the_header(command), command)
+        for flag in ("--xff default", "--xff US", "--geo-bypass-country US", "--geo-bypass",
+                     "--proxy socks5://host", "--geo-verification-proxy http://host"):
+            self.assertRegex(f'yt-dlp {flag} "<url>"', self.CHANGES_LOCATION)
+        for command in ('yt-dlp --xff never -F "<url>"', 'yt-dlp ... --force-ipv4 "<url>"', "yt-dlp --version"):
+            self.assertFalse(self.forges_the_header(command), command)
+            self.assertNotRegex(command, self.CHANGES_LOCATION)
 
     def test_the_recovery_section_offers_no_command(self):
         text = (SKILL_ROOT / "references" / "safety-and-recovery.md").read_text(encoding="utf-8")

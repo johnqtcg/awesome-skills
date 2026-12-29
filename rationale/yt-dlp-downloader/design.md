@@ -106,8 +106,9 @@ It also explicitly states that `ffmpeg` is required for:
 - merging video + audio,
 - embedding subtitles,
 - extracting audio,
-- embedding thumbnails,
-- and `--merge-output-format`.
+- and embedding thumbnails.
+
+`--merge-output-format` alone does not need it. It only names the container for a merge and does nothing with a format that already contains video and audio.
 
 It further adds the `yt-dlp-ejs + JS runtime` requirement for full YouTube support, which explains a major class of extraction failures. Each yt-dlp release needs a matching `yt-dlp-ejs`, so the skill asks for the two to be installed together rather than adding `yt-dlp-ejs` on its own, and it gives a command that shows which runtime and version are actually in use.
 
@@ -158,11 +159,12 @@ The skill's defaults are not a loose grab bag. They are a stable set:
 
 - `--continue`,
 - `--no-overwrites`,
+- `--xff never` (see 4.7),
 - `--retries 10 --fragment-retries 10`,
 - `-o "<dir>/%(title).180B [%(id)s].%(ext)s"`, with the version added to the name when it is not the default (`720p`, `h264`, `audio`),
 - `--download-archive` for playlists and batches only.
 
-For batches, troubleshooting, or unstable networks, it also recommends `tee`-based logging, with two steps before it: create the target directory and run `set -o pipefail`. Without the directory, `tee` cannot open the log, and a good download is reported as failed. Without `pipefail`, the shell reports the exit status of `tee`, and a failed download looks like a success.
+yt-dlp creates the target directory itself, so a normal download needs no other tool. For batches, troubleshooting, or unstable networks, the skill also recommends `tee`-based logging. That command causes a permission prompt, because `mkdir` and `tee` are left out of `allowed-tools`: `tee` can write to any file. Two steps come before it: create the target directory and run `set -o pipefail`. Without the directory, `tee` cannot open the log, and a good download is reported as failed. Without `pipefail`, the shell reports the exit status of `tee`, and a failed download looks like a success.
 
 This is mature design because many yt-dlp problems are not failures to run the command at all. They are failures of repeatability and resilience:
 
@@ -189,6 +191,8 @@ The skill supports cookies and browser-session extraction, but it also sets very
 - cookies must never be described as a way to bypass paywalls, DRM, or geographic restrictions,
 - cookies are not recommended unless auth is plausibly required,
 - when auth is required but unavailable, the skill stops at a recommended command.
+
+The rule on geographic restrictions also needs a flag, because yt-dlp works around them by default. For some sites it sends a forged `X-Forwarded-For` header from the start, and for others it tries again with one after the site refuses the video. Probes do this too. Every documented command that names a URL therefore carries `--xff never`, and a test fails if one lacks it.
 
 This is important because yt-dlp guidance naturally risks drifting into technically possible but inappropriate assistance. `yt-dlp-downloader` preserves legitimate authenticated-access workflows while blocking abusive framing at the rule level.
 
@@ -340,9 +344,9 @@ The skill mainly produces commands, and a text-level test cannot tell a working 
 
 - **Parsing.** `scripts/extract_commands.py` takes every line that starts with `yt-dlp` out of the bash blocks, removes the URL, and passes the rest to the installed yt-dlp, whose option parser checks the flags, their values, and the `-f` expression without network access. Most selectors and sort values in `format-selection-guide.md` are shown without a full command, so `scripts/tests/test_format_expressions.py` checks them: a small grammar needs no yt-dlp and therefore also runs in CI, and where yt-dlp is installed, every expression must also select a format from a sample list.
 - **Option names.** Every long option must match a complete option name in `yt-dlp --help`. An abbreviation that works today is rejected, because it breaks as soon as another option shares the prefix.
-- **Behavior.** The single-video, resolution, audio, subtitle, playlist, merge-retry, and logging commands run on small media files generated locally, including a second request for the same video.
+- **Behavior.** The single-video, resolution, audio, subtitle, playlist, merge-retry, and logging commands run on small media files generated locally, including a second request for the same video. For live streams, only the file names are checked. A small local extractor that refuses a video by country shows that yt-dlp forges the header without `--xff never` and not with it.
 
-When yt-dlp or ffmpeg is missing, `scripts/run_regression.sh` does not claim a full pass: it exits 3 and says that command verification did not run. A full pass also has limits. It does not show that a command works on a live site or behaves the same on a newer yt-dlp, and the local runs do not cover SponsorBlock, cookies, or live streams. For facts that change between releases, such as the minimum JS runtime versions and the sites that support `--live-from-start`, the docs name the place to re-check them, because both had already gone out of date once.
+When yt-dlp or ffmpeg is missing, `scripts/run_regression.sh` does not claim a full pass: it exits 3 and says that command verification did not run. A full pass also has limits. It does not show that a command works on a live site or behaves the same on a newer yt-dlp, and the local runs do not cover SponsorBlock, cookies, or recording a live stream. For facts that change between releases, such as the minimum JS runtime versions and the sites that support `--live-from-start`, the docs name the place to re-check them, because both had already gone out of date once.
 
 ## 5. Problems This Design Solves
 

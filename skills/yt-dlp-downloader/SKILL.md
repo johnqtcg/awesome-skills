@@ -69,7 +69,7 @@ yt-dlp --version
 ffmpeg -version
 ```
 
-**ffmpeg is required** when: merging video+audio (`-f bv*+ba`), embedding subtitles (`--embed-subs`), extracting audio (`-x`), embedding thumbnails (`--embed-thumbnail`), or using `--merge-output-format`.
+**ffmpeg is required** when: merging video+audio (`-f bv*+ba`), embedding subtitles (`--embed-subs`), extracting audio (`-x`), or embedding thumbnails (`--embed-thumbnail`). `--merge-output-format` alone does not need it: it only names the container for a merge, and with a format that already contains both (`-f b`) it does nothing.
 
 **yt-dlp-ejs + JS runtime**: Full YouTube support requires `yt-dlp-ejs` and a
 JavaScript runtime. Runtimes are tried in priority order **deno > node > quickjs >
@@ -126,11 +126,11 @@ Do not guess format availability. Run a probe first when any of these apply:
 
 | Condition | Probe Command |
 |-----------|--------------|
-| Specific resolution/codec/format requested | `yt-dlp -F "<url>"` |
-| Subtitle language availability unknown | `yt-dlp --list-subs "<url>"` |
-| Playlist scope unclear or very large | `yt-dlp --flat-playlist --print "%(playlist_index)s %(title)s" "<url>"` |
-| URL may require auth or redirect | `yt-dlp --simulate --skip-download "<url>"` |
-| Site often changes formats | `yt-dlp -F "<url>"` |
+| Specific resolution/codec/format requested | `yt-dlp --xff never -F "<url>"` |
+| Subtitle language availability unknown | `yt-dlp --xff never --list-subs "<url>"` |
+| Playlist scope unclear or very large | `yt-dlp --xff never --flat-playlist --print "%(playlist_index)s %(title)s" "<url>"` |
+| URL may require auth or redirect | `yt-dlp --xff never --simulate --skip-download "<url>"` |
+| Site often changes formats | `yt-dlp --xff never -F "<url>"` |
 
 **Skip** the probe only for simple, public, single-video downloads where default best quality is acceptable.
 
@@ -141,6 +141,9 @@ Do not guess format availability. Run a probe first when any of these apply:
 - **Never** ask the user to paste cookie contents into chat
 - **Never** describe cookies as a way to bypass paywalls or DRM
 - **Never** help circumvent geographic restrictions on copyrighted content
+- yt-dlp tries that by default: it sends a forged `X-Forwarded-For` header, for some sites
+  from the start and for others after they refuse the video. So every command that names a
+  URL, probes included, carries `--xff never`
 - If auth is required but unavailable, stop at the command recommendation
 
 ### 6) Execution Mode Gate
@@ -185,6 +188,7 @@ Apply these unless the user requests otherwise:
 ```bash
 --continue
 --no-overwrites
+--xff never
 --retries 10 --fragment-retries 10
 -o "<dir>/%(title).180B [%(id)s].%(ext)s"
 ```
@@ -199,11 +203,16 @@ Apply these unless the user requests otherwise:
 - **`B` in `.180B` counts bytes.** `.200s` counts characters, and 200 Chinese
   characters are 600 bytes, over the usual 255-byte file name limit on Linux.
 
-When logging is useful (batch, troubleshooting, unstable network), tee the output, but
-create `<dir>` and set `pipefail` first. Without the directory, `tee` cannot open the log
-and a good download is reported as failed. Without `pipefail`, the shell reports **tee's**
-exit status and a failed download looks like a success. Both contradict the Execution
-Integrity Gate:
+A normal download needs neither `mkdir` nor a log file: yt-dlp creates `<dir>` itself, and
+its output is in the result of the command. When a log file is useful (batch,
+troubleshooting, unstable network), use the command below and expect a permission prompt:
+`mkdir` and `tee` are left out of `allowed-tools` on purpose, because `tee` can write to any
+file.
+
+Create `<dir>` and set `pipefail` first. The shell opens the log before yt-dlp starts, so
+without the directory `tee` cannot open it and a good download is reported as failed.
+Without `pipefail`, the shell reports **tee's** exit status and a failed download looks like
+a success. Both contradict the Execution Integrity Gate:
 
 ```bash
 mkdir -p "<dir>"
@@ -219,7 +228,7 @@ mkdir -p "<dir>"
 yt-dlp ... > "<dir>/yt-dlp.log" 2>&1
 ```
 
-To record only the final paths, use yt-dlp's own sink:
+To record only the final paths, use yt-dlp's own sink, which needs neither of them:
 `--print-to-file "after_move:%(filepath)s" "<dir>/yt-dlp.log"`. Without `after_move:`
 it writes `NA`, because the path is not known before the download. The list also
 contains files that yt-dlp kept instead of downloading.
@@ -231,13 +240,13 @@ For the full set of 9 anti-examples, read `references/anti-examples.md`. The fou
 1. **Guessing format availability without probing** — formats change per site and per video. Probe first.
    ```
    BAD:  yt-dlp -f 137+140 "<url>"  (assuming format IDs exist)
-   GOOD: yt-dlp -F "<url>"  →  then pick from actual list
+   GOOD: yt-dlp --xff never -F "<url>"  →  then pick from actual list
    ```
 
 3. **Omitting `--no-playlist` for single-video watch URLs** — YouTube watch URLs can trigger full playlist download.
    ```
    BAD:  yt-dlp -f "bv*+ba/b" "https://youtube.com/watch?v=xxx&list=yyy"
-   GOOD: yt-dlp --no-playlist -f "bv*+ba/b" "https://youtube.com/watch?v=xxx&list=yyy"
+   GOOD: yt-dlp --xff never --no-playlist -f "bv*+ba/b" "https://youtube.com/watch?v=xxx&list=yyy"
    ```
 
 5. **Claiming download success without running the command** — if you did not execute it, say so.
@@ -286,7 +295,7 @@ nothing:
 
 ```bash
 yt-dlp --no-playlist -f "bv*+ba/b" --merge-output-format mp4 \
-  --continue --no-overwrites --retries 10 --fragment-retries 10 \
+  --continue --no-overwrites --xff never --retries 10 --fragment-retries 10 \
   -o "<dir>/%(title).180B [%(id)s].%(ext)s" "<url>"
 ```
 

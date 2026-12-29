@@ -2,7 +2,9 @@
   "template_section": "7) Live Stream Download",
   "required_flags": [
     "--live-from-start",
-    "--no-playlist"
+    "--no-playlist",
+    "[%(id)s] from-start.",
+    "--xff never"
   ],
   "forbidden_flags": [
     "--wait-for-video"

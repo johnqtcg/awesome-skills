@@ -3,7 +3,8 @@
   "required_flags": [
     "--yes-playlist",
     "--download-archive",
-    "%(playlist_index)"
+    "%(playlist_index)",
+    "--xff never"
   ],
   "forbidden_flags": [
     "--no-playlist"

@@ -130,7 +130,7 @@ Default to the conservative set unless the user's phrasing clearly implies remov
 
 Use `--live-from-start` for ongoing live streams when the user wants the complete recording from the beginning. This is experimental and works on a few sites only; `scenario-templates.md § 7` lists them.
 
-Default behavior (without `--live-from-start`) records from the current position.
+Default behavior (without `--live-from-start`) records from the current position. The two need different file names; see the same section.
 
 Use `--wait-for-video 30` for scheduled premieres/streams that haven't started yet.
 

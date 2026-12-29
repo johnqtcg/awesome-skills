@@ -10,7 +10,7 @@ These examples show the expected answer shape. Keep the final response compact.
 - **Final command**:
   ```bash
   yt-dlp --no-playlist -f "bv*+ba/b" --merge-output-format mp4 \
-    --continue --no-overwrites --retries 10 --fragment-retries 10 \
+    --continue --no-overwrites --xff never --retries 10 --fragment-retries 10 \
     -o "~/Downloads/video/%(title).180B [%(id)s].%(ext)s" "<url>"
   ```
 - **Execution status**: Not run in this environment
@@ -23,13 +23,13 @@ These examples show the expected answer shape. Keep the final response compact.
 - **Inputs**: specific resolution requested
 - **Probe**:
   ```bash
-  yt-dlp -F "<url>"
+  yt-dlp --xff never -F "<url>"
   ```
 - **Final command**:
   ```bash
   yt-dlp --no-playlist -f "bv*[height<=1080]+ba/b[height<=1080]" \
     --merge-output-format mp4 \
-    --continue --no-overwrites --retries 10 --fragment-retries 10 \
+    --continue --no-overwrites --xff never --retries 10 --fragment-retries 10 \
     -o "<dir>/%(title).180B [%(id)s] %(height)sp.%(ext)s" "<url>"
   ```
 - **Execution status**: Not run in this environment
@@ -42,13 +42,13 @@ These examples show the expected answer shape. Keep the final response compact.
 - **Inputs**: authenticated Chrome session available
 - **Probe**:
   ```bash
-  yt-dlp --simulate --skip-download --cookies-from-browser chrome "<url>"
+  yt-dlp --xff never --simulate --skip-download --cookies-from-browser chrome "<url>"
   ```
 - **Final command**:
   ```bash
   yt-dlp --cookies-from-browser chrome --no-playlist \
     -f "bv*+ba/b" --merge-output-format mp4 \
-    --continue --no-overwrites --retries 10 --fragment-retries 10 \
+    --continue --no-overwrites --xff never --retries 10 --fragment-retries 10 \
     -o "<dir>/%(title).180B [%(id)s].%(ext)s" "<url>"
   ```
 - **Execution status**: Not run in this environment — run only after the probe succeeds
@@ -64,7 +64,7 @@ These examples show the expected answer shape. Keep the final response compact.
   ```bash
   yt-dlp --no-playlist -x --audio-format mp3 --audio-quality 0 \
     --embed-metadata --embed-thumbnail \
-    --continue --no-overwrites --retries 10 --fragment-retries 10 \
+    --continue --no-overwrites --xff never --retries 10 --fragment-retries 10 \
     -o "~/Music/%(title).180B [%(id)s] audio.%(ext)s" "<url>"
   ```
 - **Execution status**: Not run in this environment
@@ -77,15 +77,15 @@ These examples show the expected answer shape. Keep the final response compact.
 - **Inputs**: playlist URL, wants zh-Hans subtitles embedded
 - **Probe**:
   ```bash
-  yt-dlp --flat-playlist --print "%(playlist_index)s %(title)s" "<playlist_url>"
-  yt-dlp --list-subs "<first_video_url>"
+  yt-dlp --xff never --flat-playlist --print "%(playlist_index)s %(title)s" "<playlist_url>"
+  yt-dlp --xff never --list-subs "<first_video_url>"
   ```
 - **Final command** (after confirming zh-Hans available):
   ```bash
   yt-dlp --yes-playlist -f "bv*+ba/b" --merge-output-format mp4 \
     --embed-subs --sub-langs "zh-Hans" --sub-format vtt \
     --download-archive "<dir>/.yt-dlp-archive.txt" \
-    --continue --no-overwrites --retries 10 --fragment-retries 10 \
+    --continue --no-overwrites --xff never --retries 10 --fragment-retries 10 \
     -o "<dir>/%(playlist_title).120B/%(playlist_index)05d - %(title).180B [%(id)s].%(ext)s" \
     "<playlist_url>"
   ```
@@ -102,7 +102,7 @@ These examples show the expected answer shape. Keep the final response compact.
   ```bash
   yt-dlp --no-playlist -f "bv*+ba/b" --merge-output-format mp4 \
     --sponsorblock-remove sponsor,selfpromo,interaction \
-    --continue --no-overwrites --retries 10 --fragment-retries 10 \
+    --continue --no-overwrites --xff never --retries 10 --fragment-retries 10 \
     -o "<dir>/%(title).180B [%(id)s] no-sponsors.%(ext)s" "<url>"
   ```
 - **Execution status**: Not run in this environment

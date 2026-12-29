@@ -2,7 +2,8 @@
   "template_section": "5) Download With Embedded Subtitles",
   "required_flags": [
     "--embed-subs",
-    "--sub-langs"
+    "--sub-langs",
+    "--xff never"
   ],
   "forbidden_flags": [
     "--write-subs"

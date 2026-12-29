@@ -98,8 +98,8 @@ class TestMandatoryGates(unittest.TestCase):
         self.assertIn("yt-dlp-ejs", self.text)
 
     def test_probe_commands_listed(self):
-        for cmd in ['yt-dlp -F', 'yt-dlp --list-subs', 'yt-dlp --simulate']:
-            self.assertIn(cmd, self.text)
+        for probe in ('-F', '--list-subs', '--simulate'):
+            self.assertIn(f'yt-dlp --xff never {probe} ', self.text)
 
     def test_auth_safety_rules(self):
         self.assertIn("Never", self.text)
