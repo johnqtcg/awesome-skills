@@ -86,7 +86,8 @@ _TRANSFORM_TEST = textwrap.dedent(
     }
 
     // Killer case: count preservation AND last-element identity.
-    // If either assertion is removed, the dropped-tail bug can escape detection.
+    // Kill check: with the dropped tail injected this test must fail. Either assertion
+    // alone catches it, so neither is indispensable for this defect.
     func TestExtractIDs_Killer(t *testing.T) {
     \titems := inputItems()
     \tgot := ExtractIDs(items)
@@ -732,10 +733,11 @@ class BehavioralKillerTests(unittest.TestCase):
         self.assertRegex(lines[0], r"/target\.go:4\.\d+,6\.\d+$")
 
     # 14. The same command on the merged `-coverpkg` profile SKILL.md recommends for
-    #     multi-package runs. Every block appears once per test binary there, and the
-    #     binary of a package with no tests of its own reports 0 for code another
-    #     package's tests fully exercise. Reading single records listed all three blocks
-    #     of a 100%-covered function as never executed.
+    #     multi-package runs. A block is listed once per test binary there. A package
+    #     without tests has no test binary; `go test` writes one more record for each of
+    #     its blocks, always 0, even when another package's tests fully exercise them.
+    #     Reading single records listed all three blocks of a 100%-covered function as
+    #     never executed.
     def test_uncovered_block_command_holds_on_a_merged_profile(self):
         root = self._module({
             "go.mod": "module covmerge\n\ngo 1.22\n",

@@ -37,10 +37,12 @@ This evaluation reviews the unit-test skill along two axes: **trigger accuracy**
 | Dimension | With Skill | Without Skill | Delta |
 |-----------|-----------|--------------|-------|
 | **Trigger accuracy** | 20/20 (100%) | — | Recall 10/10, Precision 10/10 |
-| **Assertion pass rate** | **34/34 (100%)** | 21/34 (61.6%) | **+38.4 pp** |
+| **Assertion pass rate** | **34/34 (100%)** | 21/34 (61.8%) | **+38.2 pp** |
 | **Functional coverage (core paths)** | Full | Full | No difference |
 | **Methodology output (hypothesis list / Killer Case / boundary checklist)** | **Full** | **Zero** | **Decisive difference** |
 | **Test organization (table-driven + t.Run)** | 3/3 | 0/3 | Skill consistently applied |
+
+> Correction (2026-12-29): the pass rate without the skill was given as 61.6% (+38.4 pp) here and in §3.2. That is the mean of the three scenario rates, (7/11 + 6/11 + 8/12) / 3; the count next to it, 21/34, is 61.8% (+38.2 pp).
 
 ---
 
@@ -124,20 +126,25 @@ Each scenario ran 1 with-skill + 1 without-skill subagent, 6 runs total.
 | Eval 1: resilience.Do | 11 | **11/11 (100%)** | 7/11 (63.6%) | +36.4% |
 | Eval 2: WorkerPool | 11 | **11/11 (100%)** | 6/11 (54.5%) | +45.5% |
 | Eval 3: Limiter | 12 | **12/12 (100%)** | 8/12 (66.7%) | +33.3% |
-| **Total** | **34** | **34/34 (100%)** | **21/34 (61.6%)** | **+38.4%** |
+| **Total** | **34** | **34/34 (100%)** | **21/34 (61.8%)** | **+38.2%** |
+
+> Correction (2026-12-29): the total row said 61.6% and +38.4%, the mean of the three scenario rates.
 
 ### 3.3 Per-Item Comparison: Which Assertions Drove the Gap?
 
-The 13 assertions that Without-skill failed across all 3 scenarios fall into 4 methodology dimensions:
+Without-skill failed 13 assertions across all 3 scenarios. 12 of them fall into 4 methodology dimensions; the last one is about what the tests check:
 
 | Failure type | Count | Failed assertions |
 |--------------|-------|-------------------|
 | **Failure Hypothesis List** | 3 | All 3 scenarios — no formal defect hypothesis table |
 | **Killer Cases** | 3 | All 3 scenarios — no named defect-hypothesis-driven killer cases |
 | **Table-driven + t.Run** | 3 | All 3 scenarios use separate TestXxx functions instead of subtest organization |
-| **Boundary Checklist** | 4 | All 3 scenarios missing + Eval 2 additionally missing goroutine leak discussion |
+| **Boundary Checklist** | 3 | All 3 scenarios missing |
+| **Goroutine leak detection** | 1 | Eval 2 — no goroutine leak discussion |
 
-**Key observation**: All 13 Without-skill failures are **methodology-level**, not functional coverage.
+**Key observation**: 12 of the 13 Without-skill failures are **methodology-level**, not functional coverage. The other one is Eval 2's goroutine leak detection.
+
+> Correction (2026-12-29): the goroutine leak assertion was counted under Boundary Checklist (4), and all 13 failures were called methodology-level here and in §8.3. The benchmark lists it as an assertion of its own (`bestpractice/images/unit-test-eval-bench-four.png`).
 
 ### 3.4 Functional Coverage Comparison
 
@@ -268,7 +275,7 @@ Core value by importance:
 
 ### 5.3 Skill Weaknesses
 
-1. **No functional coverage difference**: In all 3 scenarios, Without-skill covered the same core paths as With-skill (rate limit, circuit breaker, context cancel, concurrency). The skill’s differentiation is entirely at the methodology level, not "what to test".
+1. **No functional coverage difference**: In all 3 scenarios, Without-skill covered the same core paths as With-skill (rate limit, circuit breaker, context cancel, concurrency). The skill’s differentiation is at the methodology level (12 of the 13 failed assertions, §3.3), not "what to test".
 2. **Without-skill sometimes has more test cases**: Eval 1 Without-skill produced 17 separate test functions vs With-skill’s 12 subtests. More cases ≠ higher quality, but shows Without-skill is not "testing less".
 3. **Methodology output value depends on team**: Failure Hypothesis List and Killer Cases may be "helpful but not essential" for senior developers; more valuable for test newcomers or code review.
 4. **Limited evaluation scenarios**: Only 3 concurrency/design-pattern scenarios; no database ops, HTTP handlers, pure logic functions, etc.
@@ -368,8 +375,8 @@ test unreachable.
 ### 8.3 On finding 4: what the evidence does and does not support
 
 The review's substantive point stands and is worth stating plainly in this report: the
-A/B in §3 shows all 13 of Without-skill's failed assertions were **methodology-level**,
-with identical core-path coverage (§3.4). That supports "more auditable, more consistently
+A/B in §3 shows 12 of Without-skill's 13 failed assertions were **methodology-level** (the
+other is Eval 2's goroutine leak detection), with identical core-path coverage (§3.4). That supports "more auditable, more consistently
 organised output". It does **not** establish a higher defect-detection rate — no
 experiment here measured defects found. §5.1's "value map" and §6's weighted score should
 be read with that boundary in mind.

@@ -6,7 +6,7 @@ This grades an actual **skill-driven model response**, not the skill document.
 
 `test_llm_skill_eval.py` ships a `grade(output, fixture)` function and a
 `GraderSelfTest` that proves the grader discriminates: it must PASS `good.md`
-and FAIL `bad.md`. The grader scores four dimensions:
+and FAIL `bad.md`. The grader scores these dimensions:
 
 1. **Mode** — the response declares the expected `Light/Standard/Strict`.
 2. **Hypotheses** — real defect hypotheses (keyword coverage).
@@ -19,10 +19,13 @@ and FAIL `bad.md`. The grader scores four dimensions:
    values in range, and is internally consistent.
 5. **Report vs. code** — the claimed case count equals the cases `go test -v`
    ran, and every hypothesis the fixture declares has a case that reached a
-   **verdict** (a `t.Skip()`ped case is discovered, not verified).
+   **verdict** (a `t.Skip()`ped case is discovered, not verified). When the JSON
+   calls the coverage gate met below the gate, `coverage.unreachable` must list
+   **every** block of the gated code that the emitted test never ran, as the coverage
+   profile of that run shows them; one entry does not excuse the rest.
 
-Dimensions 1, 2 and 4 need no toolchain. Dimension 3 needs `go` and skips cleanly
-without it.
+Dimensions 3 and 5 run the emitted test, so they need `go` and skip cleanly without
+it. The others need no toolchain.
 
 ### Three outcomes, not two (why a broken response is not a skip)
 
@@ -130,6 +133,11 @@ anti-vacuity floor: renaming the fixture to `service_mapping.bak` to "delete" it
 count at 2, so the floor test passed and the mutation was killed by an unrelated
 `FileNotFoundError` — a kill credited to the wrong guard. The mutation had to be redone
 by moving the directory out of `llm_eval/` entirely.
+
+**`target` names the function under test**, `Func` or `Receiver.Method`, as `sut.go`
+declares it. The live prompt asks for tests of it, and its lines decide which missed blocks
+a report below the coverage gate has to list. `validate_fixture` rejects a target that
+`sut.go` does not have.
 
 **`hypotheses` is the centre of the fixture.** One entry per hypothesis, each carrying
 everything needed to decide whether it is really covered:

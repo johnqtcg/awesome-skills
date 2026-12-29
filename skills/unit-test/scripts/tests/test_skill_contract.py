@@ -34,6 +34,24 @@ class UnitTestSkillContractTests(unittest.TestCase):
         self.assertIn("Incremental mode", skill)
         self.assertIn("Incremental mode: full scorecard skipped", skill)
 
+    def test_one_place_says_which_scorecard_ends_a_response(self) -> None:
+        """§ Output Expectations asked every Standard and Strict response for the 13 items,
+        while § Auto Scorecard lets an incremental one skip them. The applicability list
+        decides; it has to leave no response with two scorecards or without a verdict."""
+        skill = SKILL_MD.read_text()
+        output = md_section(skill, "Output Expectations").split("\n### ")[0]
+        self.assertIn("§Auto Scorecard *Applicability* says which one", output)
+        self.assertNotRegex(output, r"13[- ]item|X/13")
+
+        rules = md_section(skill, "Auto Scorecard (13 Checks)").splitlines()
+        full = next(l for l in rules if "Full 13-check scorecard mandatory." in l)
+        self.assertIn("outside Incremental mode", full)
+        both = next(l for l in rules if "Both incremental variants" in l)
+        self.assertIn("PASS when every scored item is PASS", both)
+        # The reduced list is for code that has tests; a first test file gets all 13 items.
+        self.assertIn("A target without any test takes the full workflow",
+                      md_section(skill, "Incremental Mode (Fix / Add Tests)"))
+
     def test_scorecard_boundary_for_light_mode(self) -> None:
         skill = SKILL_MD.read_text()
         self.assertIn("Light mode: standard scorecard not applicable", skill)
@@ -442,6 +460,17 @@ class UnitTestSkillContractTests(unittest.TestCase):
         self.assertNotIn("Any count", mode_section)
         self.assertIn("> 8 targets", mode_section)
 
+    def test_target_count_decides_neither_light_nor_strict(self) -> None:
+        """"ALL Light criteria must be met" included the first row, Target count, while the
+        note below said ten trivial functions may stay in Light. Both rules now name the
+        rows *below* the count, so the count has to stay the first row."""
+        section = md_section(SKILL_MD.read_text(), "Mode Selection")
+        self.assertEqual("Target count", md_table(section)[0][0])
+        for mode in ("Light", "Strict"):
+            with self.subTest(mode=mode):
+                rule = next(l for l in section.splitlines() if l.startswith(f"- **{mode}**"))
+                self.assertRegex(rule, r"\*risk\* criteri(a|on) \(the rows \*\*below\*\* Target count")
+
     # --- Fix: Invariant pattern triggers mode promotion ---
 
     def test_invariant_pattern_in_mode_selection(self) -> None:
@@ -452,6 +481,20 @@ class UnitTestSkillContractTests(unittest.TestCase):
         self.assertIn("roundtrip", mode_section.lower())
         self.assertIn("commutativity", mode_section.lower())
         self.assertIn("parse validity", mode_section.lower())
+
+    def test_invariant_patterns_are_the_same_in_every_list(self) -> None:
+        """The patterns stand in three places: the Mode Selection row that promotes a target
+        out of Light, § When to Recommend, and the reference. Monotonicity was only in the
+        reference, so a scoring or pricing function stayed in Light."""
+        skill = SKILL_MD.read_text()
+        ref = (REFERENCE_DIR / "property-based-testing.md").read_text()
+        reference = {r[0].lower() for r in md_table(md_section(ref, "Trigger Patterns"))}
+        self.assertEqual(
+            reference, {r[0].lower() for r in md_table(md_section(skill, "When to Recommend"))})
+        row = next(r for r in md_table(md_section(skill, "Mode Selection"))
+                   if r[0] == "Invariant patterns")
+        promoting = re.search(r"\(([^)]*)\)", row[2]).group(1).split(",")
+        self.assertEqual(reference, {p.strip().replace("domain-level ", "") for p in promoting})
 
     def test_light_mode_auto_promotes_on_invariant(self) -> None:
         skill = SKILL_MD.read_text()
@@ -521,7 +564,7 @@ class UnitTestSkillContractTests(unittest.TestCase):
         # And the destination is mode-aware for both target kinds.
         applicability = skill[skill.index("## Auto Scorecard"):]
         self.assertIn("Incremental mode (Standard/Strict targets)", applicability)
-        self.assertIn("items 5, 7, 8, 11", applicability)
+        self.assertIn("items 5, 7, 8, 11 and 13", applicability)
         self.assertIn("Incremental mode (Light targets)", applicability)
         self.assertIn("items L3, L5, L7 only", applicability)
 
@@ -1465,12 +1508,27 @@ class CoverageGateScopeTests(unittest.TestCase):
 
     def test_incremental_variants_agree_on_coverage(self):
         rules = md_section(self.skill, "Auto Scorecard (13 Checks)")
-        self.assertIn("items 5, 7, 8, 11, plus 13 when the task adds tests", rules)
+        self.assertIn("items 5, 7, 8, 11 and 13 when the task adds tests, item 5 alone when it "
+                      "only fixes a test", rules)
         self.assertIn("items L3, L5, L7 only, L7 when the task adds tests", rules)
-        self.assertIn("A fix-only task scores no coverage item", rules)
+        # Item 11 cannot be N/A, so a fixed test without a killer case failed every time.
+        self.assertIn("A fix-only task adds no tests, so the items about new cases and coverage "
+                      "are not scored", rules)
         # The generic waiver contradicted L7's restricted N/A conditions.
         self.assertNotIn("PASS when all 3 items are PASS or N/A with rationale", rules)
         self.assertIn("L7: only the restricted coverage conditions", rules)
+
+    def test_only_the_policy_assigns_a_scope(self):
+        """Coverage recovery is an incremental flow and package scope, but § Auto Scorecard
+        gated every incremental task on the targets that gained tests. The flow and the
+        scorecard now point at the policy and name no scope themselves."""
+        rules = md_section(self.skill, "Auto Scorecard (13 Checks)")
+        scorecard = next(l for l in rules.splitlines() if "Both incremental variants" in l)
+        recovery = md_section(self.skill, "Coverage recovery:")
+        for name, text in (("scorecard", scorecard), ("recovery flow", recovery)):
+            with self.subTest(place=name):
+                self.assertIn("§Coverage Gate Policy", text)
+                self.assertNotRegex(text, r"package (total|scope)|gate coverage on")
 
     def test_scope_reaches_config_and_json(self):
         config = md_section(self.skill, "Repository Config (Optional)")
@@ -1550,6 +1608,24 @@ class UnrunnableEnvironmentTests(unittest.TestCase):
     def test_json_example_carries_the_measured_flag(self):
         doc = json.loads(re.search(r"```json\s*\n(.*?)```", self.skill, re.S).group(1))
         self.assertIs(True, doc["coverage"]["measured"])
+
+
+class CoverageMatrixTests(unittest.TestCase):
+    """COVERAGE.md maps rules to tests by name. Renamed and deleted tests kept their old
+    names there, and whole test classes were never listed."""
+
+    def test_the_matrix_names_the_tests_that_exist(self):
+        tests_dir = SKILL_DIR / "scripts" / "tests"
+        matrix = (tests_dir / "COVERAGE.md").read_text(encoding="utf-8")
+        files = sorted(tests_dir.glob("test_*.py"))
+        source = "\n".join(p.read_text(encoding="utf-8") for p in files)
+        named = set(re.findall(r"`(test_\w+)`", matrix))
+        self.assertGreater(len(named), 50, "found almost no test names; the check is moot")
+        self.assertEqual(set(), named - set(re.findall(r"^    def (test_\w+)", source, re.M)),
+                         "COVERAGE.md names tests that do not exist")
+        classes = set(re.findall(r"^class (\w+)\(unittest\.TestCase\)", source, re.M))
+        self.assertEqual(set(), {c for c in classes if not re.search(rf"\b{c}\b", matrix)},
+                         "COVERAGE.md does not mention these test classes")
 
 
 class SkipDecoratorPlacementTests(unittest.TestCase):

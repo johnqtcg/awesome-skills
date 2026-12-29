@@ -4,12 +4,15 @@ Maps each core rule/section in SKILL.md to its golden fixture and contract test,
 
 ## Contract Tests (`test_skill_contract.py`)
 
+This table is `UnitTestSkillContractTests`. The other classes of the file pin later fixes and
+have their own sections below.
+
 | Rule / Section | Test | Status |
 |----------------|------|--------|
 | Frontmatter name | `test_skill_name_is_valid` | ✅ |
 | Coverage threshold 80% | `test_coverage_threshold_consistent_at_80` | ✅ |
-| Assertion style adaptive | `test_default_prompt_is_assertion_style_adaptive` | ✅ |
 | Scorecard incremental mode | `test_scorecard_boundary_for_incremental_mode` | ✅ |
+| One place says which scorecard applies | `test_one_place_says_which_scorecard_ends_a_response` | ✅ |
 | Scorecard Light mode | `test_scorecard_boundary_for_light_mode` | ✅ |
 | Repository config | `test_repo_config_section_and_example_exist` | ✅ |
 | Killer Case definition | `test_killer_case_definition_section_exists` | ✅ |
@@ -34,7 +37,7 @@ Maps each core rule/section in SKILL.md to its golden fixture and contract test,
 | Output includes mode | `test_output_expectations_include_mode` | ✅ |
 | Light mode output reduction | `test_light_mode_output_reduction` | ✅ |
 | Scorecard weight tiers | `test_scorecard_has_weight_tiers`, `test_scorecard_critical_items` | ✅ |
-| SKILL.md line budget (≤ 510; 500 → 520 in round 5, back to 510 in round 7, see the test's comment) | `test_skill_md_stays_within_line_budget` | ✅ |
+| SKILL.md line budget (≤ 510; 500 → 520 in round 5, back to 510 in round 7, see the test's comment) | `test_skill_md_stays_within_line_budget`, `test_the_line_budget_still_constrains_the_file`, `test_coverage_md_states_the_budget_the_test_enforces` | ✅ |
 | boundary-scorecard.md reference exists | `test_boundary_scorecard_reference_exists` | ✅ |
 | boundary-scorecard.md PASS criteria | `test_boundary_scorecard_has_pass_criteria` | ✅ |
 | Shuffle guidance | `test_shuffle_guidance_exists` | ✅ |
@@ -55,25 +58,28 @@ Maps each core rule/section in SKILL.md to its golden fixture and contract test,
 | Property-Based Testing mode applicability | `test_property_based_testing_mode_applicability` | ✅ |
 | Property-Based Testing reference file | `test_property_based_testing_reference_exists` | ✅ |
 | JSON summary gated to Standard+Strict | `test_json_summary_gated_to_standard_strict` | ✅ |
-| Scorecard Light mode | `test_scorecard_boundary_for_light_mode` | ✅ |
 | Config mode key documented | `test_config_mode_key_documented` | ✅ |
 | Config mode is floor not override | `test_config_mode_is_floor_not_override` | ✅ |
 | Config example has mode key | `test_config_example_has_mode_key` | ✅ |
 | Workflow step 6 mode-aware budget | `test_workflow_step_six_mode_aware_budget` | ✅ |
 | Strict target count not universal | `test_strict_target_count_is_not_universal` | ✅ |
+| Target count decides neither Light nor Strict | `test_target_count_decides_neither_light_nor_strict` | ✅ |
+| Collection transforms excluded from Light | `test_collection_transforms_excluded_from_light`, `test_light_description_excludes_collection_transforms` | ✅ |
 | Invariant pattern in mode selection | `test_invariant_pattern_in_mode_selection` | ✅ |
+| Invariant patterns the same in all three lists | `test_invariant_patterns_are_the_same_in_every_list` | ✅ |
 | Light mode auto-promotes on invariant | `test_light_mode_auto_promotes_on_invariant` | ✅ |
 | Workflow step 12 gated | `test_workflow_step_twelve_gated` | ✅ |
 | Trivial commutativity excluded | `test_trivial_commutativity_excluded` | ✅ |
 | Light scorecard N/A handling | `test_light_scorecard_na_handling` | ✅ |
 | Incremental mode is mode-aware | `test_incremental_mode_is_mode_aware` | ✅ |
 | No force-Light config path in PBT | `test_no_force_light_config_path_in_pbt` | ✅ |
-| Mode-aware case budget (workflow) | `test_mode_aware_case_budget` | ✅ |
-| Workflow step 0 mode selection | `test_workflow_step_zero_mode_selection` | ✅ |
 | Config example comment matches floor | `test_config_example_comment_matches_floor_semantics` | ✅ |
 | Incremental add-tests flow mode-aware | `test_incremental_add_tests_flow_is_mode_aware` | ✅ |
 
 ## Golden Fixtures (`test_golden_scenarios.py`)
+
+`GoldenScenarioRuleCoverageTests` has one test per fixture: the rules the fixture names must be
+in SKILL.md or the references.
 
 ### Test Generation (should produce tests)
 
@@ -104,7 +110,8 @@ Maps each core rule/section in SKILL.md to its golden fixture and contract test,
 
 Every test above is a **documentation-contract** check — it asserts a rule
 *string* is present, not that the skill's advice actually works. This layer
-executes real Go to validate the skill's two headline claims on fixed fixtures:
+(`BehavioralKillerTests`) executes real Go to validate the skill's two headline claims on
+fixed fixtures:
 
 | Test | Proves |
 |------|--------|
@@ -118,6 +125,9 @@ executes real Go to validate the skill's two headline claims on fixed fixtures:
 | `test_synctest_turns_a_hang_into_a_deadlock_failure` | the documented claim that a dropped deadline plus an upstream waiting only on `ctx.Done()` fails with `deadlock: all goroutines in bubble are blocked` instead of hanging |
 | `test_injected_wait_example_runs_and_kills_a_flat_backoff` | the pre-1.25 injected-wait example runs as shipped and fails with `waits = [1s 1s], want [1s 2s]` on a flat backoff |
 | `test_uncovered_block_command_lists_only_the_missed_blocks` | the SKILL.md command for a target's never-executed blocks lists exactly the one missed block of `target.go` and nothing from other files |
+| `test_uncovered_block_command_holds_on_a_merged_profile` | the same command on a `-coverpkg` profile lists nothing for a function another package's tests cover fully, although the profile also holds zero records for its blocks |
+| `test_shipped_overlay_kill_recipe_fails_the_mutant_and_never_edits_the_source` | the shipped kill check runs as written: the mutant fails, the clean run passes, the source bytes are unchanged |
+| `test_shipped_overlay_necessity_recipe_replaces_the_test_file_too` | the shipped necessity check runs as written, with the mutant and the reduced test file both in the overlay |
 | `test_overlay_key_must_match_gos_view_of_the_path` | behind an explicit symlink, an overlay key from `$PWD` applies and one from `$(pwd -P)` is ignored without a word — the fourth fake-kill row |
 | `test_removing_an_assertion_can_still_leave_the_mutation_caught` | that **"kills the mutation" and "this assertion is indispensable" are different claims**: with the dropped-tail mutation applied, deleting the length assertion still fails — the identity assertion catches it. So the old mandatory "if this assertion is removed the bug escapes" statement was false for this very test |
 | `test_coverpkg_console_line_lies_while_the_profile_tells_the_truth` | runs the **shipped** § Multi-Package Coverage recipe on a 2-package module where `lib` has no `_test.go`: the console prints `covfix/lib coverage: 0.0%` while the merged profile reports `lib.Add` at 100%. Both halves are pinned, which is why "has no `_test.go`" is no longer an exclusion reason |
@@ -172,31 +182,6 @@ to § Multi-Package Coverage, so a mention elsewhere in SKILL.md cannot satisfy 
 | `test_old_exclude_because_zero_percent_rule_is_gone` | the reverted wording cannot come back |
 | `test_valid_exclusions_are_enumerated_by_reason` | exclusions are justified by reason (generated / `cmd/**` / out of scope / vendored) |
 
-### `KillerCaseVerificationGuardTests` — round-4 evidence fix
-
-"If this assertion is removed, the known bug can escape detection" is a claim about a
-defect that is *not in the code*. Nothing required running anything, so a hypothesis was
-reported in the grammar of a result. Round 4 gave it a `Verification: Verified` /
-`Verification: Unverified` label (defect injected, failure observed and quoted, or the
-reason it was not run).
-
-> **Superseded by round 5.** The whole sentence was retired — "kills the mutation" and
-> "this assertion is indispensable" are different claims (see the next section) — and the
-> surviving label was renamed to **`Kill: Verified` / `Kill: Unverified`**, so it names the
-> claim it actually carries. The round-7 guard
-> `test_retired_verification_label_cannot_return` keeps the old spelling off the shipped
-> surface; it is kept here only as history.
-
-| Guard | Pins |
-|-------|------|
-| `test_hard_rule_requires_a_verification_label` | the Hard Rules bullet demands one of the two labels |
-| `test_unverified_is_labelled_a_hypothesis_not_a_result` | the skill says plainly that unverified ≠ demonstrated |
-| `test_killer_case_definition_component_four_includes_verification` | component 4 of the definition carries the label |
-| `test_workflow_step_twelve_requires_execution` | step 12 says "by executing it", and requires the revert |
-| `test_output_expectations_report_the_verification_status` | the report format carries the status |
-| `test_reference_ships_a_verification_recipe` | `killer-case-patterns.md` § Verifying the Kill exists, reverts, and names the three fake-kill modes |
-| `test_scorecard_item_eleven_scores_the_label` | scorecard #11 scores the label; an honest `Unverified` still PASSES, an **unlabelled** claim FAILS |
-
 ### `KillLabelSweepTests` — every copy, not the cited one
 
 Round 4 fixed SKILL.md and left `bug-finding-techniques.md` shipping a second **report
@@ -213,13 +198,21 @@ three carry different obligations.
 
 ### `KillerCaseVerificationGuardTests` — round-4/5 evidence fix
 
+"If this assertion is removed, the known bug can escape detection" is a claim about a
+defect that is *not in the code*. Nothing required running anything, so a hypothesis was
+reported in the grammar of a result. Round 4 made the report carry a verification label.
+Round 5 retired the sentence — "kills the mutation" and "this assertion is indispensable" are
+different claims — and named the label after the claim it carries: `Kill: Verified` /
+`Kill: Unverified`. `test_retired_verification_label_cannot_return` keeps the round-4 spelling
+off the shipped surface.
+
 | Guard | Pins |
 |-------|------|
 | `test_hard_rule_requires_a_kill_label` | the Hard Rules bullet demands `Kill: Verified` / `Kill: Unverified` |
 | `test_unverified_kill_is_labelled_a_hypothesis_not_a_result` | the skill says plainly that unverified ≠ demonstrated |
 | `test_hard_rule_forbids_an_unchecked_necessity_claim` | the rule forbids the indispensability claim without its own check **and** explains the distinction |
 | `test_killer_case_definition_component_four_is_the_kill_check` | component 4 is the kill check; necessity is separate and optional |
-| `test_workflow_step_twelve_requires_execution` | step 12 says "by executing it" and requires the revert |
+| `test_workflow_step_twelve_requires_execution` | step 12 says "by executing it", injects the defect with `go test -overlay`, and asks for no revert, because the source file is never edited |
 | `test_output_expectations_report_the_kill_status` | the report format carries the kill status and gates the necessity claim |
 | `test_reference_separates_the_two_experiments` | § Verifying the Kill ships both procedures with **different conclusions**, says a still-failing test *refutes* necessity, and states that necessity is a property of an (assertion, defect) pair |
 | `test_scorecard_item_eleven_scores_the_kill_status` | scorecard #11 scores the kill status; an honest `Unverified` PASSES, an unlabelled claim FAILS, and a necessity claim is not required |
@@ -249,10 +242,12 @@ behavioral check — a Go test that compiles, PASSES on the correct source, and 
 on the mutation. `LiveSkillEval` installs the skill in a scratch module, invokes
 `/unit-test`, and grades the test file the model wrote through the same `grade()`, gated
 on `UNIT_TEST_SKILL_EVAL_CMD` (skipped otherwise). See `llm_eval/README.md`.
+`GraderSelfTest` proves that the grader passes the good exemplar and rejects each broken
+variant of it for the intended reason.
 
-Round 7 made this layer a **corpus** rather than a single case. `EveryFixtureDiscriminates
-Test` discovers every `llm_eval/*/meta.json` and requires each fixture's `good.md` to pass
-and its `bad.md` to fail, with a floor of 2 fixtures so an empty glob cannot read as
+Round 7 made this layer a **corpus** rather than a single case.
+`EveryFixtureDiscriminatesTest` discovers every `llm_eval/*/meta.json` and requires each
+fixture's `good.md` to pass and its `bad.md` to fail, with a floor of 2 fixtures so an empty glob cannot read as
 green; the live arm runs the same corpus. The second fixture, `service_mapping`, is a
 Service-interface target, which puts four techniques under execution that were previously
 only asserted as doc text: dependency-error **wrapping** (`%w` vs `%v` — the mutated error
@@ -287,7 +282,8 @@ block is now parsed and cross-checked by `grade_json_summary`, mutation-tested b
 | required sections/fields (from `meta.json`, incl. every `targets[]` entry) | a summary too thin to ingest |
 | `summary.score` is `N/M` and equals the sum of the tier counts | a score that contradicts its own scorecard |
 | `summary.pass` equals the tier verdict | `pass: true` with a Critical FAIL or a tier below minimum |
-| `coverage.met` equals `line_pct >= gate` | a met-gate claim the numbers refute |
+| `coverage.met` agrees with `line_pct` and `gate`; below the gate it may be true only with `coverage.unreachable` entries, each `file.go:line — reason` | a met-gate claim the numbers refute |
+| `coverage.measured: false` goes with `null` for `line_pct`, `met` and `summary.pass`; `true` goes with values | a number or a PASS for a run that measured nothing, a PENDING for one that did |
 | `race.clean` implies `race.executed` | a clean race result that was never run |
 | `summary.score` also appears in the prose | a report whose human and machine verdicts disagree |
 
@@ -342,6 +338,7 @@ nothing, both reproduced against the shipped exemplar:
 | each hypothesis's `case_pattern` matches a **verified** case | a `t.Skip()`ped case standing in as coverage |
 | any skip, unless the fixture allows it | a case reporting `--- SKIP` for a pure function |
 | each hypothesis's mutation is killed | a hypothesis stated in prose and unasserted in code |
+| below the gate, `coverage.unreachable` lists every block of the gated code that the emitted test never ran, read from that run's profile (`_grade_unreachable_blocks`; matching rules in `UnreachableListTests`, which need no Go) | one listed block that excuses other untested branches |
 
 `case_results` counts leaves only — a parent test containing subtests is a group,
 not a case. This is not semantic analysis; it compares things that already have to agree.
@@ -417,12 +414,12 @@ the agent *run*. Three defects, each reproduced before the fix:
 
 | Guard | Defect it pins |
 |---|---|
-| `ToolApprovalSurfaceTests` (3) | `allowed-tools` pre-approved `go test*`, `go build*`, `go vet*`, `go list*`, `git diff*`, `go tool cover*`, `sort *`. Reproduced: `go vet -vettool=<script>` and `go test -exec <script>` ran an arbitrary script (and `go test -exec` printed `ok` with no test run); `git diff --output=<file>` and `sort -o <file>` wrote arbitrary files. Only `dirname *` remains, by allow-list |
-| `KillCheckNeverEditsTheSourceTests` (3) + `test_shipped_overlay_*` (2, executed) | the kill check `cp`-ed the source to `/tmp`, mutated it in place and copied it back — an interrupted session ships the defect, and the sandbox refuses the `/tmp` backup. It now uses `go test -overlay`; the behavioral tests run the shipped recipe and assert the mutant fails, the clean run passes and the source bytes are unchanged. Both were mutation-checked: dropping `-overlay` fails both; dropping the test-file `Replace` entry fails the necessity test |
+| `ToolApprovalSurfaceTests` | `allowed-tools` pre-approved `go test*`, `go build*`, `go vet*`, `go list*`, `git diff*`, `go tool cover*`, `sort *`. Reproduced: `go vet -vettool=<script>` and `go test -exec <script>` ran an arbitrary script (and `go test -exec` printed `ok` with no test run); `git diff --output=<file>` and `sort -o <file>` wrote arbitrary files. No shell command is pre-approved now: the allow-list `SAFE_BASH_RULES` is empty. `test_edit_is_granted_wherever_write_is` pins the other direction: `Write` was granted without `Edit`, so an installed run could not add cases to an existing test file |
+| `KillCheckNeverEditsTheSourceTests` + the two executed `test_shipped_overlay_…` tests | the kill check `cp`-ed the source to `/tmp`, mutated it in place and copied it back — an interrupted session ships the defect, and the sandbox refuses the `/tmp` backup. It now uses `go test -overlay`; the behavioral tests run the shipped recipe and assert the mutant fails, the clean run passes and the source bytes are unchanged. Both were mutation-checked: dropping `-overlay` fails both; dropping the test-file `Replace` entry fails the necessity test |
 | `test_sandbox_build_cache_workaround_is_documented` | in Claude Code's sandbox the default build cache is unwritable (`go test` → `operation not permitted`); this skill's own harness set `GOCACHE` while SKILL.md told the agent nothing |
 
-Two tests pinned the old flow and were rewritten, not deleted: step 12 was required to say
-"revert", and the reference to say "Revert every mutation".
+Two tests pinned the old flow and were rewritten, not deleted: they required step 12 to say
+"revert" and the reference to say "Revert every mutation"; now step 12 must not.
 
 ## Round 9 — coverage scope, time, size (2026-12-04)
 
@@ -430,12 +427,11 @@ From a fresh review; each finding was reproduced or read from the shipped text f
 
 | Guard | Defect it pins |
 |---|---|
-| `CoverageGateScopeTests` (5) | the gate was the package total as a Critical item: good tests for one function in a package of untested code FAILED, and "add cases until the gate is met" led into code nobody asked about. Now each **test target** must reach the gate (package total reported); package scope only for package-wide tasks or `coverage.scope: package`. Light incremental scored coverage while Standard incremental did not, and its "N/A with rationale" contradicted L7's restricted N/A — both incremental variants now score coverage only when the task adds tests. Scope reaches the config example and the JSON (`coverage.scope`) |
+| `CoverageGateScopeTests` | the gate was the package total as a Critical item: good tests for one function in a package of untested code FAILED, and "add cases until the gate is met" led into code nobody asked about. Now each **test target** must reach the gate (package total reported); package scope only for package-wide tasks or `coverage.scope: package`. Light incremental scored coverage while Standard incremental did not, and its "N/A with rationale" contradicted L7's restricted N/A — both incremental variants now score coverage only when the task adds tests. Scope reaches the config example and the JSON (`coverage.scope`). § Coverage Gate Policy is the one place that assigns a scope (`test_only_the_policy_assigns_a_scope`) |
 | `test_rejects_an_unknown_coverage_scope`, `test_rejects_a_report_without_a_coverage_scope` | the grader checks the new field; both eval fixtures declare it |
-| `TimeDependentCodeGuideTests` (4) + 3 executed examples | "isolate time" had no technique behind it. `references/concurrency-testing.md` § Time-Dependent Code: `testing/synctest` (1.25; Go 1.24.0 had only the `GOEXPERIMENT` `Run` form — measured) and an injected wait below it; the version gate gained `t.Context` (1.24) and `testing/synctest` (1.25) |
+| `TimeDependentCodeGuideTests` + 3 executed examples | "isolate time" had no technique behind it. `references/concurrency-testing.md` § Time-Dependent Code: `testing/synctest` (1.25; Go 1.24.0 had only the `GOEXPERIMENT` `Run` form — measured) and an injected wait below it; the version gate gained `t.Context` (1.24) and `testing/synctest` (1.25) |
 | `test_an_ignored_overlay_is_named_as_a_fake_kill` + `test_overlay_key_must_match_gos_view_of_the_path` | found while writing this round's own overlay tests: go takes the directory from `$PWD` when valid, and silently ignores a key that is not its path for the file — the mutant never builds, the test passes, and check B would report a necessity that does not exist |
 | `test_pr_diff_scope_section_exists` (rewritten) | the PR-Diff section, used only in a CI/PR context, moved to `references/pr-diff-scoping.md` behind a pointer; `Bash(dirname *)` left `allowed-tools` because `dirname` only ever runs inside that pipeline, whose other stages ask anyway (`SAFE_BASH_RULES` is now empty) |
-
 | `RegressionEntryPointTests` | `run_regression.sh` ran a validator from `$HOME/.codex` whenever the file existed; without PyYAML there it exited at step 1 and no test ran. The external validator is now opt-in (`SKILL_CREATOR_VALIDATOR`); the suite checks the frontmatter. Seen failing against the old script |
 
 Every new guard was mutation-checked: 12 edits to SKILL.md, the references and the grader,
@@ -443,6 +439,16 @@ each applied exactly once in a scratch copy, each turned its test red (12/12).
 
 Kept on purpose: the per-mode case budget's three copies — round 7 chose to keep them and
 pins their agreement (`test_case_budget_is_the_same_number_in_all_three_places`).
+
+## First live run, and what it needed (2026-12-14)
+
+| Guard | Defect it pins |
+|---|---|
+| `UnrunnableEnvironmentTests` | with `go` denied, the model wrote "Scorecard: not scored" and no JSON. SKILL.md now says that both are still due, with the verdict `PENDING (not run)`, and the JSON can carry "not measured" |
+| `test_grade_rejects_a_scorecard_that_was_not_scored` | another run wrote "Scorecard: not computed", and the grader accepted it because the word was there; it now wants an `N/13` result |
+| `test_mode_is_declared_in_a_form_a_grader_can_read` | the model wrote "Standard mode", which the grader could not read |
+| `LiveHarnessWiringTests` | the live harness pasted SKILL.md into the prompt and listed the expected outputs; it now installs the skill and sends a one-line request |
+| `SkipDecoratorPlacementTests` | a helper inserted above a test class took the class's `skipIf`, and 16 tests crashed on a runner without Go |
 
 ## Coverage Summary
 
@@ -453,9 +459,9 @@ pins their agreement (`test_case_budget_is_the_same_number_in_all_three_places`)
 | Exclusions (negative) | 2 |
 | Target types covered (rule text) | 5/5 (Service, Function, Handler, CLI, Middleware) |
 | Target types covered (**executed** skill-output grading) | 2/5 (Function, Service) — round 7 lifted this from 1/5 |
-| Modes covered | 3/3 (Light 1, Standard 5, Strict 4+2 excl) |
+| Modes covered | 3/3 (Light 1, Standard 7, Strict 5) |
 | Skill-output eval fixtures | 2 (`slice_transform`, `service_mapping`) |
-| Reference files | 6 |
+| Reference documents (`references/*.md`) | 6 |
 
 Per-file test counts are deliberately **not** listed here. A hand-maintained total is
 a second copy of a number the suite already knows, and it goes stale on the next
@@ -466,11 +472,11 @@ python3 -m unittest discover -s scripts/tests -p 'test_*.py' -v   # names + tota
 ```
 
 **Runtime.** The suite is minutes, not seconds: every skill-output grading compiles and
-runs a Go module per hypothesis mutation, and round 7 added a second fixture with four of
-them. Expect roughly 4 minutes with a warm Go build cache and more without one. That is
-past the default timeout of a single agent shell call, so run it in the background or
-raise the timeout — and read the final `OK` / `FAILED` line, because a truncated
-transcript that stops mid-test looks exactly like a pass.
+runs a Go module per hypothesis mutation, each with its own empty build cache, and round 7
+added a second fixture with four of them. Expect roughly 4 minutes on an idle machine; a
+loaded one has taken 16. That is past the default timeout of a single agent shell call, so
+run it in the background or raise the timeout — and read the final `OK` / `FAILED` line,
+because a truncated transcript that stops mid-test looks exactly like a pass.
 
 ## Gap Analysis
 
@@ -478,13 +484,14 @@ When adding a new rule to SKILL.md or references:
 
 1. Add a golden fixture that exercises the rule.
 2. Add a contract test that verifies the rule text exists.
-3. Update this matrix.
+3. Update this matrix. `CoverageMatrixTests` fails when it names a test that does not exist or
+   leaves out a test class.
 
 ### Known Coverage Gaps (TODO for future fixtures)
 
 | Scenario | Category | Priority |
 |----------|----------|----------|
-| **Defect-seeded A/B**: whether the methodology raises real defect detection is still unmeasured. The 2026-03 A/B found all 13 without-skill failures were methodology-level with identical core-path coverage — i.e. no measured detection delta. This is the standing ceiling, and it is what "prioritize bug discovery over test volume" currently rests on | effect | **High** |
+| **Defect-seeded A/B**: no measurement shows that the methodology finds more bugs. The one comparison of defect detection (2026-09-19; its report is not in the repository) found both arms level on seeded bugs. The 2026-03 A/B measured reports, not detection: 12 of the 13 without-skill failures were methodology-level, with identical core-path coverage. So "prioritize bug discovery over test volume" has no measured support yet | effect | **High** |
 | Live LLM skill-output eval wired to a backend (grader + opt-in hook exist, and the live arm now runs every fixture; needs a CI-available model) | behavioral | Medium |
 | Skill-output fixtures for the remaining 3 target types (HTTP handler, CLI, middleware) and for Light and Strict modes — round 7 took this from 1 fixture to 2 | behavioral | Medium |
 | Skill-output fixtures for the untested defect shapes (nil-deref, context leak, concurrency) | behavioral | Medium |

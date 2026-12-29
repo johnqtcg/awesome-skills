@@ -14,9 +14,9 @@ Create and refine Go tests for this repository with table-driven cases and expli
 |---|---|
 | Quick tests for simple functions | Light mode — §Execution Modes |
 | Normal feature development | Standard mode (default) — §Execution Modes |
-| High-risk / release / concurrent code | Strict mode — §Execution Modes |
-| Fix or triage failing tests | §Test Execution Hardening |
-| Supplement coverage on existing code | §Coverage Gate Policy |
+| High-risk code: shared mutable state, security, complex error chains or state machines | Strict mode — §Execution Modes |
+| Fix or triage failing tests | §Incremental Mode — Fix failing test (order-dependent failures: §Test Execution Hardening) |
+| Supplement coverage on existing code | §Incremental Mode — Add tests / Coverage recovery (what the gate applies to: §Coverage Gate Policy) |
 | Know if a Killer Case is required | Standard + Strict modes: always required — §Killer Case |
 | Check Go version compatibility | §Go Version Gate |
 | Write a Killer Case | §Killer Case — Definition + load `references/killer-case-patterns.md` |
@@ -53,7 +53,7 @@ A **killer case** is a test case designed to catch a specific, named defect. It 
 A killer case is NOT just another edge case — it is explicitly tied to a defect hypothesis. If you cannot name the defect it catches, it is not a killer case.
 
 When writing a killer case and you need concrete Go patterns or templates:
-→ Load `references/killer-case-patterns.md` for 6 Go templates covering off-by-one, mapping loss, concurrency, nil-safety, boundary, and error-path defects.
+→ Load `references/killer-case-patterns.md` for Go templates: dropped last element, missing error fan-in, terminal branch that omits fields, map key collision, context cancellation not propagated, off-by-one in pagination/batching.
 
 ### Anti-examples (DO NOT write these tests)
 - Testing Go standard library behavior (e.g., json.Marshal serializes struct correctly)
@@ -74,7 +74,7 @@ When writing a killer case and you need concrete Go patterns or templates:
 - Coverage gate: **>= 80%** by default **for logic-heavy packages** (pure/domain/transform code).
 - **Gate scope = the code this task answers for.** By default every **test target** (the function or method under test) must reach the gate, read from its own line in `go tool cover -func=cover.out`. Report the package total beside it, but do not gate on it: a package carrying untested code nobody asked about would fail whatever the new tests' quality, and "add cases until 80%" would turn into testing code outside the task.
 - **Package scope** applies only when the task is package-wide — the user asks for package coverage, the Coverage-recovery flow, or `coverage.scope: package` in config. Then gate the package total (merged profile, below).
-- To see what a target still misses: `awk 'NR > 1 { hits[$1] += $NF } END { for (b in hits) if (hits[b] == 0) print b }' cover.out | grep '/target.go:'` lists its never-executed blocks. It sums each block's hits first: a `-coverpkg` profile repeats a block once per test binary, and the 0 from a binary that never calls it is not a miss.
+- To see what a target still misses: `awk 'NR > 1 { hits[$1] += $NF } END { for (b in hits) if (hits[b] == 0) print b }' cover.out | grep '/target.go:'` lists its never-executed blocks. It sums each block's hits first: a `-coverpkg` profile lists a block once per test binary, and once more with a 0 if its package has no tests, so a 0 beside a hit is not a miss.
 - **Unreachable blocks.** A target below the gate still meets it when every block it misses is unreachable from its inputs (the error return after `json.Marshal` of a struct of strings and ints). List each as `file.go:line — reason` in the report and in `coverage.unreachable`. Hard to reach is not unreachable: an error a fake dependency can return, a context you can cancel, an input you can build — write that case. One reachable miss keeps the gate failed.
 - For integration-heavy/IO-heavy packages (infra, clients, wiring, DB adapters):
   - Coverage may be lower (typical **60–80%**) **only with explicit rationale**.
@@ -166,13 +166,13 @@ Select mode **before** writing tests. Declare it at the start of output as `Mode
 | Security | Not security-sensitive | Any | Auth, crypto, input sanitization |
 | Context usage | Pass-through only | Any | Cancellation/deadline logic |
 | Collection transforms | No slice/map transforms (scalar I/O only) | Any | — |
-| Invariant patterns | None (trivial arithmetic commutativity like `Add(a,b)` does not count) | Non-trivial PBT trigger detected (roundtrip, idempotency, preservation, domain-level commutativity, parse validity) | — (use Standard) |
+| Invariant patterns | None (trivial arithmetic commutativity like `Add(a,b)` does not count) | Non-trivial PBT trigger detected (roundtrip, idempotency, preservation, domain-level commutativity, parse validity, monotonicity) | — (use Standard) |
 
-- **Light**: ALL Light criteria must be met. For simple pure functions with scalar I/O, utilities, type conversions. NOT for collection/slice/map transforms (these need the full boundary checklist to catch off-by-one and dropped-element bugs).
-- **Standard**: Default. Use when any Light criterion is violated but no Strict trigger fires.
+- **Light**: ALL Light *risk* criteria (the rows **below** Target count) must be met. For simple pure functions with scalar I/O, utilities, type conversions. NOT for collection/slice/map transforms (these need the full boundary checklist to catch off-by-one and dropped-element bugs).
+- **Standard**: Default. Use when any Light risk criterion is violated but no Strict trigger fires.
 - **Strict**: ANY Strict *risk* criterion (the rows **below** Target count — concurrency, dependencies, branching, security, context) triggers this mode. Target count alone does not. For concurrent, security-sensitive, or high-risk code.
 
-**Mode is risk-driven, not count-driven.** The `Target count` row is a *signal*, not a hard trigger: the actual Strict triggers are the risk rows (concurrency, complex error chains, security, state machines). Ten trivial getters/pure functions do NOT warrant Strict just for crossing `> 8 targets` — stay at Light/Standard and record the rationale. Promote on risk density (what could break silently), not on how many targets there are.
+**Mode is risk-driven, not count-driven.** The `Target count` row is a *signal*, not a hard trigger: it neither forces Strict nor rules out Light; the risk rows (concurrency, complex error chains, security, state machines) decide. Ten trivial getters/pure functions do NOT warrant Strict just for crossing `> 8 targets` — they stay in Light when every risk row says Light; record the rationale. Promote on risk density (what could break silently), not on how many targets there are.
 
 When in doubt, choose Standard.
 
@@ -193,6 +193,8 @@ When in doubt, choose Standard.
 | Scorecard | **Light (7 checks)** | Full (13 checks) | Full (13 checks) |
 | Property-based test guidance | N/A | Recommend if applicable | Required when pattern matches |
 | JSON Summary | Skip | Required | Required |
+
+Incremental mode uses a shorter scorecard, and a task that only fixes a test needs no coverage result and no new killer case: §Auto Scorecard *Applicability*.
 
 ### Light Boundary Check (5 items)
 
@@ -314,6 +316,7 @@ Property-based testing finds bugs that hand-picked boundary cases miss by verify
 | Preservation | `len(output) == len(input)` | transforms that must not drop/duplicate items |
 | Commutativity | `f(a,b) == f(b,a)` | set operations, merge functions |
 | Parse validity | valid input → no panic | parsers, validators |
+| Monotonicity | `a ≤ b → f(a) ≤ f(b)` | scoring, ranking, pricing functions |
 
 ### Quick Example (`testing/quick`)
 
@@ -356,7 +359,7 @@ For Light mode, use the Light Boundary Check (5 items) in Execution Modes.
 
 ## Incremental Mode (Fix / Add Tests)
 
-When the task is fixing failing tests or adding tests to existing code, use these simplified flows instead of the full workflow.
+When the task is fixing failing tests or adding tests to a target that already has some, use these simplified flows instead of the full workflow. A target without any test takes the full workflow, also when other code in the file or package is tested.
 
 ### Fix failing test:
 1. Read failing test and target code
@@ -376,7 +379,7 @@ When the task is fixing failing tests or adding tests to existing code, use thes
 1. Run `go test -coverprofile=before.out`
 2. Identify uncovered lines with `go tool cover -func=before.out`
 3. Write targeted cases for uncovered branches
-4. Verify coverage gate met
+4. Verify that the gate is met, with the scope that §Coverage Gate Policy gives this flow
 
 ## Workflow
 
@@ -402,12 +405,12 @@ When the task is fixing failing tests or adding tests to existing code, use thes
 
 - Do NOT claim `-race` or coverage results unless you actually ran the commands and observed output.
 - If you cannot run commands in the current environment, say so, and output the exact commands for the user to run plus what to look for.
-- **Not being able to run them does not cancel the scorecard or the JSON summary.** Score every item — `Kill: Unverified` passes item 11, an unrun `-race` is item 12 N/A, unmeasured coverage is item 13 N/A (c) — and output `Total: X/13`, but give the final result as `PENDING (not run)`: nothing was executed, so PASS would be a claim. JSON: `summary.pass: null`, `race.executed: false` with `clean: null`, `coverage.measured: false` with `line_pct` and `met` set to `null`.
+- **Not being able to run them does not cancel the scorecard or the JSON summary.** Score every item of the scorecard that applies — `Kill: Unverified` passes item 11, an unrun `-race` is item 12 N/A, unmeasured coverage is item 13 N/A (c) — and output the total, but give the final result as `PENDING (not run)`: nothing was executed, so PASS would be a claim. JSON: `summary.pass: null`, `race.executed: false` with `clean: null`, `coverage.measured: false` with `line_pct` and `met` set to `null`.
 - A **skipped** case is discovered, not verified. Never mark a boundary item `Covered`, a hypothesis addressed, or a killer case `Kill: Verified` on the strength of a case that reported `--- SKIP`. If a case genuinely must skip here, say which and report the item as a gap.
 
 ## Auto Scorecard (13 Checks)
 
-Score each item `PASS` / `FAIL` / `N/A (reason)`. Output `Total: X/13` and the final result: PASS, FAIL, or PENDING when the commands could not run (§Reporting Integrity).
+Score each item `PASS` / `FAIL` / `N/A (reason)`. Output `Total: X/13` (with a reduced scorecard, X of the scored items) and the final result: PASS, FAIL, or PENDING when the commands could not run (§Reporting Integrity).
 
 Each item has a weight tier that determines its impact on the final verdict:
 
@@ -420,16 +423,16 @@ Each item has a weight tier that determines its impact on the final verdict:
 Applicability:
 
 - **Light mode**: Use Light Scorecard (7 checks); state `Light mode: standard scorecard not applicable`.
-- **Standard/Strict mode**: Full 13-check scorecard mandatory.
-- **Incremental mode (Standard/Strict targets)**: Simplified scorecard (items 5, 7, 8, 11, plus 13 when the task adds tests); state `Incremental mode: full scorecard skipped`.
-- **Incremental mode (Light targets)**: Use Light Scorecard (items L3, L5, L7 only, L7 when the task adds tests); PASS when every scored item is PASS, or N/A under that item's own rule (L7: only the restricted coverage conditions); state `Incremental + Light mode: minimal scorecard`.
-- Both incremental variants gate coverage on the targets that gained tests. A fix-only task scores no coverage item: it adds no tests, and gating it would fail the fix on code it never touched.
+- **Standard/Strict mode**, outside Incremental mode: Full 13-check scorecard mandatory.
+- **Incremental mode (Standard/Strict targets)**: Simplified scorecard: items 5, 7, 8, 11 and 13 when the task adds tests, item 5 alone when it only fixes a test; state `Incremental mode: full scorecard skipped`.
+- **Incremental mode (Light targets)**: Use Light Scorecard (items L3, L5, L7 only, L7 when the task adds tests); state `Incremental + Light mode: minimal scorecard`.
+- **Both incremental variants**: PASS when every scored item is PASS, or N/A under that item's own rule (13 and L7: only the restricted coverage conditions). The total and the JSON counts cover the scored items only. The coverage item takes its scope from §Coverage Gate Policy; its test targets are the ones that gained tests. A fix-only task adds no tests, so the items about new cases and coverage are not scored: they would fail the fix on cases and code it never touched.
 
 → Load `references/boundary-scorecard.md` for the full 13-item checklist and PASS criteria.
 
 ## Output Expectations
 
-Standard and Strict responses always end with the scored 13-item scorecard (`Total: X/13`) and the JSON summary — also when no command could run (§Reporting Integrity says how to score that).
+Standard and Strict responses always end with a scorecard, scored item by item (§Auto Scorecard *Applicability* says which one), and the JSON summary — also when no command could run (§Reporting Integrity says how to score that).
 
 Include:
 

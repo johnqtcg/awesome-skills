@@ -1,6 +1,6 @@
 # PR-Diff Scoped Testing
 
-> Referenced from [SKILL.md](../SKILL.md) § Tool Approval and Sandbox. Load it when testing in a CI / PR review context.
+> Referenced from [SKILL.md](../SKILL.md) § PR-Diff Scoped Testing. Load it when testing in a CI / PR review context.
 
 - **Base ref is the PR's target branch, not a hardcoded name.** Use `BASE="${PR_BASE:-origin/main}"` with a merge-base three-dot range. Resolve changed files → package patterns with a `./` prefix: a bare `internal/foo` is read by `go` as an *import path* (`package internal/foo is not in std`); the `./` prefix makes it a directory.
   ```bash

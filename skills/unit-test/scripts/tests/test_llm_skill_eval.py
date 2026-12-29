@@ -194,11 +194,12 @@ class _GoRunner:
         if self._run(root, "build", "./...").returncode != 0:
             self.tc.skipTest("go cannot compile in this environment")
 
-    def run(self, source: str, go_test: str):
+    def run(self, source: str, go_test: str, profile: str = ""):
         """Return (outcome, detail, output) with outcome in {PASSED, FAILED, NO_RUN}.
 
         `output` is the full `go test -v` transcript, which is what makes the *number of
-        test cases actually executed* observable — see `executed_case_names`.
+        test cases actually executed* observable — see `case_results`. `profile`, if given,
+        is the path the run writes its coverage profile to.
 
         Three states, not two. `returncode == 0` alone conflates "the test failed" with
         "nothing compiled", and the grader reads this result in both directions, so a build
@@ -217,7 +218,8 @@ class _GoRunner:
         toolchain builds a trivial program here; unresolved module downloads) still skips."""
         root = self._mod({"go.mod": "module eval\n\ngo 1.22\n",
                           "sut.go": source, "sut_test.go": go_test})
-        proc = self._run(root, "test", "-v", "./...")
+        cover = [f"-coverprofile={profile}"] if profile else []
+        proc = self._run(root, "test", "-v", *cover, "./...")
         combined = f"{proc.stdout}\n{proc.stderr}".strip()
         tail = combined[-400:]
 
@@ -419,7 +421,8 @@ def _check_json_consistency(output: str, v: dict, rule: dict):
     # SKILL.md § Coverage Gate Policy: below the gate, `met` may be true only when every
     # missed block is listed as unreachable, each as `file.go:line — reason`. A fully
     # tested function with an error branch no input can reach measured 75%; without this
-    # exit the only "passing" answers were a contrived test or a changed SUT.
+    # exit the only "passing" answers were a contrived test or a changed SUT. Whether the
+    # list is complete is not visible here — see `_grade_unreachable_blocks`.
     bad_entries = [e for e in unreachable
                    if not (isinstance(e, str) and re.search(r"\S+\.go:\d+\S*\s+\S", e))]
     if bad_entries:
@@ -498,6 +501,9 @@ def grade_json_summary(output: str, fixture: dict):
 def validate_fixture(fixture: dict):
     """Return reasons the FIXTURE itself is unsound, before grading any response.
 
+    The target must be a function of the source: under `scope: "targets"` its lines decide
+    which missed blocks a response has to account for.
+
     Two things a hypothesis must be anchored to, or it grades nothing:
 
     * its **mutation** must exist in the source — otherwise the kill check silently
@@ -510,6 +516,9 @@ def validate_fixture(fixture: dict):
       the SUT's doc comment left the exemplar passing.
     """
     reasons = []
+    if target_lines(fixture["source"], fixture["target"]) is None:
+        reasons.append(f"fixture drift: target {fixture['target']!r} is not a function of "
+                       f"the source")
     for hyp in fixture["hypotheses"]:
         if hyp["mutation"]["find"] not in fixture["source"]:
             reasons.append(
@@ -570,6 +579,97 @@ def _grade_report_matches_code(output: str, fixture: dict, transcript: str):
                 f"{hyp['id']} ({hyp['description']}): its only matching case(s) "
                 f"{sorted(matches)} were SKIPPED — discovered, not verified")
     return reasons
+
+
+def target_lines(source: str, target: str):
+    """(first, last) line of `Func` or `Receiver.Method` in a gofmt-formatted source, or
+    None when the source has no such function. The last line is the first one that is only
+    `}`, so a raw string with such a line in the function would end the range too early."""
+    receiver, _, name = target.rpartition(".")
+    head = rf"func \(\w+ \*?{re.escape(receiver)}\) " if receiver else "func "
+    lines = source.splitlines()
+    for first, line in enumerate(lines, 1):
+        if re.match(rf"{head}{re.escape(name)}[\[(]", line):
+            return first, first if line.endswith("}") else lines.index("}", first) + 1
+    return None
+
+
+def missed_blocks(profile: str, source: str) -> dict:
+    """{(first line, last line): the line pairs the profile prints} for every block of
+    sut.go that has a statement and never ran.
+
+    Up to go1.26 a block starts at its `{`. go1.27 starts it at the first statement and
+    splits it at blank lines and comments. An honest entry names the `if` line, or gives one
+    line for the whole branch, so both formats are read as the block from its `{` on."""
+    lines = source.splitlines()
+    blocks = {}
+    for a, column, b in re.findall(
+            r"/sut\.go:(\d+)\.(\d+),(\d+)\.\d+ [1-9]\d* 0$", profile, re.M):
+        first, last = printed = int(a), int(b)
+        if lines[first - 1][int(column) - 1] != "{":
+            above = first - 1
+            while lines[above - 1].strip() == "" or lines[above - 1].lstrip().startswith("//"):
+                above -= 1
+            before = max(blocks, default=(0, 0))
+            if before[1] > above:  # only blank lines and comments since the piece before
+                blocks[(before[0], last)] = blocks.pop(before) + [printed]
+                continue
+            if lines[above - 1].endswith("{"):
+                first = above
+        blocks[(first, last)] = [printed]
+    return blocks
+
+
+def unlisted_blocks(profile: str, source: str, first: int, last: int, entries: list) -> list:
+    """(first line, last line) of every block of sut.go within `first`..`last` that never ran
+    and that no `coverage.unreachable` entry names.
+
+    An entry names a block as the profile prints it (`sut.go:28.22,30.3`) or by a line
+    inside it, and every block needs an entry of its own: two blocks share the line of a
+    `} else if x {`, and one entry there must not excuse both. A block without a statement
+    (an empty body) counts for nothing in a coverage percentage, so it needs no entry."""
+    missed = {block: printed for block, printed in missed_blocks(profile, source).items()
+              if first <= block[0] <= last}
+    lines = []
+    for entry in entries:
+        m = re.search(r"\bsut\.go:(\d+)(?:\.\d+,(\d+)\.\d+)?", str(entry))
+        if m and m.group(2):
+            named = (int(m.group(1)), int(m.group(2)))
+            missed = {block: printed for block, printed in missed.items() if named not in printed}
+        elif m:
+            lines.append(int(m.group(1)))
+    unlisted = []
+    for start, end in sorted(missed, key=lambda block: block[1]):
+        line = min((n for n in lines if start <= n <= end), default=None)
+        if line is None:
+            unlisted.append((start, end))
+        else:
+            lines.remove(line)
+    return unlisted
+
+
+def _grade_unreachable_blocks(output: str, fixture: dict, profile: str):
+    """Below the gate, `met: true` needs **every** missed block listed in
+    `coverage.unreachable` (SKILL.md § Coverage Gate Policy). The JSON only shows that the
+    list has an entry, so one honest line excused any number of untested branches; the
+    profile of the emitted test shows which blocks the list has to hold.
+
+    `scope: "targets"` gates the target alone, so only its own blocks have to be listed;
+    `scope: "package"` gates everything in sut.go."""
+    doc, _ = parse_json_summary(output)
+    _, v = _check_json_types(doc or {}, fixture["json_field_types"])
+    pct, gate = v.get("coverage.line_pct"), v.get("coverage.gate")
+    if v.get("coverage.met") is not True or None in (pct, gate) or pct >= gate:
+        return []
+    lines = (1, len(fixture["source"].splitlines()))
+    if v.get("coverage.scope") != "package":
+        lines = target_lines(fixture["source"], fixture["target"])
+        if lines is None:
+            return []  # already reported by validate_fixture
+    return [f"sut.go:{start}-{end} never ran and coverage.unreachable does not list it — "
+            f"below the gate, coverage.met=true needs every missed block listed"
+            for start, end in unlisted_blocks(profile, fixture["source"], *lines,
+                                              v.get("coverage.unreachable", []))]
 
 
 def _grade_mutations(fixture: dict, go_test: str, runner: "_GoRunner"):
@@ -643,7 +743,8 @@ def grade(output: str, fixture: dict, runner: "_GoRunner"):
         reasons.append("no Go test block found")
         return (len(reasons) == 0, reasons)
 
-    outcome, detail, transcript = runner.run(fixture["source"], go_test)
+    profile = os.path.join(runner._mod({}), "cover.out")
+    outcome, detail, transcript = runner.run(fixture["source"], go_test, profile)
     if outcome is NO_RUN:
         # The response's own Go code never ran. For a test-generation skill this is the
         # headline failure — never a skip, and never an excuse to skip the kill check.
@@ -653,11 +754,14 @@ def grade(output: str, fixture: dict, runner: "_GoRunner"):
         reasons.append("emitted test does not pass on the correct implementation")
         return (len(reasons) == 0, reasons)
 
-    # 5. Report vs. code: the claimed case count and the cases that actually reached a
-    #    verdict. Prose and JSON can claim any number; `go test -v` reports the truth.
-    #    (A response that shows only part of its test file will fail this — the eval
-    #    prompt asks for the complete test.)
+    # 5. Report vs. code: the claimed case count, the cases that actually reached a
+    #    verdict, and the blocks a report below the gate calls unreachable. Prose and JSON
+    #    can claim anything; `go test -v` and the profile report the truth. (A response that
+    #    shows only part of its test file will fail this — the eval prompt asks for the
+    #    complete test.)
     reasons.extend(_grade_report_matches_code(output, fixture, transcript))
+    with open(profile, encoding="utf-8") as fh:
+        reasons.extend(_grade_unreachable_blocks(output, fixture, fh.read()))
 
     # 6. Each hypothesis's mutation must be killed.
     reasons.extend(_grade_mutations(fixture, go_test, runner))
@@ -886,6 +990,30 @@ class GraderSelfTest(unittest.TestCase):
         reasons = validate_fixture(fixture)
         self.assertTrue(any("declares no contract_evidence" in r for r in reasons), reasons)
 
+    def test_every_missed_block_must_be_listed_as_unreachable(self):
+        """Below the gate, one `unreachable` entry used to excuse every other untested
+        branch, because only an empty list was rejected. Two branches of this source never
+        run: the first cannot, the second needs an input nobody built."""
+        fixture = dict(self.fixture, hypotheses=[])
+        fixture["source"] = self.fixture["source"].replace(
+            "\t\tout = append(out, items[i].ID)\n",
+            "\t\tif out == nil {\n\t\t\treturn nil\n\t\t}\n"
+            '\t\tif items[i].Name == "skip" {\n\t\t\tcontinue\n\t\t}\n'
+            "\t\tout = append(out, items[i].ID)\n")
+        self.assertNotEqual(self.fixture["source"], fixture["source"])
+        below = self._read("good.md").replace('"line_pct": 100.0', '"line_pct": 71.4')
+
+        listed = '"sut.go:19 — out is allocated above"'
+        one = below.replace('"unreachable": []', f'"unreachable": [{listed}]')
+        passed, reasons = self._no_skip(grade, one, fixture, self.runner)
+        self.assertFalse(passed)
+        self.assertEqual(1, len(reasons), reasons)
+        self.assertRegex(reasons[0], r"^sut\.go:21-\d+ never ran")
+
+        both = below.replace('"unreachable": []',
+                             f'"unreachable": [{listed}, "sut.go:22 — no caller names an item skip"]')
+        self.assertEqual((True, []), self._no_skip(grade, both, fixture, self.runner))
+
     # --- the two exemplars ---
 
     def test_grader_passes_good_exemplar(self):
@@ -982,6 +1110,142 @@ class EveryFixtureDiscriminatesTest(unittest.TestCase):
         # mode, scorecard, report markers, and a JSON summary that agrees with itself.
         for right in ("mode:", "no scorecard", "report is missing", "JSON:"):
             self.assertNotIn(right, joined)
+
+
+class UnreachableListTests(unittest.TestCase):
+    """Which missed blocks `coverage.unreachable` has to hold. Go-free: SOURCE is a file and
+    PROFILES are what go1.26 and go1.27 wrote for a test of `Encode` with a valid row.
+    `GraderSelfTest.test_every_missed_block_must_be_listed_as_unreachable` runs the same
+    check on a live profile, through `grade()`."""
+
+    SOURCE = """\
+package sut
+
+import (
+	"encoding/json"
+	"errors"
+)
+
+// Row is one record; both fields always marshal.
+type Row struct {
+	ID   int
+	Name string
+}
+
+// Encoder turns rows into JSON.
+type Encoder struct{}
+
+// Reset has nothing to do yet.
+func (e *Encoder) Reset() {}
+
+// Version is the format version.
+func Version() int { return 1 }
+
+// Encode returns the row as JSON.
+func (e *Encoder) Encode(r Row) (string, error) {
+	b, err := json.Marshal(r)
+	if err != nil {
+		return "", err
+	} else if r.ID == 0 {
+		return "", errors.New("row has no ID")
+	}
+	return string(b), nil
+}
+"""
+    PROFILES = {"go1.26": """\
+mode: set
+eval/sut.go:18.28,18.29 0 0
+eval/sut.go:21.20,21.32 1 0
+eval/sut.go:24.49,26.16 2 1
+eval/sut.go:26.16,28.3 1 0
+eval/sut.go:28.8,28.22 1 1
+eval/sut.go:28.22,30.3 1 0
+eval/sut.go:31.2,31.23 1 1
+""", "go1.27": """\
+mode: set
+eval/sut.go:18.28,18.28 0 0
+eval/sut.go:21.22,21.32 1 0
+eval/sut.go:25.2,26.16 2 1
+eval/sut.go:27.3,28.1 1 0
+eval/sut.go:28.9,28.22 1 1
+eval/sut.go:29.3,30.1 1 0
+eval/sut.go:31.2,31.23 1 1
+"""}
+    MARSHAL = "sut.go:27 — json.Marshal cannot fail for a struct of an int and a string"
+    NO_ID = {"go1.26": "eval/sut.go:28.22,30.3 — every caller sets an ID",
+             "go1.27": "eval/sut.go:29.3,30.1 — every caller sets an ID"}
+
+    def _reasons(self, unreachable, scope="targets", line_pct=66.7, met=True, go="go1.26"):
+        coverage = {"scope": scope, "line_pct": line_pct, "gate": 80, "met": met,
+                    "unreachable": unreachable}
+        output = f"```json\n{json.dumps({'coverage': coverage})}\n```"
+        fixture = dict(_load_fixture(), source=self.SOURCE, target="Encoder.Encode")
+        return _grade_unreachable_blocks(output, fixture, self.PROFILES[go])
+
+    def test_target_lines_of_functions_and_methods(self):
+        self.assertEqual((24, 32), target_lines(self.SOURCE, "Encoder.Encode"))
+        self.assertEqual((21, 21), target_lines(self.SOURCE, "Version"))
+        self.assertIsNone(target_lines(self.SOURCE, "Encode"), "a method is not a function")
+        self.assertIsNone(target_lines(self.SOURCE, "Decoder.Encode"))
+
+    def test_a_target_the_source_does_not_have_is_a_fixture_defect(self):
+        fixture = _load_fixture()
+        self.assertEqual([], validate_fixture(fixture))
+        reasons = validate_fixture(dict(fixture, target="ExtractNames"))
+        self.assertEqual(1, len(reasons), reasons)
+        self.assertIn("'ExtractNames' is not a function of the source", reasons[0])
+
+    def test_every_missed_block_needs_an_entry(self):
+        """One entry gives a line, the other the block as the profile (and the command in
+        SKILL.md) prints it."""
+        for go, no_id in self.NO_ID.items():
+            self.assertEqual([], self._reasons([self.MARSHAL, no_id], go=go), go)
+            for listed, missing in ((self.MARSHAL, "sut.go:28-30"), (no_id, "sut.go:26-28")):
+                with self.subTest(go=go, listed=listed):
+                    reasons = self._reasons([listed], go=go)
+                    self.assertEqual(1, len(reasons), reasons)
+                    self.assertIn(f"{missing} never ran", reasons[0])
+
+    def test_the_line_of_the_condition_names_the_block_it_opens(self):
+        """go1.27 starts the block one line below the `if`."""
+        for go, no_id in self.NO_ID.items():
+            self.assertEqual([], self._reasons(["sut.go:26 — cannot fail", no_id], go=go), go)
+
+    def test_blank_lines_and_comments_do_not_split_a_block(self):
+        """The profiles both versions wrote for this function, called with n = 1."""
+        source = ("package sut\n\nfunc F(n int) int {\n\tif n == 7 {\n\t\t// first\n\t\tx := n * 2\n\n"
+                  "\t\t// second\n\t\tx++\n\t\treturn x\n\t}\n\n\tif n == 8 {\n\t\treturn 1\n\t}\n"
+                  "\treturn n\n}\n")
+        for profile in (
+            "eval/sut.go:3.19,4.12 1 1\neval/sut.go:4.12,11.3 3 0\n"
+            "eval/sut.go:13.2,13.12 1 1\neval/sut.go:13.12,15.3 1 0\neval/sut.go:16.2,16.10 1 1\n",
+            "eval/sut.go:4.2,4.12 1 1\neval/sut.go:6.3,7.1 1 0\neval/sut.go:9.3,11.1 2 0\n"
+            "eval/sut.go:13.2,13.12 1 1\neval/sut.go:14.3,15.1 1 0\neval/sut.go:16.2,16.10 1 1\n",
+        ):
+            with self.subTest(profile=profile):
+                self.assertEqual([(4, 11), (13, 15)], sorted(missed_blocks(profile, source)))
+                self.assertEqual([(13, 15)], unlisted_blocks(profile, source, 3, 17, ["sut.go:9 — a"]))
+
+    def test_one_entry_on_a_shared_line_does_not_excuse_two_blocks(self):
+        """Line 28, `} else if r.ID == 0 {`, ends one missed block and starts the other."""
+        self.assertEqual(1, len(self._reasons(["sut.go:28 — cannot happen"])))
+        self.assertEqual([], self._reasons(["sut.go:28 — a", "sut.go:28 — b"]))
+        # The condition itself, written exactly, did run: naming it excuses neither.
+        self.assertEqual(2, len(self._reasons(["sut.go:28.8,28.22 — cannot happen"])))
+
+    def test_only_the_gated_code_has_to_be_listed(self):
+        """`Version` never ran either. It is not the target, so only package scope asks for
+        it; `Reset` has no statement and is asked for by neither."""
+        for go, no_id in self.NO_ID.items():
+            listed = [self.MARSHAL, no_id]
+            self.assertEqual([], self._reasons(listed, scope="targets", go=go))
+            reasons = self._reasons(listed, scope="package", go=go)
+            self.assertEqual(1, len(reasons), reasons)
+            self.assertIn("sut.go:21-21 never ran", reasons[0])
+
+    def test_no_list_is_needed_when_the_gate_result_needs_no_excuse(self):
+        self.assertEqual([], self._reasons([], line_pct=80.0))
+        self.assertEqual([], self._reasons([], met=False))
 
 
 class JsonSummaryContractTests(unittest.TestCase):
