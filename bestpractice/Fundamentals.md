@@ -23,7 +23,7 @@
     - [5.4 Three Principles for the Main File: Quick Reference, 80/20 Split, and Contractual References](#54-three-principles-for-the-main-file-quick-reference-8020-split-and-contractual-references)
     - [5.5 Content Splitting Decision Tree: Five Principles](#55-content-splitting-decision-tree-five-principles)
 6. [Tool Isolation and Security Design](#6-tool-isolation-and-security-design)
-    - [6.1 The Design Philosophy of allowed-tools: From Feature Config to Security Constraint](#61-the-design-philosophy-of-allowed-tools-from-feature-config-to-security-constraint)
+    - [6.1 What allowed-tools Does: Pre-Approval, Not a Restriction](#61-what-allowed-tools-does-pre-approval-not-a-restriction)
     - [6.2 The Three-Question Permission Framework](#62-the-three-question-permission-framework)
     - [6.3 Three-Tier Permission System: The Stronger the Capability, the Earlier the Governance](#63-three-tier-permission-system-the-stronger-the-capability-the-earlier-the-governance)
     - [6.4 Production Skill Security Design Checklist](#64-production-skill-security-design-checklist)
@@ -120,7 +120,8 @@ These two dimensions are orthogonal and complementary: knowledge/task describes 
 | Field | Purpose | Example |
 |------|---------|---------|
 | `disable-model-invocation` | Set to `true` to prevent Claude from auto-triggering the skill | Useful for side-effecting operations such as `/commit` or `/deploy` |
-| `allowed-tools` | Limits which tools can be used while the skill is active | `Read, Grep, Glob, Bash` |
+| `allowed-tools` | Tools Claude may use without asking for approval while the skill is active. Tools that are not listed are not blocked (see §6.1) | `Read, Grep, Glob` |
+| `disallowed-tools` | Tools whose calls are denied while the skill is active | `Write, Edit` |
 | `context` | Set to `fork` to run in an isolated sub-agent | Useful for research-style tasks that need independent context |
 | `license` | Open-source license | `MIT`, `Apache-2.0` |
 | `compatibility` | Environment requirements (1-500 chars) | `Requires Node.js 18+, network access for API calls` |
@@ -296,7 +297,7 @@ go-ci-workflow/
 │   ├── run_regression.sh              # Regression test runner
 │   └── tests/
 │       ├── COVERAGE.md                # Test coverage matrix
-│       ├── test_skill_contract.py     # 44 contract tests
+│       ├── test_skill_contract.py     # 43 contract tests
 │       ├── test_golden_scenarios.py   # 17 golden-scenario tests
 │       └── golden/                    # 8 golden scenario JSON files
 │           ├── 001_single_module_service.json
@@ -502,37 +503,41 @@ Getting content into the right layer is the prerequisite for the loading strateg
 
 The first five chapters covered what a Skill is, where to deploy it, and how to organize its content. One question has been hiding in the background the entire time: **as Skills grow more capable, who ensures they do not overstep their bounds?**
 
-The `allowed-tools` field was mentioned briefly in §2.4 as an optional frontmatter field. But its nature goes much further — it is the mechanism for **baking security constraints directly into structure**, addressing the risk of overreach rather than just limiting functionality.
+The `allowed-tools` field was mentioned briefly in §2.4 as an optional frontmatter field. It is easy to read it as a limit on what a Skill can do, but it is not one: it only decides which tools run without asking you first. This chapter explains what the field does, what really restricts a Skill, and how to combine the two.
 
-<a id="61-the-design-philosophy-of-allowed-tools-from-feature-config-to-security-constraint"></a>
-### 6.1 The Design Philosophy of allowed-tools: From Feature Config to Security Constraint
+<a id="61-what-allowed-tools-does-pre-approval-not-a-restriction"></a>
+### 6.1 What allowed-tools Does: Pre-Approval, Not a Restriction
 
-The right way to understand `allowed-tools` is: **define what a Skill cannot do, not just what it can**.
+The right way to understand `allowed-tools` is: **it lists what may run without asking you, not everything the Skill can do**.
 
-A Skill without `allowed-tools` inherits the full tool set by default — including `Write`, `Edit`, `Bash`, and everything else. For a simple personal Skill this is fine, but for shared Skills or high-risk scenarios, it means "running an audit Skill could accidentally modify files."
+While the Skill is active, Claude uses the listed tools without an approval prompt. A tool that is not listed is not blocked: the call goes through the normal permission flow, and it runs if you approve it or if your settings or permission mode already allow it. An audit Skill that lists only `Read, Grep, Glob` can therefore still end up modifying a file.
 
-Based on a Skill's typical role, there are four standard tool-set patterns:
+When you fill in the field, ask of every entry: **is it acceptable for this to happen with nobody looking?** Reading usually is. Writing files, publishing, and running arbitrary commands usually are not, and leaving them out keeps the approval prompt in place.
 
-| Skill type | Typical scenario | Recommended `allowed-tools` | Constraint intent |
+Based on a Skill's typical role, there are four standard tool sets:
+
+| Skill type | Typical scenario | Recommended `allowed-tools` | What it means |
 |-----------|-----------------|------------------------------|-------------------|
-| **Audit** | Code review, security scan, quality check | `Read, Grep, Glob` | Read-only, zero side effects |
-| **Generation** | Create files, generate docs, write tests | `Read, Grep, Glob, Write` | Create only, do not modify existing files |
-| **Analysis** | Report generation, data analysis, metrics | `Read, Grep, Glob, Bash(python:*)` | Allow Python execution, block other shell commands |
-| **Execution** | Run tests, CI checks, build verification | `Read, Bash(npm test:*), Bash(pytest:*)` | Controlled execution of specific commands, no arbitrary shell |
+| **Audit** | Code review, security scan, quality check | `Read, Grep, Glob` | Reading runs without a prompt; shell commands and file changes still ask |
+| **Generation** | Create files, generate docs, write tests | `Read, Grep, Glob, Write` | Files are written without a prompt. Note that `Write` can also overwrite an existing file |
+| **Analysis** | Report generation, data analysis, metrics | `Read, Grep, Glob, Bash(python scripts/analyze.py:*)` | Only the named script runs without a prompt |
+| **Execution** | Run tests, CI checks, build verification | `Read, Bash(npm test:*), Bash(pytest:*)` | Only these commands run without a prompt |
 
-Fine-grained constraints like `Bash(python:*)` and `Bash(npm test:*)` are the key capability of `allowed-tools` — they permit a specific tool pattern while blocking everything else. An audit Skill should never have `Write` or `Bash`, not because it "doesn't need them" but because **having them means having the risk**.
+Keep the `Bash(...)` patterns narrow. A pattern is compared with the text of the command, and a trailing `*` also covers every option that follows. `Bash(python:*)` therefore pre-approves `python -c "..."`, which can do anything, while `Bash(python scripts/analyze.py:*)` pre-approves one script.
 
-**Layered relationship with CLAUDE.md permissions**
+**What actually restricts a Skill**
 
-`allowed-tools` is a Skill-level constraint, forming a two-layer structure with the global `permissions` in `CLAUDE.md`:
+| Mechanism | Where it is set | Effect |
+|-----------|-----------------|--------|
+| `disallowed-tools` | `SKILL.md` frontmatter | Calls to the listed tools are denied while the Skill is active |
+| `permissions.deny` rules | `settings.json` (managed, user, project, or local) | The call is denied wherever those settings apply |
+| `PreToolUse` hook | `hooks` in `settings.json` | Your own check runs before each call and can deny it |
+| `tools` of a sub-agent | `.claude/agents/<name>.md` | The sub-agent can only use the listed tools |
+| Sandbox | `settings.json` | The operating system limits which files and hosts shell commands can reach |
 
-```
-Global permissions (settings.json / CLAUDE.md)
-    └── Project-level permissions (project CLAUDE.md)
-            └── Skill-level allowed-tools (SKILL.md frontmatter)
-```
+Permission rules live in `settings.json`. `CLAUDE.md` holds instructions that Claude reads and normally follows, but it cannot block anything.
 
-Skill-level constraints can only tighten permissions, never expand them. If global permissions already block `Bash(rm:*)`, writing `allowed-tools: [Bash]` in a Skill cannot bypass that. Skill-level constraints are a further refinement within the global permission boundary, not a replacement.
+Rules are evaluated in the order deny, ask, allow, and a deny rule from any settings level wins. If your settings deny `Bash(rm:*)`, writing `allowed-tools: Bash` in a Skill does not get around it.
 
 <a id="62-the-three-question-permission-framework"></a>
 ### 6.2 The Three-Question Permission Framework
@@ -543,9 +548,11 @@ Designing permission boundaries for a Skill comes down to answering three questi
 ![three-layer-system](images/three-layer.png)
 
 
-**Question 1: What can this Skill do?** (tool boundary)
+(The first card of the picture names `allowed-tools`. As §6.1 explains, that field covers what runs without approval; a real limit needs `disallowed-tools` or a deny rule.)
 
-`allowed-tools` answers this directly. The design principle: minimize necessary permissions. A review Skill only needs to read files; a commit Skill needs `Bash(git:*)` but not `Write`.
+**Question 1: What may this Skill do?** (tool boundary)
+
+Answer in two parts. `allowed-tools` says which actions run without approval: list only what the workflow needs every time. `disallowed-tools` or a deny rule says what must never run. A review Skill only needs reading pre-approved; a commit Skill needs a few git subcommands, but neither `Write` nor `git push`.
 
 **Question 2: When can it be triggered?** (trigger control)
 
@@ -562,9 +569,9 @@ Using the `git-commit` Skill as an example, the three answers are:
 
 | Question | Answer |
 |----------|--------|
-| What can it do | `Bash(git:*)` — can run git commands; no `Write` — cannot modify files |
+| What may it do without asking | `git add`, `git commit`, read-only git commands, and the project's test and lint commands, each as its own pattern (`Bash(git add*)`, `Bash(git commit*)`, …). `Write` and `git push` are not listed, so they still ask for approval |
 | When triggered | `disable-model-invocation: true` — only responds to explicit `/commit`, never auto-triggered |
-| Boundary | Project-level deployment, no push permissions, local commit only |
+| Boundary | Project-level deployment; the workflow ends with the local commit and does not push |
 
 <a id="63-three-tier-permission-system-the-stronger-the-capability-the-earlier-the-governance"></a>
 ### 6.3 Three-Tier Permission System: The Stronger the Capability, the Earlier the Governance
@@ -573,15 +580,15 @@ A Skill's complexity is not static — it evolves through levels of usage depth:
 
 **Tier 1: SOP Stage**
 
-The Skill executes fixed steps with minimal risk. Controlling one or two tools with `allowed-tools` is sufficient; description precision alone handles trigger control. The main security risk at this stage is unintended file modification.
+The Skill executes fixed steps with minimal risk. Pre-approving one or two tools in `allowed-tools` is sufficient; description precision alone handles trigger control. The main security risk at this stage is unintended file modification.
 
 **Tier 2: Expert System Stage**
 
-The Skill can invoke multiple tools, load extensive references, and make complex judgments based on analysis results. At this point, the three questions need explicit answers: Is the tool set minimized? Are trigger conditions precise? Does the deployment tier match the risk?
+The Skill can invoke multiple tools, load extensive references, and make complex judgments based on analysis results. At this point, the three questions need explicit answers: Is only the necessary minimum pre-approved, and is what must never run denied? Are trigger conditions precise? Does the deployment tier match the risk?
 
 **Tier 3: Organizational Intelligence Stage**
 
-Multiple Skills cooperate, automatically orchestrated through SubAgents and pipelines, with trigger chains spanning several Skills. Without a clear permission hierarchy, **a broadly-permissioned Skill can become a privilege-escalation vector** — a low-permission Skill A calls a high-permission Skill B, bypassing constraints that should have existed.
+Multiple Skills cooperate, automatically orchestrated through SubAgents and pipelines, with trigger chains spanning several Skills. Without a clear permission hierarchy, **a broadly-permissioned Skill can become a privilege-escalation vector** — Skill A pre-approves almost nothing, but it calls Skill B, whose broad pre-approvals then apply, so actions run that nobody was asked about.
 
 This is the meaning of "the stronger the capability, the earlier the governance": do not wait for a problem to arise before restricting permissions — build constraints into the structure at design time.
 
@@ -593,19 +600,19 @@ Before distributing a Skill to your team or deploying it at the enterprise level
 
 | # | Check item | What to verify | Pass criterion | Risk level |
 |---|------------|---------------|----------------|-----------|
-| 1 | Tool minimization | Does `allowed-tools` contain only necessary tools | No excess `Write`, `Edit`, or `Bash` permissions | High |
+| 1 | Tool minimization | Does `allowed-tools` pre-approve only what the workflow needs | No excess `Write`, `Edit`, or `Bash`; tools that must never run are in `disallowed-tools` or denied in the settings | High |
 | 2 | Trigger control | Is `disable-model-invocation: true` set for Skills with side effects | Skills that modify files, run git ops, or call external services require explicit invocation | High |
 | 3 | Description precision | Will the description cause false triggers | Verify with 20 should-trigger / should-not-trigger queries | Medium |
 | 4 | Deployment tier match | Does the deployment tier match the Skill's risk level | High-risk Skills must not be deployed globally or enterprise-wide by default | High |
 | 5 | Sensitive operation gates | Do operations involving production data, payments, or permission changes have explicit confirmation steps | "Stop and confirm" gates exist in the Workflow | High |
 | 6 | Environment awareness | Do operations in production environments include `ENV=prod` detection and skip logic | Test-purpose Skills must not silently execute in production | Medium |
 | 7 | Secrets handling | Does the Skill ever ask users to paste tokens, passwords, or cookies | Sensitive credentials must never be requested in the conversation under any circumstance | High |
-| 8 | Bash command scope | Is `Bash` constrained to specific command prefixes | Avoid bare `Bash` that allows arbitrary shell execution | Medium |
+| 8 | Bash command scope | Are the `Bash` entries limited to specific commands | No bare `Bash` and no interpreter wildcard such as `Bash(python:*)`; both pre-approve arbitrary commands | Medium |
 | 9 | Contract test coverage | Is `scripts/tests/test_skill_contract.py` present | Structural constraints verified by zero-LLM tests | Low |
 | 10 | Change review process | Do changes to high-risk Skills require a PR review | Enterprise-level Skill changes should go through a Git review workflow | Medium |
 
 **Usage note**: Items 1–8 are checked at Skill design time, item 9 runs automatically in CI, item 10 is enforced in team process. Any "High" risk item that fails is a blocker — it must be resolved before the Skill is published.
 
-> For more `allowed-tools` misuse cases and security anti-patterns, see Advanced chapter §7.5.
+> For an example of limiting tools in CI, see Advanced chapter §7.5.
 
 ---

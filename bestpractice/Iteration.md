@@ -212,7 +212,7 @@ Engineering method for filling a checklist gap:
 
 | Item | Before (verbose) | After (recommended) |
 |------|-----------------|---------------------|
-| Goroutine recover | "panics inside goroutines are not propagated to the parent goroutine; any unrecovered panic crashes..." (2 lines) | `Goroutine missing defer recover() — unrecovered panic crashes entire process` (1 line) |
+| Goroutine recover | "panics inside goroutines are not propagated to the parent goroutine; any unrecovered panic crashes..." (2 lines) | `Goroutine without a deferred function that calls recover() (a bare defer recover() does not count) — unrecovered panic crashes entire process` (1 line) |
 | Goroutine count | "spawning one goroutine per item in an unbounded loop causes resource exhaustion..." (2 lines) | `Goroutines created per loop element without concurrency limit (semaphore / errgroup.SetLimit / worker pool)` (1 line) |
 
 **Step 3: Update the corresponding reference file.** A new checklist item typically needs a BAD/GOOD example and trigger conditions added to the matching reference file so the model can correctly identify the pattern during execution.
@@ -391,7 +391,7 @@ func getBatchUser(ctx context.Context, userKeys []*UserKey) (users []*User, erro
 **Misses identified during human review:**
 
 - **Slice without capacity pre-allocation**: `make([]*User, 0)` has zero initial capacity; `len(userKeys)` is a known upper bound and should pre-allocate: `make([]*User, 0, len(userKeys))`.
-- **Goroutine missing panic recover**: panics do not propagate across goroutine boundaries in Go. Any unrecovered panic inside a goroutine crashes the entire process, and `wg.Done()` will not execute either.
+- **Goroutine missing panic recover**: panics do not propagate across goroutine boundaries in Go. Any unrecovered panic inside a goroutine crashes the entire process; a deferred `wg.Done()` still runs, but it does not prevent the crash.
 - **Unbounded goroutine count**: `len(userKeys)` has no upper bound, so instantaneously spawning a large number of goroutines can spike scheduler pressure and exhaust the Redis connection pool.
 
 **Root-cause analysis:**

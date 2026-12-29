@@ -107,7 +107,7 @@ After creating or iterating on a skill, use the checklist below to validate its 
 | 6 | Is the output format fixed? | Required output fields are explicitly defined | 6.5 |
 | 7 | Is there version/platform awareness? | The skill reads project configuration before making recommendations | 6.6 |
 | 8 | Is there a degradation strategy? | When conditions are incomplete, the skill marks the result as partial instead of pretending it is complete | 6.7 |
-| 9 | Is `allowed-tools` set? | The skill limits tools according to least-privilege principles | 7.5 |
+| 9 | Are tool permissions kept to the minimum? | `allowed-tools` pre-approves only what the workflow needs; what must never run is in `disallowed-tools` or a deny rule | Fundamentals 6.1, 7.5 |
 | 10 | Are there contract tests? | At minimum, structural checks exist (files present, frontmatter complete) | 6.4 |
 | 11 | Has the skill been evaluated quantitatively? | Trigger accuracy is at least 90%, with data from with/without-skill comparison experiments | **10** |
 | 12 | Has token cost-effectiveness been calculated? | You know the extra token cost and developer-time ROI | **10.4** |

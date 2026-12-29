@@ -17,7 +17,7 @@
     - [7.2 `SKILL.md` Exceeds 500 Lines](#72-skillmd-exceeds-500-lines)
     - [7.3 Reference Files Without Loading Conditions](#73-reference-files-without-loading-conditions)
     - [7.4 Positive Examples Only, No Anti-Examples](#74-positive-examples-only-no-anti-examples)
-    - [7.5 Ignoring `allowed-tools` Security Constraints](#75-ignoring-allowed-tools-security-constraints)
+    - [7.5 Running a Skill in CI Without Limiting Its Tools](#75-running-a-skill-in-ci-without-limiting-its-tools)
     - [7.6 Good and Bad Uses of Dynamic Context Injection](#76-good-and-bad-uses-of-dynamic-context-injection)
     - [7.7 Creating Extra Files You Do Not Need](#77-creating-extra-files-you-do-not-need)
     - [7.8 Naming and Security Hard Limits](#78-naming-and-security-hard-limits)
@@ -85,7 +85,7 @@ Take `go-code-reviewer` as an example. It defines 8 major false-positive classes
 8. Structural false alarm on intentional test fixtures
 ```
 
-The `unit-test` skill has the same idea, with 10 anti-examples such as "do not test standard-library behavior" and "do not write test cases that only assert `err == nil` just to raise coverage."
+The `unit-test` skill has the same idea, with anti-examples such as "do not test standard-library behavior" and "do not write test cases that only assert `err == nil` just to raise coverage."
 
 **Design point**: anti-examples must be specific. Do not write vague advice like "avoid false positives." Say **in what scenario, and what kind of output would be wrong**. A BAD/GOOD comparison works best.
 
@@ -112,23 +112,23 @@ A typical test system includes:
 - **Regression runner**: `scripts/run_regression.sh` to run all tests in one command
 - **Coverage docs**: `COVERAGE.md` to record what is covered and what gaps remain
 
-Test counts across 10 skills:
+Test counts of seven skills as of 2026-03-13. All of these suites have grown since, and many now also run the scripts and the code that the skill ships:
 
 | Skill | Contract Tests | Golden-Scenario Tests | Total |
 |-------|----------------|-----------------------|-------|
-| `tdd-workflow` | 49 | 38 | 87 |
-| `fuzzing-test` | 35 | 25 | 60 |
-| `go-ci-workflow` | 44 | 17 | 61 |
-| `security-review` | 30 | 25 | 55 |
-| `go-makefile-writer` | 25 | 20 | 45 |
-| `unit-test` | 24 | 17 | 41 |
-| `go-code-reviewer` | 33 | 8 | 41 |
+| `tdd-workflow` | 52 | 32 | 84 |
+| `fuzzing-test` | 38 | 21 | 59 |
+| `go-ci-workflow` | 43 | 17 | 60 |
+| `security-review` | 36 | 19 | 55 |
+| `go-makefile-writer` | 34 | 8 | 42 |
+| `unit-test` | 29 | 11 | 40 |
+| `go-code-reviewer` | 43 | 22 | 65 |
 
-**Key property**: all of these tests have zero LLM dependency and run in under one second. This is not "using AI to test AI." It is plain structural and rule validation.
+**Key property**: none of these tests calls a model. This is not "using AI to test AI." It is plain structural and rule validation.
 
-#### Concrete Example: 33 Contract Tests and 8 Golden Cases in `go-code-reviewer`
+#### Concrete Example: Contract Tests and Golden Scenarios in `go-code-reviewer`
 
-The table above shows that `go-code-reviewer` has 33 contract tests and 8 golden cases. What do they actually verify? Three examples show the pattern.
+The table above lists 43 contract tests and 22 golden-scenario tests for `go-code-reviewer`. What do they actually verify? Three examples show the pattern.
 
 **Example 1: Contract test — protect two rules that point in opposite directions**
 
@@ -494,23 +494,27 @@ If you only list file names without explaining **when to load them**, Claude may
 
 If you only teach the AI what to look for, but not what *not* to report, false positives will explode. **In review skills especially, the anti-example library may be more valuable than the positive-example guide.**
 
-### 7.5 Ignoring `allowed-tools` Security Constraints
+### 7.5 Running a Skill in CI Without Limiting Its Tools
 
-If a production skill runs without tool restrictions, the AI may perform unexpected operations:
+In CI nobody is there to answer an approval prompt, so decide beforehand which tools may run and which must never run. `allowed-tools` in `SKILL.md` only pre-approves tools (see Fundamentals §6.1); in a workflow, state both lists in `claude_args`:
 
 ```yaml
-# BAD — unrestricted tools; the AI might push or delete files
+# BAD — no limits stated; whether other Bash commands run is left to the action's defaults
 - uses: anthropics/claude-code-action@v1
   with:
     prompt: "Review this PR"
 
-# GOOD — allowlist plus denylist
+# GOOD — states what may run and what must never run
 - uses: anthropics/claude-code-action@v1
   with:
     prompt: "Review this PR following .claude/skills/go-code-reviewer/SKILL.md"
-    allowed_tools: "Read,Grep,Glob,Bash(go test:*),Bash(golangci-lint:*)"
-    disallowed_tools: "Bash(git add:*),Bash(git commit:*),Bash(git push:*)"
+    claude_args: |
+      --permission-mode default
+      --allowedTools "Read,Grep,Glob,Bash(gh pr diff:*),Bash(go test:*),Bash(golangci-lint:*)"
+      --disallowedTools "Bash(git add:*),Bash(git commit:*),Bash(git push:*)"
 ```
+
+The permission mode matters. By default the action runs in auto mode, where a command outside your list can still run if a safety review passes it. In `default` mode, most Bash commands that are not listed are denied. The older inputs `allowed_tools` and `disallowed_tools` are deprecated in v1.
 
 ### 7.6 Good and Bad Uses of Dynamic Context Injection
 
@@ -573,7 +577,7 @@ Anthropic enforces the following hard constraints. Violations may cause uploads 
 
 ### 8.1 Simple Case: `git-commit`
 
-The `git-commit` skill has only about 130 lines in `SKILL.md` and no `references/` directory, yet it still implements a complete safe-commit workflow:
+The `git-commit` skill keeps `SKILL.md` to about 200 lines and puts the quality gate of each language in a short file of its own under `references/`. That is enough for a complete safe-commit workflow:
 
 **Workflow:**
 
@@ -673,7 +677,7 @@ The three decisions together demonstrate a single core principle: **the quality 
 
 ### 8.2 Complex Case: `go-code-reviewer`
 
-`go-code-reviewer` is a complex skill rated 9.5/10. It spans about 3,100 lines across `SKILL.md`, 8 reference files, 33 contract tests, and 8 golden cases. It shows the full architecture of a mature skill.
+`go-code-reviewer` is a complex skill rated 9.5/10. On 2026-03-13 it had about 5,000 lines in `SKILL.md` and 9 reference files, 43 contract tests, and 22 golden-scenario tests. It shows the full architecture of a mature skill.
 
 **Three execution modes:**
 

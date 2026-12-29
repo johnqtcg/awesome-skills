@@ -162,21 +162,21 @@ Using the `skill-creator` eval toolchain, three concurrency/resilience scenarios
 | `resilience-do` | 100% (11/11) | 64% (7/11) | +36% |
 | `worker-pool` | 100% (11/11) | 55% (6/11) | +45% |
 | `rate-limiter` | 100% (12/12) | 67% (8/12) | +33% |
-| **Total** | **100% (34/34)** | **61.6% (21/34)** | **+38.4%** |
+| **Total** | **100% (34/34)** | **61.8% (21/34)** | **+38.2%** |
 
 #### Assertion-Level Comparison: The Gap Is in Methodology, Not Functional Path Coverage
 
 ![unit-test assertions detail](images/unit-test-eval-bench-four.png)
 
-With the skill, all 34 assertions passed. Without the skill, all 13 failed assertions fell into **4 methodological categories**:
+With the skill, all 34 assertions passed. Without the skill, 13 assertions failed: 12 in **4 methodological categories** and 1 in functional path coverage (goroutine leak detection in `worker-pool`):
 
 | Assertion Type | With Skill | Without Skill | Category |
 |----------------|------------|---------------|----------|
 | Failure Hypothesis List present | ✓ (3/3) | ✗ (0/3) | Methodology |
 | Killer Cases defined | ✓ (3/3) | ✗ (0/3) | Methodology |
 | Table-driven style | ✓ (3/3) | ✗ (0/3) | Methodology |
-| Boundary checklist provided | ✓ (3/3) | ✗ (1/3) | Methodology |
-| Functional path coverage (rate limiting / breaker open / context cancellation, etc.) | ✓ (22/22) | ✓ (20/22) | Functional coverage |
+| Boundary checklist provided | ✓ (3/3) | ✗ (0/3) | Methodology |
+| Functional path coverage (rate limiting / breaker open / context cancellation, etc.) | ✓ (22/22) | ✓ (21/22) | Functional coverage |
 
 Key finding: **functional coverage is almost the same in both setups**. The without-skill version can still test rate limiting, breaker open, and context cancellation. The real gap comes from the structured methodology layer.
 
@@ -196,8 +196,8 @@ Key finding: **functional coverage is almost the same in both setups**. The with
 |-----------|--------------------|-------------|----------------|
 | Skill type | Review | Generation | — |
 | With-skill pass rate | 100% (signal-to-noise dimension) | 100% (assertion dimension) | **Both are 100%** |
-| Without-skill pass rate | 53% SNR | 61.6% | **Both fall in the 50-65% range** |
-| Delta | +36 percentage points | +38.4 percentage points | **The improvement is strikingly similar** |
+| Without-skill pass rate | 53% SNR | 61.8% | **Both fall in the 50-65% range** |
+| Delta | +36 percentage points | +38.2 percentage points | **The improvement is strikingly similar** |
 | Source of differentiation | Structured output + false-positive suppression + residual risk | Structured methodology + hypothesis-driven workflow + traceability layer | **The value comes from methodology, not base capability** |
 
 **This confirms an important pattern: whether the skill is for review or generation, the model's base ability (finding bugs / covering paths) is already strong. The differentiating value of a skill is the structured methodology layer that turns "AI can do it" into "AI does it professionally."**

@@ -212,7 +212,7 @@ Skills are not the only way to customize an AI coding assistant. Looking at othe
 | Sub-agent isolation | Yes (`context: fork`) | No | No | No |
 | Dynamic context injection | Yes (`` !`command` `` preprocessing) | No | No | No |
 | Script wrapping | Yes (`scripts/` directory) | No | No | No |
-| Tool-permission control | Yes (`allowed-tools` allowlist) | No | No | No |
+| Tool-permission control | Yes (`allowed-tools` pre-approves, `disallowed-tools` denies) | No | No | No |
 | Cross-tool interoperability | Yes (Agent Skills Open Standard) | No | No | No |
 | Distribution model | Enterprise / personal / project / plugin levels | Project level | Project level | Project level |
 
