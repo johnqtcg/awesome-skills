@@ -796,6 +796,26 @@ class KillerCaseVerificationGuardTests(unittest.TestCase):
     def _hard_rules(self) -> str:
         return self._section("## Hard Rules", "### Killer Case — Definition")
 
+    def test_pagination_defect_names_the_condition_that_loses_the_batch(self):
+        """The defect line blamed the correct condition, and the code comment below it said
+        the opposite. Both conditions are run here on the 7 items the template uses."""
+        section = md_section(self.patterns, "6) Off-by-One in Pagination/Batching")
+        defect = re.search(r"^\*\*Defect\*\*: .*$", section, re.M).group(0)
+        wrong, right = re.search(
+            r"loop condition `([^`]+)` .*correct condition is `([^`]+)`", defect).groups()
+        comment = " ".join(re.findall(r"^// ?(.*)$", section, re.M))
+        self.assertRegex(comment, rf"uses `{re.escape(wrong)}`\s+instead of `{re.escape(right)}`")
+
+        def returned(condition: str, total: int = 7, batch: int = 3) -> int:
+            offset = got = 0
+            while eval(condition, {"offset": offset, "batchSize": batch, "total": total}):
+                got += min(batch, total - offset)
+                offset += batch
+            return got
+
+        self.assertEqual(7, returned(right))
+        self.assertEqual(6, returned(wrong))
+
     def test_hard_rule_requires_a_kill_label(self):
         rules = self._hard_rules()
         self.assertIn("`Kill: Verified`", rules)
@@ -1598,6 +1618,16 @@ class UnrunnableEnvironmentTests(unittest.TestCase):
             self.assertIn(needle, section)
         # PASS for a run that executed nothing would be a claim the run cannot back.
         self.assertIn("PENDING", md_section(self.skill, "Auto Scorecard (13 Checks)"))
+
+    def test_pending_does_not_hide_a_failure_the_code_already_shows(self):
+        """"Any Critical FAIL is an overall FAIL" and "nothing ran, so PENDING" both applied
+        to a target without a killer case on a machine without Go."""
+        section = md_section(self.skill, "Reporting Integrity (Mandatory)")
+        rule = next(l for l in section.split("\n") if "PENDING replaces only PASS, never FAIL" in l)
+        for needle in ("(item 5)", "(item 11)", "The result is `FAIL`", "`summary.pass: false`"):
+            self.assertIn(needle, rule)
+        self.assertIn("PENDING in place of PASS",
+                      md_section(self.skill, "Auto Scorecard (13 Checks)"))
 
     def test_mode_is_declared_in_a_form_a_grader_can_read(self):
         """A live run declared "## Report (Standard mode)"; nothing in SKILL.md said how,

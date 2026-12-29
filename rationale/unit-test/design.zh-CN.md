@@ -27,7 +27,7 @@ applicable_versions: current repository version
 - Go 版本与版本适配
 - 边界检查清单
 - coverage / race 结果
-- 评分卡与最终 PASS/FAIL；命令没能运行时，结论是 PENDING
+- 评分卡与最终 PASS/FAIL；命令没能运行时，用 PENDING 代替 PASS
 
 其中 `Failure Hypothesis List`、关键用例详情和 JSON summary 主要出现在 `Standard / Strict` 模式；`Light` 模式会刻意缩减输出，只保留较轻量的边界检查与评分结果。
 
@@ -264,7 +264,7 @@ target 的数量只是一个参考信号：数量多不等于必须用 `Strict`�
 - 边界检查清单
 - 覆盖率和 race 检查的结果
 - 评分卡：`Standard / Strict` 13 项，`Light` 7 项，Incremental Mode 更少（§4.1）
-- 最终 PASS / FAIL；命令没能运行时，结论是 PENDING
+- 最终 PASS / FAIL；命令没能运行时，用 PENDING 代替 PASS
 
 对于 `Standard / Strict` 模式，还要补充：
 
@@ -275,7 +275,7 @@ target 的数量只是一个参考信号：数量多不等于必须用 `Strict`�
 
 最终结论不只看总分。13 项分成三个层级，Critical 项（断言的抗变异性、关键用例、覆盖率门禁）只要有一项不通过，不管总分多少，整体结论都是 FAIL。另外两个层级 Standard 和 Hygiene 各要至少通过 5 项中的 4 项，总数还要达到 13 项中的 11 项。Critical 项也不能随便写个理由就标 N/A：断言和关键用例这两项永远不能标 N/A；覆盖率这一项只有三种情况可以标，即有 smoke test 覆盖的入口程序、生成的代码，以及确实无法测量覆盖率、并且已经给出准确命令的环境。如果写个理由就够了，Critical 项就等于默认通过。`Light` 的 7 项评分卡有两个 Critical 项（断言和覆盖率），规则相同。
 
-同时它明确规定：没跑过 `-race` 和 coverage，就不能声称自己跑过；不能验证时必须给出精确命令。这时评分卡仍然要逐项填写，但结论只能是 PENDING，因为什么都没有运行过，写 PASS 就没有依据。
+同时它明确规定：没跑过 `-race` 和 coverage，就不能声称自己跑过；不能验证时必须给出精确命令。这时评分卡仍然要逐项填写，但 PASS 要改写成 PENDING，因为什么都没有运行过，写 PASS 就没有依据。FAIL 仍然是 FAIL：如果只看代码就能确定某个 Critical 项不通过，例如某个目标没有关键用例，那么运行之后结果也不会变。
 
 这层设计的价值，在于把单元测试从“代码改动”升级成“可审计交付物”。团队拿到的不只是几个测试文件，而是知道：
 
@@ -383,7 +383,7 @@ Failure Hypothesis List 问的是“什么可能出错”。第 6 轮评审（20
 
 有两个问题只有实际运行安装后的 skill 才发现。`allowed-tools` 预先批准了 `Write` 却没有批准 `Edit`：整文件覆盖的工具不用确认，只改指定几行的工具反而要确认；在 `--permission-mode dontAsk` 下，往已有测试文件里加用例的那次 Edit 被拒绝，整个任务什么都没改成。而原来那套调用真实模型的评测根本不可能发现这一点：它把 SKILL.md 粘进提示词，还把想要的输出一项项列出来，测的是另一个东西（没有 `allowed-tools`、没有参考文件、答案的结构也提前告诉了模型）。现在评测会在一个临时模块里安装 skill，发送一句 `/unit-test` 请求，然后把模型写出的 `_test.go` 文件和它的回答一起评判；在任何付费运行之前，先由一个不调用模型的测试证明这套流程接得上。
 
-新评测脚本第一次运行就发现了下一个缺口。在 `go` 被拒绝执行的情况下，模型写好了测试，报告了 `Kill: Unverified`，给出了要运行的命令，然后写了一句“Scorecard: not scored”，也没有输出 JSON。其实规则本来就允许这种情况下如实评分（`Kill: Unverified` 可以通过第 11 项，没跑 `-race` 是第 12 项不适用，覆盖率没测是第 13 项不适用的 (c) 情形），但 SKILL.md 从没说过这些规则此时依然适用，JSON 也表达不了这种情况：`line_pct` 必须是数字、`met` 必须是布尔值，而填 `0`/`false` 会被读成“实测了且 Critical 项不通过”。现在 JSON 增加了 `coverage.measured`，为 `false` 时 `line_pct` 和 `met` 填 `null`；报告规则里也写明了：什么都没能运行时，评分卡和 JSON 依然必须输出，最终结论写 `PENDING`，`summary.pass` 填 `null`。
+新评测脚本第一次运行就发现了下一个缺口。在 `go` 被拒绝执行的情况下，模型写好了测试，报告了 `Kill: Unverified`，给出了要运行的命令，然后写了一句“Scorecard: not scored”，也没有输出 JSON。其实规则本来就允许这种情况下如实评分（`Kill: Unverified` 可以通过第 11 项，没跑 `-race` 是第 12 项不适用，覆盖率没测是第 13 项不适用的 (c) 情形），但 SKILL.md 从没说过这些规则此时依然适用，JSON 也表达不了这种情况：`line_pct` 必须是数字、`met` 必须是布尔值，而填 `0`/`false` 会被读成“实测了且 Critical 项不通过”。现在 JSON 增加了 `coverage.measured`，为 `false` 时 `line_pct` 和 `met` 填 `null`；报告规则里也写明了：什么都没能运行时，评分卡和 JSON 依然必须输出，本来会是 PASS 的结论写成 `PENDING`，`summary.pass` 填 `null`。
 
 这些实际运行（2026-12-14，Claude Code v2.1.331，Sonnet，`--permission-mode dontAsk`）样本很小，每种组合只跑了一次。每次运行中，模型写的测试都能编译，在正确的代码上通过，也抓到了所有注入的变异；失败都出在报告上。最后一次运行在什么都不能执行时，仍然没有给出逐项的评分卡；模型可以运行 `go` 的那条路径还没有测过。
 
@@ -400,7 +400,7 @@ Failure Hypothesis List 问的是“什么可能出错”。第 6 轮评审（20
 
 这四种情况都实际复现过。所以这类命令每条都要询问一次，由人在这时审查。
 
-这样做的代价是，没有人能回答询问时，这些检查就运行不了。例如在 `--permission-mode dontAsk` 下，任何 `go` 命令都不会被批准，关键用例只能报告为 `Kill: Unverified`，最终结论也只能是 PENDING。这时 skill 必须给出准确的命令，由用户自己去运行。
+这样做的代价是，没有人能回答询问时，这些检查就运行不了。例如在 `--permission-mode dontAsk` 下，任何 `go` 命令都不会被批准，关键用例只能报告为 `Kill: Unverified`，最终结论最好也只能是 PENDING。这时 skill 必须给出准确的命令，由用户自己去运行。
 
 ## 5. 这个设计解决了哪些具体问题
 
@@ -463,7 +463,7 @@ channel barrier、error fan-in、panic recovery、可控时钟、`-race`、`t.Pa
 | 并发、context、映射转换类 bug 风险较高的代码 | 非常适合 | Defect-First + `-race` 很有针对性 |
 | 把已有的 `_test.go` 改造成 table-driven + subtest | 非常适合 | 评分卡与关键用例规则很实用 |
 | 修复失败的测试，或补覆盖率缺口 | 适合 | Incremental Mode 的流程更短，评分卡也更精简 |
-| `go` 运行不了的环境 | 作用有限 | 能写出测试，但关键用例只能标为未验证，结论是 PENDING |
+| `go` 运行不了的环境 | 作用有限 | 能写出测试，但关键用例只能标为未验证，结论最好也只能是 PENDING |
 | 只评审测试质量、不改测试 | 不是主要用途 | Description 没有列出这类请求；`skills/go-test-review/` 就是为此写的 |
 | benchmark | 不适合 | 应交给 benchmark / 性能测试路径 |
 | fuzz test | 不适合 | 应交给 fuzzing 流程 |

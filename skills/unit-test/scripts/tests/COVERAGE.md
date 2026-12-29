@@ -283,7 +283,7 @@ block is now parsed and cross-checked by `grade_json_summary`, mutation-tested b
 | `summary.score` is `N/M` and equals the sum of the tier counts | a score that contradicts its own scorecard |
 | `summary.pass` equals the tier verdict | `pass: true` with a Critical FAIL or a tier below minimum |
 | `coverage.met` agrees with `line_pct` and `gate`; below the gate it may be true only with `coverage.unreachable` entries, each `file.go:line — reason` | a met-gate claim the numbers refute |
-| `coverage.measured: false` goes with `null` for `line_pct`, `met` and `summary.pass`; `true` goes with values | a number or a PASS for a run that measured nothing, a PENDING for one that did |
+| `coverage.measured: false` goes with `null` for `line_pct` and `met`, and with `null` in place of `true` for `summary.pass`; `true` goes with values | a number or a PASS for a run that measured nothing, a PENDING for one that did, a PENDING over tier counts that already fail |
 | `race.clean` implies `race.executed` | a clean race result that was never run |
 | `summary.score` also appears in the prose | a report whose human and machine verdicts disagree |
 
@@ -338,6 +338,7 @@ nothing, both reproduced against the shipped exemplar:
 | each hypothesis's `case_pattern` matches a **verified** case | a `t.Skip()`ped case standing in as coverage |
 | any skip, unless the fixture allows it | a case reporting `--- SKIP` for a pure function |
 | each hypothesis's mutation is killed | a hypothesis stated in prose and unasserted in code |
+| `coverage.line_pct` is the coverage of the gated code in that run's profile, with one point of tolerance that must not lift it over the gate (`_grade_line_pct`; `MeasuredLinePctTests` need no Go) | "85%" for a test that covers 100% or 40%; a profile without any statement is reported, not read as agreement |
 | below the gate, `coverage.unreachable` lists every block of the gated code that the emitted test never ran, read from that run's profile (`_grade_unreachable_blocks`; matching rules in `UnreachableListTests`, which need no Go) | one listed block that excuses other untested branches |
 
 `case_results` counts leaves only — a parent test containing subtests is a group,
@@ -444,7 +445,8 @@ pins their agreement (`test_case_budget_is_the_same_number_in_all_three_places`)
 
 | Guard | Defect it pins |
 |---|---|
-| `UnrunnableEnvironmentTests` | with `go` denied, the model wrote "Scorecard: not scored" and no JSON. SKILL.md now says that both are still due, with the verdict `PENDING (not run)`, and the JSON can carry "not measured" |
+| `UnrunnableEnvironmentTests` | with `go` denied, the model wrote "Scorecard: not scored" and no JSON. SKILL.md now says that both are still due, with `PENDING (not run)` in place of PASS (a FAIL that the code alone shows stays FAIL), and the JSON can carry "not measured" |
+| `ExemplarQuotedLineTests` | the good exemplars quoted `file.go:line` numbers from before a comment was added; each quoted line must now be the function, or the call that reports the quoted message |
 | `test_grade_rejects_a_scorecard_that_was_not_scored` | another run wrote "Scorecard: not computed", and the grader accepted it because the word was there; it now wants an `N/13` result |
 | `test_mode_is_declared_in_a_form_a_grader_can_read` | the model wrote "Standard mode", which the grader could not read |
 | `LiveHarnessWiringTests` | the live harness pasted SKILL.md into the prompt and listed the expected outputs; it now installs the skill and sends a one-line request |

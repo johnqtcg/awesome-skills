@@ -406,11 +406,12 @@ When the task is fixing failing tests or adding tests to a target that already h
 - Do NOT claim `-race` or coverage results unless you actually ran the commands and observed output.
 - If you cannot run commands in the current environment, say so, and output the exact commands for the user to run plus what to look for.
 - **Not being able to run them does not cancel the scorecard or the JSON summary.** Score every item of the scorecard that applies — `Kill: Unverified` passes item 11, an unrun `-race` is item 12 N/A, unmeasured coverage is item 13 N/A (c) — and output the total, but give the final result as `PENDING (not run)`: nothing was executed, so PASS would be a claim. JSON: `summary.pass: null`, `race.executed: false` with `clean: null`, `coverage.measured: false` with `line_pct` and `met` set to `null`.
+- **PENDING replaces only PASS, never FAIL.** What could not run already counts above as passed or N/A, so a scorecard that still misses the PASS criteria misses them on what the code alone shows: existence-only assertions (item 5), a target without a killer case (item 11). No run would change that. The result is `FAIL`, with `summary.pass: false`; only what a run would have to show stays open.
 - A **skipped** case is discovered, not verified. Never mark a boundary item `Covered`, a hypothesis addressed, or a killer case `Kill: Verified` on the strength of a case that reported `--- SKIP`. If a case genuinely must skip here, say which and report the item as a gap.
 
 ## Auto Scorecard (13 Checks)
 
-Score each item `PASS` / `FAIL` / `N/A (reason)`. Output `Total: X/13` (with a reduced scorecard, X of the scored items) and the final result: PASS, FAIL, or PENDING when the commands could not run (§Reporting Integrity).
+Score each item `PASS` / `FAIL` / `N/A (reason)`. Output `Total: X/13` (with a reduced scorecard, X of the scored items) and the final result: PASS, FAIL, or, when the commands could not run, PENDING in place of PASS (§Reporting Integrity).
 
 Each item has a weight tier that determines its impact on the final verdict:
 

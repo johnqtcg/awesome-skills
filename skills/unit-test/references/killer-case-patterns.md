@@ -162,7 +162,7 @@
 
 ## 6) Off-by-One in Pagination/Batching
 
-**Defect**: The last batch is lost because the loop condition `offset < total` misses the final partial batch when `total % batchSize != 0`.
+**Defect**: The last batch is lost because the loop condition `offset + batchSize <= total` skips the final partial batch when `total % batchSize != 0`; the correct condition is `offset < total`.
 
 ```go
 // Defect hypothesis: pagination loop uses `offset + batchSize <= total`

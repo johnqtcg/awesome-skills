@@ -19,7 +19,9 @@ and FAIL `bad.md`. The grader scores these dimensions:
    values in range, and is internally consistent.
 5. **Report vs. code** — the claimed case count equals the cases `go test -v`
    ran, and every hypothesis the fixture declares has a case that reached a
-   **verdict** (a `t.Skip()`ped case is discovered, not verified). When the JSON
+   **verdict** (a `t.Skip()`ped case is discovered, not verified). `coverage.line_pct`
+   equals the coverage of that run, give or take a rounding to whole numbers that must
+   not lift it over the gate. When the JSON
    calls the coverage gate met below the gate, `coverage.unreachable` must list
    **every** block of the gated code that the emitted test never ran, as the coverage
    profile of that run shows them; one entry does not excuse the rest.
@@ -195,6 +197,7 @@ Each of those made over-claiming the passing standard, which is worse than shipp
 exemplar. Quote real command output rather than plausible output: the failure lines in
 `good.md` point at the `assertIDs(...)` call site, not at the assertion, because
 `t.Helper()` reattributes them — a detail no amount of care would have guessed right.
+`ExemplarQuotedLineTests` checks that each quoted line number still fits the shipped code.
 The count, verdict and per-hypothesis mutation checks catch the crudest version of this;
 the rest is on the author.
 

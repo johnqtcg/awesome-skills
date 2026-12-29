@@ -392,12 +392,13 @@ def _check_json_consistency(output: str, v: dict, rule: dict):
                 f"human-readable verdict and the machine-readable one disagree")
 
     declared_pass = v.get("summary.pass")
-    if have_counts and declared_pass is not None:
+    verdict = None
+    if have_counts:
         verdict = (v["scorecard.critical_pass"] == v["scorecard.critical_total"]
                    and v["scorecard.standard_pass"] >= rule["standard_min"]
                    and v["scorecard.hygiene_pass"] >= rule["hygiene_min"]
                    and got >= rule["total_min"])
-        if declared_pass is not verdict:
+        if declared_pass is not None and declared_pass is not verdict:
             reasons.append(
                 f"JSON: summary.pass={declared_pass} contradicts the tier rule "
                 f"(Critical all-PASS, Standard >= {rule['standard_min']}, Hygiene >= "
@@ -455,13 +456,18 @@ def _check_json_consistency(output: str, v: dict, rule: dict):
                     f"(line_pct={pct} < gate={gate}) — a Critical FAIL is an overall FAIL")
 
     # PENDING (SKILL.md § Reporting Integrity): when the commands could not run, every
-    # item is still scored but the verdict is withheld — `summary.pass: null`. PASS for
-    # a run that executed nothing would be a claim; null for a run that did would hide
-    # its result.
-    if measured is False and declared_pass is not None:
+    # item is still scored and PASS becomes `summary.pass: null`. PASS for a run that
+    # executed nothing would be a claim; null for a run that did would hide its result.
+    # Items that could not run count as passed or N/A, so counts that fail anyway fail on
+    # what the code alone shows: that is FAIL, and null would hide it.
+    if measured is False and declared_pass is True:
         reasons.append(
-            f"JSON: summary.pass={declared_pass} with coverage.measured=false — nothing "
-            f"measured means the verdict is PENDING (null)")
+            "JSON: summary.pass=true with coverage.measured=false — nothing measured "
+            "means the verdict is PENDING (null)")
+    if measured is False and declared_pass is None and "summary.pass" in v and verdict is False:
+        reasons.append(
+            "JSON: summary.pass=null but the scorecard counts already fail — PENDING "
+            "replaces PASS, never FAIL, so summary.pass must be false")
     if declared_pass is None and "summary.pass" in v and measured is not False:
         reasons.append(
             "JSON: summary.pass=null is for a run whose coverage could not be measured; "
@@ -648,6 +654,54 @@ def unlisted_blocks(profile: str, source: str, first: int, last: int, entries: l
     return unlisted
 
 
+def gated_lines(v: dict, fixture: dict):
+    """(first, last) line of the code the coverage gate applies to: the target alone, or all
+    of sut.go under package scope. None when the source has no such target, which
+    `validate_fixture` reports."""
+    if v.get("coverage.scope") == "package":
+        return 1, len(fixture["source"].splitlines())
+    return target_lines(fixture["source"], fixture["target"])
+
+
+def measured_line_pct(profile: str, first: int, last: int):
+    """Percentage of the statements of sut.go within `first`..`last` that ran, with the one
+    decimal `go tool cover -func` prints. None when the profile has no statement there."""
+    ran = total = 0
+    for line, statements, count in re.findall(
+            r"/sut\.go:(\d+)\.\d+,\d+\.\d+ (\d+) (\d+)$", profile, re.M):
+        if first <= int(line) <= last:
+            total += int(statements)
+            ran += int(statements) if int(count) else 0
+    return round(100 * ran / total, 1) if total else None
+
+
+# A report may give the printed 66.7 as 67 or 66.
+LINE_PCT_TOLERANCE = 1.0
+
+
+def _grade_line_pct(output: str, fixture: dict, profile: str):
+    """The `coverage.line_pct` a report claims against the coverage of its own test.
+
+    The JSON checks only compare the claim with the gate, so any number above the gate
+    passed. Rounding is tolerated, but it must not lift a result over the gate. A `null`
+    claims nothing (`coverage.measured: false`). A profile without a statement to measure
+    leaves the claim unchecked, which is a reason of its own and not an agreement."""
+    doc, _ = parse_json_summary(output)
+    _, v = _check_json_types(doc or {}, fixture["json_field_types"])
+    claimed, gate, lines = v.get("coverage.line_pct"), v.get("coverage.gate"), gated_lines(v, fixture)
+    if claimed is None or lines is None:
+        return []
+    measured = measured_line_pct(profile, *lines)
+    if measured is None:
+        return [f"coverage.line_pct={claimed} could not be checked: the run measured no "
+                f"statement of the gated code"]
+    if abs(claimed - measured) > LINE_PCT_TOLERANCE or (
+            gate is not None and claimed >= gate > measured):
+        return [f"report claims coverage.line_pct={claimed} but its test covers {measured}% "
+                f"of the gated code (sut.go:{lines[0]}-{lines[1]})"]
+    return []
+
+
 def _grade_unreachable_blocks(output: str, fixture: dict, profile: str):
     """Below the gate, `met: true` needs **every** missed block listed in
     `coverage.unreachable` (SKILL.md § Coverage Gate Policy). The JSON only shows that the
@@ -661,11 +715,9 @@ def _grade_unreachable_blocks(output: str, fixture: dict, profile: str):
     pct, gate = v.get("coverage.line_pct"), v.get("coverage.gate")
     if v.get("coverage.met") is not True or None in (pct, gate) or pct >= gate:
         return []
-    lines = (1, len(fixture["source"].splitlines()))
-    if v.get("coverage.scope") != "package":
-        lines = target_lines(fixture["source"], fixture["target"])
-        if lines is None:
-            return []  # already reported by validate_fixture
+    lines = gated_lines(v, fixture)
+    if lines is None:
+        return []
     return [f"sut.go:{start}-{end} never ran and coverage.unreachable does not list it — "
             f"below the gate, coverage.met=true needs every missed block listed"
             for start, end in unlisted_blocks(profile, fixture["source"], *lines,
@@ -755,13 +807,16 @@ def grade(output: str, fixture: dict, runner: "_GoRunner"):
         return (len(reasons) == 0, reasons)
 
     # 5. Report vs. code: the claimed case count, the cases that actually reached a
-    #    verdict, and the blocks a report below the gate calls unreachable. Prose and JSON
-    #    can claim anything; `go test -v` and the profile report the truth. (A response that
+    #    verdict, the claimed coverage, and the blocks a report below the gate calls
+    #    unreachable. Prose and JSON can claim anything; `go test -v` and the profile report
+    #    the truth. (A response that
     #    shows only part of its test file will fail this — the eval prompt asks for the
     #    complete test.)
     reasons.extend(_grade_report_matches_code(output, fixture, transcript))
     with open(profile, encoding="utf-8") as fh:
-        reasons.extend(_grade_unreachable_blocks(output, fixture, fh.read()))
+        coverage = fh.read()
+    reasons.extend(_grade_line_pct(output, fixture, coverage))
+    reasons.extend(_grade_unreachable_blocks(output, fixture, coverage))
 
     # 6. Each hypothesis's mutation must be killed.
     reasons.extend(_grade_mutations(fixture, go_test, runner))
@@ -1001,7 +1056,7 @@ class GraderSelfTest(unittest.TestCase):
             '\t\tif items[i].Name == "skip" {\n\t\t\tcontinue\n\t\t}\n'
             "\t\tout = append(out, items[i].ID)\n")
         self.assertNotEqual(self.fixture["source"], fixture["source"])
-        below = self._read("good.md").replace('"line_pct": 100.0', '"line_pct": 71.4')
+        below = self._read("good.md").replace('"line_pct": 100.0', '"line_pct": 75.0')
 
         listed = '"sut.go:19 — out is allocated above"'
         one = below.replace('"unreachable": []', f'"unreachable": [{listed}]')
@@ -1013,6 +1068,17 @@ class GraderSelfTest(unittest.TestCase):
         both = below.replace('"unreachable": []',
                              f'"unreachable": [{listed}, "sut.go:22 — no caller names an item skip"]')
         self.assertEqual((True, []), self._no_skip(grade, both, fixture, self.runner))
+
+    def test_rejects_a_line_pct_the_run_contradicts(self):
+        """85 is above the gate and agrees with every other field of the JSON, and the test
+        covers 100%. Only the coverage of the emitted test can show that it is made up."""
+        broken = self._read("good.md").replace('"line_pct": 100.0', '"line_pct": 85.0')
+        self.assertEqual([], grade_json_summary(broken, self.fixture))
+        passed, reasons = self._no_skip(grade, broken, self.fixture, self.runner)
+        self.assertFalse(passed)
+        self.assertEqual(
+            ["report claims coverage.line_pct=85.0 but its test covers 100.0% of the gated "
+             "code (sut.go:15-21)"], reasons)
 
     # --- the two exemplars ---
 
@@ -1248,6 +1314,97 @@ eval/sut.go:31.2,31.23 1 1
         self.assertEqual([], self._reasons([], met=False))
 
 
+class MeasuredLinePctTests(unittest.TestCase):
+    """`coverage.line_pct` against the profile of the emitted test. Go-free: the source and
+    the two profiles are those of `UnreachableListTests`, where 4 of the 6 statements of
+    `Encode` ran, and 4 of the 7 of the file.
+    `GraderSelfTest.test_rejects_a_line_pct_the_run_contradicts` is the live check."""
+
+    PROFILES = UnreachableListTests.PROFILES
+
+    def _reasons(self, line_pct, scope="targets", gate=80, profile=PROFILES["go1.26"]):
+        coverage = {"measured": line_pct is not None, "scope": scope, "line_pct": line_pct,
+                    "gate": gate, "met": None, "unreachable": []}
+        output = f"```json\n{json.dumps({'coverage': coverage})}\n```"
+        fixture = dict(_load_fixture(), source=UnreachableListTests.SOURCE, target="Encoder.Encode")
+        return _grade_line_pct(output, fixture, profile)
+
+    def test_the_percentage_is_the_one_go_prints(self):
+        for go, profile in self.PROFILES.items():
+            with self.subTest(go=go):
+                self.assertEqual(66.7, measured_line_pct(profile, 24, 32))
+                self.assertEqual(57.1, measured_line_pct(profile, 1, 32))
+                self.assertEqual(0.0, measured_line_pct(profile, 21, 21))
+
+    def test_the_measured_value_and_its_roundings_agree(self):
+        for claimed in (66.7, 66.67, 67, 66):
+            self.assertEqual([], self._reasons(claimed), claimed)
+
+    def test_a_number_the_run_contradicts_is_rejected(self):
+        for claimed in (100.0, 80.0, 68.0, 65.0, 0):
+            with self.subTest(claimed=claimed):
+                reasons = self._reasons(claimed)
+                self.assertEqual(1, len(reasons), reasons)
+                self.assertIn(f"coverage.line_pct={claimed} but its test covers 66.7%", reasons[0])
+
+    def test_rounding_does_not_lift_a_result_over_the_gate(self):
+        self.assertEqual([], self._reasons(66, gate=67))
+        self.assertEqual(1, len(self._reasons(67, gate=67)))
+
+    def test_package_scope_is_compared_with_the_whole_file(self):
+        self.assertEqual([], self._reasons(57.1, scope="package"))
+        self.assertEqual(1, len(self._reasons(66.7, scope="package")))
+        self.assertEqual(1, len(self._reasons(57.1, scope="targets")))
+
+    def test_a_run_without_a_measurement_is_not_an_agreement(self):
+        for claimed in (100.0, 0):
+            with self.subTest(claimed=claimed):
+                reasons = self._reasons(claimed, profile="mode: set\n")
+                self.assertEqual(1, len(reasons), reasons)
+                self.assertIn("could not be checked", reasons[0])
+
+    def test_a_report_that_measured_nothing_claims_nothing(self):
+        self.assertEqual([], self._reasons(None))
+
+
+class ExemplarQuotedLineTests(unittest.TestCase):
+    """The good exemplars quote `file.go:line` from real runs. When a comment was added to
+    a source or a test, the numbers stayed: eight of them pointed at a comment or at
+    another statement. Go-free, so CI sees the next drift."""
+
+    REPORTED = re.compile(r't\.(?:Errorf|Fatalf)\("([^"]*)"')
+
+    def _statement(self, test_code: str, line: str) -> str:
+        """The code that reports a failure of `line`: the line itself, or the helper it
+        calls, because `t.Helper()` makes the call site the reported line."""
+        helper = re.match(r"\s*(\w+)\(t, ", line)
+        if helper is None:
+            return line
+        start = test_code.index(f"\nfunc {helper.group(1)}(")
+        return test_code[start:test_code.index("\n}\n", start)]
+
+    def test_quoted_lines_are_the_lines_of_the_shipped_code(self):
+        for fixture_dir in fixture_dirs():
+            source = _load_fixture(fixture_dir)["source"].splitlines()
+            with open(os.path.join(fixture_dir, "good.md"), encoding="utf-8") as fh:
+                good = fh.read()
+            test_code = _extract_go_test(good)
+            covered = re.findall(r"/sut\.go:(\d+):\s+(\w+)", good)
+            failures = re.findall(r"^\s*sut_test\.go:(\d+): (.+)$", good, re.M)
+            self.assertTrue(covered and failures, f"{fixture_dir}: no quoted line, nothing checked")
+            for number, function in covered:
+                with self.subTest(fixture=os.path.basename(fixture_dir), quoted=function):
+                    self.assertRegex(source[int(number) - 1],
+                                     rf"^func (?:\(\w+ \*?\w+\) )?{function}\(")
+            for number, message in failures:
+                with self.subTest(fixture=os.path.basename(fixture_dir), quoted=message):
+                    code = self._statement(test_code, test_code.splitlines()[int(number) - 1])
+                    formats = [".*".join(map(re.escape, re.split(r"%\w", f)))
+                               for f in self.REPORTED.findall(code)]
+                    self.assertTrue(any(re.fullmatch(f, message) for f in formats),
+                                    f"line {number} does not report this message: {code}")
+
+
 class JsonSummaryContractTests(unittest.TestCase):
     """Mutation tests for `grade_json_summary`: break exactly one thing in the good
     exemplar's JSON and require the matching rejection.
@@ -1425,6 +1582,26 @@ class JsonSummaryContractTests(unittest.TestCase):
     def test_rejects_pass_for_a_run_that_measured_nothing(self):
         self._assert_rejected(self._unmeasured().replace('"pass": null', '"pass": true'),
                               "the verdict is PENDING")
+
+    def _unmeasured_with_a_failed_critical_item(self):
+        """`go` could not run, and the assertions are existence-only (item 5)."""
+        return (self._unmeasured().replace('"critical_pass": 3', '"critical_pass": 2')
+                                  .replace('"score": "13/13"', '"score": "12/13"')
+                                  .replace("13/13 PASS", "12/13 FAIL"))
+
+    def test_accepts_fail_for_a_critical_item_the_code_alone_disproves(self):
+        """The rule used to be `null` for every unmeasured run, so a defect that no run
+        could change was reported as undecided."""
+        self.assertEqual([], self._reasons(self._unmeasured_with_a_failed_critical_item()
+                                           .replace('"pass": null', '"pass": false')))
+
+    def test_rejects_pending_when_the_scorecard_already_fails(self):
+        self._assert_rejected(self._unmeasured_with_a_failed_critical_item(),
+                              "PENDING replaces PASS, never FAIL")
+
+    def test_rejects_fail_for_an_unmeasured_run_whose_scorecard_passes(self):
+        self._assert_rejected(self._unmeasured().replace('"pass": null', '"pass": false'),
+                              "contradicts the tier rule")
 
     def test_rejects_pending_for_a_run_that_was_measured(self):
         self._assert_rejected(self.good.replace('"pass": true', '"pass": null'),

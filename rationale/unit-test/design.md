@@ -27,7 +27,7 @@ Its output is not just test code. It also includes:
 - Go version and version-dependent adaptations,
 - boundary checklist,
 - coverage / race results,
-- scorecard and final PASS / FAIL, or PENDING when the commands could not run.
+- scorecard and final PASS / FAIL, or PENDING in place of PASS when the commands could not run.
 
 `Failure Hypothesis List`, detailed Killer Case reporting, and the JSON summary mainly belong to `Standard / Strict` mode outputs; `Light` mode intentionally reduces output to a lighter boundary check and scorecard package.
 
@@ -264,7 +264,7 @@ The skill's output is not allowed to stop at "tests added." It must report at le
 - boundary checklist,
 - coverage / race results,
 - a scorecard: 13 items in `Standard / Strict`, 7 in `Light`, and fewer in Incremental Mode (§4.1),
-- final PASS / FAIL, or PENDING when the commands could not run.
+- final PASS / FAIL, or PENDING in place of PASS when the commands could not run.
 
 In `Standard / Strict` modes, it must additionally include:
 
@@ -275,7 +275,7 @@ In `Standard / Strict` modes, it must additionally include:
 
 The result does not depend on the total alone. The 13 items are split into three tiers, and a single failed Critical item (mutation-resistant assertions, Killer Cases, or the coverage gate) makes the whole result FAIL whatever the total is. The other two tiers, Standard and Hygiene, each need at least 4 of 5 items, and the total must be at least 11 of 13. A Critical item also cannot be marked N/A with just any rationale. The assertion item and the Killer Case item are never N/A. The coverage item may be N/A in three cases only: an entry point covered by a smoke test, generated code, or an environment where coverage cannot be measured and the exact commands are given. If any written reason were enough, the Critical items would pass by default. The 7-item `Light` scorecard applies the same rule to its two Critical items, assertions and coverage.
 
-At the same time, Reporting Integrity says the model must not claim `-race` or coverage results unless they were actually run, and must provide exact commands when execution is not possible. The scorecard is still filled in then, but the result can only be PENDING, because nothing was executed and PASS would be an unsupported claim.
+At the same time, Reporting Integrity says the model must not claim `-race` or coverage results unless they were actually run, and must provide exact commands when execution is not possible. The scorecard is still filled in then, but PASS becomes PENDING, because nothing was executed and PASS would be an unsupported claim. FAIL stays FAIL: when the code alone shows that a Critical item fails, for example a target without a Killer Case, no run would change that.
 
 The value of this pairing is that unit tests become an auditable delivery artifact rather than only a code change. The team gets not only test files, but also answers to:
 
@@ -501,8 +501,8 @@ item 13 N/A (c)), but SKILL.md never said they still apply, and the JSON could n
 `line_pct` had to be a number and `met` a boolean, and `0`/`false` reads as a measured
 Critical FAIL. The schema now has `coverage.measured`, with `line_pct` and `met` set to
 `null` when it is `false`, and Reporting Integrity says the scorecard and JSON stay
-mandatory when nothing could run. The final result is then `PENDING` and `summary.pass` is
-`null`.
+mandatory when nothing could run. A result that would be PASS is then `PENDING`, with
+`summary.pass` set to `null`.
 
 These live runs (2026-12-14, Claude Code v2.1.331, Sonnet, `--permission-mode dontAsk`) are a
 small sample: each combination was run once. In every run the tests
@@ -529,7 +529,7 @@ prompt is where a person reviews it.
 
 The cost is that these checks cannot run when nobody can answer the prompt. Under
 `--permission-mode dontAsk`, for example, no `go` command is approved, so Killer Cases can
-only be reported as `Kill: Unverified` and the final result as PENDING. The skill then has to
+only be reported as `Kill: Unverified` and the final result is at best PENDING. The skill then has to
 print the exact commands, so that the user can run them.
 
 ## 5. Problems This Design Solves
@@ -593,7 +593,7 @@ This evidence has limits. The evaluation did not measure how many defects the te
 | Concurrent, context-sensitive, or mapping-heavy code with real bug risk | Very suitable | Defect-First + `-race` are highly targeted here |
 | Restructuring existing `_test.go` files into table-driven subtests | Very suitable | Scorecard and Killer Case rules are practical |
 | Fixing a failing test or filling a coverage gap | Suitable | Incremental Mode uses a shorter flow and a reduced scorecard |
-| An environment where `go` cannot run | Limited | Tests can be written, but Killer Cases stay unverified and the result is PENDING |
+| An environment where `go` cannot run | Limited | Tests can be written, but Killer Cases stay unverified and the result is at best PENDING |
 | Reviewing test quality without changing the tests | Not the main use | The Description does not name it; `skills/go-test-review/` is written for this |
 | Benchmarks | Not suitable | Should go to benchmarking / performance workflows |
 | Fuzz tests | Not suitable | Should go to fuzzing workflows |

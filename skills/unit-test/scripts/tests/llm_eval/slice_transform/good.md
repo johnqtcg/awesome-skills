@@ -153,7 +153,7 @@ a position), and because the length check turns an index panic into a readable m
 go test -coverpkg=./... -coverprofile=cover.out -covermode=atomic -race ./...
 ok      eval    0.412s  coverage: 100.0% of statements in ./...
 go tool cover -func=cover.out
-eval/sut.go:10: ExtractIDs   100.0%
+eval/sut.go:15: ExtractIDs   100.0%
 total:          (statements) 100.0%
 ```
 

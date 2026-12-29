@@ -174,8 +174,8 @@ Critical assertions: the length check in `assertChain`, and the per-position
 (`for i := 0; i < len(levels)-1; i++`), re-ran, observed:
 
 ```
-    sut_test.go:78: len = 0, want 1 (level dropped or duplicated?) got = []
-    sut_test.go:78: len = 2, want 3 (level dropped or duplicated?) got = [{L1 Bronze L2} {L2 Silver L3}]
+    sut_test.go:83: len = 0, want 1 (level dropped or duplicated?) got = []
+    sut_test.go:83: len = 2, want 3 (level dropped or duplicated?) got = [{L1 Bronze L2} {L2 Silver L3}]
 --- FAIL: TestLevelService_ListLevels/single_level_is_already_terminal (0.00s)
 --- FAIL: TestLevelService_ListLevels/three_levels:_chain_linked,_last_not_dropped (0.00s)
 ```
@@ -183,8 +183,8 @@ Critical assertions: the length check in `assertChain`, and the per-position
 `Kill: Verified` — H2 injected separately (`levels[i+1].ID` → `levels[i].ID`), re-ran:
 
 ```
-    sut_test.go:78: [0].NextLevelID = "L1", want "L2" (self-link or dropped successor?)
-    sut_test.go:78: [1].NextLevelID = "L2", want "L3" (self-link or dropped successor?)
+    sut_test.go:83: [0].NextLevelID = "L1", want "L2" (self-link or dropped successor?)
+    sut_test.go:83: [1].NextLevelID = "L2", want "L3" (self-link or dropped successor?)
 --- FAIL: TestLevelService_ListLevels/three_levels:_chain_linked,_last_not_dropped (0.00s)
 ```
 
@@ -198,7 +198,7 @@ Critical assertions: `errors.Is(err, errStoreDown)` and `got != nil`.
 `Kill: Verified` — H3 injected (`%w` → `%v`), re-ran:
 
 ```
-    sut_test.go:63: ListLevels() error = list levels: level store unavailable, want it to wrap level store unavailable
+    sut_test.go:73: ListLevels() error = list levels: level store unavailable, want it to wrap level store unavailable
 --- FAIL: TestLevelService_ListLevels/repository_unavailable:_error_wrapped,_no_partial_payload (0.00s)
 ```
 
@@ -208,7 +208,7 @@ asserting on the error string would have passed.
 `Kill: Verified` — H4 injected (`return []LevelView{}, fmt.Errorf(...)`), re-ran:
 
 ```
-    sut_test.go:66: ListLevels() = [] on error, want nil (no partial payload)
+    sut_test.go:76: ListLevels() = [] on error, want nil (no partial payload)
 --- FAIL: TestLevelService_ListLevels/repository_unavailable:_error_wrapped,_no_partial_payload (0.00s)
 ```
 
@@ -248,7 +248,7 @@ go test -coverpkg=./... -coverprofile=cover.out -covermode=atomic -race ./...
 ok      eval    0.508s  coverage: 100.0% of statements in ./...
 go tool cover -func=cover.out
 eval/sut.go:33: NewLevelService  100.0%
-eval/sut.go:47: ListLevels       100.0%
+eval/sut.go:49: ListLevels       100.0%
 total:          (statements)     100.0%
 ```
 
