@@ -19,7 +19,8 @@
 # ALLOWLIST (so neither `-count`/`-timeout`/`-tags` nor their `-test.count`/`-test.timeout`
 # binary-flag forms, nor `-args`, can slip through), replaces credential values from the env file
 # with [REDACTED] in the streamed output, and — as a final anti-false-green check — refuses to
-# report success unless a marker-named integration test actually PASSED.
+# report success unless a marker-named integration test actually PASSED (a parent test whose
+# subtests all skipped did not).
 #
 # Exit codes: 2 usage / refused input, 3 missing gate var or production target, 4 green but no
 # integration test passed, 5 green but a credential value appeared in the output; otherwise
@@ -223,10 +224,12 @@ if [[ "$env_lc" == "prod" || "$env_lc" == "production" ]] && [[ "${INTEGRATION_A
 fi
 
 # The test timeout must always be bounded on BOTH ends. It defaults to 300s and may be set via
-# VENDOR_TEST_TIMEOUT (a Go duration in s/m/h), but is clamped to [1s, 3600s]: a 0 disables the
-# timeout, and something like 999999h is effectively no protection at all.
+# VENDOR_TEST_TIMEOUT (a Go duration in s/m/h). A value outside [1s, 3600s] is refused, not
+# adjusted: a 0 disables the timeout, and something like 999999h is effectively no protection.
+# The pattern drops leading zeros and limits the digits: bash reads 0999999 as a broken octal
+# number, and the comparison below then let it through.
 timeout_val="${VENDOR_TEST_TIMEOUT:-300s}"
-if [[ ! "$timeout_val" =~ ^([0-9]+)(s|m|h)$ ]]; then
+if [[ ! "$timeout_val" =~ ^0*([0-9]{1,9})(s|m|h)$ ]]; then
   echo "VENDOR_TEST_TIMEOUT must be a Go duration in s/m/h, e.g. 300s or 5m (got: rejected)" >&2
   exit 2
 fi
@@ -282,8 +285,10 @@ redact_stream() {
   return "$hit"
 }
 
+# -json=false: an inherited GOFLAGS=-json (CI jobs set it for test reports) turns every result
+# line into JSON, and the verdict below would see no PASS at all.
 set +e
-go test -tags=integration -count=1 -timeout="$timeout_val" -p="$par" -parallel="$par" -v "$pkg" "$@" 2>&1 | redact_stream | tee "$runlog"
+go test -json=false -tags=integration -count=1 -timeout="$timeout_val" -p="$par" -parallel="$par" -v "$pkg" "$@" 2>&1 | redact_stream | tee "$runlog"
 pipe=("${PIPESTATUS[@]}")
 set -e
 status=${pipe[0]}
@@ -303,15 +308,37 @@ fi
 # Anti-false-green (output-contract §"never report PASS when tests were skipped"): a green exit
 # is NOT success unless a real integration test PASSED. `go test` exits 0 when every test SKIPs
 # (e.g. a destructive tier without INTEGRATION_ALLOW_DESTRUCTIVE) or a -run/-skip pattern matched
-# nothing — neither verified the vendor.
+# nothing — neither verified the vendor. A PARENT test prints `--- PASS` even when every one of
+# its subtests SKIPped, so only a LEAF counts. go prints the subtests of a test right below it and
+# indented deeper, so a result is a leaf when the next one is not deeper. The names cannot tell:
+# `GET /v1/charges` and `GET /v1/charges/42` may be siblings. A result also counts after text that
+# a test printed without a newline. LC_ALL=C: macOS awk aborts on output that is not valid UTF-8, such as a
+# logged binary response body.
+# Prints: ok | other (only leaves without the marker passed) | none (no leaf passed).
+leaf_verdict() {
+  LC_ALL=C MARKER="$name_match" awk '
+    function leaf() { if (index(name, ENVIRON["MARKER"])) { r = "ok" } else if (r == "none") { r = "other" } }
+    BEGIN { r = "none" }
+    /--- (PASS|FAIL|SKIP): [^ ]+ \([0-9.]+s\)$/ {
+      sub(/^.*[^ ] *--- /, "--- ")
+      match($0, /^ */); d = RLENGTH
+      if (name != "" && d <= depth) leaf()
+      depth = d; name = ($2 == "PASS:") ? $3 : ""
+    }
+    END { if (name != "") leaf(); print r }' "$1"
+}
+
 if [[ $status -eq 0 ]]; then
-  if ! grep -qE '^(    )*--- PASS: ' "$runlog"; then
-    echo "runner: exit was 0 but no test PASSED (all skipped or none ran) — refusing to report success" >&2
-    exit 4
-  fi
-  if ! grep -E '^(    )*--- PASS: ' "$runlog" | grep -qF "$name_match"; then
-    echo "runner: a test passed, but none matching '${name_match}' — the third-party integration tests did not run (check -run)" >&2
-    exit 4
-  fi
+  case "$(leaf_verdict "$runlog")" in
+    ok) ;;
+    other)
+      echo "runner: a test passed, but none matching '${name_match}' — the third-party integration tests did not run (check -run)" >&2
+      exit 4
+      ;;
+    *)
+      echo "runner: exit was 0 but no test PASSED (every test or every subtest skipped, or none ran) — refusing to report success" >&2
+      exit 4
+      ;;
+  esac
 fi
 exit "$status"

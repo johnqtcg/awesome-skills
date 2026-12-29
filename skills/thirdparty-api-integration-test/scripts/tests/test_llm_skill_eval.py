@@ -55,7 +55,9 @@ import unittest
 
 GO = shutil.which("go")
 EVAL_ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "llm_eval")
-SKILL_MD = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "SKILL.md")
+SKILL_ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..")
+SKILL_MD = os.path.join(SKILL_ROOT, "SKILL.md")
+REFS_DIR = os.path.join(SKILL_ROOT, "references")
 LIVE_CMD = os.environ.get("THIRDPARTY_SKILL_EVAL_CMD")
 
 _GO_MOD = "module sut\n\ngo 1.22\n"
@@ -80,6 +82,22 @@ def load_fixture(path: str) -> dict:
         meta["source"] = fh.read()
     meta["_dir"] = path
     return meta
+
+
+def live_prompt(fx: dict) -> str:
+    """The prompt for the live arm: SKILL.md and every reference file. SKILL.md tells the model
+    to copy the helpers from `references/go-baseline.md` as written, and a model that is given
+    SKILL.md alone has nothing to copy from."""
+    parts = []
+    for path in [SKILL_MD] + sorted(os.path.join(REFS_DIR, f) for f in os.listdir(REFS_DIR)
+                                    if f.endswith(".md")):
+        with open(path, encoding="utf-8") as fh:
+            parts.append(f"=== {os.path.relpath(path, SKILL_ROOT)} ===\n{fh.read()}")
+    return ("Follow this thirdparty-api-integration-test skill exactly and produce its full "
+            "output (scope verdict, gates, mode, degradation level, any test code, commands, and "
+            "the output contract). All files of the skill are below:\n\n"
+            + "\n\n".join(parts)
+            + f"\n\n---\nTarget source (package {fx['package']}):\n```go\n{fx['source']}```\n")
 
 
 def extract_go_test(output: str):
@@ -331,6 +349,23 @@ class GraderUnitTests(unittest.TestCase):
         self.assertIn("func TestX_Integration", extract_go_test(out))
         self.assertIsNone(extract_go_test("```go\nvar x = 1\n```\n"))
 
+    def test_the_live_prompt_names_the_skill_and_carries_what_it_must_copy(self):
+        """The prompt named a skill that does not exist ("thirdparty-thirdparty-…") and held
+        SKILL.md only, so a model could not follow "copy them as written": it had to invent the
+        helpers. Go-free, because the live arm itself is opt-in and nobody reads its prompt."""
+        with open(SKILL_MD, encoding="utf-8") as fh:
+            name = re.search(r"(?m)^name: (\S+)$", fh.read()).group(1)
+        for d in fixture_dirs():
+            fx = load_fixture(d)
+            with self.subTest(fixture=fx["id"]):
+                prompt = live_prompt(fx)
+                self.assertEqual([name], re.findall(r"Follow this (\S+) skill", prompt))
+                for ref in sorted(os.listdir(REFS_DIR)):
+                    if ref.endswith(".md"):
+                        with open(os.path.join(REFS_DIR, ref), encoding="utf-8") as fh:
+                            self.assertIn(fh.read(), prompt, f"references/{ref} is not in the prompt")
+                self.assertIn(fx["source"], prompt)
+
     def test_every_fixture_declares_what_its_bad_exemplar_must_fail_on(self):
         for d in fixture_dirs():
             with self.subTest(fixture=os.path.basename(d)):
@@ -376,18 +411,10 @@ class LiveSkillEval(unittest.TestCase):
     def test_live_model_output_passes_grader(self):
         runner = _GoRunner(self)
         runner.preflight()
-        with open(SKILL_MD, encoding="utf-8") as fh:
-            skill = fh.read()
         for d in fixture_dirs():
             fx = load_fixture(d)
             with self.subTest(fixture=fx["id"]):
-                prompt = (
-                    "Follow this thirdparty-thirdparty-api-integration-test skill exactly and produce its full "
-                    "output (scope verdict, gates, mode, degradation level, any test code, "
-                    "commands, and the output contract):\n\n"
-                    f"{skill}\n\n---\nTarget source (package {fx['package']}):\n"
-                    f"```go\n{fx['source']}```\n")
-                proc = subprocess.run(LIVE_CMD, shell=True, input=prompt,
+                proc = subprocess.run(LIVE_CMD, shell=True, input=live_prompt(fx),
                                       capture_output=True, text=True, timeout=900)
                 passed, reasons = grade(proc.stdout, fx, runner)
                 self.assertTrue(passed, f"live output failed grading: {reasons}\n\n"

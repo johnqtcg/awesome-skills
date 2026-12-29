@@ -9,7 +9,8 @@ with your vendor (e.g. `STRIPE`, `GITHUB`, `OPENAI`). It uses the safety helpers
 
 Every real HTTP call below goes through `vendorTransport`. That transport is what keeps a write
 away from production and the run inside `VENDOR_MAX_CALLS`, even in a test that forgot a gate
-call — so never hand a vendor client `http.DefaultClient`.
+call — so never hand a vendor client `http.DefaultClient`, and never call the vendor with
+`http.Get`/`Post`/`PostForm`/`Head`, which use it. The runner does not detect either.
 
 ## Read test — through the project's real vendor client
 
@@ -193,14 +194,16 @@ proxy variables (`GOFLAGS`, `GOCACHEPROG`, `GOENV`, `PATH`, `HOME`, `HTTPS_PROXY
 in the file; set them in the shell or CI job if you need them.
 
 The runner validates the gate/sandbox/account vars, refuses a prod target, and fixes
-`-tags=integration -count=1 -timeout=<bounded> -p=<n> -parallel=<n> -v`. Set the timeout via
-`VENDOR_TEST_TIMEOUT` in the env file (clamped to `[1s, 3600s]`), NOT as a `-timeout` arg. Suite
-concurrency defaults to serial; raise it (small cap) via `VENDOR_TEST_PARALLELISM`. Extra args are
+`-json=false -tags=integration -count=1 -timeout=<bounded> -p=<n> -parallel=<n> -v`. Set the timeout
+via `VENDOR_TEST_TIMEOUT` in the env file, NOT as a `-timeout` arg. Suite concurrency defaults to
+serial; raise it via `VENDOR_TEST_PARALLELISM`. A timeout outside `[1s, 3600s]` or a concurrency
+outside `[1,4]` is refused with exit 2, not adjusted. Extra args are
 limited to a strict allowlist (`-run`/`-skip`/`-shuffle`, `-v`/`-race`/`-short`/`-failfast`) —
 `-count`/`-timeout`/`-tags`/`-p`/`-parallel`, their `-test.*` forms, and `-args` are all refused.
 Exit codes: `2` refused input, `3` missing gate var or production target, `4` green but no test
-named with `VENDOR_TEST_NAME_MATCH` (default `Integration`) passed, `5` green but a credential
-value from the env file appeared in the output (it is shown as `[REDACTED]`).
+named with `VENDOR_TEST_NAME_MATCH` (default `Integration`) passed (a parent test whose subtests
+all skipped does not count), `5` green but a credential value from the env file appeared in the
+output (it is shown as `[REDACTED]`).
 
 **Run from the target repository root** (so `./internal/...` resolves against that repo) and call
 the wrapper by the absolute path of the installed skill. SKILL.md writes that path as
@@ -208,17 +211,21 @@ the wrapper by the absolute path of the installed skill. SKILL.md writes that pa
 is not expanded, so it shows `/path/to/skill`.
 
 ```bash
-# .env.integration (gitignored — never commit tokens): KEY=VALUE lines, no shell
+# .env.integration (gitignored — never commit tokens): KEY=VALUE lines, no shell. Put a
+# comment on a line of its own; behind a value it becomes part of the value.
 #   THIRDPARTY_INTEGRATION=1
 #   ENV=dev
 #   <VENDOR>_BASE_URL=https://sandbox.vendor.example
 #   VENDOR_SANDBOX_HOSTS=sandbox.vendor.example
 #   <VENDOR>_TEST_ACCOUNT=acct_test_1
 #   VENDOR_TEST_ACCOUNTS=acct_test_1
-#   <VENDOR>_TOKEN=sk_test_xxx        # replaced by [REDACTED] if a test ever prints it
-#   VENDOR_MAX_CALLS=50               # per package run: all tests in the package together
+#   # replaced by [REDACTED] if a test ever prints it
+#   <VENDOR>_TOKEN=sk_test_xxx
+#   # per package run: all tests in the package together
+#   VENDOR_MAX_CALLS=50
 #   VENDOR_TEST_TIMEOUT=120s
-#   VENDOR_TEST_PARALLELISM=1         # default serial; raise within [1,4] only if calls are cheap
+#   # default serial; raise within [1,4] only if calls are cheap
+#   VENDOR_TEST_PARALLELISM=1
 
 # From the target repo root. Read tests (sandbox):
 bash /path/to/skill/scripts/run_vendor_integration.sh --env-prefix <VENDOR>_ \

@@ -8,7 +8,8 @@ bar, plus vendor-specific rules) — edits here do not propagate there.
 
 1. Scan repository code and configuration to identify required runtime variables.
 2. List each variable with purpose, expected format/type, and required-or-optional.
-3. Include the run gate variable (`THIRDPARTY_INTEGRATION=1` or a vendor-specific gate).
+3. Include the run gate variable `THIRDPARTY_INTEGRATION=1`. The helpers and the runner check this
+   name; a vendor-specific variable can only be required in addition, never instead.
 4. Enforce production/live safety — validate the **resolved host and account**, not just `ENV`:
    - refuse if `ENV` is `prod`/`production`, OR the API base-URL host is not on the explicit
      sandbox allowlist `VENDOR_SANDBOX_HOSTS`, OR the vendor account is not on `VENDOR_TEST_ACCOUNTS`.

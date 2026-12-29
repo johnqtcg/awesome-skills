@@ -1109,6 +1109,60 @@ class BehavioralIntegrationTests(unittest.TestCase):
         forced = self._run(r, env, test="TestCacheProof_Integration", extra=["-count=1"])
         self.assertNotIn("(cached)", forced.stdout, f"-count=1 must defeat cache:\n{forced.stdout}")
 
+    # ---- the runner's verdict on real `go test` output ----
+
+    _TABLE_TEST = textwrap.dedent(
+        """\
+        //go:build integration
+
+        package sut
+
+        import (
+        \t"os"
+        \t"testing"
+        )
+
+        func TestCharge_Integration(t *testing.T) {
+        \tfor _, name := range []string{"create", "GET /v1/charges"} {
+        \t\tt.Run(name, func(t *testing.T) {
+        \t\t\tif os.Getenv("RT_SUB") != "run" {
+        \t\t\t\tt.Skip("no test data")
+        \t\t\t}
+        \t\t})
+        \t}
+        }
+        """
+    )
+
+    def test_runner_does_not_count_a_parent_whose_subtests_all_skipped(self):
+        """One module, three runs: Go prints `--- PASS` for the parent in the first one, and the
+        runner used to report that run as a success."""
+        self._preflight()
+        root = self._module({"go.mod": _GO_MOD, "charge_test.go": self._TABLE_TEST})
+        tmp = os.path.join(root, ".tmp")      # not the root itself: go ignores a go.mod in $TMPDIR
+        os.makedirs(tmp)
+        gate = "THIRDPARTY_INTEGRATION=1\nVENDOR_SANDBOX_HOSTS=sb\nVENDOR_TEST_ACCOUNTS=a\n"
+        for label, env_text, ambient, want in (
+                ("every subtest skips", gate, {}, 4),
+                ("the subtests run", gate + "RT_SUB=run\n", {}, 0),
+                # CI jobs export GOFLAGS=-json for test reports: every result line becomes JSON.
+                ("the subtests run under GOFLAGS=-json", gate + "RT_SUB=run\n", {"GOFLAGS": "-json"}, 0)):
+            with self.subTest(case=label):
+                envfile = os.path.join(root, "env")
+                with open(envfile, "w", encoding="utf-8") as fh:
+                    fh.write(env_text)
+                try:
+                    res = subprocess.run(
+                        ["bash", RUNNER, "--env-prefix", "RT_", envfile, "./...", "-run", "Integration"],
+                        cwd=root, env={**_go_env(root), "TMPDIR": tmp, **ambient},
+                        capture_output=True, text=True, timeout=180)
+                except OSError as exc:
+                    self.skipTest(f"cannot exec bash: {exc}")
+                out = res.stdout + res.stderr
+                self.assertIn("--- PASS: TestCharge_Integration", out,
+                              "precondition: Go reports the parent as PASS in every case")
+                self.assertEqual(want, res.returncode, out)
+
 
 RUNNER = os.path.join(os.path.dirname(__file__), "..", "run_vendor_integration.sh")
 
@@ -1187,10 +1241,22 @@ class RunnerScriptTests(unittest.TestCase):
         self.assertIn("VENDOR_TEST_TIMEOUT", res.stdout + res.stderr)
 
     def test_rejects_excessive_timeout_env(self):
-        # a huge timeout is not literally zero but forfeits runtime protection — cap it.
-        res, _ = self._run_runner(self._GOOD_ENV + "VENDOR_TEST_TIMEOUT=999999h\n")
-        self.assertNotEqual(res.returncode, 0, "runner must reject a timeout above the 1h cap")
-        self.assertIn("VENDOR_TEST_TIMEOUT", res.stdout + res.stderr)
+        # a huge timeout is not literally zero but forfeits runtime protection. It is refused, not
+        # lowered to the cap: go must not run. The leading zeros matter — bash read 0999999 as a
+        # broken octal number and 07000 as 3584, and let both through.
+        green = ("printf -- '--- PASS: TestFake_Integration (0.00s)\\nPASS\\nok  \\tpkg\\t0.001s\\n'\n")
+        for value in ("999999h", "3601s", "61m", "0999999s", "07000s", "18446744073709551617s"):
+            with self.subTest(value=value):
+                res, argv_out = self._fake_go_run(green, env_extra=f"VENDOR_TEST_TIMEOUT={value}\n")
+                self.assertEqual(2, res.returncode, res.stdout + res.stderr)
+                self.assertIn("VENDOR_TEST_TIMEOUT", res.stdout + res.stderr)
+                self.assertFalse(os.path.exists(argv_out), "go must not run")
+        for value in ("1s", "3600s", "60m", "1h"):
+            with self.subTest(value=value):
+                res, argv_out = self._fake_go_run(green, env_extra=f"VENDOR_TEST_TIMEOUT={value}\n")
+                self.assertEqual(0, res.returncode, res.stdout + res.stderr)
+                with open(argv_out, encoding="utf-8") as fh:
+                    self.assertIn(f"-timeout={value}", fh.read().splitlines())
 
     # ── env-file key allowlist ─────────────────────────────────────────────────────────
     # Parsing instead of sourcing stops shell execution *inside* the file, but exporting an
@@ -1303,7 +1369,7 @@ class RunnerScriptTests(unittest.TestCase):
         self.assertNotIn(secret, res.stdout + res.stderr)
 
     def _fake_go_run(self, go_body, pkg="./internal/pkg/x", args=("-run", "Integration"),
-                     env_extra="", opts=()):
+                     env_extra="", opts=(), ambient=None):
         """Run the runner against a fake `go` (on PATH) that records its argv and then runs
         `go_body`. Returns (CompletedProcess, argv_file). Needs bash, not the real toolchain."""
         root = tempfile.mkdtemp(prefix="tp-runner-")
@@ -1317,9 +1383,11 @@ class RunnerScriptTests(unittest.TestCase):
         os.chmod(os.path.join(bindir, "go"), 0o755)
         env = dict(os.environ); env["PATH"] = bindir + os.pathsep + env.get("PATH", "")
         env["TMPDIR"] = root  # runner's mktemp must land in a writable dir (sandbox denies OS default)
+        env.update(ambient or {})
         try:
             res = subprocess.run(["bash", RUNNER, *opts, os.path.join(root, "env"), pkg, *args],
-                                 cwd=root, env=env, capture_output=True, text=True, timeout=30)
+                                 cwd=root, env=env, capture_output=True, text=True, timeout=30,
+                                 errors="replace")
         except OSError as exc:
             self.skipTest(f"cannot exec bash: {exc}")
         return res, argv_out
@@ -1362,19 +1430,20 @@ class RunnerScriptTests(unittest.TestCase):
 
     def test_valid_input_execs_expected_go_command(self):
         # positive end-to-end: valid input must exec exactly
-        # `test -tags=integration -count=1 -timeout=300s -p=1 -parallel=1 -v <pkg> <extras>`; the
-        # fake go emits a real PASS whose name contains the marker so both green-run guards pass.
+        # `test -json=false -tags=integration -count=1 -timeout=300s -p=1 -parallel=1 -v <pkg>
+        # <extras>`; the fake go emits a real PASS whose name contains the marker so the green-run
+        # check passes.
         body = ("printf '=== RUN   TestFake_Integration\\n--- PASS: TestFake_Integration (0.00s)\\n"
                 "PASS\\nok\\tpkg\\t0.001s\\n'\nexit 0\n")
         res, argv_out = self._fake_go_run(body)
         self.assertEqual(res.returncode, 0, f"runner failed on valid input:\n{res.stdout}{res.stderr}")
         with open(argv_out, encoding="utf-8") as fh:
             argv = fh.read().splitlines()
-        self.assertEqual(argv[:7],
-                         ["test", "-tags=integration", "-count=1", "-timeout=300s", "-p=1", "-parallel=1", "-v"],
-                         f"fixed flags wrong: {argv}")
-        self.assertEqual(argv[7], "./internal/pkg/x", f"package not passed through: {argv}")
-        self.assertEqual(argv[8:], ["-run", "Integration"], f"extra args not forwarded: {argv}")
+        self.assertEqual(argv[:8],
+                         ["test", "-json=false", "-tags=integration", "-count=1", "-timeout=300s", "-p=1",
+                          "-parallel=1", "-v"], f"fixed flags wrong: {argv}")
+        self.assertEqual(argv[8], "./internal/pkg/x", f"package not passed through: {argv}")
+        self.assertEqual(argv[9:], ["-run", "Integration"], f"extra args not forwarded: {argv}")
 
     def test_zero_execution_reported_as_failure(self):
         # #2: a green `go test` that ran NO tests (bad -run pattern, -list, …) must NOT be
@@ -1403,6 +1472,54 @@ class RunnerScriptTests(unittest.TestCase):
         self.assertNotEqual(res.returncode, 0, "runner must fail when only non-integration tests pass")
         self.assertIn("none matching", res.stdout + res.stderr)
 
+    # What `go test -v` prints for a green run (recorded with Go 1.26.1), and whether an
+    # integration test really passed in it. A result is evidence only when it is a LEAF.
+    _END = "PASS\\nok  \\tpkg\\t0.001s\\n"
+    GREEN_RUNS = [
+        ("every subtest skipped", 4,
+         "--- PASS: TestRead_Integration (0.00s)\\n"
+         "    --- SKIP: TestRead_Integration/list (0.00s)\\n"
+         "    --- SKIP: TestRead_Integration/get (0.00s)\\n" + _END),
+        ("every subtest skipped, slashes in their names", 4,
+         "--- PASS: TestRead_Integration (0.00s)\\n"
+         "    --- SKIP: TestRead_Integration/GET_/v1/users (0.00s)\\n"
+         "    --- SKIP: TestRead_Integration/GET_/ (0.00s)\\n" + _END),
+        ("every nested subtest skipped", 4,
+         "--- PASS: TestRead_Integration (0.00s)\\n"
+         "    --- PASS: TestRead_Integration/v1 (0.00s)\\n"
+         "        --- SKIP: TestRead_Integration/v1/list (0.00s)\\n" + _END),
+        ("one subtest passed", 0,
+         "--- PASS: TestRead_Integration (0.00s)\\n"
+         "    --- SKIP: TestRead_Integration/GET_/v1/users (0.00s)\\n"
+         "    --- PASS: TestRead_Integration/GET_/v1/orders (0.00s)\\n" + _END),
+        ("same test name: passed in one package, all subtests skipped in the next", 0,
+         "--- PASS: TestRead_Integration (0.00s)\\n" + _END +
+         "--- PASS: TestRead_Integration (0.00s)\\n"
+         "    --- SKIP: TestRead_Integration/list (0.00s)\\n" + _END),
+        ("a subtest passed, a sibling whose name goes on skipped", 0,
+         "--- PASS: TestRead_Integration (0.00s)\\n"
+         "    --- PASS: TestRead_Integration/GET_/v1/users (0.00s)\\n"
+         "    --- SKIP: TestRead_Integration/GET_/v1/users/42 (0.00s)\\n" + _END),
+        ("the test printed text without a final newline", 0,
+         "{\"id\":1}--- PASS: TestRead_Integration (0.00s)\\n" + _END),
+        ("the same text before a parent whose subtests all skipped", 4,
+         "{\"id\":1}--- PASS: TestRead_Integration (0.00s)\\n"
+         "    --- SKIP: TestRead_Integration/list (0.00s)\\n" + _END),
+        ("a logged response body that is not UTF-8", 0,
+         "    read_test.go:9: body \\377\\376\\n--- PASS: TestRead_Integration (0.00s)\\n" + _END),
+    ]
+
+    def test_green_run_is_judged_by_its_leaf_results(self):
+        """A parent test prints `--- PASS` when every one of its subtests skipped. The runner used
+        to accept any PASS line with the marker in it, so such a run exited 0."""
+        for label, want, text in self.GREEN_RUNS:
+            with self.subTest(case=label):
+                res, _ = self._fake_go_run(f"printf -- '{text}'\nexit 0\n",
+                                           ambient={"LC_ALL": "en_US.UTF-8"})
+                out = res.stdout + res.stderr
+                self.assertEqual(want, res.returncode, out)
+                self.assertEqual(want == 4, "no test PASSED" in out, out)
+
     def test_rejects_parallel_extra_arg(self):
         res, _ = self._run_runner(self._GOOD_ENV, args=["-parallel=8"])
         self.assertNotEqual(res.returncode, 0, "runner must refuse a -parallel override")
@@ -1410,7 +1527,7 @@ class RunnerScriptTests(unittest.TestCase):
 
     def test_rejects_excessive_parallelism_env(self):
         res, _ = self._run_runner(self._GOOD_ENV + "VENDOR_TEST_PARALLELISM=99\n")
-        self.assertNotEqual(res.returncode, 0, "runner must cap suite parallelism")
+        self.assertEqual(2, res.returncode, "runner must refuse a suite parallelism above 4")
         self.assertIn("VENDOR_TEST_PARALLELISM", res.stdout + res.stderr)
 
 

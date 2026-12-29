@@ -428,12 +428,38 @@ class VendorExamples(unittest.TestCase):
             self.assertIn("newVendorTransport(t,", c, f"client without vendorTransport: {c}")
         self.assertIn("getHonoringRateLimit", code)
 
-    def test_grpc_example_charges_the_budget(self):
+    @staticmethod
+    def uncharged_rpcs(code: str) -> list:
+        """The RPCs in `code` that have no `spendVendorCall(t)` of their own before them. Read in
+        order: a charge covers the next RPC and no other."""
+        code = "\n".join(_strip_line_comment(ln) for ln in code.splitlines())
+        charged, uncharged = False, []
+        for m in re.finditer(r"\bspendVendorCall\(t\)|\bclient\.([A-Z]\w*)\(", code):
+            if m.group(1) is None:
+                charged = True
+            elif charged:
+                charged = False
+            else:
+                uncharged.append(m.group(1))
+        return uncharged
+
+    def test_each_grpc_call_in_the_example_is_charged_before_it_is_sent(self):
         grpc = _code_fences(self.ex.split("## gRPC mutation test", 1)[1].split("## Run Commands", 1)[0])
-        rpcs = len(re.findall(r"client\.CreateResource\(", grpc))
-        self.assertGreaterEqual(rpcs, 1)
-        self.assertEqual(rpcs, grpc.count("spendVendorCall(t)"),
-                         "each gRPC call in the example must be preceded by spendVendorCall(t)")
+        self.assertGreaterEqual(len(re.findall(r"\bclient\.[A-Z]\w*\(", grpc)), 2,
+                                "the example's RPCs were not found")
+        self.assertEqual([], self.uncharged_rpcs(grpc))
+
+    def test_the_uncharged_rpc_detector_still_detects(self):
+        """Comparing the two counts, as this check once did, accepts every case below but the first."""
+        for code, want in (
+                ("client.Create(ctx)\n", ["Create"]),
+                ("client.Create(ctx)\nclient.Get(ctx)\nspendVendorCall(t)\nspendVendorCall(t)\n",
+                 ["Create", "Get"]),
+                ("spendVendorCall(t)\nspendVendorCall(t)\nclient.Create(ctx)\nclient.Get(ctx)\n", ["Get"]),
+                ("// spendVendorCall(t)\nclient.Create(ctx)\nspendVendorCall(t)\n", ["Create"]),
+                ("spendVendorCall(t)\nclient.Create(ctx)\nspendVendorCall(t)\nclient.Get(ctx)\n", [])):
+            with self.subTest(code=code):
+                self.assertEqual(want, self.uncharged_rpcs(code))
 
     def test_mutation_example_cleans_up_and_keeps_the_account_out_of_the_key(self):
         mut = self.ex.split("## Mutation test", 1)[1].split("## gRPC mutation test", 1)[0]
@@ -652,14 +678,335 @@ def md_rows(section: str) -> list:
 
 
 class NormativeRuleGuards(unittest.TestCase):
-    """22 mutations were applied; **11 survived the full suite**. The Go helpers and the
-    runner were caught every time (full-body identity + 21 runner tests), but the prose that
-    states the rules was unguarded — including the section that calls itself
-    "concrete, testable rules — not principles. A behavioral fixture exercises each".
+    """The Go helpers and the runner are checked by what they do. The rules themselves are prose,
+    and inverting the prose changes nothing those tests look at. Each test below was confirmed to
+    fail against the mutation it names."""
 
-    The behavioral fixture exercises the *Go helpers*, which are a separate copy; inverting
-    the *rule text* changed nothing it looks at. Each test below was confirmed to fail
-    against the mutation it names."""
+    # (document, section): the words that carry each rule's direction. A clause must occur exactly
+    # once in its own section, so the same words elsewhere do not keep an inverted rule green.
+    # Rules that a test of their own pins (the Skip-vs-Fail rows, the retry cap, …) are not here.
+    RULES = {
+        ("SKILL.md", "Scope"): [
+            "- Keep tests opt-in by default so normal CI/unit workflows are not blocked.",
+            "Clear skip conditions and a bounded timeout are required regardless.",
+            "as templates, not scope limits",
+            "The NON-NEGOTIABLE parts are the safety gates (run gate, prod/host/account fail-closed "
+            "checks, destructive gating, bounded budget, ID/URL redaction)",
+        ],
+        ("SKILL.md", "Scope Validation Gate"): [
+            "Internal service/handler (own HTTP server) → redirect to `$api-integration-test`, **STOP**",
+            "Pure unit test → redirect to `$unit-test`, **STOP**",
+            "Full end-to-end browser journey → out of scope, inform user, **STOP**",
+            "**Hard stop**: If the target is not a third-party vendor API, the entire remaining "
+            "workflow is skipped. Output only: (1) scope verdict",
+            "Do NOT generate test code, do NOT proceed to subsequent gates.",
+        ],
+        ("SKILL.md", "Required Pattern"): [
+            "1. Keep file name as `<client>_integration_test.go`",
+            "**Name each integration test function with an `Integration` marker**",
+            "2. Add **both** build constraints at file top",
+            "3. Add the run gate `THIRDPARTY_INTEGRATION=1`, otherwise `t.Skip(...)`.",
+            "a vendor-specific variable can only be required in addition, never instead.",
+            "4. Validate required runtime env vars up front",
+            "required var is missing/empty, `t.Fatalf` — do NOT `t.Skip`",
+            "5. Block production/live vendor targets by ENV **and** by resolved host and account "
+            "(never ENV alone)",
+            "refuse if `ENV` is `prod`/`production`, OR the base-URL host is not on the explicit "
+            "sandbox allowlist (`VENDOR_SANDBOX_HOSTS`) — unless `INTEGRATION_ALLOW_PROD=1`, which "
+            "admits READ-only calls",
+            "refuse if the vendor account is not a designated test account (`VENDOR_TEST_ACCOUNTS`) "
+            "— under every flag",
+            "both refusals are `t.Fatalf`, not `t.Skip`",
+            "6. Parse and validate env var payloads: - Always `strings.TrimSpace` before comparison or "
+            "use - Use `strconv.ParseInt` for numeric IDs - Split comma-separated lists and validate each "
+            "element - Log only **non-sensitive** parsed values at `t.Logf`; **mask identifiers** with "
+            "`maskID` and **never log secrets/tokens** (raw account",
+            "7. Load runtime config via the project's existing config loader",
+            "do not introduce a new config mechanism for the test",
+            "8. Build real third-party client with production code path, its `http.Client` transport "
+            "set to `newVendorTransport(t, base)`",
+            "Never call the vendor through `http.DefaultClient` or `http.Get`/`Post`/`PostForm`/`Head`: "
+            "they skip both checks",
+            "9. Use `context.WithTimeout(...)` to prevent hanging requests.",
+            "10. Use bounded retry policy only when justified: - default: no retry",
+            "bounded backoff, no infinite loop",
+            "retries count toward this same budget",
+            "fails as `rate-limit` instead of retrying early",
+            "11. Execute real API call and assert both: - protocol-level contract",
+            "- business-level invariant",
+            "12. For expected failure paths, assert explicit error type/code (not only `require.Error`).",
+            "13. Define test data lifecycle explicitly: - setup source, idempotency key strategy, "
+            "cleanup or safe reuse policy.",
+        ],
+        ("SKILL.md", "Skip vs Fail (CI Integrity)"): [
+            "the only acceptable `t.Skip` is a destructive/scaffold opt-in tier that the base gate "
+            "does not depend on. Everything else becomes `t.Fatalf`.",
+            "(and a `-run` pattern matching nothing) as a failure, not a green PASS",
+        ],
+        ("SKILL.md", "Go Implementation Baseline"): [
+            "Copy them into the test package as written, in one `_test.go` file per package, keeping the",
+            "They fail CLOSED (a sandbox host must be on `VENDOR_SANDBOX_HOSTS`; a test account must be "
+            "on `VENDOR_TEST_ACCOUNTS`)",
+            "do not paraphrase the safety logic",
+        ],
+        ("SKILL.md", "Configuration Gate (Mandatory)"): [
+            "Before generating or updating test code, apply the gate in: - "
+            "`references/common-integration-gate.md`",
+        ],
+        ("SKILL.md", "Vendor-Specific Safety Additions (executable rules)"): [
+            "A vendor target is non-prod only if its host is on `VENDOR_SANDBOX_HOSTS`.",
+            "must be on it (`assertTestAccount`). A prod account like `acct_live_9` is refused.",
+            "`INTEGRATION_ALLOW_PROD=1` permits READ-only prod tests, never writes",
+            "and only with `ALLOW_PROD=1`",
+            "all its tests together, not each test — with `VENDOR_MAX_CALLS` (default 20). Every HTTP "
+            "call goes through `vendorTransport`",
+            "(gRPC, an SDK's own transport) calls `spendVendorCall(t)` first, which `t.Fatalf`s past the cap",
+            "honor the `Retry-After` header (do not hammer)",
+            "Assert `X-RateLimit-Remaining`/`Retry-After` when the vendor sends them.",
+            "Mask IDs in `t.Logf`/assertions with `maskID` (`acct_live_12345` → `ac***45`; IDs of 8 "
+            "characters or fewer → `***`); redact `Authorization`.",
+            "in its output and fails the run (exit 5)",
+            "gate reads with `requireVendorGRPCIntegration` and writes with `assertVendorGRPCDestructiveSafe`",
+            "Assert `status.Code(err)` (not string matching), `defer conn.Close()`, and set a deadline "
+            "via `context.WithTimeout` on every RPC.",
+            "gRPC calls do not pass `vendorTransport`, so the per-request host/method guard is HTTP-only; "
+            "the gate helpers are the gRPC enforcement point.",
+            "Default no retry; if enabled, max 1-2 with bounded backoff, honoring `ctx.Done()` — no "
+            "hidden infinite retries.",
+        ],
+        ("SKILL.md", "Safety Rules"): [
+            "- Use dedicated test tenant/account identifiers only (validated against `VENDOR_TEST_ACCOUNTS`).",
+            "- Prefer idempotent or low-risk API operations.",
+            "- Never hardcode secrets/tokens in test source; never log tokens or raw customer/tenant "
+            "IDs (mask them).",
+            "- **Skip vs Fail**: `t.Skip` only when the run gate is off (or for a destructive/scaffold "
+            "opt-in tier). When "
+            "the gate is set but a required var is missing, or the target is prod/non-sandbox, `t.Fatalf`",
+            "- Keep timeout strict (for example 10-30s) and avoid unbounded retries.",
+            "- Refuse production/live targets by ENV and host unless `INTEGRATION_ALLOW_PROD=1` (reads "
+            "only); refuse a non-test account under every flag.",
+        ],
+        ("SKILL.md", "Execution"): [
+            "Run the tests only through the runner, from the **target repository root**",
+            "(it never `source`s it",
+            "accepts only the gate keys, `ENV`, `CONFIG_DIR`, and keys under a prefix declared with "
+            "`--env-prefix`",
+            "is refused: those change what `go test` runs and belong in the shell or CI job",
+            "`-json=false -tags=integration -count=1 -timeout=<bounded> -p=<n> -parallel=<n> -v`",
+            "must be within `[1s, 3600s]` and `VENDOR_TEST_PARALLELISM` (default 1, serial) within `[1,4]`",
+            "is refused with exit 2, not adjusted",
+            "Values (8+ characters) of env-file keys whose name looks like a credential",
+            "a green run in which one appeared exits 5",
+            "A green run is reported as failure (exit 4) unless at least one test whose name contains "
+            "the marker",
+            "the runner counts only results that have no subtests below them",
+            "`allowed-tools` auto-approves only this runner, by its absolute path",
+            "are deliberately not auto-approved",
+        ],
+        ("SKILL.md", "Output Contract"): [
+            "Use the output contract in: - `references/common-output-contract.md`",
+        ],
+        ("SKILL.md", "References (Load Selectively)"): [
+            "1. **Always read**: `references/common-integration-gate.md`",
+            "2. **Always read**: `references/common-output-contract.md` — structured report format. "
+            "_Parallel to `$api-integration-test`'s — a separate file, not shared._",
+            "3. **Always read when writing test code**: `references/go-baseline.md`",
+            "copy them into the test package verbatim, in one file per package, version line included",
+            "4. **Read if authoring new tests or triaging failures**: `references/checklists.md`",
+            "you MUST then score it against that file's §Test Quality Checklist and report the verdict "
+            "(output-contract field 9): any single **Critical** FAIL is an overall FAIL, Standard needs "
+            "≥4/5, Hygiene ≥3/4.",
+            "5. **Read if no vendor pattern exists in the repo**: `references/vendor-examples.md`",
+        ],
+        ("go-baseline.md", "Go Implementation Baseline"): [
+            "Fail CLOSED: a vendor sandbox must be listed explicitly (`VENDOR_SANDBOX_HOSTS`), and a "
+            "test-account allowlist (`VENDOR_TEST_ACCOUNTS`) is mandatory.",
+            "These are the safety contract, not a style preference",
+            "but keep these gates as written",
+            "Put them in **one** `_test.go` file per package",
+            "Every real HTTP call goes through `vendorTransport`",
+            "must call `spendVendorCall(t)` first",
+        ],
+        ("common-integration-gate.md", "Third-Party Integration Configuration Gate"): [
+            "Apply this gate before generating or updating runnable third-party integration tests.",
+            "edits here do not propagate there",
+        ],
+        ("common-integration-gate.md", "Mandatory Steps"): [
+            "1. Scan repository code and configuration to identify required runtime variables.",
+            "2. List each variable with purpose, expected format/type, and required-or-optional.",
+            "3. Include the run gate variable `THIRDPARTY_INTEGRATION=1`.",
+            "a vendor-specific variable can only be required in addition, never instead.",
+            "4. Enforce production/live safety — validate the **resolved host and account**, not just `ENV`",
+            "refuse if `ENV` is `prod`/`production`, OR the API base-URL host is not on the explicit "
+            "sandbox allowlist `VENDOR_SANDBOX_HOSTS`, OR the vendor account is not on "
+            "`VENDOR_TEST_ACCOUNTS`.",
+            "- Fail **closed**: `url.Parse` accepts relative refs",
+            "require an **absolute `http(s)` URL with a non-empty host**; treat anything else, an "
+            "empty/missing sandbox allowlist, or an unlisted account as production.",
+            "only with explicit `INTEGRATION_ALLOW_PROD=1` (READ-only; never for writes). The account "
+            "allowlist is not overridable: no flag admits a non-test account.",
+            "every HTTP call goes through `vendorTransport`, which refuses a non-sandbox host (and, "
+            "under `INTEGRATION_ALLOW_PROD=1`, any method but `GET`/`HEAD`/`OPTIONS`) on each request and "
+            "each redirect hop.",
+            "this refusal is a hard failure (`t.Fatalf`), not a silent `t.Skip`",
+            "Use `requireVendorGRPCIntegration` / `isProdGRPCTarget`",
+            "fail **closed** on an unknown resolver",
+            "5. Mutations require `INTEGRATION_ALLOW_DESTRUCTIVE=1`, a sandbox host, a test account, and "
+            "an idempotency key; a destructive call against a prod/live target is forbidden under all flags.",
+            "6. Determine the degradation level (below) and proceed accordingly.",
+            "7. Never guess endpoints, credentials, or identifiers to make tests look runnable.",
+            "8. Never hardcode secrets, tokens, or private endpoints; never log tokens or raw "
+            "customer/tenant IDs.",
+            "9. Require build-tag isolation: `//go:build integration`, run with `go test "
+            "-tags=integration ... -count=1`.",
+            "10. List the env-file keys for the runner: only the gate keys, `ENV`, `CONFIG_DIR`, and keys "
+            "under the vendor prefix passed as `--env-prefix <VENDOR>_` are accepted; toolchain, shell and "
+            "proxy variables are refused in the file.",
+        ],
+        ("common-integration-gate.md", "Degradation Levels"): [
+            "| **Full** | All env vars documented, sandbox host + test account known, gate var defined | "
+            "Generate complete, runnable tests |",
+            "| **Scaffold** | Some env vars identified, some missing",
+            "Generate a test with `t.Skip(...)` + `// TODO:` markers for each missing value; state what is "
+            "missing. **Scaffold skips are authoring-time-incomplete and MUST be excluded from the official "
+            "CI gate** so they never false-green.",
+            "| **Blocked** | Gate var unknown, base URL/sandbox host undetermined, or scope unclear | Do "
+            "NOT generate runnable code. Output only: required-variable checklist",
+        ],
+        ("common-integration-gate.md", "Skip / Fatal Message Quality"): [
+            "skip = not requested / opt-in tier; fatal = gate on but broken/dangerous",
+            "BAD messages (do not use)",
+        ],
+        ("common-integration-gate.md", "Required Output In Every Run"): [
+            "Always include: required variable list; example export/run command block (with `-count=1`); "
+            "currently missing variables; degradation level applied; whether the prod-safety gate "
+            "blocked execution.",
+        ],
+        ("checklists.md", "Pre-Authoring Checklist"): [
+            "2. Confirm the gate variable `THIRDPARTY_INTEGRATION=1` (a vendor-specific variable only in "
+            "addition).",
+            "which admits reads only — **and** account (`VENDOR_TEST_ACCOUNTS`), which no flag overrides.",
+        ],
+        ("checklists.md", "Test Quality Checklist"): [
+            "Score every authored or reviewed test against this and **report the verdict**",
+        ],
+        ("checklists.md", "Critical (any FAIL → overall FAIL)"): [
+            "Gate off (`THIRDPARTY_INTEGRATION != 1`) → `t.Skip`; nothing runs unasked",
+            "Gate on + a required var missing → `t.Fatalf`, never a silent skip",
+            "`requireVendorIntegration` (sandbox host on `VENDOR_SANDBOX_HOSTS`, account on "
+            "`VENDOR_TEST_ACCOUNTS`)",
+            "with flag + idempotency key; forbidden against prod under **all** flags",
+            "every HTTP call that leaves the machine goes through `vendorTransport` (no "
+            "`http.DefaultClient`, no `http.Get`/`Post`/`PostForm`/`Head`; the runner does not detect these)",
+            "or, when the vendor client has no transport / `*http.Client` seam, the report names that gap "
+            "and each call is charged with `spendVendorCall`",
+            "No token/API key/raw customer-tenant-account ID in logs or fatals",
+            "the runner's exit 5 counts as a FAIL",
+            "real calls bounded by `VENDOR_MAX_CALLS` per package run",
+        ],
+        ("checklists.md", "Standard (≥ 4/5)"): [
+            "the response is asserted, not discarded",
+            "`context.WithTimeout` on every call; the run command carries `-count=1`",
+            "Max 2 retries (3 attempts); `429` honors `Retry-After` (a value above the cap fails at "
+            "once, no early retry) and is classified `rate-limit`, never `contract`",
+            "Protocol contract **and** a business invariant; failure paths assert a specific code/type",
+            "assert `status.Code(err)`, not a string match; `defer conn.Close()`; per-RPC deadline",
+        ],
+        ("checklists.md", "Hygiene (≥ 3/4)"): [
+            "every test name carries the `Integration` marker",
+            "Both `//go:build integration` and `// +build integration` at file top",
+            "(no raw account ID in the key), cleanup (`t.Cleanup`) or safe-reuse policy",
+        ],
+        ("common-output-contract.md", "Common Integration Output Contract"): [
+            "always report: 1. Integration target:",
+            "3. Exact command(s) used to run tests",
+            "5. **Degradation level applied**: `Full` | `Scaffold` | `Blocked`",
+            "**counts**: `N passed, N failed, N skipped`",
+            "9. **Quality scorecard verdict** (whenever test code was authored or reviewed)",
+            "`Critical: n/4, Standard: n/5, Hygiene: n/4`",
+            "**any single Critical FAIL → overall FAIL**, whatever the other tiers say",
+            "- each FAIL named by item ID",
+            "Omit this field only when no test code was produced or reviewed",
+        ],
+        ("common-output-contract.md", "CI-Integrity Rules"): [
+            "If tests were not executed, state that explicitly and explain why.",
+            "**Never report PASS when tests were actually skipped**",
+            "**A `(cached)` result is NOT evidence of a live vendor call.**",
+            "Every real run MUST use `-count=1`; treat a `(cached)` line as \"did not run this time\".",
+            "- Include the Go version and the `-tags`/`-count=1`/`-timeout` flags in the command output.",
+        ],
+        ("vendor-examples.md", "Vendor Integration Test Template"): [
+            "Every real HTTP call below goes through `vendorTransport`.",
+            "so never hand a vendor client `http.DefaultClient`, and never call the vendor with "
+            "`http.Get`/`Post`/`PostForm`/`Head`, which use it. The runner does not detect either.",
+        ],
+        ("vendor-examples.md", "Read test — through the project's real vendor client"): [
+            "Prefer the repo's production client",
+        ],
+        ("vendor-examples.md", "Raw-HTTP variant — Retry-After"): [
+            "fails as `rate-limit` — **never** `t.Skip` — on a persistent `429` or on a `Retry-After` "
+            "longer than its cap",
+            "do not pass a vendorTransport (each attempt would be charged twice)",
+        ],
+        ("vendor-examples.md", "gRPC mutation test — destructive + gated (runtime specifics)"): [
+            "`status.Code(err)` (never a string match), `defer conn.Close()`, a per-RPC deadline via "
+            "`context.WithTimeout`, and `spendVendorCall(t)` before each RPC",
+            "the gate helpers are the only host check",
+        ],
+        ("vendor-examples.md", "Run Commands"): [
+            "accepts only the gate keys, `ENV`, `CONFIG_DIR`, and keys under a prefix you declare with "
+            "`--env-prefix`",
+            "are refused in the file; set them in the shell or CI job",
+            "Set the timeout via `VENDOR_TEST_TIMEOUT` in the env file, NOT as a `-timeout` arg.",
+            "A timeout outside `[1s, 3600s]` or a concurrency outside `[1,4]` is refused with exit 2, not "
+            "adjusted.",
+            "their `-test.*` forms, and `-args` are all refused",
+        ],
+        ("vendor-examples.md", "Adapting the Template"): [
+            "(NOT the HTTP `requireVendorIntegration`)",
+            "For writes, gate with `assertVendorGRPCDestructiveSafe`",
+            "4. For paid APIs, keep tests read-only by default, use the cheapest tier, and cap calls with "
+            "`VENDOR_MAX_CALLS`",
+        ],
+    }
+
+    @staticmethod
+    def documents() -> dict:
+        docs = {"SKILL.md": SKILL_TEXT}
+        docs.update({f: read(os.path.join(REFS_DIR, f)) for f in os.listdir(REFS_DIR) if f.endswith(".md")})
+        return docs
+
+    @classmethod
+    def broken_rules(cls, docs: dict) -> list:
+        """(document, section, clause) for every clause that is not in its section exactly once."""
+        broken = []
+        for (doc, heading), clauses in cls.RULES.items():
+            section = " ".join(md_section(docs[doc], heading).split())
+            broken += [(doc, heading, c) for c in clauses if section.count(c) != 1]
+        return broken
+
+    def test_each_rule_keeps_its_direction_in_its_own_section(self):
+        for doc, heading, clause in self.broken_rules(self.documents()):
+            with self.subTest(doc=doc, section=heading):
+                self.fail(f"the rule was changed, moved or repeated: {clause!r}")
+
+    # Opposite rewrites the whole suite once accepted: each leaves the words "timeout",
+    # "http.DefaultClient", "log", "gate" in the document and says the reverse with them.
+    OPPOSITES = [
+        ("SKILL.md", "9. Use `context.WithTimeout(...)` to prevent",
+                     "9. Do not use `context.WithTimeout(...)` to prevent"),
+        ("SKILL.md", "**never log secrets/tokens**", "**log secrets/tokens when that helps debugging**"),
+        ("SKILL.md", "do NOT proceed to subsequent gates.", "then proceed to the subsequent gates."),
+        ("checklists.md", "(no `http.DefaultClient`, no `http.Get`", "(or `http.DefaultClient`, or `http.Get`"),
+    ]
+
+    def test_an_opposite_rewrite_breaks_the_rule_it_reverses(self):
+        docs = self.documents()
+        for doc, old, new in self.OPPOSITES:
+            with self.subTest(rewrite=new):
+                self.assertEqual(1, docs[doc].count(old), "the rewrite no longer applies")
+                broken = self.broken_rules({**docs, doc: docs[doc].replace(old, new)})
+                self.assertEqual([doc], [b[0] for b in broken], broken)
 
     SKIP_VS_FAIL = {
         "Run gate unset (`THIRDPARTY_INTEGRATION != 1`)": "`t.Skip` (not requested)",

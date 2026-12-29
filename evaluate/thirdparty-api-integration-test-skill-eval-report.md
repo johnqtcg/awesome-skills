@@ -4,12 +4,12 @@
 > Evaluation date: 2026-03-11
 > Evaluation subject: `thirdparty-api-integration-test`
 
-> **Post-evaluation note (2026-12-11).** The with/without-skill A/B below measured the skill as it
-> was on 2026-03-11 and has not been re-run on any later version. The skill was changed in three
-> later rounds (2026-07-24, 2026-09-18, 2026-12-11): several rules the A/B credited now take a
+> **Post-evaluation note (updated 2026-12-29).** The with/without-skill A/B below measured the skill as it
+> was on 2026-03-11 and has not been re-run on any later version. The skill was changed in four later
+> rounds (2026-07-24, 2026-09-18, 2026-12-11, 2026-12-29): several rules the A/B credited now take a
 > different form, and the §5 file sizes and token costs describe the March files. Read the scores
 > below as a record of that version. What changed, and what the current tests verify, is in
-> §9 "Post-evaluation changes (2026-12-11)".
+> §9 "Post-evaluation changes".
 
 ---
 
@@ -19,17 +19,19 @@
 
 This evaluation reviews the thirdparty-api-integration-test skill along two axes: **actual task performance** and **token cost-effectiveness**. Three scenarios were designed (GitHub REST API integration test, OpenAI Responses API integration test, internal webapp API scope boundary test). Each scenario was run with both with-skill and without-skill configurations, for 3 scenarios × 2 configs = 6 independent subagent runs, scored against 36 assertions.
 
+> Correction (2026-12-29): the rows for the gate variable, the production gate and the build tag counted three scenarios, but §3.2 and §4.1–§4.3 check these items only in the two API scenarios, so they are now counted out of two. The full token cost now matches §5.1 (~2,050 tokens, ~62 per 1%), and the `api-integration-test` column in §5.3 follows the corrected totals of that skill's report. The pass rates are unchanged.
+
 | Dimension | With Skill | Without Skill | Delta |
 |-----------|-----------|--------------|-------|
 | **Assertion pass rate** | **36/36 (100%)** | 24/36 (66.7%) | **+33.3 pp** |
-| **Gate env var isolation** | 3/3 correct | 1/3 | Largest single-item delta |
-| **Production Safety Gate** | 3/3 | 0/3 | Skill-only |
-| **Build tag isolation** | 3/3 | 2/3 | Eval 2 without-skill missing |
+| **Gate env var isolation** | 2/2 correct | 1/2 | Eval 1 without-skill uses only `GITHUB_TOKEN` |
+| **Production Safety Gate** | 2/2 | 0/2 | Skill-only |
+| **Build tag isolation** | 2/2 | 1/2 | Eval 2 without-skill missing |
 | **Output Contract structured report** | 3/3 | 0/3 | Skill-only |
 | **Scope boundary identification** | 4/4 | 0/4 | Skill-only |
 | **Skill Token cost (SKILL.md only)** | ~680 tokens | 0 | — |
-| **Skill Token cost (all references)** | ~1,660 tokens | 0 | — |
-| **Token cost per 1% pass-rate gain** | ~20 tokens (SKILL.md only) / ~50 tokens (full) | — | — |
+| **Skill Token cost (all references)** | ~2,050 tokens | 0 | — |
+| **Token cost per 1% pass-rate gain** | ~20 tokens (SKILL.md only) / ~62 tokens (full) | — | — |
 
 ---
 
@@ -254,7 +256,7 @@ Without-skill directly produced high-quality webapp tests (25 test functions cov
 | Without-skill pass rate | 66.7% (24/36) |
 | Pass-rate gain | +33.3 pp |
 | Token cost per assertion fixed | ~57 tokens (SKILL.md only) / ~171 tokens (full) |
-| Token cost per 1% pass-rate gain | **~20 tokens (SKILL.md only) / ~50 tokens (full)** |
+| Token cost per 1% pass-rate gain | **~20 tokens (SKILL.md only) / ~62 tokens (full)** |
 
 ### 5.3 Comparison with Sister Skill Cost-Effectiveness
 
@@ -262,9 +264,9 @@ Without-skill directly produced high-quality webapp tests (25 test functions cov
 |--------|--------------------------------|----------------------|--------------------|------------|
 | SKILL.md tokens | ~680 | ~1,800 | ~1,960 | ~1,120 |
 | Total load tokens | ~2,050 | ~2,850 | ~4,600 | ~1,120 |
-| Pass-rate gain | +33.3% | +36.8% | +31.0% | +22.7% |
-| Tokens per 1% (SKILL.md) | **~20 tok** | ~49 tok | ~63 tok | ~51 tok |
-| Tokens per 1% (full) | **~62 tok** | ~77 tok | ~149 tok | ~51 tok |
+| Pass-rate gain | +33.3% | +44.7% | +31.0% | +22.7% |
+| Tokens per 1% (SKILL.md) | **~20 tok** | ~40 tok | ~63 tok | ~51 tok |
+| Tokens per 1% (full) | **~62 tok** | ~64 tok | ~149 tok | ~51 tok |
 
 **Analysis**: thirdparty-api-integration-test’s SKILL.md has **best token cost-effectiveness in the series** — only ~680 tokens achieves +33.3% pass-rate gain. This is due to:
 1. Extremely lean SKILL.md (80 lines vs api-integration-test’s 290)
@@ -329,6 +331,8 @@ Without-skill directly produced high-quality webapp tests (25 test functions cov
 | httptest.NewServer for internal API | 1/1 scenario correct |
 | Stable fixture + overwrite capability | 2/2 API scenarios correct |
 
+§3.2 has no assertion in the scope scenario (Eval 3) for the items counted 3/3, and none in Eval 2 for file naming and fixtures, so that part of the counts cannot be checked against it.
+
 ### 6.2 Base Model Gaps (Skill Fills)
 
 | Gap | Evidence | Risk level |
@@ -385,7 +389,7 @@ Without-skill directly produced high-quality webapp tests (25 test functions cov
 
 ---
 
-## 9. Post-evaluation changes (2026-12-11)
+## 9. Post-evaluation changes (last updated 2026-12-29)
 
 ### 9.1 What the A/B Measured
 
@@ -440,12 +444,19 @@ The fixes:
 - `go-baseline.md` carries a version line with a sha256 of the normalized helper bodies, checked by the suite;
 - the behavioral tests no longer need local sockets; six of them used to skip in sandboxes that deny sockets.
 
+**2026-12-29** (uncommitted on `main` when this entry was written):
+
+- Exit 4 is now decided by the innermost test results. Go prints `--- PASS` for a parent test even when all of its subtests skipped, so such a run used to exit 0 although it had verified nothing.
+- The runner passes `-json=false`, so an inherited `GOFLAGS=-json` no longer turns a run that passed into exit 4. A `VENDOR_TEST_TIMEOUT` outside `[1s, 3600s]` is refused even when the number is written with leading zeros.
+- `THIRDPARTY_INTEGRATION` is always required; a vendor-specific variable can only be added to it.
+- The contract tests look for each rule in its own section, and every gRPC call in the example must be charged before it is sent. The prompt of the live-model arm now names the skill correctly and contains every reference file.
+
 ### 9.3 What the Current Tests Verify
 
 `skills/thirdparty-api-integration-test/scripts/tests/COVERAGE.md` describes each file; in short:
 
-- `test_skill_contract.py` checks the documents: frontmatter (including that `allowed-tools` approves only the runner and that the documented command matches that rule), safety rules, run commands, gate parity, the vendor examples (every `&http.Client{…}` uses `newVendorTransport`, every gRPC call is preceded by `spendVendorCall(t)`), that the helpers in `go-baseline.md` are identical to the fixture's and that the version-line hash is current, the wording that carries each rule's direction, and the counts stated in `COVERAGE.md`.
-- `test_behavioral_integration.py` compiles and runs a Go fixture holding the same helpers — the gate matrix, destructive gates, the transport guard and redirect cases, the budget across tests, `Retry-After`, masking and redaction, the gRPC gate, `-count=1` — and runs the runner with a fake `go` on `PATH`: env-file and argument allowlists, the exact `go test` command line, all-skip and non-marker runs reported as failures, credential redaction and exit 5.
+- `test_skill_contract.py` checks the documents: frontmatter (including that `allowed-tools` approves only the runner and that the documented command matches that rule), safety rules, run commands, gate parity, the vendor examples (every `&http.Client{…}` uses `newVendorTransport`, every gRPC call has a `spendVendorCall(t)` of its own before it), that the helpers in `go-baseline.md` are identical to the fixture's and that the version-line hash is current, the wording that carries each rule's direction, looked for in the rule's own section, and the counts stated in `COVERAGE.md`.
+- `test_behavioral_integration.py` compiles and runs a Go fixture holding the same helpers — the gate matrix, destructive gates, the transport guard and redirect cases, the budget across tests, `Retry-After`, masking and redaction, the gRPC gate, `-count=1` — and runs the runner with a fake `go` on `PATH`: env-file and argument allowlists, the exact `go test` command line, runs that only skipped (also when Go prints the parent test as passed) and non-marker runs reported as failures, credential redaction and exit 5.
 - `test_llm_skill_eval.py` runs the test a response emits across an environment matrix (fixture `vendor_charge_http`), and checks a scope refusal (fixture `internal_handler_redirect`).
 
 Measured on 2026-12-11 after the fixes:
@@ -464,6 +475,7 @@ The single skip in the full suite is that live-model arm.
 Known gaps listed in `COVERAGE.md`:
 
 - gRPC: no live gRPC-server fixture for the runtime specifics, and no per-RPC host or method guard — gRPC calls do not pass through `vendorTransport`, so a gRPC write is stopped only by the gate helpers the test calls.
+- A test that calls the vendor through `http.DefaultClient`, or through a helper that uses it such as `http.Get`, bypasses `vendorTransport`. Neither the tests nor the runner detects this; only checklist item C3 covers it.
 - `allowed-tools` matching is checked as text; no live permission-prompt run has been recorded.
 - Credential redaction matches env-file key names only; a secret under an unrevealing name, or one exported in the ambient shell, is not redacted.
 - The skill-output grader has been checked against hand-written good and bad exemplars; the live-model arm runs only when `THIRDPARTY_SKILL_EVAL_CMD` is set.

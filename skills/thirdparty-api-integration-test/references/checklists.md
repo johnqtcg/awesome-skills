@@ -3,7 +3,7 @@
 ## Pre-Authoring Checklist
 
 1. Confirm target vendor API/client method and ownership.
-2. Confirm gate variable (`THIRDPARTY_INTEGRATION=1` or vendor-specific gate).
+2. Confirm the gate variable `THIRDPARTY_INTEGRATION=1` (a vendor-specific variable only in addition).
 3. Confirm mandatory env vars and format validation.
 4. Confirm production/live safety by ENV **and** resolved host (`VENDOR_SANDBOX_HOSTS`) — blocked unless `INTEGRATION_ALLOW_PROD=1`, which admits reads only — **and** account (`VENDOR_TEST_ACCOUNTS`), which no flag overrides.
 5. Confirm build-tag isolation (`//go:build integration`).
@@ -26,7 +26,7 @@ Score every authored or reviewed test against this and **report the verdict** �
 |---|-------|---------------|
 | C1 | Opt-in by default | Gate off (`THIRDPARTY_INTEGRATION != 1`) → `t.Skip`; nothing runs unasked |
 | C2 | Skip vs Fail | Gate on + a required var missing → `t.Fatalf`, never a silent skip (CI integrity) |
-| C3 | Prod/host/account fail-closed + destructive gating | `requireVendorIntegration` (sandbox host on `VENDOR_SANDBOX_HOSTS`, account on `VENDOR_TEST_ACCOUNTS`); destructive via `assertVendorDestructiveSafe` / `assertVendorGRPCDestructiveSafe` with flag + idempotency key; forbidden against prod under **all** flags; every HTTP call goes through `vendorTransport` (no `http.DefaultClient`) — or, when the vendor client has no transport / `*http.Client` seam, the report names that gap and each call is charged with `spendVendorCall` |
+| C3 | Prod/host/account fail-closed + destructive gating | `requireVendorIntegration` (sandbox host on `VENDOR_SANDBOX_HOSTS`, account on `VENDOR_TEST_ACCOUNTS`); destructive via `assertVendorDestructiveSafe` / `assertVendorGRPCDestructiveSafe` with flag + idempotency key; forbidden against prod under **all** flags; every HTTP call that leaves the machine goes through `vendorTransport` (no `http.DefaultClient`, no `http.Get`/`Post`/`PostForm`/`Head`; the runner does not detect these) — or, when the vendor client has no transport / `*http.Client` seam, the report names that gap and each call is charged with `spendVendorCall` |
 | C4 | No secrets leaked, cost bounded | No token/API key/raw customer-tenant-account ID in logs or fatals (`maskID`, `redactURL`, `unwrapURLErr`; the runner's exit 5 counts as a FAIL); real calls bounded by `VENDOR_MAX_CALLS` per package run — HTTP via `vendorTransport`, gRPC/SDK calls via `spendVendorCall` |
 
 ### Standard (≥ 4/5)

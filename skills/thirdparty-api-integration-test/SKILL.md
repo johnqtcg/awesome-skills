@@ -44,7 +44,8 @@ Confirm the task targets a third-party vendor API:
 2. Add **both** build constraints at file top (for backward compatibility):
    - `//go:build integration`  (Go 1.17+)
    - `// +build integration`   (Go <1.17 compat)
-3. Add explicit run gate env var (example: `THIRDPARTY_INTEGRATION=1` or vendor-specific gate), otherwise `t.Skip(...)`.
+3. Add the run gate `THIRDPARTY_INTEGRATION=1`, otherwise `t.Skip(...)`. The helpers and the runner
+   check this name; a vendor-specific variable can only be required in addition, never instead.
 4. Validate required runtime env vars up front (`ENV`, `CONFIG_DIR`, the API base URL, the vendor test account, target IDs). When the run gate is set but a required var is missing/empty, `t.Fatalf` — do NOT `t.Skip` (see §Skip vs Fail (CI Integrity)).
 5. Block production/live vendor targets by ENV **and** by resolved host and account (never ENV alone):
    - refuse if `ENV` is `prod`/`production`, OR the base-URL host is not on the explicit sandbox allowlist (`VENDOR_SANDBOX_HOSTS`) — unless `INTEGRATION_ALLOW_PROD=1`, which admits READ-only calls;
@@ -59,7 +60,9 @@ Confirm the task targets a third-party vendor API:
    whatever the repo already uses; do not introduce a new config mechanism for the test).
 8. Build real third-party client with production code path, its `http.Client` transport set to
    `newVendorTransport(t, base)` — the transport that refuses non-sandbox hosts and production
-   writes per request and charges the call budget.
+   writes per request and charges the call budget. Never call the vendor through
+   `http.DefaultClient` or `http.Get`/`Post`/`PostForm`/`Head`: they skip both checks, and the runner
+   cannot tell such a call from one to a local test server. Only checklist item C3 catches it.
 9. Use `context.WithTimeout(...)` to prevent hanging requests.
 10. Use bounded retry policy only when justified:
    - default: no retry
@@ -121,7 +124,10 @@ Before generating or updating test code, apply the gate in:
 
 ## Vendor-Specific Safety Additions (executable rules)
 
-These are concrete, testable rules — not principles. A behavioral fixture exercises each.
+These are concrete, testable rules — not principles. The regression suite runs the helpers they
+name in a compiled Go fixture. What a test does around those helpers (for example rule 8's
+`status.Code`, `conn.Close()` and per-RPC deadline) is checked only when you score the test
+against `references/checklists.md`.
 
 1. **Sandbox host allowlist (fail closed).** A vendor target is non-prod only if its host is
    on `VENDOR_SANDBOX_HOSTS`. Unset or non-matching host → treated as production (refuse).
@@ -187,20 +193,22 @@ bash ${CLAUDE_SKILL_DIR}/scripts/run_vendor_integration.sh --env-prefix <VENDOR>
   `--env-prefix` (e.g. `--env-prefix STRIPE_` for `STRIPE_BASE_URL`, `STRIPE_TOKEN`). Anything
   else — `GOFLAGS`, `GOCACHEPROG`, `GOENV`, `PATH`, `HOME`, proxies, `LD_*` — is refused: those
   change what `go test` runs and belong in the shell or CI job.
-- **Fixed flags.** `-tags=integration -count=1 -timeout=<bounded> -p=<n> -parallel=<n> -v`. Extra
-  args are limited to a strict allowlist (`-run`/`-skip`/`-shuffle` + value,
+- **Fixed flags.** `-json=false -tags=integration -count=1 -timeout=<bounded> -p=<n> -parallel=<n> -v`.
+  Extra args are limited to a strict allowlist (`-run`/`-skip`/`-shuffle` + value,
   `-v`/`-race`/`-short`/`-failfast`), so neither `-count`/`-timeout`/`-tags`/`-p`/`-parallel` nor
   their `-test.count`/`-test.timeout` binary-flag forms, nor `-args`, can slip through; a package
   starting with `-` is refused.
-- **Bounds.** The timeout is clamped to `[1s, 3600s]` (`VENDOR_TEST_TIMEOUT`); suite concurrency
-  defaults to serial (`VENDOR_TEST_PARALLELISM`, capped `[1,4]`).
+- **Bounds.** `VENDOR_TEST_TIMEOUT` (default 300s) must be within `[1s, 3600s]` and
+  `VENDOR_TEST_PARALLELISM` (default 1, serial) within `[1,4]`. A value outside its range is
+  refused with exit 2, not adjusted.
 - **Credential redaction.** Values (8+ characters) of env-file keys whose name looks like a
   credential (`*TOKEN*`, `*SECRET*`, `*PASSWORD*`, `*_KEY`, …) are replaced with `[REDACTED]` in
   the streamed output, and a green run in which one appeared exits 5.
 - **Anti-false-green.** A green run is reported as failure (exit 4) unless at least one test
   whose name contains the marker (`VENDOR_TEST_NAME_MATCH`, default `Integration`) actually
   PASSED — so an all-skip run (e.g. a destructive tier without `INTEGRATION_ALLOW_DESTRUCTIVE=1`)
-  or a bad `-run` pattern never false-greens.
+  or a bad `-run` pattern never false-greens. A parent test prints `--- PASS` when every one of its
+  subtests skipped, so the runner counts only results that have no subtests below them.
 
 **Tool permissions.** `allowed-tools` auto-approves only this runner, by its absolute path:
 Claude Code expands `${CLAUDE_SKILL_DIR}` both here and in `allowed-tools`, so the command above

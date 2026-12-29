@@ -4,11 +4,11 @@
 > 评估日期: 2026-03-11
 > 评估对象: `thirdparty-api-integration-test`
 
-> **评估后说明（2026-12-11）**：下文的 with/without-skill 对照测的是 2026-03-11 时的 skill，
-> 之后的任何版本都没有重新测过。此后 skill 又改了三轮（2026-07-24、2026-09-18、2026-12-11）：
-> 对照中得分的几条规则现在的写法已经不同，第五节的文件大小和 token 成本描述的是 3 月的文件。
+> **评估后说明（2026-12-29 更新）**：下文的 with/without-skill 对照测的是 2026-03-11 时的 skill，
+> 之后的任何版本都没有重新测过。此后 skill 又改了四轮（2026-07-24、2026-09-18、2026-12-11、
+> 2026-12-29）：对照中得分的几条规则现在的写法已经不同，第五节的文件大小和 token 成本描述的是 3 月的文件。
 > 请把下面的分数当作那个版本的记录来读。改了什么、现在的测试验证了什么，见第九节
-> “评估后的变更（2026-12-11）”。
+> “评估后的变更”。
 
 ---
 
@@ -18,17 +18,19 @@
 
 本次评估从**实际任务表现**和 **Token 效费比**两个维度对 thirdparty-api-integration-test skill 进行全面评审。设计 3 个场景（GitHub REST API 集成测试、OpenAI Responses API 集成测试、内部 webapp API 范围边界测试），每个场景分别运行 with-skill 和 without-skill 配置，共 3 场景 × 2 配置 = 6 次独立 subagent 运行，对照 36 条 assertion 进行评分。
 
+> 更正（2026-12-29）：gate 环境变量、生产环境门禁和 build tag 这三行原来按 3 个场景计数，但 3.2 节和 4.1–4.3 节只在 2 个 API 场景里检查了这几项，所以现在改为按 2 个场景计数。完整加载的 token 数改为与 5.1 节一致（约 2,050 tokens，每 1% 约 62），5.3 节里 `api-integration-test` 一列改用那个 skill 的报告更正后的总数。通过率没有变化。
+
 | 维度 | With Skill | Without Skill | 差异 |
 |------|-----------|--------------|------|
 | **Assertion 通过率** | **36/36 (100%)** | 24/36 (66.7%) | **+33.3 百分点** |
-| **Gate 环境变量隔离** | 3/3 全对 | 1/3 | 最大单项差异 |
-| **Production Safety Gate** | 3/3 | 0/3 | Skill 独有 |
-| **Build Tag 隔离** | 3/3 | 2/3 | Eval 2 without-skill 缺失 |
+| **Gate 环境变量隔离** | 2/2 全对 | 1/2 | Eval 1 without-skill 只靠 `GITHUB_TOKEN` |
+| **Production Safety Gate** | 2/2 | 0/2 | Skill 独有 |
+| **Build Tag 隔离** | 2/2 | 1/2 | Eval 2 without-skill 缺失 |
 | **Output Contract 结构化报告** | 3/3 | 0/3 | Skill 独有 |
 | **Scope 边界识别** | 4/4 | 0/4 | Skill 独有 |
 | **Skill Token 开销（SKILL.md 单文件）** | ~680 tokens | 0 | — |
-| **Skill Token 开销（含全部参考资料）** | ~1,660 tokens | 0 | — |
-| **每 1% 通过率提升的 Token 成本** | ~20 tokens（SKILL.md only）/ ~50 tokens（full） | — | — |
+| **Skill Token 开销（含全部参考资料）** | ~2,050 tokens | 0 | — |
+| **每 1% 通过率提升的 Token 成本** | ~20 tokens（SKILL.md only）/ ~62 tokens（full） | — | — |
 
 ---
 
@@ -253,7 +255,7 @@ Without-skill 直接生成了高质量的 webapp 测试（25 个测试函数，�
 | Without-skill 通过率 | 66.7% (24/36) |
 | 通过率提升 | +33.3 百分点 |
 | 每修复 1 条 assertion 的 Token 成本 | ~57 tokens（SKILL.md only）/ ~171 tokens（full） |
-| 每 1% 通过率提升的 Token 成本 | **~20 tokens（SKILL.md only）/ ~50 tokens（full）** |
+| 每 1% 通过率提升的 Token 成本 | **~20 tokens（SKILL.md only）/ ~62 tokens（full）** |
 
 ### 5.3 与姊妹 Skill 效费比对比
 
@@ -261,9 +263,9 @@ Without-skill 直接生成了高质量的 webapp 测试（25 个测试函数，�
 |------|------|------|------|------|
 | SKILL.md Token | ~680 | ~1,800 | ~1,960 | ~1,120 |
 | 总加载 Token | ~2,050 | ~2,850 | ~4,600 | ~1,120 |
-| 通过率提升 | +33.3% | +36.8% | +31.0% | +22.7% |
-| 每 1% 的 Token（SKILL.md） | **~20 tok** | ~49 tok | ~63 tok | ~51 tok |
-| 每 1% 的 Token（full） | **~62 tok** | ~77 tok | ~149 tok | ~51 tok |
+| 通过率提升 | +33.3% | +44.7% | +31.0% | +22.7% |
+| 每 1% 的 Token（SKILL.md） | **~20 tok** | ~40 tok | ~63 tok | ~51 tok |
+| 每 1% 的 Token（full） | **~62 tok** | ~64 tok | ~149 tok | ~51 tok |
 
 **分析**: thirdparty-api-integration-test 的 SKILL.md **Token 效费比为全系列最优**，仅 ~680 tokens 的 SKILL.md 就实现了 +33.3% 的通过率提升。这得益于：
 1. SKILL.md 极度精简（80 行 vs api-integration-test 的 290 行）
@@ -328,6 +330,8 @@ Without-skill 直接生成了高质量的 webapp 测试（25 个测试函数，�
 | httptest.NewServer 用于内部 API | 1/1 场景正确 |
 | 稳定 fixture + 覆盖能力 | 2/2 API 场景正确 |
 
+记为 3/3 的项目在作用域场景（Eval 3）里没有对应的 assertion，文件命名和 fixture 在 Eval 2 里也没有，所以这部分计数无法用 3.2 节核对。
+
 ### 6.2 基础模型的能力缺口（Skill 填补）
 
 | 缺口 | 证据 | 风险等级 |
@@ -384,7 +388,7 @@ Without-skill 直接生成了高质量的 webapp 测试（25 个测试函数，�
 
 ---
 
-## 九、评估后的变更（2026-12-11）
+## 九、评估后的变更（最近更新：2026-12-29）
 
 ### 9.1 对照测的是什么
 
@@ -439,12 +443,19 @@ Without-skill 直接生成了高质量的 webapp 测试（25 个测试函数，�
 - `go-baseline.md` 带一行版本信息，里面是规范化后辅助函数体的 sha256，由测试检查；
 - 行为测试不再需要本地 socket；以前其中有 6 个在禁止 socket 的沙箱里会被跳过。
 
+**2026-12-29**（写这一条时尚未提交，在 `main` 的工作区里）：
+
+- 退出码 4 现在按最内层的测试结果判断。即使所有子测试都 skip，Go 也会为父测试输出 `--- PASS`，所以这样的运行以前什么都没有验证，退出码却是 0。
+- 运行脚本固定传入 `-json=false`，从外部继承的 `GOFLAGS=-json` 不会再让已经通过的运行以退出码 4 结束。`VENDOR_TEST_TIMEOUT` 超出 `[1s, 3600s]` 时会被拒绝，数字前面带 0 的写法也不例外。
+- `THIRDPARTY_INTEGRATION` 始终必须设置，vendor 专用的变量只能作为附加条件。
+- 契约测试在每条规则自己所在的小节里查找这条规则；示例里的每个 gRPC 调用，都必须在发出之前先计入预算。接真实模型那一项的提示词现在写对了 skill 的名字，并包含全部参考文件。
+
 ### 9.3 现在的测试验证了什么
 
 `skills/thirdparty-api-integration-test/scripts/tests/COVERAGE.md` 逐个说明了各个文件，简要来说：
 
-- `test_skill_contract.py` 检查文档：frontmatter（包括 `allowed-tools` 只批准运行脚本，以及文档里的命令能匹配这条规则）、安全规则、运行命令、门禁文件的一致性、vendor 示例（每个 `&http.Client{…}` 都用 `newVendorTransport`，每个 gRPC 调用前都有 `spendVendorCall(t)`）、`go-baseline.md` 里的辅助函数与 fixture 完全一致且版本行的哈希是最新的、表示每条规则方向的措辞，以及 `COVERAGE.md` 里写的数量。
-- `test_behavioral_integration.py` 编译并运行一个包含同样辅助函数的 Go fixture——门禁矩阵、写操作门禁、transport 检查和重定向、跨测试的预算、`Retry-After`、打码和脱敏、gRPC 门禁、`-count=1`——并在 `PATH` 上放一个替身 `go` 来运行运行脚本：env 文件白名单和参数白名单、实际执行的 `go test` 命令行、全部 skip 和只有非标记测试通过时判为失败、凭证替换和退出码 5。
+- `test_skill_contract.py` 检查文档：frontmatter（包括 `allowed-tools` 只批准运行脚本，以及文档里的命令能匹配这条规则）、安全规则、运行命令、门禁文件的一致性、vendor 示例（每个 `&http.Client{…}` 都用 `newVendorTransport`，每个 gRPC 调用前都有一次单独的 `spendVendorCall(t)`）、`go-baseline.md` 里的辅助函数与 fixture 完全一致且版本行的哈希是最新的、表示每条规则方向的措辞（在这条规则自己所在的小节里查找），以及 `COVERAGE.md` 里写的数量。
+- `test_behavioral_integration.py` 编译并运行一个包含同样辅助函数的 Go fixture——门禁矩阵、写操作门禁、transport 检查和重定向、跨测试的预算、`Retry-After`、打码和脱敏、gRPC 门禁、`-count=1`——并在 `PATH` 上放一个替身 `go` 来运行运行脚本：env 文件白名单和参数白名单、实际执行的 `go test` 命令行、只有 skip 的运行（包括 Go 把父测试显示为通过的情况）和只有非标记测试通过的运行判为失败、凭证替换和退出码 5。
 - `test_llm_skill_eval.py` 在一组环境设置下运行回答里给出的测试（fixture `vendor_charge_http`），并检查作用域拒绝（fixture `internal_handler_redirect`）。
 
 2026-12-11 修复之后的实测结果：
@@ -463,6 +474,7 @@ Without-skill 直接生成了高质量的 webapp 测试（25 个测试函数，�
 `COVERAGE.md` 列出的已知缺口：
 
 - gRPC：没有真实 gRPC 服务端的 fixture 来测运行时细节，也没有按每个 RPC 检查 host 或方法——gRPC 调用不经过 `vendorTransport`，所以 gRPC 写操作只靠测试调用的门禁函数拦截。
+- 测试如果通过 `http.DefaultClient`，或者通过 `http.Get` 这类使用它的函数调用 vendor，就不会经过 `vendorTransport`。测试和运行脚本都发现不了这种情况，只有检查清单的 C3 能查出来。
 - `allowed-tools` 是否匹配只按文本检查，还没有记录过一次实际的权限确认运行。
 - 凭证替换只按 env 文件里 key 的名字匹配；名字看不出是 secret 的值，或者从外部 shell 导出的 secret，不会被替换。
 - skill 产出的评分器只在手写的好、坏两份示例上验证过；只有设置 `THIRDPARTY_SKILL_EVAL_CMD` 时才会用真实模型运行。
