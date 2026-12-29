@@ -155,7 +155,7 @@ Proceeding directly: update docs/api/endpoints.md, verify links, commit.
 **Risk:** High (public API contract — Gate 4 area)
 
 **Backward Compatibility:** Existing clients send no pagination params →
-  default to page=1, limit=20. No breaking change.
+  they still get every item, as today. No breaking change.
 
 ### Task 1: Add pagination parameters
 **Files:**
@@ -164,7 +164,7 @@ Proceeding directly: update docs/api/endpoints.md, verify links, commit.
 
 **Rollback:** revert the deploy — pagination params are optional, so old clients never depended on them
 
-- [ ] Step 1: [test-assertion] Test: no params → returns first 20 items + total count
+- [ ] Step 1: [test-assertion] Test: no params → returns every item, body unchanged
 - [ ] Step 2: [test-assertion] Test: page=2&limit=10 → returns items 11-20
 - [ ] Step 3: Implement pagination in handler
 - [ ] Step 4: Run: `go test ./internal/api/handlers/... -run TestListHandler -v`

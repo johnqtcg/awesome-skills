@@ -3,18 +3,20 @@
 **Trigger signals:** README update, API reference, inline docs, CHANGELOG, configuration guide
 
 **Default mode:** SKIP (no formal plan), or Lite when several files must stay consistent. Same rule as
-SKILL.md Gate 2.
+SKILL.md Gate 2, and its size rows count for docs too: a large docs change is Standard or Deep.
 
 ## Decision
 
-Most docs changes should SKIP the planning phase entirely:
+Most docs changes should SKIP the planning phase entirely. The first three rows are for changes too
+small for the Standard and Deep rows of Gate 2:
 
 | Situation | Action |
 |---|---|
 | Single file, straightforward content update | SKIP — proceed directly |
 | Multiple files, cross-references need updating | Lite checklist |
 | New documentation section with examples to verify | SKIP — write it and run the examples |
-| Restructure large enough for a Standard row of Gate 2 | Standard (rare) |
+| Any docs change large enough for a Standard row of Gate 2 | Standard (rare) |
+| Any docs change large enough for a Deep row of Gate 2 | Deep (rare) |
 
 ## Required Sections (Lite only)
 

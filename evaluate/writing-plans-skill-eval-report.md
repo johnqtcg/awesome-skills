@@ -229,10 +229,12 @@ Note: `golden-scenarios.md` (157 lines), `reviewer-checklist.md` (71 lines), and
 |-------|-----------:|---------------:|----------:|
 | `git-commit` | ~1,150 | +22 pp | ~51 |
 | `go-makefile-writer` | ~3,960 (full) | +31 pp | ~128 |
-| `create-pr` | ~3,400 | +71 pp | ~48 |
+| `create-pr` | ~3,400 | +76 pp | ~44 |
 | **`writing-plans`** | **~3,100** | **+54.5 pp** | **~57** |
 
-`writing-plans` is slightly less efficient than `create-pr` on a tokens/1% basis (~57 vs ~48), mainly because in Scenario 2 the baseline can already ask clarifying questions naturally. That narrows the Scenario 2 gap to +20 pp and lowers the overall cost-effectiveness. On the substantive dimension, however, the skill's efficiency (~37 tokens/1%) is better than all compared skills.
+> Correction (2026-12-29): the `create-pr` numbers here, in §6.2 and in §6.3 were +71 pp and ~48. The report of that skill has been recounted from its own assertion rows. Its +76 pp counts only full passes; with PARTIAL as 0.5, as in the +54.5 pp of `writing-plans`, it is +68 pp.
+
+`writing-plans` is less efficient than `create-pr` on a tokens/1% basis (~57 vs ~44), mainly because in Scenario 2 the baseline can already ask clarifying questions naturally. That narrows the Scenario 2 gap to +20 pp and lowers the overall cost-effectiveness. On the substantive dimension, however, the skill's efficiency (~37 tokens/1%) is better than all compared skills.
 
 ### 5.4 Token Return Curve
 
@@ -288,7 +290,7 @@ Mapping token investment to return:
 
 | Dimension | Weight | Score | Reason | Weighted |
 |-----------|-------:|------:|--------|---------:|
-| Assertion pass rate (delta) | 25% | 9.5/10 | +54.5 pp overall / +83 pp substantive; lower than `create-pr` (+71 pp) because Scenario 2 has a smaller gap | 2.375 |
+| Assertion pass rate (delta) | 25% | 9.5/10 | +54.5 pp overall / +83 pp substantive; lower than `create-pr` (+76 pp) because Scenario 2 has a smaller gap | 2.375 |
 | Gate execution completeness | 20% | 10.0/10 | Gates executed systematically in all 3 scenarios, with explicit output at each step | 2.00 |
 | Plan structure quality | 15% | 10.0/10 | Path labels, code-block labels, and task dependency graphs are all present | 1.50 |
 | Mode-selection accuracy | 15% | 10.0/10 | Correct `SKIP` / `STOP` / `Standard` decisions in all 3 scenarios | 1.50 |
@@ -300,14 +302,14 @@ Mapping token investment to return:
 
 | Skill | Weighted total | Pass-rate delta | Tokens/1% | Strongest dimension |
 |-------|---------------:|----------------:|----------:|---------------------|
-| **create-pr** | **9.55/10** | +71 pp | ~48 | Gate flow (+3.5), Output Contract (+4.0) |
+| **create-pr** | **9.55/10** | +76 pp | ~44 | Gate flow (+3.5), Output Contract (+4.0) |
 | **writing-plans** | **9.45/10** | +54.5 pp | ~57 | Gate execution (+4.0), path verification (+3.5) |
 | `go-makefile-writer` | 9.16/10 | +31 pp | ~128 | CI reproducibility (+3.0) |
 
 `writing-plans` receives the second-highest overall score in this evaluation, at 9.45/10, slightly below `create-pr` at 9.55/10. The main reasons for the gap are:
 
-1. **Slightly smaller pass-rate delta** (+54.5 pp vs +71 pp): in Scenario 2, the baseline also performs well, which reduces the overall difference.
-2. **Slightly weaker token efficiency** (~57 tokens/1% vs ~48 tokens/1%): again driven by the small Scenario 2 gap.
+1. **Smaller pass-rate delta** (+54.5 pp vs +76 pp): in Scenario 2, the baseline also performs well, which reduces the overall difference.
+2. **Weaker token efficiency** (~57 tokens/1% vs ~44 tokens/1%): again driven by the small Scenario 2 gap.
 
 What the two skills share is that **PR creation** and **implementation planning** are both areas where the baseline model lacks strong structure, so the marginal value of a dedicated skill is high.
 

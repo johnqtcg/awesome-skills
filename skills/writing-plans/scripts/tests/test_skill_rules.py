@@ -350,7 +350,8 @@ DOCS_ONLY_ROWS = {
     "Single file, straightforward content update": Change(1, 1, 20, docs=True),
     "Multiple files, cross-references need updating": Change(3, 1, 60, docs=True, must_agree=True),
     "New documentation section with examples to verify": Change(1, 1, 80, docs=True),
-    "Restructure large enough for a Standard row of Gate 2": Change(6, 1, 400, docs=True, must_agree=True),
+    "Any docs change large enough for a Standard row of Gate 2": Change(6, 1, 400, docs=True, must_agree=True),
+    "Any docs change large enough for a Deep row of Gate 2": Change(6, 1, 900, docs=True, must_agree=True),
 }
 
 
@@ -390,6 +391,17 @@ class TestEveryChangeGetsOneMode:
         assert {s: a.split()[0] for s, a in rows.items()} == {
             s: mode_of(gate_2_rows(), c) for s, c in DOCS_ONLY_ROWS.items()
         }
+
+    def test_docs_only_template_limits_its_small_rows_by_size(self):
+        """The template gave SKIP to a new section of any length and never mentioned Deep, while Gate 2
+        gives 300 lines of docs Standard and 900 lines Deep."""
+        text, rows = read(DOCS_ONLY), list(DOCS_ONLY_ROWS.items())
+        for _, change in rows[:3]:
+            assert mode_of(gate_2_rows(), change._replace(lines=300)) == "Standard"
+            assert mode_of(gate_2_rows(), change._replace(lines=900)) == "Deep"
+        intro = re.sub(r"\s+", " ", section(text, "Decision").split("| Situation")[0])
+        assert "The first three rows are for changes too small for the Standard and Deep rows of Gate 2" in intro
+        assert re.findall(r"^\| (?!Situation |-)([^|]+?) \|", text, re.MULTILINE) == [s for s, _ in rows]
 
     @pytest.mark.parametrize("path,heading", [(ANTI, "Rigid TDD"), (DOCS_ONLY, "Skeleton (Lite)")],
                              ids=["anti-examples", "docs-only skeleton"])
