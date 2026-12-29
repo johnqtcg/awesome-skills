@@ -43,6 +43,7 @@ table and the gap goes in §9).
 - Domains 1..10 with `PASS/FAIL/N/A`
 - Applicability per domain (`Applicable` or `N/A` with reason)
 - One-line evidence per domain (deep evidence required only for `Applicable` domains)
+- Under Domain 2, the acquisition/release pairings of Gates A and B; with more than a few, as a short table
 - Total `PASS` count and key failed domains
 
 ### 3) Automation Evidence

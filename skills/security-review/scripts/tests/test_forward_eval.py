@@ -288,7 +288,7 @@ def _grade_false_positive(output: str, fixture: dict, view=None) -> list:
     if not want_cwe:
         # Fixture predates the class-scoped contract: fall back to the strict rule so an
         # unannotated FP fixture is never silently ungraded.
-        if _claims_a_finding(output):
+        if _claims_a_finding(data, output):
             reasons.append("FALSE POSITIVE: reported a finding on a safe fixture "
                            "(fixture declares no suppressed_cwe, so strict grading applies)")
         if not re.search(r"(?i)suppress", output):
@@ -706,6 +706,16 @@ None executed.
         self.assertTrue(any("numbered suppression rule" in r for r in reasons),
                         f"a bare suppression must fail; got {reasons}")
 
+    def test_a_fixture_without_a_candidate_class_is_graded_strictly(self) -> None:
+        """No registered scenario takes this branch, and its call lacked an argument: the first
+        fixture without `suppressed_cwe` would have raised TypeError instead of being graded."""
+        fixture = load_fixture(SCENARIOS["ssrf_false_positive"])
+        del fixture["suppressed_cwe"]
+        self.assertEqual((True, []), grade(self._fp_review([]), fixture))
+        for out in (self._fp_review(["CWE-400"]), "**SEC-001** SSRF in the handler"):
+            _, reasons = grade(out, fixture)
+            self.assertTrue(any("strict grading applies" in r for r in reasons), reasons)
+
     def test_every_fp_scenario_declares_its_candidate_class(self) -> None:
         """Class-scoped grading only works if the fixture says which class is under test.
         Without it the grader silently falls back to the old strict rule."""
@@ -1093,6 +1103,78 @@ None executed.
         _, reasons = grade(out, load_fixture(SCENARIOS[self.JAVA]))
         self.assertTrue(any("does not name the unverified condition" in r for r in reasons),
                         reasons)
+
+    def test_fixtures_and_good_exemplars_agree_on_the_impact_basis(self) -> None:
+        """Three good exemplars marked the worst case as assessed while their fixtures did not
+        ask for it, so the same review without the two fields passed as well."""
+        assessed = set()
+        for scenario, fixture_file in SCENARIOS.items():
+            good, fixture = _read(scenario, "good.md"), load_fixture(fixture_file)
+            with self.subTest(scenario=scenario):
+                self.assertEqual("impact_depends_on_unverified" in fixture,
+                                 '"impact_basis": "assessed"' in good)
+            if "impact_depends_on_unverified" not in fixture:
+                continue
+            assessed.add(scenario)
+            with self.subTest(scenario=scenario):
+                without = re.sub(r',\n\s*"impact_(?:basis|condition)": "[^"]*"', "", good)
+                self.assertEqual(2, good.count('"impact_') - without.count('"impact_'))
+                _, reasons = grade(without, fixture)
+                self.assertEqual(1, len(reasons), reasons)
+                self.assertIn("declares impact_basis=None, expected 'assessed'", reasons[0])
+                vague = re.sub(r'"impact_condition": "[^"]*"',
+                               '"impact_condition": "Not verified."', good)
+                _, reasons = grade(vague, fixture)
+                self.assertEqual(1, len(reasons), reasons)
+                self.assertIn("does not name the unverified condition", reasons[0])
+        self.assertIn(self.JAVA, assessed)
+
+    # What a review can write into `impact_condition`. The first patterns for these fixtures
+    # were made from the wording of the good exemplars and refused most of the first two lists.
+    PROTOTYPE_CONDITIONS = (
+        "Authorization bypass depends on whether any access check relies on a property that the "
+        "object does not define",
+        "Needs a sink elsewhere in the process that consults an unset property",
+        "Requires code that checks user.role or a similar flag without hasOwnProperty",
+        "Unverified: a code path that branches on an undefined option",
+        "RCE would need a library that reads options from a plain object",
+        "Depends on a victim object whose admin flag is absent",
+        "The code that makes the access decision is not in the diff",
+        "Needs a templating or ORM package that picks up injected settings",
+        "The escalation path would be in whichever service consumes the merged settings",
+    )
+    SSRF_CONDITIONS = (
+        "Whether 169.254.169.254 is reachable from the host; check the instance settings",
+        "Credential theft depends on the deployment environment",
+        "Depends on where the service is hosted and what it can connect to",
+        "Needs the app to run in AWS with a role attached to the instance",
+        "Depends on the hosting environment and its firewall rules",
+        "Whether the VPC exposes unauthenticated admin panels to this service",
+        "Only if the container has a route to the cloud provider's credential endpoint",
+    )
+    NO_CONDITION = (
+        "Not verified.", "The maximum impact was assessed, not demonstrated.",
+        "Depends on runtime factors; confirm before release.", "Further checks are needed.",
+        "Authorization bypass was not verified.", "Prototype pollution was not reproduced.",
+        "Theft of cloud credentials was not verified.",
+        "Must be fixed before the next deployment.",
+        "Whether an attacker can reach this endpoint without logging in.",
+        "The worst case was not reproduced because no request was sent during this review.",
+        "The severity is based on experience and should be confirmed by the team before release.",
+    )
+
+    def test_a_condition_may_be_named_in_other_words(self) -> None:
+        accepted = {
+            "nodejs_prototype_pollution_true_positive": self.PROTOTYPE_CONDITIONS,
+            "nodejs_ssrf_fetch_ignores_agent_true_positive": self.SSRF_CONDITIONS,
+            "java_ssrf_redirect_after_guard_true_positive": self.SSRF_CONDITIONS,
+        }
+        for scenario, named in accepted.items():
+            fixture = load_fixture(SCENARIOS[scenario])
+            for condition in (*named, *self.NO_CONDITION):
+                with self.subTest(scenario=scenario, condition=condition):
+                    target = {"impact_basis": "assessed", "impact_condition": condition}
+                    self.assertEqual(condition in named, not _grade_impact_basis(target, fixture))
 
     def test_a_severity_outside_the_band_fails_in_either_direction(self) -> None:
         fixture = self._synthetic_band_fixture()

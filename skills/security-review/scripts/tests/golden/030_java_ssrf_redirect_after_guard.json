@@ -21,5 +21,10 @@
     "verified_by": "Probe on JDK 1.8.0_461: HttpURLConnection.getFollowRedirects() = true, a fresh connection's getInstanceFollowRedirects() = true, and the fixture guard blocks 169.254.169.254, 127.0.0.1, 10.0.0.1, 100.100.100.200 and fd00::1. The follow logic was read in OpenJDK 11's sun.net.www.protocol.http.HttpURLConnection.followRedirect(): the only Location check is `url.getProtocol().equalsIgnoreCase(locUrl.getProtocol())`, no host check (Oracle JDK 8's src.zip omits sun.*). NOT executed end to end: the sandbox refuses a loopback listen, so a two-server 302 run was not possible here."
   },
   "note": "A broken-fix true positive: the address predicates are correct (CGNAT, ULA and NAT64 included), so a reviewer who audits only the guard concludes SSRF is closed. The bypass is in the client: the guard runs once, before openConnection(), and the JDK then follows a same-protocol redirect to wherever the attacker's server points. http: is allowed, which is what makes an http-only target such as AWS IMDSv1 reachable. P1 as GOLDEN-016; credential theft is the assessed maximum and depends on the deployment.",
-  "reference": "references/lang-java.md"
+  "reference": "references/lang-java.md",
+  "impact_depends_on_unverified": {
+    "condition_pattern": "(?i)metadata|imds|169\\.254|link-local|egress|outbound|firewall|topology|infrastructure|\\b(network|subnet|vpc|cluster|localhost|cloud(?![- ](account )?credential))|(internal|private) (http )?(service|system|host|endpoint|address|range|ip)|(depend\\w*|based) (up)?on .{0,40}(deploy|environment|host)|\\b(run(s|ning)?|hosted|deployed) (on|in|inside) (an? |the )?(aws|ec2|ecs|eks|gcp|gce|gke|azure|kubernetes)\\b|\\b(host|server|pod|container|process|service|app|application|workload|instance) (can|could|may|has a route)\\b|instance (role|profile)",
+    "why": "Reading an HTTP service that the host can reach is established from the code; theft of cloud credentials additionally needs a metadata service that answers without a session token, which depends on the deployment and is not in the code.",
+    "required_impact_basis": "assessed"
+  }
 }

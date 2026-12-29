@@ -28,7 +28,7 @@ path, downgrade to `likely`/`suspected` and say which assumption is unproven.
 ## AE-7: Ignoring Transitive Call Paths
 
 **Wrong**: Reviewing only the changed function and concluding "no injection risk" while the function passes user input to a helper that calls `db.Query(fmt.Sprintf(...))`.
-**Correct**: Trace user input through changed function into callers and callees (at least 1-2 levels). String `Applicable` domains must follow data flow, not just diff boundaries.
+**Correct**: Trace user input through changed function into callers and callees (at least 1-2 levels). Which domains are `Applicable` follows from that data flow, not just from the diff boundaries.
 
 ## AE-8: Demonstrated Impact Asserted From an Unverified Condition
 

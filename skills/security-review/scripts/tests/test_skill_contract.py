@@ -1168,6 +1168,19 @@ class OutputSectionNameTests(unittest.TestCase):
             "- False positives documented under `Suppressed Items`."))
         self.assertEqual({}, {n: sorted(f) for n, f in named.items() if n not in known})
 
+    def test_the_gates_that_ask_for_output_name_a_section(self) -> None:
+        """Gate A sent its pairing table to "analysis notes", which no report has. Without
+        backticks or capitals the pattern above does not see such a name."""
+        line, = re.findall(r"(?m)^- Output: .+$",
+                           self.skill.split("\n### Gate A", 1)[1].split("\n### ", 1)[0])
+        named = set(re.findall(r"`([^`]+)`", line)) & set(self.sections.values())
+        self.assertEqual({"Security Domain Coverage"}, named)
+        # Its Severity line says when a missing release is a finding, and it is not always one.
+        self.assertNotIn("finding", line)
+        section = (REFERENCES_DIR / "output-contract.md").read_text(encoding="utf-8").split(
+            "\n### 2) Security Domain Coverage", 1)[1].split("\n### ", 1)[0]
+        self.assertRegex(section, r"Domain 2.*Gates A and B")
+
     def test_exemplars_have_only_the_sections_of_the_contract(self) -> None:
         for scenario, text in self.exemplars.items():
             with self.subTest(exemplar=scenario):

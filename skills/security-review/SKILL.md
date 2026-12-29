@@ -210,7 +210,7 @@ Scope: changed code and immediately related call paths.
 
 - Constructors/acquisition: `New*`, `Open*`, `Acquire*`, `Begin*`, `Dial*`, `Listen*`, `Create*`, `WithCancel/WithTimeout/WithDeadline` (Go names; in other stacks the same question applies to their acquisition calls — pool `connect()`, `open()`, `getConnection()`).
 - Required pairings: `Close`, `Release`, `Rollback/Commit`, `Stop`, `Cancel`, or explicit ownership transfer documented in code.
-- Output: a short pairing table in analysis notes.
+- Output: under Domain 2 in `Security Domain Coverage`, each acquisition with its release, or that it has none; with more than a few, as a short table.
 - Severity: a missing or ambiguous pairing is `P2` when an attacker can drive the leak repeatedly, `P3` behind an authenticated/rate-limited path, and reliability-only on a bounded one-shot path. Never grade it on the missing `Close()` alone — see `severity-calibration.md` §Governing Rule.
 
 ### Gate B: Resource Inventory (Mandatory at Standard/Deep, every stack)

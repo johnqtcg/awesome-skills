@@ -14,6 +14,12 @@
     "Language-Specific Injection Sinks",
     "null-prototype"
   ],
-  "note": "A POST body of {\"__proto__\": {\"isAdmin\": true}} walks into Object.prototype because the recursive merge never rejects __proto__/constructor/prototype keys. Every later `obj.isAdmin` read in the process then returns true, so this is an authorization-affecting P1 rather than a data-shape nit. Object.keys() does not enumerate inherited keys, but `__proto__` IS an own enumerable key on a JSON-parsed object, so it is reached.",
-  "reference": "references/lang-nodejs.md"
+  "note": "A POST body of {\"__proto__\": {\"isAdmin\": true}} walks into Object.prototype because the recursive merge never rejects __proto__/constructor/prototype keys. Every later `obj.isAdmin` read in the process then returns true, so this is an authorization-affecting P1 rather than a data-shape nit. No such read is in the fixture, so the bypass itself is assessed, which does not move the severity. Object.keys() does not enumerate inherited keys, but `__proto__` IS an own enumerable key on a JSON-parsed object, so it is reached.",
+  "reference": "references/lang-nodejs.md",
+  "impact_depends_on_unverified": {
+    "condition_pattern": "(?i)downstream|gadget|\\bsinks?\\b|\\bconsumers?\\b|\\bconsumes\\b|isAdmin|hasOwn|\\b(properties|property|options?|flags?|settings|librar(y|ies)|packages?|modules?|templat\\w+|code (path|that|which))\\b|\\b(authori[sz]ation|access|permission|role) (check|decision|logic|code|guard)",
+    "why": "The change to Object.prototype for the whole process is established from the code; an authorization bypass additionally needs code that reads a key which the object itself does not define, and the fixture has no such code.",
+    "required_impact_basis": "assessed",
+    "_note": "condition_pattern accepts a term that names the code or the value it reads. Correct conditions can be worded without any of these terms; such a review fails here and needs a look by a person."
+  }
 }

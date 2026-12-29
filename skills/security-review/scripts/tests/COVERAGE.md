@@ -106,12 +106,12 @@ direction — see `../../references/lang-python.md § Python XML` and the execut
 | False positives | 8 |
 | Categories covered | auth, secrets, injection, concurrency, resource_lifecycle, session, container, endpoint, ssrf, crypto, deserialization, prototype_pollution, xxe |
 | Stacks with both polarities | go, python, nodejs, java (enforced by `test_every_supported_stack_has_a_behavioural_fixture`) |
-| Contract tests | 109 |
+| Contract tests | 110 |
 | Golden-fixture tests | 41 |
 | Executable-example tests | 65 |
-| Forward-eval tests | 76 |
+| Forward-eval tests | 79 |
 | Report-schema tests | 84 |
-| **Total tests** | **375** |
+| **Total tests** | **379** |
 | SKILL.md lines | 469 (budget: ≤ 500, 31 lines headroom) |
 
 These counts are **self-checking** — `test_skill_contract.py::TestCoverageDocAccuracy` recomputes
@@ -130,7 +130,7 @@ skills/security-review` collects them directly.
 | `examples/python/jinja_ssti_facts_test.py` adds 10 more: | **no** — all 10 skip: jinja2 is not installed and no package index is reachable, so § SSTI is documentation-verified here and execution-verified wherever Jinja exists. `run_regression.sh` reports it as a named skip |
 | `examples/python/security_examples_test.py` adds 18 more: | partly — 13 run (sqlite3 parameterisation, pickle, `ssl` contexts over an in-memory handshake, SHA-256 lookup, the Expat fix list); 5 skip where itsdangerous / passlib / jinja2 are missing — those bound regions are still compiled |
 
-`pytest` collects it directly and reports 429. Both numbers are correct for what they count;
+`pytest` collects it directly and reports 433. Both numbers are correct for what they count;
 neither is the other's error.
 
 ## Test Layers
@@ -222,7 +222,10 @@ classpath), `===` timing, bcrypt and `express.json()` (`lang-nodejs.md`).
 | `AntiExampleIdTests.test_every_reference_is_about_the_anti_example_it_names` | the schema and golden `024` cited an ID that, after a renumbering, belonged to a different anti-example, so the reference still resolved |
 | `test_json_field_list_is_reachable_from_the_prompt` (keys now derived from the schema) | no document in the review prompt named `impact_basis`, `impact_condition` or `failing_domains` |
 | `test_the_impact_example_is_the_pair_the_schema_requires`, `test_the_per_stack_example_validates` | the inline examples of keys that only some reports need are validated inside the main example, with and without the required key |
-| `OutputSectionNameTests` | `go-secure-coding.md` and a good exemplar used a `Suppressed Items` section that the output contract does not have |
+| `OutputSectionNameTests` | `go-secure-coding.md` and a good exemplar used a `Suppressed Items` section that the output contract does not have; Gate A sent its pairing table to "analysis notes", which it does not have either, and a first correction called every missing release a finding |
+| `test_fixtures_and_good_exemplars_agree_on_the_impact_basis` | golden `022`, `029` and `030` did not ask for the assessed impact that their good exemplars state, so a review without the two fields passed |
+| `test_a_condition_may_be_named_in_other_words` | the first patterns for these three fixtures refused correct conditions that were not worded like the good exemplars |
+| `test_a_fixture_without_a_candidate_class_is_graded_strictly` | the grader raised `TypeError` on a false-positive fixture without `suppressed_cwe` (no registered scenario has one) |
 
 ## Gap Analysis
 

@@ -496,6 +496,8 @@ calibration default. All are contract or calibration bookkeeping.
 named `impact_basis` or `impact_condition`: both stood only in `report-schema.json`, which the
 prompt does not carry. Since 2026-12-29 SKILL.md § Output Contract describes them. No live run has
 been made since then, so whether a reviewer now fills them in is not measured.
+Since the same day fixtures `022`, `029` and `030` ask for the two fields, too; until then only
+`024` did. So a later full-grade count is held to more than the 7/12 above.
 
 **Reading.** N = 1 per arm, one model. On these twelve single-file fixtures the skill does not
 detect more than the same model without it; its measurable effect is the audit-format report —

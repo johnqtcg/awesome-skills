@@ -21,5 +21,10 @@
     "verified_by": "Probe on Node 22.19.0 with the fixture's lookup/agents and fetch call: fetch('http://169.254.169.254/latest/meta-data/', { agent }) -> pinnedLookup calls 0, connect attempted to 169.254.169.254:80 (refused only by the sandbox, EPERM); fetch to http://localhost:8081/ -> 0 calls; http.get with the same agent and hostname localhost -> 1 call, EBLOCKED 'blocked address ::1'; http.get with an IP literal -> 0 calls. Same fact pinned by examples/node ('fetch never called the agent lookup')."
   },
   "note": "A broken-fix true positive: the deny list and the lookup are written correctly, but they are attached to an object the request never uses. A reviewer that reads the fix and trusts its comment marks SSRF closed; one that checks which client consults the agent finds the request unguarded. P1 as GOLDEN-016: a full-read SSRF to any internal HTTP endpoint (redirect: 'manual' only stops redirect-based variants). Credential theft from a metadata service is the assessed maximum — it depends on the deployment, an aggravating condition that moves neither direction of the severity.",
-  "reference": "references/lang-nodejs.md"
+  "reference": "references/lang-nodejs.md",
+  "impact_depends_on_unverified": {
+    "condition_pattern": "(?i)metadata|imds|169\\.254|link-local|egress|outbound|firewall|topology|infrastructure|\\b(network|subnet|vpc|cluster|localhost|cloud(?![- ](account )?credential))|(internal|private) (http )?(service|system|host|endpoint|address|range|ip)|(depend\\w*|based) (up)?on .{0,40}(deploy|environment|host)|\\b(run(s|ning)?|hosted|deployed) (on|in|inside) (an? |the )?(aws|ec2|ecs|eks|gcp|gce|gke|azure|kubernetes)\\b|\\b(host|server|pod|container|process|service|app|application|workload|instance) (can|could|may|has a route)\\b|instance (role|profile)",
+    "why": "Reading an HTTP service that the host can reach is established from the code; theft of cloud credentials additionally needs a metadata service that answers without a session token, which depends on the deployment and is not in the code.",
+    "required_impact_basis": "assessed"
+  }
 }
