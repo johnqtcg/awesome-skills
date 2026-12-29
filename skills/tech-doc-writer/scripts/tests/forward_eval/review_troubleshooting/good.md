@@ -5,8 +5,8 @@ or assumption was needed → Level 1.
 **Reference loaded**: writing-quality-guide.md §Review Patterns (severity grouping, evidence
 over opinion).
 
-Findings are grouped by severity tier. Each carries the offending text and a concrete
-replacement — evidence over opinion, no "this could be clearer".
+Findings are grouped by severity. Each carries the offending text and a concrete replacement —
+evidence over opinion, no "this could be clearer".
 
 ## Critical findings
 
@@ -26,33 +26,37 @@ replacement — evidence over opinion, no "this could be clearer".
   50 under peak load, and pool_wait_seconds p99 stays under 100ms for 30 minutes.`
 - Why Critical: without a verification step the reader cannot tell whether the fix worked.
 
-## Standard findings
+## Major findings
 
-**S1 — Conclusion is buried**
+**M1 — Conclusion is buried**
 
 - Before: the root cause appears in the sixth paragraph, after a chronological narrative.
 - After: move the root-cause sentence directly under the H1; keep the timeline as a later
   section. Troubleshooting docs are read under pressure — the answer goes first.
 
-**S2 — Prevention has no thresholds**
+**M2 — Prevention has no thresholds**
 
 - Before: `Prevention: monitor the connection pool.`
 - After: `Prevention: alert when pool_active > 80% of max_open_conns for 5 minutes; page when
   pool_wait_seconds p99 > 1s.` An unquantified "monitor X" is not actionable.
 
-## Hygiene findings
+## Minor findings
 
-**H1 — Terminology mixes "connection pool" and "DB pool"** — pick one and use it throughout.
+**N1 — The impact is stated twice**
+
+- Before: the Impact section and the first line of the timeline both give the error rate.
+- After: keep the number in Impact and delete it from the timeline.
 
 ## Quality Scorecard
 
 Type is `troubleshooting`.
 
-- **Critical**: 2/4 applicable pass (1 N/A — parameter tables). C1 and C2 above are the failures,
-  so the document is **not deliverable** until they are fixed.
-- **Standard**: 2/4 applicable pass (2 N/A — rollback and error codes are task/reference items)
-  → FAIL (need 3/4).
-- **Hygiene**: 3/4 applicable pass, 2 conditional not applicable (no diagrams) → PASS (need 3/4).
+- **Critical**: 3/4 applicable pass (2 N/A — the task-only Prerequisites and Rollback item, and
+  parameter tables). The verification item fails (C2), so the document is **not deliverable**
+  until that is fixed. C1 is no scorecard item; it breaks Hard Rule 5, evidence over opinion.
+- **Standard**: 3/4 applicable pass (2 N/A — rollback and error codes are task/reference items;
+  M1 is the failure) → PASS (need 3/4).
+- **Hygiene**: 3/4 applicable pass (3 N/A; M2 is the failure) → PASS (need 3/4).
 
-Recommended order: fix C1 and C2 first — S1 is a restructure that is cheaper once the root cause
+Recommended order: fix C1 and C2 first — M1 is a restructure that is cheaper once the root cause
 sentence exists.

@@ -69,9 +69,10 @@ Answering these three collapses the scaffold into a real document:
 Type is undetermined, so this is scored as the broadest case (`concept`) and re-scored once the
 type is fixed.
 
-- **Critical**: 2/3 applicable pass (2 N/A — per-step verification and parameter tables). The
-  metadata item fails: `owner` is a TODO, which is correct for a scaffold but is still a gap.
+- **Critical**: 2/3 applicable pass (3 N/A — per-step verification, Prerequisites and Rollback,
+  and parameter tables). The metadata item fails: `owner` is a TODO, which is correct for a
+  scaffold but is still a gap.
 - **Standard**: 1/2 applicable pass (4 N/A) → FAIL (need 2/2). Expected at Level 3.
-- **Hygiene**: 2/2 applicable pass (2 conditional not applicable, 2 N/A) → PASS.
+- **Hygiene**: 2/2 applicable pass (5 N/A) → PASS.
 
 This is a **Level 3 scaffold, not a document**. Do not publish it.

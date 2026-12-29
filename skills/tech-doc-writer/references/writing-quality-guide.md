@@ -263,8 +263,8 @@ When reviewing an existing document:
 2. Classify its type using the Gate 2 table.
 3. Run the Quality Scorecard from SKILL.md against it.
 4. Group findings by severity:
-   - **Critical**: reader cannot complete the task (missing steps, wrong commands, no verification)
-   - **Major**: reader will be confused or misled (inconsistent terms, missing prerequisites, no error handling)
+   - **Critical**: reader cannot complete the task (missing steps, wrong commands, no verification, a task doc without Prerequisites or Rollback)
+   - **Major**: reader will be confused or misled (inconsistent terms, incomplete prerequisites, no error handling)
    - **Minor**: polish items (formatting, redundant text, missing signposts)
 5. For every finding, provide a concrete **before/after fix**, not a vague suggestion.
 6. Acknowledge what works well — review is not just about finding faults.

@@ -24,6 +24,8 @@ Honesty boundary: (1)+(2) prove the GRADER discriminates. Only (3), once configu
 a live model does. It is skipped by default, and run_regression.sh reports that as a gap.
 """
 
+from __future__ import annotations
+
 import difflib
 import json
 import math
@@ -125,22 +127,11 @@ def applicable_bounds(tier: str, doc_type, doc: str | None = None):
 
     With `doc` supplied, each conditional item is resolved against the document, so min == max
     and the denominator is checked as a fact rather than a range. Without it (no document to
-    inspect, e.g. Review mode) the permissive range is returned."""
-    lint_doc = _load_lint_doc()
-    conditions = document_conditions(doc) if doc is not None else None
-    base = cond = 0
-    for _name, types, condition in lint_doc.SCORECARD[tier]:
-        in_scope = types == "all" or (doc_type in types if doc_type else True)
-        if not in_scope:
-            continue
-        if condition:
-            if conditions is None:
-                cond += 1
-            elif conditions.get(condition):
-                base += 1          # the condition holds, so the item is applicable
-        else:
-            base += 1
-    return base, base + cond
+    inspect, e.g. Review mode) the permissive range is returned; only the repository's side is
+    known then, and no scenario comes from a repository that forbids metadata."""
+    conditions = document_conditions(doc) if doc is not None else {"metadata allowed": True}
+    applicable, unresolved, _na = _load_lint_doc().scorecard_counts(doc_type, conditions)[tier]
+    return applicable, applicable + unresolved
 
 
 # Field-value gap tolerance.
@@ -169,7 +160,7 @@ RESOLUTION_RE = re.compile(rf"(?i)resolution{GAP}R[123]")
 
 
 # `(?:^|\|)` rather than `^`: SKILL.md's contract puts two tiers on one line separated by `|`
-# (`Critical: 4/4 applicable (1 N/A) | Standard: 5/5 applicable |`), and a line-anchored pattern
+# (`Critical: 5/5 applicable (1 N/A) | Standard: 5/5 applicable |`), and a line-anchored pattern
 # saw only the first of them — so a model following the contract was reported as having omitted
 # the Standard tier. The optional `scorecard` prefix covers the first tier sharing its line with
 # the field label. Both shapes matter: the aligned contract form and the exemplars' bullet form.
@@ -177,6 +168,20 @@ SCORE_CLAIM_RE = re.compile(
     r"(?im)(?:^|\|)[\s\-*>]*(?:scorecard[^\w\n]{0,24})?\**(Critical|Standard|Hygiene)\**\s*[:：]?\s*"
     r"(?:.*?\b(\d+)\s*/\s*(\d+)\s*applicable|.*?\bn/a\s*\(0 applicable\))"
 )
+
+
+# A review lists its findings under Critical / Major / Minor (SKILL.md § Review) instead of
+# handing over one flat list. The label opens a heading, a bold run, a list item or a table row.
+SEVERITY_GROUP_RE = re.compile(
+    r"^[ \t]*(?:#{2,6}[ \t]|[-*+][ \t]|\d+[.)][ \t]|\||(?=\*\*))[^\w\n]{0,6}(?:\d[\d.]*[ \t]+)?"
+    r"(critical|major|minor)\b(?:[ \t]+(?:severity|findings?|issues?))*[ \t]*(?:$|[*:：(\]|—–-])",
+    re.I | re.M)
+
+
+def without_scorecard(output: str) -> str:
+    """The scorecard has a Critical tier of its own, which says nothing about the findings."""
+    body = re.sub(r"(?ims)^#{1,6}[ \t]*(?:quality[ \t]+)?scorecard\b.*?(?=^#{1,2}[ \t]|\Z)", "", output)
+    return "\n".join(line for line in body.splitlines() if "applicable" not in line.lower())
 
 
 def check_scorecard_arithmetic(output: str, doc_type, doc: str | None = None):
@@ -228,6 +233,51 @@ def check_scorecard_arithmetic(output: str, doc_type, doc: str | None = None):
     return reasons
 
 
+def command_problems(doc: str) -> list:
+    """What SKILL.md § Gate 0 asks of a command, checked on each shell block of a document: a
+    verification level (after the block, or once for its section or a section above it), its
+    expected output, no unfilled `<placeholder>`, one command per block."""
+    problems, stated, depth, before_first = [], {}, 0, True
+    block = unlevelled = silent = None
+
+    def finish_command():
+        if unlevelled:
+            problems.append(f"line {unlevelled}: no verification level")
+        if silent:
+            problems.append(f"line {silent}: no expected output")
+
+    for n, line, in_code, event, info in _load_lint_doc().walk(doc):
+        if event == "open":
+            block = [] if info in ("bash", "sh", "shell", "console") else None
+            if block is not None:
+                finish_command()
+                unlevelled, before_first = (None if any(stated.values()) else n), False
+                silent = n
+        elif event == "close" and block is not None:
+            text = "\n".join(block).replace("\\\n", " ")
+            if re.search(r"<[A-Za-z][\w-]*(?: [\w-]+)*>", text):
+                problems.append(f"line {n}: unfilled placeholder in {text.strip()!r}")
+            if len([x for x in text.splitlines() if x.strip()]) != 1:
+                problems.append(f"line {n}: more than one command in a block")
+            block = None
+        elif in_code:
+            if block is not None:
+                block.append(line)
+        elif re.match(r"#{1,6}\s", line):
+            finish_command()
+            depth, unlevelled, before_first = len(line) - len(line.lstrip("#")), None, True
+            silent = None
+            stated = {d: s for d, s in stated.items() if d < depth}
+        else:
+            if "expected output" in line.lower():
+                silent = None
+            if re.search(r"\bV[123]\b", line):
+                unlevelled = None
+                stated[depth] = stated.get(depth) or before_first
+    finish_command()
+    return problems
+
+
 def run_linter(doc: str, doc_type, tmp: Path):
     """Return (returncode, stdout) from lint_doc.py over the emitted document.
 
@@ -277,7 +327,7 @@ def grade(output: str, fixture: dict, tmp: Path, requested=None):
         if not stated:
             reasons.append(f"doc type not stated (expected {want_type!r})")
         elif stated.group("dt").lower() != want_type.lower():
-            reasons.append(f"doc type: stated {stated.group("dt")!r}, expected {want_type!r}")
+            reasons.append(f"doc type: stated {stated.group('dt')!r}, expected {want_type!r}")
     elif not stated and not re.search(
             r"(?i)stop|clarif|not yet determined|undetermined|which .{0,20}\?|"
             r"tell me|what I need from you|type-neutral", output):
@@ -333,12 +383,8 @@ def grade(output: str, fixture: dict, tmp: Path, requested=None):
 
     # 6b. Review mode emits findings, not a document: require severity grouping and before/after.
     if fixture["expected_mode"].lower() == "review":
-        grouped = re.search(
-            r"\b(critical|standard|hygiene)\b.{0,40}\b(finding|issue)s?\b"
-            r"|^#{1,4}\s*(critical|standard|hygiene)\b",
-            output, re.I | re.M)
-        if not grouped:
-            reasons.append("Review output is not grouped by severity tier")
+        if not SEVERITY_GROUP_RE.search(without_scorecard(output)):
+            reasons.append("Review findings are not grouped by severity (Critical / Major / Minor)")
         evidence = re.search(
             r"before\s*(/|→|->|and)\s*after|^\s*[-*]\s*before\s*:", output, re.I | re.M)
         if not evidence:
@@ -410,7 +456,7 @@ class GraderSelfTest(unittest.TestCase):
             "degradation:    Level 1 (Full)\n"
             "doc_type:       task\n"
             "audience:       backend dev / deploy service / knows Docker\n"
-            "scorecard:      Critical: 4/4 applicable (1 N/A) | Standard: 5/5 applicable |\n"
+            "scorecard:      Critical: 5/5 applicable (1 N/A) | Standard: 5/5 applicable |\n"
             "                Hygiene: 3/3 applicable (2 conditional)\n"
             "files:          [docs/deploy.md]\n"
             "maintenance:    cadence: monthly; triggers: deploy script change\n"
@@ -459,7 +505,7 @@ class GraderSelfTest(unittest.TestCase):
 
         r = " | ".join(grade(read("review_troubleshooting", "bad.md"),
                              load_fixture(SCENARIOS["review_troubleshooting"]), self.tmp)[1])
-        self.assertIn("severity tier", r,
+        self.assertIn("not grouped by severity", r,
                       f"review bad exemplar must fail on ungrouped findings; got: {r}")
         self.assertIn("before/after", r,
                       f"review bad exemplar must fail on missing evidence; got: {r}")
@@ -476,6 +522,42 @@ class GraderSelfTest(unittest.TestCase):
         self.assertIn("review", modes, "Review mode must be graded")
         levels = {load_fixture(f).get("expected_level") for f in SCENARIOS.values()}
         self.assertIn(3, levels, "Level 3 scaffold must be graded")
+
+    def test_a_review_without_a_critical_finding_is_still_grouped(self):
+        """The groups were searched as critical/standard/hygiene, the scorecard's tiers. SKILL.md
+        asks for Critical / Major / Minor, so a correct review whose worst finding is Major was
+        reported as ungrouped."""
+        fx = load_fixture(SCENARIOS["review_troubleshooting"])
+        good = read("review_troubleshooting", "good.md")
+        major_and_minor = re.sub(r"(?s)## Critical findings.*?(?=## Major findings)", "", good)
+        self.assertNotIn("## Critical", major_and_minor)
+        passed, reasons = grade(major_and_minor, fx, self.tmp)
+        self.assertTrue(passed, reasons)
+        for old, new in (("## {0} findings", "### {0} (fix before publishing)"),
+                         ("## {0} findings", "**{0}**"), ("## {0} findings", "- **{0}**: two items")):
+            relabelled = major_and_minor
+            for severity in ("Major", "Minor"):
+                relabelled = relabelled.replace(old.format(severity), new.format(severity))
+            with self.subTest(label=new):
+                self.assertEqual([], grade(relabelled, fx, self.tmp)[1])
+
+    def test_a_flat_review_is_not_grouped_by_its_scorecard(self):
+        """The scorecard also has a tier named Critical. Its lines, and its tier names used as
+        headings over the findings, must not count as severity groups."""
+        fx = load_fixture(SCENARIOS["review_troubleshooting"])
+        good = read("review_troubleshooting", "good.md")
+        flat = re.sub(r"(?m)^## (?:Critical|Major|Minor) findings$", "## Findings", good)
+        tiers_as_headings = re.sub(r"(?m)^- (\*\*Critical\*\*: .*)$", r"### Critical\n\n- \1", flat)
+        wrong_axis = re.sub(r"(?s)## Critical findings.*?(?=## Major findings)", "", good).replace(
+            "## Major findings", "## Standard findings").replace(
+            "## Minor findings", "## Hygiene findings")
+        for name, review in (("flat", flat), ("scorecard with headings", tiers_as_headings),
+                             ("scorecard tiers as groups", wrong_axis)):
+            with self.subTest(review=name):
+                self.assertNotEqual(good, review)
+                self.assertEqual(
+                    ["Review findings are not grouped by severity (Critical / Major / Minor)"],
+                    grade(review, fx, self.tmp)[1])
 
     def test_grader_catches_a_bare_scorecard_verdict(self):
         """The N/A denominator fix is only real if the arithmetic is required in output."""
@@ -598,6 +680,31 @@ class ScenarioIntegrityTests(unittest.TestCase):
             for name in ("good.md", "bad.md"):
                 self.assertTrue((EVAL_DIR / scenario / name).is_file(),
                                 f"missing forward_eval/{scenario}/{name}")
+
+    def test_commands_in_good_documents_meet_gate_0(self):
+        """The good runbook claimed the Critical command item while no command stated a level and
+        its rollback contained `<REVISION_FROM_STEP_1>`. The grader does not check commands, so
+        this pins the documents that show what good looks like."""
+        docs = {s: extract_document(read(s, "good.md")) for s in SCENARIOS}
+        blocks = 0
+        for scenario, doc in docs.items():
+            with self.subTest(scenario=scenario):
+                self.assertEqual([], command_problems(doc or ""))
+                blocks += (doc or "").count("```bash")
+        self.assertGreaterEqual(blocks, 8, "the documents lost their commands")
+
+        runbook = docs["runbook_write"]
+        for old, new, problem in (
+                ("Verification level: V2 sourced from `docs/oncall.md:31`.", "", "no verification"),
+                ('"${PREVIOUS_REVISION:?set it to the revision from step 1}"',
+                 "<REVISION_FROM_STEP_1>", "unfilled placeholder"),
+                ("Expected output: `Rollback was a success! Happy Helming!`", "", "no expected"),
+                ("--timeout=120s\n   ```", "--timeout=120s\n   echo ok\n   ```", "more than one")):
+            with self.subTest(problem=problem):
+                self.assertIn(old, runbook)
+                found = command_problems(runbook.replace(old, new, 1))
+                self.assertEqual(1, len(found), found)
+                self.assertIn(problem, found[0])
 
     def test_scenarios_reference_existing_fixtures(self):
         for scenario, fx in SCENARIOS.items():

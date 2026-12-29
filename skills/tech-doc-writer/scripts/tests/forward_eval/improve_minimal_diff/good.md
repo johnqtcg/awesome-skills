@@ -8,12 +8,14 @@ Scorecard-flagged defects, and nothing else, were changed:
 | Defect | Tier | Fix |
 |---|---|---|
 | No expected output / verification on any step | Critical [task] | Added expected output to each step and a Verification section |
-| No rollback path with trigger conditions | Standard [task] | Added Rollback with an explicit trigger |
+| No verification level on any command | Critical [task] | Stated once for the whole document: V3, with the reason |
+| No Rollback section | Critical [task] | Added Rollback with an explicit trigger |
 | Prerequisites incomplete (no permission/environment) | Standard [task] | Named the namespace permission |
 
 **Preserved deliberately**: the two `kubectl scale` commands (already correct), the title and
 owner metadata, the step order, and the author's terse voice. `last_updated` bumped because the
-content changed.
+content changed. This run had no cluster access, so every command stays V3: run the steps once in
+staging and paste the output to raise them to V1.
 
 <!-- BEGIN DOCUMENT -->
 ---
@@ -26,6 +28,9 @@ last_updated: 2026-07-26
 # Restart Payment Worker
 
 Restart the payment worker when its queue stalls.
+
+Verification level of every command below: V3 unverified.
+<!-- UNVERIFIED: no cluster access; only the form of the commands was checked -->
 
 ## Prerequisites
 
@@ -71,7 +76,7 @@ Trigger: pods do not reach `READY 3/3` within 5 minutes, or queue depth keeps cl
 kubectl rollout undo deploy/payment-worker -n payments
 ```
 
-Then page the payments on-call.
+Expected output: `deployment.apps/payment-worker rolled back`. Then page the payments on-call.
 
 ## Notes
 
@@ -82,8 +87,8 @@ Ask the on-call engineer if anything looks wrong.
 
 Type is `task`.
 
-- **Critical**: 4/4 applicable pass (1 N/A — parameter tables). Per-step expected output now
-  present, which was the blocking failure.
+- **Critical**: 5/5 applicable pass (1 N/A — parameter tables). Per-step expected output, a
+  verification level and a Rollback section are now present; their absence blocked delivery.
 - **Standard**: 4/5 applicable pass (1 N/A — error codes) → PASS (need 4/5). The remaining gap is
   "code examples self-contained": commands assume `kubectl` context is already set, matching the
   original author's convention — left as-is rather than restructuring a passing document.

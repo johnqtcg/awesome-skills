@@ -153,25 +153,25 @@ class SkillSelfConsistencyTests(unittest.TestCase):
                 self.assertTrue((SKILL_DIR / "scripts" / name).is_file(),
                                 f"SKILL.md points at scripts/{name}, which does not exist")
 
-    def test_phase4_table_and_linter_checks_agree_both_ways(self):
-        """Phase 4 tabulates the mechanical checks by name, so the table can drift in either
+    def test_quality_gate_table_and_linter_checks_agree_both_ways(self):
+        """Phase 5 tabulates the mechanical checks by name, so the table can drift in either
         direction: a renamed check leaves the table describing something the tool never emits,
         and a check added without a row is invisible to the reader who trusts the table."""
         source = (SKILL_DIR / "scripts" / "lint_doc.py").read_text(encoding="utf-8")
         emitted = set(re.findall(r'Finding\(\s*\n?\s*"([\w-]+)"', source))
         self.assertTrue(emitted, "no check names extracted — the extraction regex is broken")
 
-        phase4 = self.skill.split("### Phase 4")[1].split("### Phase 5")[0]
-        documented = {name for name in re.findall(r"`([a-z][a-z0-9-]{2,})`", phase4)
+        phase5 = self.skill.split("### Phase 5")[1].split("\n## ")[0]
+        documented = {name for name in re.findall(r"`([a-z][a-z0-9-]{2,})`", phase5)
                       if "-" in name or name in emitted}
 
         self.assertEqual(
             set(), emitted - documented,
-            f"linter emits check(s) with no row in the Phase 4 table: "
+            f"linter emits check(s) with no row in the Phase 5 table: "
             f"{sorted(emitted - documented)}")
         self.assertEqual(
             set(), documented - emitted,
-            f"Phase 4 documents check(s) the linter never emits: "
+            f"Phase 5 documents check(s) the linter never emits: "
             f"{sorted(documented - emitted)}")
 
 

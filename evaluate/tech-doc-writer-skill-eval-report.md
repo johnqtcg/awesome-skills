@@ -18,8 +18,8 @@ what are now Gate 1 and Gate 2. Structural counts (SKILL.md line count, token es
 > sample per cell). **Neither arm produced a document the grader accepts: 0/3 with the skill and
 > 0/3 without**, and the raw failed-check total was 8 with versus 7 without. Two per-check
 > differences favour the skill clearly — the base model never volunteers applicable-item
-> denominators (3/3 failures vs 1/3), and minimal-diff over-run halves (57 changed lines vs 112
-> against a 40-line budget) — while the reference-loading count is a grader asymmetry rather than
+> denominators (3/3 failures vs 1/3), and an improvement changes about half as many lines (57 vs
+> 112, against a 40-line budget) — while the reference-loading count is a grader asymmetry rather than
 > a regression. Details, including the five harness defects the run exposed, are in
 > `skills/tech-doc-writer/scripts/tests/COVERAGE.md`. Treat the 9.01/10 below as unreproduced
 > pending a fresh multi-sample benchmark.
@@ -33,7 +33,7 @@ what are now Gate 1 and Gate 2. Structural counts (SKILL.md line count, token es
 > three-level verification ladder (executed / sourced / unverified) because the previous single
 > Critical item demanded executed commands for stacks the tool grant cannot run, making the top
 > tier unreachable for most runbooks. Repository conventions are now enforced through
-> `.techdocrc.json` rather than being conceded in Gate 1 and contradicted in Phase 4. Scorecard
+> `.techdocrc.json` rather than being conceded in Gate 1 and contradicted in Phase 4 (now Phase 5). Scorecard
 > items that were absolutes ("zero synonym mixing", 80 % structured information for every type)
 > are now type-scoped. A with/without-skill forward evaluation against a live model was run for
 > the first time on 2026-07-30; see `scripts/tests/ab_eval.py` and
@@ -48,17 +48,19 @@ This evaluation reviews the tech-doc-writer skill along two dimensions: **actual
 
 | Dimension | With Skill | Without Skill | Delta |
 |------|-----------|--------------|------|
-| **Assertion pass rate** | **31/33 (93.9%)** | 21/38 (55.3%) | **+38.6 percentage points** |
-| **YAML structured metadata** | 2/2 correct | 0/2 | Largest single-category gap |
-| **Conclusion first** | 3/3 | 1/3 | Core skill advantage |
+| **Assertion pass rate** | **31/31 (100%)** | 19/38 (50.0%) | **+50.0 percentage points** |
+| **YAML structured metadata** | 2/2 correct | 0/3 | Largest single-category gap |
+| **Conclusion first** | 2/2 | 1/2 | Core skill advantage |
 | **Output Contract structured report** | 3/3 | 0/3 | Skill-only |
-| **SPA title rules** | 2/2 | 0/2 | Skill-only |
+| **SPA title rules** | 1/1 | 0/2 | Skill-only |
 | **Review severity grading** | 1/1 | 1/1 | No difference |
 | **Skill token overhead (SKILL.md only)** | ~2,400 tokens | 0 | - |
 | **Skill token overhead (with references)** | ~4,150-6,030 tokens | 0 | - |
-| **Token cost per 1% pass-rate gain** | ~62 tokens (SKILL.md only) / ~156 tokens (full) | - | - |
+| **Token cost per 1% pass-rate gain** | ~48 tokens (SKILL.md only) / ~121 tokens (full) | - | - |
 
-> Note: In Eval 3, with-skill was blocked by file-write permissions and only produced review-findings, with no improved-runbook. As a result, 5 assertions could not be scored. Pass rate is calculated only from scorable assertions (with-skill 31/33, without-skill 21/38).
+> Note: In Eval 3, with-skill was blocked by file-write permissions and only produced review-findings, with no improved-runbook. As a result, 7 assertions could not be scored. Pass rate is calculated only from scorable assertions (with-skill 31/31, without-skill 19/38).
+
+> Correction (2026-12-29): this overview did not match the assertion tables in section 3. It gave 31/33 (93.9%) against 21/38 (55.3%), a gain of 38.6 points, 3/3 against 1/3 for conclusion first and 2/2 for SPA titles. Seven Eval 3 assertions were not produced with the skill, not five, and Eval 1 without the skill passes 7 of 14, not 9. On the 31 assertions that both runs can be judged on, the result is 31 against 15 (48.4%); if the seven missing ones count as failed, the skill reaches 31/38 (81.6%). The 9.01 in section 7 is a judgement score and was not recalculated.
 
 ---
 
@@ -106,10 +108,12 @@ This evaluation reviews the tech-doc-writer skill along two dimensions: **actual
 
 | Scenario | Assertions | With Skill | Without Skill | Delta |
 |------|-----------|-----------|--------------|------|
-| Eval 1: task-runbook | 14 | **14/14 (100%)** | 9/14 (64.3%) | +35.7% |
+| Eval 1: task-runbook | 14 | **14/14 (100%)** | 7/14 (50.0%) | +50.0% |
 | Eval 2: troubleshooting | 12 | **12/12 (100%)** | 6/12 (50.0%) | +50.0% |
-| Eval 3: review-improve | 12 (with: 7 scorable) | **5/7 (71.4%)** | 6/12 (50.0%) | - |
-| **Total (scorable)** | **33 / 38** | **31/33 (93.9%)** | **21/38 (55.3%)** | **+38.6%** |
+| Eval 3: review-improve | 12 (with: 5 scorable) | **5/5 (100%)** | 6/12 (50.0%) | - |
+| **Total (scorable)** | **31 / 38** | **31/31 (100%)** | **19/38 (50.0%)** | **+50.0%** |
+
+> Correction (2026-12-29): the totals now follow the tables below. They were 9/14 for Eval 1 without the skill, 5/7 for Eval 3 with it, and 31/33 against 21/38 overall.
 
 ### 3.2 Eval 1, Assertion-by-Assertion Comparison
 
@@ -164,7 +168,7 @@ This evaluation reviews the tech-doc-writer skill along two dimensions: **actual
 | c11 | Minimal-diff preservation of useful content | ⬜ Not produced | ✅ Preserves the basic step order |
 | c12 | Review acknowledges what already works | ✅ "What Works" section | ❌ Purely negative review |
 
-### 3.5 Breakdown of 17 Failed Assertions in Without-Skill
+### 3.5 Breakdown of 19 Failed Assertions in Without-Skill
 
 | Failure Type | Count | Evals | Explanation |
 |---------|------|----------|------|
@@ -179,6 +183,9 @@ This evaluation reviews the tech-doc-writer skill along two dimensions: **actual
 | **Missing rollback section** | 1 | Eval 1 | No standalone rollback section (only mentions `docker compose down -v` in ops steps) |
 | **Some steps missing expected output** | 1 | Eval 1 | Key command `docker compose up` has no expected output |
 | **Impact does not describe user impact** | 1 | Eval 2 | Only error logs are described; user impact is not stated |
+| **Missing `applicable_versions` field** | 2 | Eval 1/3 | The versions a document applies to are not stated |
+
+> Correction (2026-12-29): the list said 17 and left out a14 and c9.
 
 ---
 
@@ -186,7 +193,7 @@ This evaluation reviews the tech-doc-writer skill along two dimensions: **actual
 
 ### 4.1 Structured Metadata (`YAML Frontmatter` + `applicable_versions`)
 
-This is the **most stable differentiator**. With-skill passed it in every eval; without-skill failed it in every eval.
+This is the **most stable differentiator**. With-skill passed it in both evals that produced a document; without-skill failed it in all three.
 
 **With Skill (Eval 2 example):**
 ```yaml
@@ -304,11 +311,13 @@ The skill uses progressive loading (`Load References Selectively`), so actual to
 
 | Metric | Value |
 |------|------|
-| With-skill pass rate | 93.9% (31/33) |
-| Without-skill pass rate | 55.3% (21/38) |
-| Pass-rate improvement | +38.6 percentage points |
-| Token cost per fixed assertion | ~240 tokens (SKILL.md only) / ~610 tokens (full) |
-| Token cost per 1% pass-rate gain | ~62 tokens (SKILL.md only) / ~156 tokens (full) |
+| With-skill pass rate | 100% (31/31) |
+| Without-skill pass rate | 50.0% (19/38) |
+| Pass-rate improvement | +50.0 percentage points |
+| Token cost per fixed assertion | ~150 tokens (SKILL.md only) / ~380 tokens (full) |
+| Token cost per 1% pass-rate gain | ~48 tokens (SKILL.md only) / ~121 tokens (full) |
+
+> Correction (2026-12-29): recalculated from the tables in section 3; the values were 93.9%, 55.3%, +38.6, ~240 / ~610 and ~62 / ~156. A fixed assertion is one that passed with the skill and failed without it; there are 16.
 
 ### 5.4 Cost-Effectiveness by Module
 
@@ -318,9 +327,9 @@ The skill uses progressive loading (`Load References Selectively`), so actual to
 | **Gate 3: Audience Analysis** | ~100 | Indirect contribution (depth and language) | **High** - no direct assertion |
 | **Gate 4: Quality Scorecard** | ~250 | 3 assertions (Eval 1 expected output, rollback, SPA) | **Very high** - 83 tok/assertion |
 | **Output Contract definition** | ~200 | 3 assertions (contracts in all 3 evals) | **Very high** - 67 tok/assertion |
-| **Phase 5: Metadata** | ~80 | 3 assertions (YAML frontmatter in all 3 evals) | **Very high** - 27 tok/assertion |
+| **Phase 5: Metadata** | ~80 | 2 assertions (YAML frontmatter in Eval 1/2) | **Very high** - 40 tok/assertion |
 | **Conclusion First rule** | ~60 | 1 assertion (Eval 2 conclusion first) | **Very high** - 60 tok/assertion |
-| **SPA title rule** | ~100 | 2 assertions (Eval 1/3 title) | **Very high** - 50 tok/assertion |
+| **SPA title rule** | ~100 | 1 assertion (Eval 1 title, also counted under Gate 4) | **Very high** - 100 tok/assertion |
 | **Anti-Examples section** | ~350 | Indirect contribution (Review before/after pattern) | **Medium** |
 | **Degradation Strategy** | ~200 | 0 assertions (no degradation scenario tested) | **Low** - not exercised in this evaluation |
 | **Language rules** | ~80 | 0 assertions (no bilingual-mixing scenario tested) | **Low** - not exercised in this evaluation |
@@ -329,15 +338,17 @@ The skill uses progressive loading (`Load References Selectively`), so actual to
 | `writing-quality-guide.md` | ~1,750 | Indirect contribution (review-mode BAD/GOOD examples) | **Medium** |
 | `docs-as-code.md` | ~780 | 0 assertions (CI scenario not tested) | **Low** - not exercised in this evaluation |
 
+> Correction (2026-12-29): the metadata row said 3 and the SPA row 2, but the with-skill run did not produce c3 and c8. a9 appears under both Gate 4 and the SPA rule, so the high-leverage rules account for 11 different assertions, not 14.
+
 ### 5.5 High-Leverage vs Low-Leverage Instructions
 
-**High leverage (~940 tokens in SKILL.md -> 14 assertions of delta):**
+**High leverage (~940 tokens in SKILL.md -> 11 assertions of delta):**
 - Gate 2 document type classification (150 tok -> 2 assertions)
 - Gate 4 Quality Scorecard (250 tok -> 3 assertions)
 - Output Contract (200 tok -> 3 assertions)
-- Phase 5 Metadata (80 tok -> 3 assertions)
+- Phase 5 Metadata (80 tok -> 2 assertions)
 - Conclusion First (60 tok -> 1 assertion)
-- SPA title rules (100 tok -> 2 assertions)
+- SPA title rules (100 tok -> 1 assertion, also counted under Gate 4)
 - Gate 0 `UNVERIFIED` marker (100 tok -> indirect contribution)
 
 **Medium leverage (~550 tokens -> indirect contribution):**
@@ -357,9 +368,9 @@ The skill uses progressive loading (`Load References Selectively`), so actual to
 
 | Rating | Conclusion |
 |------|------|
-| **Overall ROI** | **Good** - ~2,400-5,250 tokens buys a +38.6% pass-rate gain |
-| **SKILL.md-only ROI** | **Excellent** - ~2,400 tokens contains all high-leverage rules, producing 14 assertion deltas |
-| **High-leverage token ratio** | ~39% (940/2,400) directly contributes to 14 assertion deltas |
+| **Overall ROI** | **Good** - ~2,400-5,250 tokens buys a +50.0% pass-rate gain |
+| **SKILL.md-only ROI** | **Excellent** - ~2,400 tokens contains all high-leverage rules, producing 11 assertion deltas |
+| **High-leverage token ratio** | ~39% (940/2,400) directly contributes to 11 assertion deltas |
 | **Low-leverage token ratio** | ~12% (280/2,400) adds no measurable gain in this evaluation |
 | **Reference-file ROI** | **Medium** - ~3,630 tokens provide indirect quality gains but no direct assertion delta |
 
@@ -369,13 +380,13 @@ The skill uses progressive loading (`Load References Selectively`), so actual to
 |------|----------------|-------------------|
 | SKILL.md tokens | ~2,400 | ~1,960 |
 | Total loaded tokens | ~2,900-6,100 | ~4,100-4,600 |
-| Pass-rate improvement | +38.6% | +31.0% |
-| Tokens per 1% (SKILL.md) | ~62 tok | ~63 tok |
-| Tokens per 1% (full) | ~75-158 tok | ~149 tok |
+| Pass-rate improvement | +50.0% | +31.0% |
+| Tokens per 1% (SKILL.md) | ~48 tok | ~63 tok |
+| Tokens per 1% (full) | ~58-122 tok | ~149 tok |
 | Total assertions | 38 | 42 |
 | Scenario coverage | 3 document types + review mode | 3 Makefile scenarios |
 
-**Analysis**: The two skills have almost identical SKILL.md cost-effectiveness (~62-63 tok/1%), but tech-doc-writer loads a wider range of references because it covers more document types and modes. Its progressive-loading design makes the total cost for simple scenarios (task docs, ~2,900 tokens) lower than go-makefile-writer, while complex scenarios (review mode + fuller references) are higher (~5,250 tokens).
+**Analysis**: Counting SKILL.md alone, tech-doc-writer costs less per 1% (~48 tok against ~63), but it loads a wider range of references because it covers more document types and modes. Its progressive-loading design makes the total cost for simple scenarios (task docs, ~2,900 tokens) lower than go-makefile-writer, while complex scenarios (review mode + fuller references) are higher (~5,250 tokens).
 
 ---
 
@@ -409,7 +420,7 @@ The skill uses progressive loading (`Load References Selectively`), so actual to
 
 ### 6.3 Precision of the Skill Design
 
-The 4 mandatory gates in the skill map cleanly to the 6 main gaps in the base model:
+The 5 mandatory gates in the skill map cleanly to the 6 main gaps in the base model:
 
 | Gate | Gap Addressed | Assertion Delta |
 |------|-----------|---------------|
@@ -417,7 +428,9 @@ The 4 mandatory gates in the skill map cleanly to the 6 main gaps in the base mo
 | Gate 1: Repo Context Scan | None (the base model already does this well) | 0 |
 | Gate 2: Type Classification | Unclassified document type -> inconsistent structure | 2 |
 | Gate 3: Audience Analysis | None (the base model already does this well) | 0 |
-| Gate 4: Quality Scorecard | Metadata, expected output, rollback, SPA, conclusion-first | 10 |
+| Gate 4: Quality Scorecard | Metadata, expected output, rollback, SPA, conclusion-first | 7 |
+
+> Correction (2026-12-29): the Gate 4 row said 10, which included c3, c8 and c9; the with-skill run did not produce them.
 
 **Key finding**: Gate 1 and Gate 3 add **no measurable gain** in this evaluation. The base model already performs well at repo scanning and audience analysis. The largest value comes from Gate 4 (Quality Scorecard), which encodes quality checks the model does not apply on its own.
 
@@ -459,7 +472,7 @@ The `Load References Selectively` section clearly defines when each reference fi
 
 ### 8.2 Serial Gate Design
 
-The 4 gates run in sequence, and each has a clear STOP condition (ask the user when uncertain). This prevents work from accumulating on top of bad assumptions.
+The 5 gates run in sequence, and each has a clear STOP condition (ask the user when uncertain). This prevents work from accumulating on top of bad assumptions.
 
 ### 8.3 Degradation Strategy
 

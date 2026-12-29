@@ -78,10 +78,11 @@ Whether a command *runs* and whether it is *right* are therefore separate proper
   version-specific behaviour): ask the user to run it and paste the output, or to grant the
   specific command. Do not silently downgrade to V3 and present the doc as complete.
 - Never upgrade a level because the command "obviously works".
-- **No command is pre-approved** (`allowed-tools` grants no `Bash`). Each candidate — `git log`,
-  `go vet`, `make -n`, `kubectl explain`, even the bundled linter — has a flag that writes a file
-  or runs a program, so whether any of them runs, `lint_doc.py` included, is decided by the
-  user's own permission settings.
+- **No command is pre-approved** (`allowed-tools` grants no `Bash`); the user's own permission
+  settings decide what runs. `git log`, `go vet`, `make -n` and `kubectl explain` each have a flag
+  that writes a file or runs a program. The bundled linter has none, its options only read and
+  print, but a pattern broad enough to match its path wherever the skill is installed also
+  matches `python3 -c '…' lint_doc.py`.
 
 ### Gate 1: Repo Context Scan
 
@@ -91,7 +92,7 @@ Before writing, quickly scan for existing doc conventions (`docs/`, `CONTRIBUTIN
 skill's default — metadata at the foot of the page, `maintainer:` instead of `owner:`, a
 `published`/`archived` status vocabulary, no frontmatter permitted at all — write a
 `.techdocrc.json` so the linter enforces *the repository's* schema. Otherwise Gate 1 concedes
-the point and Phase 4 immediately contradicts it by reporting every local field as missing.
+the point and Phase 5 immediately contradicts it by reporting every local field as missing.
 `python3 scripts/lint_doc.py <file> --print-config` prints the schema and the effective merge.
 
 ### Gate 2: Classify Type and Audience
@@ -128,14 +129,15 @@ of doc types, or `[..., when X]`. Score like this:
 1. **Determine applicability first.** An item is `N/A` when its tag excludes this doc type, or
    when its `when` condition does not hold. Do not decide the conditions yourself: run
    `scripts/lint_doc.py <file> --type <t> --scorecard`, which resolves each one **from the
-   document** and prints the applicable and N/A counts per tier. The grader uses the same
-   function, so its denominator and yours cannot disagree.
+   document and its `.techdocrc.json`** and prints the applicable and N/A counts per tier. The
+   grader uses the same function, so its denominator and yours cannot disagree.
 
    | Condition | Holds when the document… |
    |---|---|
    | `diagrams present` | contains a Mermaid block, an embedded image, or a numbered figure |
    | `version-sensitive` | **prose outside code blocks** names a product with a version — `Redis 7.2.1`, `nginx 1.25.3`, `PostgreSQL 16`, `JDK 21`, `Oracle 19c`, `v1.29.0` (the product list is `VERSION_MENTION_RE` in the linter). Filling `applicable_versions` does not by itself make the item applicable |
-   | `api doc` | documents HTTP statuses or a machine-readable error-code column |
+   | `api doc` | says what an HTTP status (`returns 404`, `5xx`, a Status column) or an error code means. A bare number is not one: `500` may be a default value |
+   | `metadata allowed` | may carry a metadata block — always, unless `.techdocrc.json` sets `metadata.location` to `none` |
    | `a related doc exists` | n/a — this item is unconditional; declaring the document standalone satisfies it |
 2. **`N/A` items leave the denominator.** The threshold is a ratio of *applicable* items, not a
    fixed count: the Standard and Hygiene tiers each need **≥ ⅔ of their applicable items**,
@@ -149,14 +151,15 @@ of doc types, or `[..., when X]`. Score like this:
 **Critical (any FAIL → document not deliverable)**
 - [ ] Commands are copy-paste-runnable **in form** and each carries a verification level (Gate 0); no V3 command is presented as verified [task, troubleshooting] or code is marked as snippet [concept]
 - [ ] Every key step has expected output and verification [task, troubleshooting]
-- [ ] Document has metadata: owner + last_updated + status [all]
+- [ ] Prerequisites and Rollback are both present; a procedure that needs neither says so [task]
+- [ ] Document has metadata: owner + last_updated + status [all, when metadata allowed]
 - [ ] Terminology is consistent **after first definition** — a term may be introduced once as `中文（English）` or `English (中文)`, and one form is used thereafter [all]
 - [ ] Parameter/field tables complete — Type, Required, Default, Description columns all present and filled; no empty cells or `TBD` [reference]
 
 **Standard (≥ ⅔ of applicable items, rounded up)**
 - [ ] Conclusion/core message appears in the first paragraph, not buried at the end [all — especially troubleshooting: root cause upfront]
 - [ ] Prerequisites are complete: permissions, environment, dependencies, inputs [task, troubleshooting]
-- [ ] Rollback/failure path documented with trigger conditions [task]
+- [ ] Rollback/failure path states its trigger conditions [task]
 - [ ] Title follows SPA principle (Simple — within the weight budget and filler-free, Profit, Accurate) [all]
 - [ ] Code examples are self-contained with imports, not just fragments [task, troubleshooting, reference]
 - [ ] Error codes / status codes documented with trigger conditions and recommended actions [reference, when API doc]
@@ -166,7 +169,7 @@ of doc types, or `[..., when X]`. Score like this:
 - [ ] Cross-references to related docs — or an explicit note that this document is standalone [all]
 - [ ] 80%+ of information carried in lists or tables [reference, task, troubleshooting]
 - [ ] Paragraphs stay scannable: none longer than ~8 lines, every multi-item enumeration is a list [concept, design]
-- [ ] `applicable_versions` field present [all, when version-sensitive]
+- [ ] `applicable_versions` field present [all, when version-sensitive and metadata allowed]
 - [ ] Maintenance trigger conditions noted (when must this doc be updated?) [task, troubleshooting]
 - [ ] Prevention section with quantifiable monitoring/alerting thresholds [troubleshooting]
 
@@ -280,39 +283,9 @@ Introduction to the Cache* fails on filler.
 | Troubleshooting | Noun: Noun | MySQL: Deadlock Under High Concurrency |
 | Design | RFC-NNN: Verb + Object | RFC-042: Migrate to Event-Driven Architecture |
 
-### Phase 4: Quality Gate (Gate 3)
+### Phase 4: Metadata
 
-Run the scorecard in two layers:
-
-1. **Mechanical layer** — run the bundled linter on every produced or modified document:
-   ```bash
-   python3 scripts/lint_doc.py <file.md> --type <doc_type>
-   ```
-   It deterministically checks the regex-decidable scorecard subset:
-
-   | Check | Severity | What it decides |
-   |---|---|---|
-   | `metadata` / `status-value` / `date-format` | critical | required fields present and not a `<placeholder>`, status in vocabulary, date a real calendar date |
-   | `fence-balance` | critical | no unclosed fence (an unclosed one blinds every later check) |
-   | `table-cells` | critical for `reference` | no `TBD`, `<placeholder>` or empty cells, in any GFM table (outer pipes optional; a short row counts as empty cells) |
-   | `table-columns` | critical for `reference` | a parameter table actually declares Type / Required / Default / Description |
-   | `staleness` | warning | age measured against the declared `review_cadence`, or the 365-day default; future dates flagged |
-   | `maintenance` | warning | a task/troubleshooting doc says when it must be revised |
-   | `title-h1-match` | warning | metadata `title` and the H1 name the same document |
-   | `single-h1` / `title-weight` | warning | one H1, within the weight budget, filler-free |
-   | `code-fence-lang` | warning | every fence carries a language tag (` ``` ` and `~~~`) |
-   | `pangu-spacing` | warning | **exactly** one space between CJK and Latin — zero and two both fail |
-   | `applicable-versions` | warning | declared when the body pins a version |
-
-   Critical lint failures block delivery, same as scorecard Critical items. Add `--scorecard`
-   for the computed denominators, `--today YYYY-MM-DD` to pin the staleness reference date, and
-   `--config`/`.techdocrc.json` to enforce the repository's own conventions (Gate 1).
-2. **Judgment layer** — evaluate the remaining scorecard items (conclusion-first, terminology consistency, prerequisites completeness, verification levels) by reading the document.
-
-Fix Critical failures from either layer before delivering. The mechanical layer is a floor, not
-a proof: it cannot tell whether the prose is correct, only whether the checkable structure holds.
-
-### Phase 5: Metadata
+Add the metadata before the linter runs in Phase 5: a missing required field is a critical finding.
 
 **This block is the default, not a mandate.** Where Gate 1 found a repository convention, that
 convention wins — record it in `.techdocrc.json` (metadata at the page foot, alternative field
@@ -340,6 +313,39 @@ should not be read). `lint_doc.py` accepts all four values and rejects anything 
 linter falls back to a 365-day window; with it, a monthly runbook is reported as stale after 60
 days. A doc still marked `active` past its window is reported with the remedy named, because
 `active` asserts the content is correct.
+
+### Phase 5: Quality Gate (Gate 3)
+
+Run the scorecard in two layers:
+
+1. **Mechanical layer** — run the bundled linter on every produced or modified document:
+   ```bash
+   python3 scripts/lint_doc.py <file.md> --type <doc_type>
+   ```
+   It deterministically checks the regex-decidable scorecard subset:
+
+   | Check | Severity | What it decides |
+   |---|---|---|
+   | `metadata` / `status-value` / `date-format` | critical | required fields present and not a `<placeholder>`, status in vocabulary, date a real calendar date |
+   | `fence-balance` | critical | no unclosed fence (an unclosed one blinds every later check) |
+   | `table-cells` | critical for `reference` | no `TBD`, `<placeholder>` or empty cells, in any GFM table (outer pipes optional; a short row counts as empty cells) |
+   | `table-columns` | critical for `reference` | a parameter table actually declares Type / Required / Default / Description |
+   | `cadence-value` | warning | a declared `review_cadence` is one of the names in `staleness.cadence_days` |
+   | `staleness` | warning | age measured against the declared `review_cadence`, or the 365-day default; future dates flagged |
+   | `maintenance` | warning | a task/troubleshooting doc says when it must be revised |
+   | `title-h1-match` | warning | metadata `title` and the H1 name the same document |
+   | `single-h1` / `title-weight` | warning | one H1, within the weight budget, filler-free |
+   | `code-fence-lang` | warning | every fence carries a language tag (` ``` ` and `~~~`) |
+   | `pangu-spacing` | warning | **exactly** one space between CJK and Latin — zero and two both fail (in table rows only zero does) |
+   | `applicable-versions` | warning | declared when the body pins a version and metadata is allowed |
+
+   Critical lint failures block delivery, same as scorecard Critical items. Add `--scorecard`
+   for the computed denominators, `--today YYYY-MM-DD` to pin the staleness reference date, and
+   `--config`/`.techdocrc.json` to enforce the repository's own conventions (Gate 1).
+2. **Judgment layer** — evaluate the remaining scorecard items (conclusion-first, terminology consistency, prerequisites and rollback, verification levels) by reading the document.
+
+Fix Critical failures from either layer before delivering. The mechanical layer is a floor, not
+a proof: it cannot tell whether the prose is correct, only whether the checkable structure holds.
 
 ## Hard Rules
 
@@ -436,7 +442,7 @@ resolution:     R1 (retrieved) — CONTRIBUTING.md names the on-call rota as the
 degradation:    Level 1 (Full)
 doc_type:       task
 audience:       backend dev / deploy service / knows Docker basics
-scorecard:      Critical: 4/4 applicable (1 N/A) | Standard: 5/5 applicable (1 N/A) |
+scorecard:      Critical: 5/5 applicable (1 N/A) | Standard: 5/5 applicable (1 N/A) |
                 Hygiene: 3/3 applicable (4 N/A)
 files:          [docs/deploy-user-service.md]
 maintenance:    cadence: monthly; triggers: deploy script change, infra version bump
@@ -463,8 +469,10 @@ Run `scripts/run_regression.sh` to verify skill integrity:
 - **Linter tests**: behavioral tests of `scripts/lint_doc.py` against fixture documents
 - **Template tests**: every shipped skeleton passes this skill's own gate, and each table
   placeholder agrees with its column
-- **Cross-layer drift**: `rationale/` and `evaluate/` still describe *this* skill; the Phase 4
-  check table and the linter agree in both directions
+- **Cross-layer drift**: `rationale/` and `evaluate/` do not present a retired degradation level
+  or the old gate numbers as current; the phases, references and scripts named here exist; the
+  Phase 5 check table and the linter name the same checks. Whether those documents are otherwise
+  right is not tested
 - **Linter self-check**: the bundled reference docs pass the linter they ship with
 - **Coverage matrix**: `scripts/tests/COVERAGE.md`, including old-vs-new finding counts over
   the repository's markdown corpus for every check that changed

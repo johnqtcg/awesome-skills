@@ -54,11 +54,12 @@ and the staleness budget is generous.
 Type is `concept`, so most task/reference items are N/A — the denominator is the applicable set,
 not a fixed 6.
 
-- **Critical**: 3/3 applicable pass (2 N/A — per-step verification and parameter tables are not
-  concept-doc items). Code is prose-only, so the "snippet marked" item does not arise.
+- **Critical**: 3/3 applicable pass (3 N/A — per-step verification, Prerequisites and Rollback,
+  and parameter tables are not concept-doc items). There is no code, so the "snippet marked" item
+  does not arise.
 - **Standard**: 2/2 applicable pass (4 N/A — prerequisites, rollback, self-contained code, error
   codes are all task/reference items) → PASS (need 2/2).
-- **Hygiene**: 2/2 applicable pass, plus `applicable_versions` present → PASS (need 2/2).
+- **Hygiene**: 2/2 applicable pass (5 N/A) → PASS (need 2/2).
 
 Level 2 caveat: because the audience is assumed, the *depth* is the least reliable part of this
 document. Confirm the reader before publishing.

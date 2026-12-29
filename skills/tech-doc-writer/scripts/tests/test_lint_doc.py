@@ -9,6 +9,7 @@ import copy
 import datetime
 import importlib.util
 import json
+import re
 import subprocess
 import sys
 import tempfile
@@ -61,6 +62,12 @@ def checks(findings):
     return {f.check for f in findings}
 
 
+def config(section, **values):
+    cfg = copy.deepcopy(lint_doc.DEFAULT_CONFIG)
+    cfg[section].update(values)
+    return cfg
+
+
 def lint(doc, doc_type=None, config=None, today=TODAY):
     """Every test lints against a pinned date — see TODAY."""
     return lint_doc.lint(doc, doc_type, config, today)
@@ -76,7 +83,7 @@ class LintDocTests(unittest.TestCase):
         findings = lint(doc)
         crit = [f for f in findings if f.severity == lint_doc.CRITICAL]
         self.assertEqual({"metadata"}, {f.check for f in crit})
-        # `title` joined the required set: Phase 5 declares it mandatory, but nothing checked it.
+        # `title` joined the required set: the metadata block names it, but nothing checked it.
         self.assertEqual(4, len(crit), "title, owner, status, last_updated all missing")
         self.assertEqual(
             {"title", "owner", "status", "last_updated"},
@@ -345,6 +352,41 @@ class StalenessTests(unittest.TestCase):
         self.assertEqual([], [f for f in lint(doc, "task") if f.check == "staleness"])
 
 
+class CadenceValueTests(unittest.TestCase):
+    """A cadence the linter did not know was read as "no cadence declared". With `montly` the
+    365-day default applied without a word, and a monthly runbook five months overdue produced
+    no finding at all."""
+
+    def cadence(self, value, date="2026-01-05"):
+        return GOOD_DOC.replace("review_cadence: monthly", f"review_cadence: {value}").replace(
+            "last_updated: 2026-06-11", f"last_updated: {date}")
+
+    def test_an_unknown_value_is_reported_with_the_accepted_names(self):
+        self.assertEqual({"staleness"}, checks(lint(self.cadence("monthly"), "task")))
+        findings = lint(self.cadence("montly"), "task")
+        self.assertEqual(["cadence-value"], [f.check for f in findings],
+                         "one defect, one finding")
+        for part in ("'montly'", "biannually", "monthly", "quarterly", "365 days"):
+            self.assertIn(part, findings[0].message)
+
+    def test_a_bad_date_does_not_hide_it(self):
+        for date in ("2026-06-11", "2030-01-01", "2026-99-99"):
+            with self.subTest(date=date):
+                self.assertIn("cadence-value",
+                              checks(lint(self.cadence("montly", date), "task")))
+
+    def test_a_repository_can_add_its_own_name_in_any_case(self):
+        own = config("staleness", cadence_days={"monthly": 30, "Weekly": 7})
+        findings = lint(self.cadence("weekly"), "task", own)
+        self.assertEqual(["staleness"], [f.check for f in findings])
+        self.assertIn("37-day", findings[0].message)
+        self.assertNotIn("cadence-value", checks(lint(self.cadence("Quarterly"), "task")))
+
+    def test_it_is_silent_where_the_cadence_is_not_used(self):
+        for cfg in (config("staleness", enabled=False), config("metadata", location="none")):
+            self.assertNotIn("cadence-value", checks(lint(self.cadence("montly"), "task", cfg)))
+
+
 class MaintenanceTriggerTests(unittest.TestCase):
     def test_task_doc_without_a_trigger_is_reported(self):
         doc = (GOOD_DOC.replace("review_cadence: monthly\n", "")
@@ -555,6 +597,15 @@ class PanguSpacingTests(unittest.TestCase):
         doc = GOOD_DOC + "\n| 名称   | Type |\n|---|---|\n| 端口   | int |\n"
         self.assertEqual([], [f for f in lint(doc) if f.check == "pangu-spacing"])
 
+    def test_a_missing_space_in_a_table_row_is_reported(self):
+        """Only the extra-space half ignores table rows. A cell that glues CJK to Latin is
+        wrong for the reader wherever it stands."""
+        doc = GOOD_DOC + "\n| 名称   | 说明 |\n|---|---|\n| 端口   | 使用Redis默认值 |\n"
+        hits = [f for f in lint(doc) if f.check == "pangu-spacing"]
+        self.assertEqual(1, len(hits), [str(f) for f in hits])
+        self.assertIn("missing space", hits[0].message)
+        self.assertEqual(len(doc.splitlines()), hits[0].line)
+
     def test_multi_space_rule_is_configurable(self):
         cfg = copy.deepcopy(lint_doc.DEFAULT_CONFIG)
         cfg["pangu"]["flag_multiple_spaces"] = False
@@ -619,6 +670,49 @@ class ConfigTests(unittest.TestCase):
         names = checks(lint(doc, "task", cfg))
         self.assertNotIn("metadata", names)
         self.assertNotIn("staleness", names)
+
+    # A task document that names a version and carries no metadata block.
+    NO_BLOCK = "# Deploy Redis Cluster\n\nRequires Redis 7.2.1.\n"
+
+    def test_location_none_asks_for_no_metadata_field(self):
+        """The repository forbids the block, so asking for a field inside it cannot be met. The
+        linter still demanded `applicable_versions` and offered a `review_cadence` field."""
+        self.assertIn("applicable-versions", checks(lint(self.NO_BLOCK, "task")))
+        findings = lint(self.NO_BLOCK, "task", config("metadata", location="none"))
+        self.assertEqual(["maintenance"], [f.check for f in findings])
+        self.assertNotIn("review_cadence", findings[0].message)
+        self.assertIn("review_cadence", " ".join(
+            f.message for f in lint(self.NO_BLOCK, "task") if f.check == "maintenance"))
+
+    def test_the_scorecard_drops_the_metadata_items_with_it(self):
+        def counts(cfg):
+            return lint_doc.scorecard_counts(
+                "task", lint_doc.document_conditions(self.NO_BLOCK, cfg))
+        default, forbidden = counts(None), counts(config("metadata", location="none"))
+        self.assertEqual(((5, 0, 1), (4, 0, 3)), (default["Critical"], default["Hygiene"]))
+        self.assertEqual(((4, 0, 2), (3, 0, 4)), (forbidden["Critical"], forbidden["Hygiene"]))
+        self.assertEqual(default["Standard"], forbidden["Standard"])
+
+    def test_the_cli_scores_with_the_discovered_config(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            doc = Path(tmp) / "page.md"
+            doc.write_text(self.NO_BLOCK, encoding="utf-8")
+            (Path(tmp) / ".techdocrc.json").write_text(
+                json.dumps({"metadata": {"location": "none"}}), encoding="utf-8")
+            out = subprocess.run(
+                [sys.executable, str(SCRIPT), str(doc), "--type", "task", "--scorecard"],
+                capture_output=True, text=True).stdout
+        self.assertIn("applicable-versions checks SKIPPED", out)
+        self.assertIn("metadata allowed=no", out)
+        self.assertRegex(out, r"Critical\s+applicable=4 conditional=0 n/a=2")
+
+    def test_a_footer_block_is_not_body_text_for_the_scorecard(self):
+        """`applicable_versions` in the footer counted as a body that names a version, so the
+        scorecard demanded an item the linter did not."""
+        doc = ("# Deploy Redis Cluster\n\nBody.\n\n---\ntitle: Deploy Redis Cluster\n"
+               "applicable_versions: Redis 7.2+\n---\n")
+        footer = config("metadata", location="footer")
+        self.assertFalse(lint_doc.document_conditions(doc, footer)["version-sensitive"])
 
     def test_title_budget_is_configurable(self):
         doc = GOOD_DOC.replace("# Deploy Redis Cluster", "# Deploy Redis Cluster Everywhere Now")
@@ -723,6 +817,11 @@ class ConfigTests(unittest.TestCase):
             "cadence_days not an object": {"staleness": {"cadence_days": []}},
             "budget as a string": {"title": {"budget": "20"}},
             "unknown required column": {"tables": {"reference_required_columns": ["colour"]}},
+            # Each of these was accepted, and the setting silently did something else.
+            "cadence length as a string": {"staleness": {"cadence_days": {"weekly": "7"}}},
+            "switch as a string": {"staleness": {"enabled": "false"}},
+            "unknown document type": {"maintenance": {"require_triggers_for": ["tasks"]}},
+            "document types as a string": {"maintenance": {"require_triggers_for": "task"}},
         }
         with tempfile.TemporaryDirectory() as tmp:
             doc = Path(tmp) / "d.md"
@@ -971,6 +1070,49 @@ class VersionSensitivityTests(unittest.TestCase):
         self.assertEqual((4, 0, 3), counts["Hygiene"])
 
 
+class ApiDocConditionTests(unittest.TestCase):
+    """Any number from 400 to 599 made a document an "API doc". A parameter table with the default
+    `500` therefore gained the error-code item, and its writer was told to report 4 applicable
+    Standard items where 3 apply."""
+
+    STATUS = (
+        "Returns 404 on a miss.", "The call returns a 404.", "HTTP 503", "HTTP/1.1 500",
+        '"status": 404,', "`404 Not Found`", "401: Unauthorized", "a 502 error from the proxy",
+        "Retry on 5xx.", "- `404`: the order does not exist", "- 429 — slow down", "### 404",
+        "| Code | Meaning |\n|---|---|\n| 404 | the order does not exist |",
+        "| Status | When |\n|---|---|\n| `409` | the key exists |",
+        "## Error Codes", "未找到时返回 404。", "| 状态码 | 含义 |\n|---|---|\n| 404 | 不存在 |",
+    )
+    NUMBER = (
+        "| max_rows | int | no | 500 | rows per page |", "Returns 500 rows per page.",
+        "| timeout_ms | int | no | 500 | Response timeout |",
+        "The default is 500.", "Wait 500 ms.", "CWE-502", "4,500 tokens", "returns 500.5",
+        "last hour: 400 errors, yesterday: 600 errors", "- 401–800 lines: large",
+        "| Status | Jobs |\n|---|---|\n| done | 500 |", "返回 500 行。", "超过 500 行",
+    )
+
+    def test_a_status_in_context_makes_an_api_doc(self):
+        for text in self.STATUS:
+            with self.subTest(text=text):
+                self.assertTrue(lint_doc.document_conditions(text + "\n")["api doc"])
+
+    def test_a_bare_number_does_not(self):
+        for text in self.NUMBER:
+            with self.subTest(text=text):
+                self.assertFalse(lint_doc.document_conditions(text + "\n")["api doc"])
+
+    def test_two_whole_reference_documents(self):
+        parameters = REFERENCE_HEAD + (
+            "| Field | Type | Required | Default | Description |\n|---|---|---|---|---|\n"
+            "| max_rows | int | no | 500 | rows per page |\n")
+        api = parameters + (
+            "\n## Responses\n\n| Status | Trigger | Action |\n|---|---|---|\n"
+            "| 404 | unknown order | check the id |\n")
+        for doc, applicable, na in ((parameters, 3, 3), (api, 4, 2)):
+            counts = lint_doc.scorecard_counts("reference", lint_doc.document_conditions(doc))
+            self.assertEqual((applicable, 0, na), counts["Standard"])
+
+
 class TitleFillerTests(unittest.TestCase):
     """SKILL.md defines filler as articles and padding openers. The linter also listed
     `simple`, `basic` and `complete`, and matched a capital `A` anywhere — so `Simple Queue
@@ -1021,6 +1163,27 @@ class ConfigKeyTests(unittest.TestCase):
         self.assertEqual(7, cfg["staleness"]["cadence_days"]["weekly"])
 
 
+class ReadOnlyTests(unittest.TestCase):
+    def test_no_option_writes_a_file(self):
+        """SKILL.md § Gate 0 says so. The options come from the script itself, so a new one runs
+        here as well, or fails on its missing value until someone looks at it."""
+        options = re.findall(r'add_argument\("(--[\w-]+)"', SCRIPT.read_text(encoding="utf-8"))
+        self.assertGreaterEqual(len(options), 6, "extraction is broken")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "doc.md").write_text(GOOD_DOC, encoding="utf-8")
+            (root / ".techdocrc.json").write_text("{}", encoding="utf-8")
+            before = {p: p.read_bytes() for p in root.iterdir()}
+            values = {"--type": "task", "--config": ".techdocrc.json", "--today": "2026-06-15"}
+            for option in options:
+                with self.subTest(option=option):
+                    argv = [option] + ([values[option]] if option in values else [])
+                    proc = subprocess.run([sys.executable, "-B", str(SCRIPT), "doc.md", *argv],
+                                          cwd=root, capture_output=True, text=True)
+                    self.assertIn(proc.returncode, (0, 1), proc.stderr)
+                    self.assertEqual(before, {p: p.read_bytes() for p in root.iterdir()})
+
+
 class ContractGuardTests(unittest.TestCase):
     def test_allowed_tools_include_edit_for_improve_mode(self):
         """Improve mode promises minimal-diff edits; Claude Code's edit tool
@@ -1028,7 +1191,7 @@ class ContractGuardTests(unittest.TestCase):
         skill = (Path(__file__).resolve().parents[2] / "SKILL.md").read_text(encoding="utf-8")
         frontmatter = skill.split("---")[1]
         self.assertRegex(frontmatter, r"allowed-tools:.*\bEdit\b")
-        self.assertIn("lint_doc.py", skill, "Phase 4 must wire in the mechanical linter")
+        self.assertIn("lint_doc.py", skill, "SKILL.md must wire in the mechanical linter")
 
 
 if __name__ == "__main__":

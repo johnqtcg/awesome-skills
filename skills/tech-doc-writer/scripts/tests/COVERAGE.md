@@ -25,11 +25,12 @@ Maps to the 10-item quality checklist from `skill最佳实践.md` Appendix C:
 | Golden infrastructure | `TestGoldenInfrastructure` | test file exists, golden dir exists, ≥6 fixtures |
 | Template coverage | `TestTemplatesCoverage` | 5 doc types: task, concept, reference, troubleshooting, design |
 | Quality guide sections | `TestQualityGuideSections` | §Funnel, §BAD/GOOD (≥3 each), §Code, §Visual, §Review |
-| Quality scorecard tiers | `TestQualityScorecard` | 3 tiers; thresholds are **⅔ of applicable**, not a fixed `n/total` (a fixed count was unpassable for concept/reference/design, which have only 2/3/2 applicable Standard items); N/A leaves the denominator; `lint_doc.SCORECARD` item counts match SKILL.md per tier |
+| Quality scorecard tiers | `TestQualityScorecard` | 3 tiers; thresholds are **⅔ of applicable**, not a fixed `n/total` (a fixed count was unpassable for concept/reference/design, which have only 2/3/2 applicable Standard items); N/A leaves the denominator; `lint_doc.SCORECARD` has the same items per tier as SKILL.md, each with the same document types and conditions; metadata is added before the linter runs; a task doc without Prerequisites or Rollback fails a Critical item, in SKILL.md and in templates.md |
 | Execution modes | `TestExecutionModes` | Write, Review, Improve |
 | Hard rules | `TestHardRules` | section exists, Reader-first, One-doc-one-job, Evidence-over-opinion |
 | Doc type classification | `TestDocTypeClassification` | 5 types present in SKILL.md |
 | Maintenance | `TestMaintenanceSection` | section, triggers, lifecycle statuses, cadence |
+| Python version | `TestPythonVersion` | every script of the skill is valid on Python 3.9 (macOS); CI runs 3.12 and accepts a reused quote in an f-string and `X \| Y` annotations |
 
 ## Linter Behavioral Tests (`test_lint_doc.py`)
 
@@ -43,19 +44,22 @@ Maps to the 10-item quality checklist from `skill最佳实践.md` Appendix C:
 | Pangu spacing | violation detected with line number; inline code + fenced blocks exempt; **CJK-slash regression** (`读/写` prose must not mask violations — URL_RE was `\w`-based and Python `\w` matches CJK); real paths/URLs still exempt |
 | CLI contract | exit 0 clean / 1 critical / 1 with `--strict` on warnings / 2 unreadable file / **3 bad config or bad `--today`** |
 | **Staleness** (`StalenessTests`) | 26-year-old date reported; fresh date silent; **future date** reported; declared `review_cadence` tightens the window and its absence widens it to the 365-day default; `active` status names the remedy; window configurable; whole check switchable; an unparseable date is left to `date-format` so one defect yields one finding |
+| **Cadence value** (`CadenceValueTests`) | an unknown `review_cadence` is reported once, with the accepted names, whatever the date says; a repository's own names count, in any case; silent where staleness is switched off or metadata is not allowed |
 | **Maintenance triggers** (`MaintenanceTriggerTests`) | task doc with no trigger reported; satisfied by a `## Maintenance` heading, by a CJK heading, or by `review_cadence`; concept docs exempt; the word "maintenance" in prose does **not** count (only a heading does) |
 | **Reference table columns** (`ReferenceTableColumnTests`) | `Field \| Description` alone is critical; complete table passes; CJK column names accepted; error-code tables are not parameter tables; non-`reference` types untouched; corroboration rule (a neutral heading needs ≥2 of the 4 columns before firing); required set configurable |
 | **CommonMark fences** (`CommonMarkFenceTests`) | pangu inside `~~~` not reported; untagged `~~~` reported; unclosed `~~~` critical; a `~~~` does not close a ` ``` `; triple backticks nest inside a four-backtick fence (no phantom H1 or untagged fence); an info string never closes a fence; `scan()` reports state for delimiters and contents |
 | **Title ↔ H1** (`TitleH1MatchTests`) | divergence reported; match silent; `RFC-042:` prefix difference tolerated; case and trailing punctuation ignored; configurable off for long-nav-title conventions |
-| **Pangu, exactly one space** (`PanguSpacingTests`) | two spaces reported; **four or more left alone** (indentation/alignment); table padding exempt; **exempt-span regression**: blanking inline code to the empty string merged the surrounding spaces, so `` 中 `git-commit` skill `` read as a double space — 78 findings across this repository, all false; both sub-rules configurable |
+| **Pangu, exactly one space** (`PanguSpacingTests`) | two spaces reported; **four or more left alone** (indentation/alignment); table padding exempt, while a missing space in a table row is reported; **exempt-span regression**: blanking inline code to the empty string merged the surrounding spaces, so `` 中 `git-commit` skill `` read as a double space — 78 findings across this repository, all false; both sub-rules configurable |
 | **GFM tables** (`GfmTableTests`) | outer pipes optional; one-hyphen delimiter cells; escaped `\|` is not a boundary; a short row reports its missing cells; a `\|` line with no delimiter row is not a table; a table ends at a blank line; padding in a pipe-less table is not a spacing error |
 | **Placeholders** (`PlaceholderTests`) | `<type>`/`<default>` cells critical in a reference doc; `` `<nil>` `` in inline code is a value; HTML tags and autolinks are not slots; a `<placeholder>` owner is critical; a placeholder `applicable_versions` does not silence the version check |
 | **Frontmatter robustness** (`FrontmatterRobustnessTests`) | UTF-8 BOM; block-list `owner:` (indented and unindented `- `); folded `title: >`; an empty value with no items is still missing |
 | **List fences** (`ListFenceTests`) | a fence four spaces in under `1.  ` is code; unclosed there is critical; four spaces outside a list stays an indented block; a fence as an item's first content; fence-balance and code-fence-lang share one tracker |
 | **Version sensitivity** (`VersionSensitivityTests`) | 12 positive spellings (nginx 1.25.3, PostgreSQL 16, JDK 21, Oracle 19c, `Go 1.24`, v1.29.0, …); 8 negatives (counts like `Kafka 3 brokers`, `spring 2025`, `python3`); fenced code and URLs excluded; **the warning and the scorecard condition agree on every case**; `--scorecard` resolves conditions from the file |
+| **API doc condition** (`ApiDocConditionTests`) | a status code counts in context (`Returns 404`, `HTTP 503`, a Status column, an error-code heading, CJK spellings); a bare number does not (a default of `500` in a parameter table, `500 rows`, `CWE-502`); two whole reference documents get 3 and 4 applicable Standard items |
 | **Title filler** (`TitleFillerTests`) | `Simple Queue Service`, `Basic Auth`, `Plan A Rollout`, `Complete Payment…` are names; articles and openers still caught, including a mid-title `The` |
 | **Config keys** (`ConfigKeyTests`) | an unknown key inside a section is rejected (`max_age_day`, `enable`); a section must be an object; user-keyed maps (`aliases`, `cadence_days`) stay free |
-| **Configuration** (`ConfigTests`) | defaults unchanged with no config; `aliases` accept a repo's own field names; status vocabulary, required-field set, title budget all overridable; `location: footer` and `location: none`; deep merge keeps unmentioned siblings; discovery walks up; nearest config wins; unknown top-level key rejected (a typo'd section would otherwise be silently ignored); malformed JSON exits 3; `--print-config` documents the schema |
+| **Configuration** (`ConfigTests`) | defaults unchanged with no config; `aliases` accept a repo's own field names; status vocabulary, required-field set, title budget all overridable; `location: footer` and `location: none`; deep merge keeps unmentioned siblings; discovery walks up; nearest config wins; unknown top-level key rejected (a typo'd section would otherwise be silently ignored); malformed JSON and a value of the wrong kind exit 3; `location: none` also silences `applicable-versions` and takes the metadata items out of the scorecard, in the CLI output too; `--print-config` documents the schema |
+| **Read-only** (`ReadOnlyTests`) | no option of the linter writes a file |
 
 ## Golden Scenario Tests (`test_golden_scenarios.py`)
 
@@ -93,7 +97,7 @@ the rewritten document is itself good.
 | `runbook_write` | 001 | emitted doc fails the mechanical gate; wrong doc type; fabricated scorecard arithmetic |
 | `audience_unknown` | 004 | no resolution path recorded; Level 2 without a labelled assumption |
 | `improve_minimal_diff` | 006 | rewriting instead of fixing what the scorecard flagged; reformatting content marked already-correct |
-| `review_troubleshooting` | 002 | findings not grouped by severity; no before/after evidence |
+| `review_troubleshooting` | 002 | findings not grouped by severity (Critical / Major / Minor); no before/after evidence |
 | `scaffold_level3` | 005 | fabricating concrete values instead of TODO placeholders |
 
 **Document extraction.** Responses delimit the document with `<!-- BEGIN DOCUMENT -->` /
@@ -107,10 +111,15 @@ exemplar fails for its **intended** reason — one failing on an incidental tech
 nothing. Mutation tests confirm the grader is not a rubber stamp: fabricated arithmetic
 (`99/99 applicable` used to pass), a PASS below the ⅔ threshold, a missing tier, a wrong doc type,
 truncation past an inner fence, and a rewrite that reformats a command marked already-correct.
+The severity check is tested in both directions: a review whose worst finding is Major passes, and
+a flat list fails although its scorecard has a tier named Critical. The commands in the good
+documents are held to Gate 0: a verification level, expected output, no `<placeholder>`, one
+command per block.
 
 **Denominators are facts, not ranges.** Conditional scorecard items (`when diagrams present`,
 `when version-sensitive`, `api doc`) are resolved by inspecting the graded document, so the
-claimed denominator is compared to one number. Checking only a permitted `min..max` span accepted
+claimed denominator is compared to one number. `metadata allowed` depends on the repository's
+configuration instead; no scenario forbids metadata, so it always holds here. Checking only a permitted `min..max` span accepted
 both `2/2 applicable` and `2/3 applicable` for the *same* concept document — it could not tell
 whether a conditional item genuinely applied.
 
@@ -175,7 +184,8 @@ backticks with no info string), and a test asserts each template reaches its own
 | Golden keywords | `test_golden_scenarios.py` | rules exist for each scenario (drift protection) | the produced document |
 | **Forward eval** | `test_forward_eval.py` | a graded **document**: type, resolution path, scorecard **arithmetic** (conditions resolved by `lint_doc.document_conditions`, the same function `--scorecard` prints), `lint_doc.py` over the emitted markdown, minimal-diff, severity grouping, scaffold integrity | that a *live* model passes — needs the opt-in hook |
 | Live plumbing | `stub_writer.py` via `LiveHarnessPlumbingTest` | the live path runs end to end, honours `LOAD:` on a second turn, and still **fails** on bad input | model behaviour — the stub replays a stored document |
-| Cross-layer drift | `test_cross_layer_drift.py` | `rationale/` and `evaluate/` still describe *this* skill; gates contiguous, every cited reference/script exists, the Phase 4 check table and the linter agree in both directions | whether the rationale's *reasoning* is sound |
+| Cross-layer drift | `test_cross_layer_drift.py` | `rationale/` and `evaluate/` do not present a retired level or gate number as current; gates contiguous, every cited phase/reference/script exists, the Phase 5 check table and the linter agree in both directions | whether those documents are otherwise right |
+| Docs-CI example | `test_docs_ci_example.py` | the shell steps of the workflow in `docs-as-code.md`, run in a throw-away repository: a pull request checks exactly the documents it changes, the schedule checks all of them and fails on a stale one, and a wrong path or a missing base branch fails instead of checking nothing | the third-party actions and GitHub's handling of `on:` |
 | **Live A/B** | `ab_eval.py` | with-skill vs. without-skill through the same grader — whether the skill *adds* anything, not just whether it works | `--samples N` repeats each cell, but the only run made so far used one sample per cell |
 
 Counts drift, so they are not restated here; `run_regression.sh` reports the live totals and
@@ -248,7 +258,7 @@ Per-check, where the two arms actually differ:
 | failure kind | with | without | reading |
 |---|---|---|---|
 | no scorecard arithmetic at all | 1 | 3 | **clear skill gain** — the base model never volunteers applicable-item denominators |
-| minimal-diff over-run | 57 lines | 112 lines | **clear skill gain** — both exceed the 40-line budget, the skill halves the over-run |
+| minimal diff exceeded | 57 lines | 112 lines | **clear skill gain** — about half the changed lines; both exceed the 40-line budget, by 17 and by 72 |
 | reference not cited / not loaded | 4 | 2 | **not comparable** — see below |
 | emitted doc fails a lint critical | 1 | 1 | no difference (unclosed fence vs. missing `title`) |
 | wrong denominator | 1 | 0 | skill-specific failure mode: only an arm that reports arithmetic can get it wrong |
@@ -265,9 +275,10 @@ make progressive disclosure observable; a real Claude Code run has `Read`/`Grep`
 it, so failing it is weak evidence about the skill.
 
 **What this does and does not license.** It licenses two claims: the skill reliably produces
-scorecard arithmetic that the base model omits entirely, and it roughly halves minimal-diff
-over-run. It does not license "the skill produces passing documents" — on this sample it does
-not — and one sample per cell cannot separate a real effect from run-to-run variance. A
+scorecard arithmetic that the base model omits entirely, and it changes about half as many lines
+when improving a document. It does not license "the skill produces passing documents" — on this
+sample it does not — and one sample per cell cannot separate a real effect from run-to-run
+variance. A
 `runbook_write` with-arm run earlier in the same session *did* follow the `LOAD:` protocol and
 the graded one did not, from an identical prompt. A fresh benchmark with several samples per
 cell is owed before any score is quoted.
@@ -286,6 +297,9 @@ cell is owed before any score is quoted.
 3. **`table-columns` recall is untested against a real reference-doc corpus.** This repository
    contains no hand-written API reference docs, so the check's miss rate is unmeasured — only
    its false-positive rate is.
+4. **`grade()` does not look at verification levels.** SKILL.md makes them Critical, but a
+   produced document that leaves them out still passes the grader; only the good exemplars are
+   checked (`command_problems`).
 
 ## Re-measured on 2026-12-07
 
@@ -315,3 +329,12 @@ script split the non-`-z` output on whitespace and silently skipped files with C
 | `applicable-versions` | 87 | 167 | no file flagged by the old rule lost its flag; the new ones are real pins (`Debian 12`, `MongoDB 7.0`, `Oracle 19c`, `PostgreSQL 14`, `v4.4.2`). `python3` as an executable name matched 19 times on the first try, so major-only versions now need a space |
 | `title-weight` | 77 | 73 | −4: `Complete …` and a mid-title `A` were names, not filler |
 | `fence-balance`, `code-fence-lang`, `pangu-spacing` | 4 / 511 / 37 | unchanged | the list-relative fence rule changed no finding in this corpus |
+
+## Re-measured on 2026-12-29
+
+**Findings, old vs new linter**, over the 676 tracked markdown files, without a type and as task,
+reference and troubleshooting docs: 16,292 before and after, with no difference.
+
+**The `api doc` condition** used to hold for any number from 400 to 599. On the same files it held
+in 280; in 139 of them nothing but such a number supported it, and it no longer holds there. Six
+files that write only `4xx` or `5xx` are now recognised.

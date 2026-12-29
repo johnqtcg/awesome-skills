@@ -85,6 +85,6 @@ Page the payments on-call rota via PagerDuty if the queue does not drain.
 
 ## Quality Scorecard
 
-- Critical: 4/4 applicable pass
+- Critical: 5/5 applicable pass
 - Standard: 5/5 applicable pass
 - Hygiene: 3/3 applicable pass

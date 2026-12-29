@@ -19,9 +19,10 @@ Treat documentation with the same rigor as code. Add these checks to the CI pipe
 
 ### Implementation Priority
 
-1. **`lint_doc.py`** — no install step, and it is the only check here that notices a document
-   has gone stale. Run it over changed docs on every PR, and over the whole tree on a schedule
-   (staleness is a function of the clock, so it surfaces with no commit to trigger it).
+1. **`lint_doc.py`** — one file to copy and nothing to install, and it is the only check here
+   that notices a document has gone stale. Run it over changed docs on every PR, and over the
+   whole tree on a schedule (staleness is a function of the clock, so it surfaces with no commit
+   to trigger it). The workflow below does both.
 2. **markdownlint** — catches 80% of formatting issues with near-zero setup.
 3. **lychee** — dead links are the fastest path to reader distrust. It is the checker the
    workflow below uses; any maintained link checker serves.
@@ -54,16 +55,17 @@ Drop a `.techdocrc.json` beside your docs — the nearest one to the linted file
 
 | Key | Use when |
 |---|---|
-| `metadata.location` | `footer` for page metadata at the end; `none` when in-document blocks are forbidden (both metadata and staleness checks then report as skipped rather than failing) |
+| `metadata.location` | `footer` for page metadata at the end; `none` when in-document blocks are forbidden (the metadata, staleness and applicable-versions checks then report as skipped rather than failing, and the scorecard items about metadata become N/A) |
 | `metadata.aliases` | The repo already uses `maintainer:`/`author:`/`updated:` and renaming every doc is not worth it |
 | `metadata.status_values` | A different lifecycle vocabulary |
-| `staleness.*` | A different review rhythm, or `"enabled": false` for an archive |
+| `staleness.*` | A different review rhythm, or `"enabled": false` for an archive. Add your own cadence names to `cadence_days`, e.g. `{"weekly": 7}`; a `review_cadence` with any other name is reported |
 | `title.require_h1_match` | A deliberate convention of long sidebar titles and short headings |
 | `pangu.*` | English-only repos (`"enabled": false`), or a house style that tolerates loose spacing |
 | `tables.reference_required_columns` | Your parameter tables genuinely need a different column set |
 
 A typo in a section or field name (`"max_age_day"`) is rejected with exit code 3 rather than
-silently ignored; only the keys of the user-keyed maps (`aliases`, `cadence_days`) are free.
+silently ignored, and so is a value of the wrong kind (`"enabled": "false"`, an unknown document
+type); only the keys of the user-keyed maps (`aliases`, `cadence_days`) are free.
 Print the effective merge to confirm what the linter will enforce:
 
 ```bash
@@ -80,11 +82,17 @@ python3 scripts/lint_doc.py docs/some-page.md --print-config
 > release page and replace the `vN` below, then let Dependabot keep it current (config after
 > the workflow). Treat any unverified pin as a finding in your own doc review.
 
+The workflow runs in your repository, where this skill is not installed. Copy
+`scripts/lint_doc.py` there first, for example to `tools/lint_doc.py`; it needs only Python 3.9
+or newer.
+
 ```yaml
 name: docs-ci
 on:
   pull_request:
     paths: ['docs/**', '**/*.md']
+  schedule:
+    - cron: '0 6 * * 1'   # weekly: a document goes stale without any commit
 
 # Least privilege: this job only needs to read the tree. Without an explicit block the job
 # inherits the repository default, which is often write.
@@ -97,6 +105,29 @@ jobs:
     steps:
       # Pin to the current major of each action — verify before use, see note above.
       - uses: actions/checkout@vN
+        with:
+          fetch-depth: 0   # the diff below needs the base branch; the default is one commit
+
+      - name: List the documents to check
+        env:
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            git diff --name-only -z --diff-filter=d "origin/$BASE_REF...HEAD" -- 'docs/*.md'
+          else
+            git ls-files -z --error-unmatch -- 'docs/*.md'   # no document at all: wrong path
+          fi > "$RUNNER_TEMP/docs"
+
+      - name: Check them with lint_doc.py
+        run: |
+          status=0
+          while IFS= read -r -d '' file; do
+            report=$(python3 tools/lint_doc.py "$file" 2>&1) || status=1
+            printf '== %s\n%s\n' "$file" "$report"
+            # Age is a warning, so it leaves the linter's exit code at 0.
+            case $report in *'] staleness '*) status=1 ;; esac
+          done < "$RUNNER_TEMP/docs"
+          exit "$status"
 
       - uses: DavidAnson/markdownlint-cli2-action@vN
         with:
@@ -110,6 +141,10 @@ jobs:
           args: --no-progress --verbose 'docs/**/*.md'
           fail: true
 ```
+
+`lint_doc.py` gets only `docs/`, because a README or a changelog has no metadata block and would
+fail. Without `--type` it does not run the checks that depend on the document type
+(`table-columns`, `maintenance`); where a folder holds one type of document, pass that type.
 
 **Keep the pins fresh automatically** — `.github/dependabot.yml`:
 

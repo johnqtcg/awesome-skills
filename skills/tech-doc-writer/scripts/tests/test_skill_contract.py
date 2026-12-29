@@ -8,9 +8,13 @@ for a technical writing skill.
 Run: python3 -m unittest scripts/tests/test_skill_contract.py -v
 """
 
+import ast
+import io
 import os
 import re
+import tokenize
 import unittest
+from pathlib import Path
 
 SKILL_DIR = os.path.normpath(
     os.path.join(os.path.dirname(__file__), "..", "..")
@@ -227,13 +231,14 @@ class TestOutputContract(unittest.TestCase):
         worked example said `Hygiene … 1 N/A` where the task scorecard has 2 N/A items even
         before the conditions resolve. Every number in the example and in the concept sentence
         is now recomputed from lint_doc.SCORECARD with both conditions false, as the example
-        states."""
+        states, in a repository that allows a metadata block."""
         import importlib.util
         spec = importlib.util.spec_from_file_location(
             "lint_doc", os.path.join(SKILL_DIR, "scripts", "lint_doc.py"))
         lint_doc = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(lint_doc)
-        none_hold = {"diagrams present": False, "version-sensitive": False, "api doc": False}
+        none_hold = {"diagrams present": False, "version-sensitive": False, "api doc": False,
+                     "metadata allowed": True}
         claim = re.compile(r"(Critical|Standard|Hygiene): (\d+)/(\d+) applicable \((\d+) N/A\)")
 
         example = self.content.split("── tech-doc-writer output ──")[2].split("```")[0]
@@ -388,6 +393,54 @@ class TestAllowedTools(unittest.TestCase):
         entries = [t.strip() for t in m.group(1).split(",") if t.strip()]
         dupes = {e for e in entries if entries.count(e) > 1}
         self.assertFalse(dupes, f"allowed-tools repeats {sorted(dupes)}")
+
+
+# ─── Python version ───
+
+
+class TestPythonVersion(unittest.TestCase):
+    """macOS ships Python 3.9 and CI runs 3.12, so CI cannot see what only newer versions accept.
+    An f-string that reused its own quote inside `{}` made test_forward_eval.py a syntax error on
+    3.9, and none of its tests ran there. Behind that error, `str | None` in an annotation failed
+    as well."""
+
+    def assert_valid_on_3_9(self, source, name):
+        tree = ast.parse(source, name, feature_version=(3, 9))
+        if not re.search(r"(?m)^from __future__ import annotations$", source):
+            notes = [getattr(n, "annotation", None) or getattr(n, "returns", None)
+                     for n in ast.walk(tree)]
+            unions = [n.lineno for note in notes if note for n in ast.walk(note)
+                      if isinstance(n, ast.BinOp)]
+            self.assertEqual([], unions, f"{name}: `X | Y` annotations need Python 3.10")
+        # feature_version does not cover f-strings (PEP 701). Before 3.12 the parser itself
+        # rejects these; from 3.12 on, the tokens inside an f-string show them.
+        start, end = getattr(tokenize, "FSTRING_START", -1), getattr(tokenize, "FSTRING_END", -1)
+        quotes = []
+        for tok in tokenize.generate_tokens(io.StringIO(source).readline):
+            if quotes and tok.type in (tokenize.STRING, start):
+                self.assertFalse(any(q in tok.string for q in quotes) or "\\" in tok.string,
+                                 f"{name}:{tok.start[0]}: needs Python 3.12: {tok.line.strip()}")
+            if tok.type == start:
+                quotes.append(tok.string.lstrip("rRfF"))
+            elif tok.type == end:
+                quotes.pop()
+
+    def test_every_script_is_valid_on_3_9(self):
+        scripts = sorted(Path(SKILL_DIR, "scripts").rglob("*.py"))
+        self.assertGreaterEqual(len(scripts), 8)
+        for path in scripts:
+            with self.subTest(script=path.name):
+                self.assert_valid_on_3_9(path.read_text(encoding="utf-8"), path.name)
+
+    def test_the_check_sees_what_3_9_rejects(self):
+        for source in ('f"{m.group("dt")!r}"\n', "f\"{'\\n'.join(x)}\"\n",
+                       "def f(a: str | None): ...\n", "def f() -> int | None: ...\n"):
+            with self.subTest(source=source), self.assertRaises((SyntaxError, AssertionError)):
+                self.assert_valid_on_3_9(source, "sample")
+        for source in ("f\"{m.group('dt')!r}\"\n",
+                       "from __future__ import annotations\ndef f(a: str | None): ...\n"):
+            with self.subTest(source=source):
+                self.assert_valid_on_3_9(source, "sample")
 
 
 # ─── Checklist #10: Contract tests exist (self-referential) ───
@@ -617,12 +670,22 @@ class TestQualityScorecard(unittest.TestCase):
         # And the rule must point at the checker so they cannot drift.
         self.assertRegex(content, r"lint_doc\.py.{0,80}title-weight|title-weight")
 
-    def test_phase5_metadata_template_includes_needs_update(self):
+    def test_metadata_is_added_before_the_linter_runs(self):
+        """The linter reports a missing required field as critical, and SKILL.md told the writer
+        to add the metadata one phase after running it."""
+        phases = re.split(r"(?m)^### Phase \d: ", self.content.split("\n## Hard Rules")[0])[1:]
+        adds = [i for i, p in enumerate(phases) if re.search(r"(?m)^owner: <", p)]
+        runs = [i for i, p in enumerate(phases)
+                if re.search(r"(?m)^\s*python3 scripts/lint_doc\.py <file", p)]
+        self.assertEqual((1, 1), (len(adds), len(runs)), "one phase for each step")
+        self.assertLess(adds[0], runs[0])
+
+    def test_metadata_template_includes_needs_update(self):
         """`needs-update` is accepted by the linter and required by the maintenance flow, but the
         template offered only draft|active|deprecated — forcing a false choice between "this is
         correct" and "do not read this"."""
-        m = re.search(r"### Phase 5: Metadata.*?```yaml\n(.*?)```", self.content, re.S)
-        self.assertIsNotNone(m, "Phase 5 metadata template not found")
+        m = re.search(r"### Phase \d: Metadata.*?```yaml\n(.*?)```", self.content, re.S)
+        self.assertIsNotNone(m, "metadata template not found")
         template = m.group(1)
         for value in ("draft", "active", "needs-update", "deprecated"):
             self.assertIn(value, template,
@@ -666,10 +729,22 @@ class TestQualityScorecard(unittest.TestCase):
             "the example workflow should declare least-privilege permissions",
         )
 
+    TAG_RE = re.compile(
+        r"\[((?:all|concept|task|reference|troubleshooting|design)\b[^\]]*)\]")
+
+    def applicability(self, item):
+        """(document types, `when` conditions) from the tags of one scorecard line."""
+        types, when = set(), set()
+        for tag in self.TAG_RE.findall(item):
+            scope, _, condition = tag.partition(", when ")
+            types |= {t.strip() for t in scope.split(" — ")[0].split(",")}
+            when |= {c.strip().lower() for c in condition.split(" and ") if c.strip()}
+        return types, when
+
     def test_linter_scorecard_table_matches_skill_items(self):
         """Cross-file drift guard: lint_doc.py computes the denominator, so its SCORECARD table
-        must carry the same number of items per tier as SKILL.md lists. If they drift, the tool
-        and the rule disagree about what counts."""
+        must carry the same items per tier as SKILL.md lists, for the same document types and
+        under the same conditions. Comparing only the number of items let a changed tag pass."""
         import importlib.util
         spec = importlib.util.spec_from_file_location(
             "lint_doc", os.path.join(SKILL_DIR, "scripts", "lint_doc.py"))
@@ -684,13 +759,36 @@ class TestQualityScorecard(unittest.TestCase):
             for later in ("**Standard (", "**Hygiene ("):
                 if later != f"**{tier} (" and later in section:
                     section = section.split(later)[0]
-            doc_items = section.count("- [ ]")
-            tool_items = len(lint_doc.SCORECARD[tier])
+            doc_items = re.findall(r"(?m)^- \[ \] (.+)$", section)
+            tool_items = lint_doc.SCORECARD[tier]
             self.assertEqual(
-                doc_items, tool_items,
-                f"{tier}: SKILL.md lists {doc_items} items but lint_doc.SCORECARD has "
-                f"{tool_items} — the computed denominator would be wrong",
+                len(doc_items), len(tool_items),
+                f"{tier}: SKILL.md lists {len(doc_items)} items but lint_doc.SCORECARD has "
+                f"{len(tool_items)} — the computed denominator would be wrong",
             )
+            for item, (name, types, when) in zip(doc_items, tool_items):
+                with self.subTest(tier=tier, item=name):
+                    self.assertEqual(
+                        self.applicability(item),
+                        ({"all"} if types == "all" else types,
+                         set((when,) if isinstance(when, str) else when or ())),
+                        f"SKILL.md: {item}")
+        conditions = set(lint_doc.document_conditions(""))
+        explained = set(re.findall(r"(?m)^   \| `([^`]+)` \|", scorecard))
+        self.assertEqual(set(), conditions - explained, "condition without a row in SKILL.md")
+
+    def test_a_task_doc_without_rollback_or_prerequisites_is_not_deliverable(self):
+        """templates.md said so while the scorecard listed both under Standard, where one missing
+        item still passes. Presence is now a Critical item in both places."""
+        scorecard = self.content.split("Gate 3: Quality Scorecard")[1].split("\n## ")[0]
+        critical = re.findall(r"(?m)^- \[ \] (.+)$",
+                              scorecard.split("**Critical (")[1].split("**Standard (")[0])
+        presence = [i for i in critical if "Prerequisites" in i and "Rollback" in i]
+        self.assertEqual([({"task"}, set())], [self.applicability(i) for i in presence])
+        rule = re.search(r"\*\*Minimum viable task doc\*\*:(.+)",
+                         _read(os.path.join(REFS_DIR, "templates.md"))).group(1)
+        for part in ("Prerequisites", "Rollback", "not deliverable", "Critical"):
+            self.assertIn(part, rule)
 
 
 # ─── Execution modes ───

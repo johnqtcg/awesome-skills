@@ -22,8 +22,10 @@ Checks (severity in brackets):
   title-h1-match  [warning]   metadata `title` and the H1 name the same document
   code-fence-lang [warning]   fenced code blocks carry a language tag
   pangu-spacing   [warning]   exactly one space between CJK and Latin/digit runs
-                              (inline code, fenced blocks, URLs, table rows exempt)
+                              (inline code, fenced blocks and URLs exempt; in table rows only
+                              the extra-space half is, because padding there aligns the pipes)
   applicable-versions [warning]  present when the doc names version-sensitive content
+  cadence-value   [warning]   a declared review cadence is one of the configured names
   staleness       [warning]   the date field is neither in the future nor older than the
                               review cadence allows — the check that makes the
                               anti-staleness rules load-bearing rather than decorative
@@ -32,7 +34,8 @@ Checks (severity in brackets):
 Repository conventions win over this skill's defaults (SKILL.md Gate 1), so every
 hard-coded expectation above is overridable from a `.techdocrc.json` discovered by
 walking up from the linted file, or passed with `--config`. `--print-config` dumps the
-schema and the effective merge.
+schema and the effective merge. Where the config forbids a metadata block, the checks and
+scorecard items that need one do not apply.
 
 Usage:
   lint_doc.py <file.md> [--type concept|task|reference|troubleshooting|design]
@@ -40,8 +43,8 @@ Usage:
               [--print-config]
 
 `--scorecard` prints the applicable/N-A item counts and the ⅔ thresholds for the given
---type, with every `when …` condition resolved from the linted document, so the scorecard
-denominator is computed rather than guessed.
+--type, with every `when …` condition resolved from the linted document and its config, so
+the scorecard denominator is computed rather than guessed.
 
 `--today` pins the reference date for the staleness check. Without it the system date is
 used, which would make any test asserting "no findings" rot into a failure on its own.
@@ -64,6 +67,7 @@ from pathlib import Path
 
 CRITICAL = "critical"
 WARNING = "warning"
+DOC_TYPES = ("concept", "task", "reference", "troubleshooting", "design")
 
 CONFIG_FILENAME = ".techdocrc.json"
 
@@ -74,8 +78,9 @@ CONFIG_FILENAME = ".techdocrc.json"
 DEFAULT_CONFIG: dict = {
     "metadata": {
         # frontmatter -> leading `---` block; footer -> trailing `---` block (page metadata at
-        # the end); none -> the repo forbids an in-document block, so the field checks and the
-        # staleness check are both skipped, and the skip is printed rather than implied.
+        # the end); none -> the repo forbids an in-document block, so every check that reads
+        # one (required fields, age, applicable_versions) is skipped, and the skip is printed
+        # rather than implied.
         "location": "frontmatter",
         "required": ["title", "owner", "status", "last_updated"],
         "status_field": "status",
@@ -291,6 +296,20 @@ def validate_config(cfg: dict, where: str) -> None:
             raise ValueError(f"{where}: staleness.{key} must be an integer")
     if not isinstance(cfg["staleness"].get("cadence_days"), dict):
         raise ValueError(f"{where}: staleness.cadence_days must be an object")
+    for name, days in cfg["staleness"]["cadence_days"].items():
+        if type(days) is not int:
+            raise ValueError(
+                f"{where}: staleness.cadence_days[{name!r}] must be a number of days, got {days!r}")
+    # `"enabled": "false"` is a non-empty string, so the check the author switched off stayed on.
+    for section, defaults in DEFAULT_CONFIG.items():
+        for key, default in defaults.items():
+            if isinstance(default, bool) and not isinstance(cfg[section].get(key), bool):
+                raise ValueError(f"{where}: {section}.{key} must be true or false, "
+                                 f"got {cfg[section].get(key)!r}")
+    types = cfg["maintenance"].get("require_triggers_for")
+    if not isinstance(types, list) or any(t not in DOC_TYPES for t in types):
+        raise ValueError(f"{where}: maintenance.require_triggers_for must be a list of document "
+                         f"types out of {list(DOC_TYPES)}, got {types!r}")
     if not isinstance(cfg["title"].get("budget"), (int, float)):
         raise ValueError(f"{where}: title.budget must be a number")
     if not isinstance(cfg["tables"].get("reference_required_columns"), list):
@@ -524,6 +543,23 @@ def split_footer(text: str) -> tuple[dict, str, int]:
     return parse_yaml_block(match.group("block")), text[: match.start() + 1], 0
 
 
+def split_document(text: str, cfg: dict) -> tuple[dict, str, int]:
+    """Return (metadata dict, body, body line offset) for the location the config names.
+
+    The linter and the scorecard conditions both split here. With a second copy of the rule, a
+    footer that declares `applicable_versions` counted as body text that names a version.
+    """
+    # A UTF-8 byte-order mark hides the opening `---`, and the document was reported as
+    # missing all four required fields while carrying every one of them.
+    text = strip_bom(text)
+    location = cfg["metadata"].get("location", "frontmatter")
+    if location == "footer":
+        return split_footer(text)
+    if location == "none":
+        return {}, text, 0
+    return split_frontmatter(text)
+
+
 def raw_field(fm: dict, field: str, aliases: dict) -> str:
     """Return the value of `field` as written, honouring the repo's alias spellings."""
     if not field:
@@ -586,6 +622,35 @@ def check_metadata(fm: dict, cfg: dict) -> list[Finding]:
     return findings
 
 
+def declared_cadence(fm: dict, cfg: dict) -> tuple[str, int | None]:
+    """The review cadence as the document writes it, and its days (None for an unknown name).
+
+    Compared without case, because the names in `cadence_days` are the repository's own words.
+    """
+    stale = cfg["staleness"]
+    declared = resolve_field(
+        fm, stale.get("cadence_field", ""), cfg["metadata"].get("aliases", {})).strip()
+    known = {name.lower(): days for name, days in stale.get("cadence_days", {}).items()}
+    return declared, known.get(declared.lower())
+
+
+def check_cadence(fm: dict, cfg: dict) -> list[Finding]:
+    """A cadence the linter does not know must not pass for "no cadence declared".
+
+    `review_cadence: montly` silently got the 365-day default: a monthly runbook half a year
+    overdue produced no finding at all.
+    """
+    stale = cfg["staleness"]
+    declared, days = declared_cadence(fm, cfg)
+    if not stale.get("enabled", True) or not declared or days is not None:
+        return []
+    return [Finding(
+        "cadence-value", WARNING, 1,
+        f"{stale['cadence_field']} {declared!r} not in {sorted(stale['cadence_days'])} — the age "
+        f"check falls back to {stale['max_age_days']} days; correct the value or add it to "
+        f"staleness.cadence_days in {CONFIG_FILENAME}")]
+
+
 def check_staleness(fm: dict, cfg: dict, today: datetime.date) -> list[Finding]:
     """Is the document actually current?
 
@@ -613,10 +678,9 @@ def check_staleness(fm: dict, cfg: dict, today: datetime.date) -> list[Finding]:
             f"{meta['date_field']} {raw} is in the future (today {today.isoformat()}) — "
             "a post-dated document cannot be audited for freshness")]
 
-    cadence = resolve_field(fm, stale.get("cadence_field", ""), aliases).strip().lower()
-    cadence_days = stale.get("cadence_days", {})
-    if cadence in cadence_days:
-        limit = cadence_days[cadence] + stale.get("grace_days", 0)
+    cadence, days = declared_cadence(fm, cfg)
+    if days is not None:
+        limit = days + stale.get("grace_days", 0)
         basis = f"declared {stale['cadence_field']}={cadence}"
     else:
         limit = stale.get("max_age_days", 365)
@@ -653,10 +717,12 @@ def check_maintenance(fm: dict, body: str, cfg: dict, doc_type: str | None,
     for _, line, in_code in scan(body):
         if not in_code and MAINTENANCE_RE.match(line.strip()):
             return []
+    remedy = "add a maintenance section"
+    if cfg["metadata"].get("location") != "none":
+        remedy += f", or a `{cfg['staleness'].get('cadence_field')}` field"
     return [Finding(
         "maintenance", WARNING, offset + 1,
-        f"{doc_type} doc states no update trigger: add a maintenance section, or a "
-        f"`{cfg['staleness'].get('cadence_field')}` field, so staleness is detectable")]
+        f"{doc_type} doc states no update trigger: {remedy}, so staleness is detectable")]
 
 
 def check_fence_balance(body: str, offset: int) -> list[Finding]:
@@ -693,6 +759,8 @@ def version_mention(body: str) -> tuple[int, str] | None:
 
 
 def check_applicable_versions(fm: dict, body: str, offset: int, cfg: dict) -> list[Finding]:
+    if cfg["metadata"].get("location") == "none":
+        return []  # there is no block the field could go into
     # Resolved through the alias map like every other field: a repo that calls this
     # `applies_to:` would otherwise be told the field is missing while it is sitting right there.
     if resolve_field(fm, "applicable_versions", cfg["metadata"].get("aliases", {})):
@@ -961,21 +1029,12 @@ def lint(text: str, doc_type: str | None = None, config: dict | None = None,
          today: datetime.date | None = None) -> list[Finding]:
     cfg = config or copy.deepcopy(DEFAULT_CONFIG)
     today = today or datetime.date.today()
-    # A UTF-8 byte-order mark hides the opening `---`, and the document was reported as
-    # missing all four required fields while carrying every one of them.
-    text = strip_bom(text)
-    location = cfg["metadata"].get("location", "frontmatter")
-    if location == "footer":
-        fm, body, offset = split_footer(text)
-    elif location == "none":
-        fm, body, offset = {}, text, 0
-    else:
-        fm, body, offset = split_frontmatter(text)
+    fm, body, offset = split_document(text, cfg)
 
     # Scorecard marks complete tables as Critical for reference docs only.
     table_severity = CRITICAL if doc_type == "reference" else WARNING
     findings: list[Finding] = []
-    if location != "none":
+    if cfg["metadata"].get("location") != "none":
         findings += check_metadata(fm, cfg)
     findings += check_fence_balance(body, offset)
     findings += check_tables(body, offset, table_severity)
@@ -984,6 +1043,7 @@ def lint(text: str, doc_type: str | None = None, config: dict | None = None,
     findings += check_code_fences(body, offset)
     findings += check_pangu(body, offset, cfg)
     findings += check_applicable_versions(fm, body, offset, cfg)
+    findings += check_cadence(fm, cfg)
     findings += check_staleness(fm, cfg, today)
     findings += check_maintenance(fm, body, cfg, doc_type, offset)
     return findings
@@ -991,14 +1051,16 @@ def lint(text: str, doc_type: str | None = None, config: dict | None = None,
 
 # Scorecard applicability, mirroring the tags in SKILL.md § Gate 3. Kept here so the
 # denominator is computed rather than eyeballed: a fixed "4/6" was unreachable for concept,
-# reference and design docs. Third element is the `when` condition, or None when the item
-# applies unconditionally to every type in the second element.
+# reference and design docs. Third element is the `when` condition — a tuple when the item needs
+# several, None when it applies unconditionally to every type in the second element.
 SCORECARD = {
     "Critical": [
         ("commands runnable in form + verification level declared",
          {"task", "troubleshooting", "concept"}, None),
         ("每步有预期输出与验证 / expected output + verification", {"task", "troubleshooting"}, None),
-        ("metadata owner+last_updated+status", "all", None),
+        # Presence blocks delivery; how complete the two sections are is scored under Standard.
+        ("prerequisites + rollback present", {"task"}, None),
+        ("metadata owner+last_updated+status", "all", "metadata allowed"),
         ("terminology consistent after first definition", "all", None),
         ("param tables complete", {"reference"}, None),
     ],
@@ -1022,7 +1084,7 @@ SCORECARD = {
         # actively harms a design doc, whose argument has to be carried in prose.
         ("structured info in lists/tables", {"reference", "task", "troubleshooting"}, None),
         ("paragraphs stay scannable", {"concept", "design"}, None),
-        ("applicable_versions present", "all", "version-sensitive"),
+        ("applicable_versions present", "all", ("version-sensitive", "metadata allowed")),
         ("maintenance triggers noted", {"task", "troubleshooting"}, None),
         ("prevention thresholds", {"troubleshooting"}, None),
     ],
@@ -1031,22 +1093,57 @@ SCORECARD = {
 
 DIAGRAM_RE = re.compile(r"```mermaid|~~~mermaid|!\[[^\]]*\]\(|^\s*(figure|diagram)\s*\d*\s*[:.]",
                         re.I | re.M)
-API_DOC_RE = re.compile(r"(?i)\b(HTTP\s*status|status\s*code|error\s*code)s?\b|\b[45]\d{2}\b")
+# `api doc`: the document says what an HTTP status or an error code means. A bare 4xx/5xx number
+# is no evidence of that — it is as often a default value, a row count or half of `CWE-502` — so
+# it counts only where the text around it says that it is a status.
+_STATUS_NO = r"(?<![\w.,-])[45]\d\d(?!\w|%|[.,]\d)"
+API_DOC_RE = re.compile(
+    r"\b(?:HTTP\s*status|status\s*code|error\s*code)s?\b|状态码|错误码|\b[45]xx\b"
+    # `HTTP 404`, `HTTP/1.1 500`
+    rf"|\bHTTP(?:/\d(?:\.\d)?)?\s*{_STATUS_NO}"
+    # `returns 404 on a miss`, `"status": 404` — but not `returns 500 rows`
+    r"|(?:\b(?:status|code|returns?|returned|respond(?:s|ed)?\s+with)|返回)\W{1,4}(?:an?\s+)?"
+    rf"{_STATUS_NO}(?=\s*(?:$|[^\w\s]|(?:on|when|if|for|with|and|or|unless|instead|because)\b"
+    r"|错误|而|并|和|或|时))"
+    # `404 Not Found`, `a 502 error` — but not `400 errors`, which is a count
+    rf"|{_STATUS_NO}[^\w|]{{1,6}}(?:error|response|错误|响应|bad request|unauthori[sz]ed|forbidden|"
+    r"not found|conflict|gone|unprocessable|too many requests|internal server error|bad gateway|"
+    r"service unavailable|gateway time-?out)\b"
+    # `- 404: the order does not exist`, `### 404` — but not `- 401–800 lines`
+    rf"|^\s*(?:[-*+]|#{{1,6}})\s*[`*]*{_STATUS_NO}[`*]*\s*(?:$|[:：]|[—–-]\s+\D)",
+    re.I | re.M)
+STATUS_COLUMN_RE = re.compile(r"(?i)^\W*(?:HTTP\s*)?(?:status|code|response|状态|响应)\W*$")
+STATUS_CELL_RE = re.compile(rf"^[`*]*{_STATUS_NO}")
 
 
-def document_conditions(text: str) -> dict:
-    """Decide each scorecard `when …` condition from the document itself.
+def names_http_status(text: str, body: str) -> bool:
+    """Is there a status in running text, or in a table column headed Status / Code / Response?"""
+    if API_DOC_RE.search(text):
+        return True
+    for table in iter_tables(body):
+        columns = [i for i, name in enumerate(table.header) if STATUS_COLUMN_RE.match(name)]
+        if any(i < len(cells) and STATUS_CELL_RE.match(cells[i])
+               for _line, cells in table.rows for i in columns):
+            return True
+    return False
+
+
+def document_conditions(text: str, cfg: dict | None = None) -> dict:
+    """Decide each scorecard `when …` condition from the document and its config.
 
     One definition, three callers: `--scorecard` prints it for the writer, and the forward-eval
     grader checks the writer's denominators against it. Before this lived here, the grader had
     its own copy that searched code blocks for versions while the linter searched only prose,
     and SKILL.md described a third rule ("pins a concrete version") that neither implemented.
     """
-    _fm, body, _offset = split_frontmatter(strip_bom(text or ""))
+    cfg = cfg or DEFAULT_CONFIG
+    text = text or ""
+    _fm, body, _offset = split_document(text, cfg)
     return {
-        "diagrams present": bool(DIAGRAM_RE.search(text or "")),
+        "diagrams present": bool(DIAGRAM_RE.search(text)),
         "version-sensitive": version_mention(body) is not None,
-        "api doc": bool(API_DOC_RE.search(text or "")),
+        "api doc": names_http_status(text, body),
+        "metadata allowed": cfg["metadata"].get("location") != "none",
     }
 
 
@@ -1055,23 +1152,22 @@ def scorecard_counts(doc_type: str | None, conditions: dict | None = None) -> di
 
     With `conditions` (from document_conditions) every conditional item is resolved — it is
     applicable when its condition holds and N/A otherwise — so `unresolved` is 0 and the
-    denominator is a single number. Without them, conditional items are reported separately.
+    denominator is a single number. An item whose condition is not in `conditions` is undecided
+    and is reported separately.
     """
+    known = conditions or {}
     counts = {}
     for tier, items in SCORECARD.items():
         applicable = unresolved = na = 0
-        for _name, types, condition in items:
+        for _name, types, when in items:
+            held = [known.get(c) for c in ((when,) if isinstance(when, str) else when or ())]
             in_scope = types == "all" or (doc_type in types if doc_type else True)
-            if not in_scope:
+            if not in_scope or False in held:
                 na += 1
-            elif not condition:
-                applicable += 1
-            elif conditions is None:
+            elif None in held:
                 unresolved += 1
-            elif conditions.get(condition):
-                applicable += 1
             else:
-                na += 1
+                applicable += 1
         counts[tier] = (applicable, unresolved, na)
     return counts
 
@@ -1081,7 +1177,7 @@ def scorecard_report(doc_type: str | None, conditions: dict | None = None) -> st
     t = doc_type or "unspecified"
     lines = [f"scorecard applicability for --type {t}:"]
     if conditions is not None:
-        lines.append("  conditions resolved from this document: " + ", ".join(
+        lines.append("  conditions resolved from this document and its config: " + ", ".join(
             f"{name}={'yes' if held else 'no'}" for name, held in conditions.items()))
     for tier, (applicable, unresolved, na) in scorecard_counts(doc_type, conditions).items():
         if tier == "Critical":
@@ -1102,7 +1198,7 @@ def main(argv: list[str]) -> int:
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("file")
     parser.add_argument("--type", default=None, dest="doc_type",
-                        choices=["concept", "task", "reference", "troubleshooting", "design"],
+                        choices=DOC_TYPES,
                         help="doc type; table-cells is critical for reference, warning otherwise")
     parser.add_argument("--strict", action="store_true", help="exit 1 on warnings too")
     parser.add_argument("--scorecard", action="store_true",
@@ -1151,9 +1247,10 @@ def main(argv: list[str]) -> int:
     if cfg_path:
         print(f"lint_doc: config {cfg_path}")
     if cfg["metadata"].get("location") == "none":
-        print("lint_doc: metadata + staleness checks SKIPPED (metadata.location=none)")
+        print("lint_doc: metadata, staleness and applicable-versions checks SKIPPED "
+              "(metadata.location=none)")
     if args.scorecard:
-        print(scorecard_report(args.doc_type, document_conditions(text)))
+        print(scorecard_report(args.doc_type, document_conditions(text, cfg)))
     if criticals or (args.strict and warnings):
         return 1
     return 0

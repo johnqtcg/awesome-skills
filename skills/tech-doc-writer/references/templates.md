@@ -69,7 +69,7 @@ applicable_versions: <e.g. kubectl 1.29+>  # required when the body pins a versi
 - Update when: <the commands, config keys or versions this runbook depends on change>
 ````
 
-**Minimum viable task doc**: must contain at least Prerequisites, Steps, Expected Output, Verification, Rollback. A task doc missing any of these five is not deliverable.
+**Minimum viable task doc**: must contain at least Prerequisites, Steps, Expected Output, Verification, Rollback. A task doc missing any of these five is not deliverable: the scorecard counts them as Critical. Where a procedure has no prerequisites or nothing to roll back, keep the section and say so.
 
 ---
 

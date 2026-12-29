@@ -7,9 +7,9 @@
 
 快照说明：本报告评估的是 **2026-03-17** 时点的 `tech-doc-writer` skill。此后门禁编号已经变化：被评估的快照是五道门禁，质量评分卡是 Gate 4；当前 skill 是四道门禁（0 执行真实性、1 仓库上下文扫描、2 文档类型与受众分类、3 质量评分卡）。下文提到的 "Gate 4: Quality Scorecard" 对应现在的 **Gate 3**，旧文中的 "Gate 1 和 Gate 3" 对应现在的 Gate 1 和 Gate 2。结构数据（SKILL.md 行数、token 估算）和 **9.01/10** 的加权总分都只对应被评估的那个快照，不是当前版本。
 
-> **首次真实模型 with/without 对照评测（2026-07-30）—— 9.01 分未被复现。** 用真实模型跑了一次对照评测（`claude -p --model sonnet`，3 个场景 × 2 组，每格 1 个样本）。**两组都没有产出评分器认可的文档：带 skill 0/3，不带 skill 0/3**，原始失败项计数为带 skill 8 项、不带 skill 7 项。其中两项逐项差异明确对 skill 有利：基础模型完全不会自发给出适用项分母（3/3 失败 vs 1/3），以及最小差异改写的超额量减半（改动 57 行 vs 112 行，预算 40 行）；而"引用文件未加载"这一项是评分器本身的不对称，不是能力退化。完整细节，包括这次运行暴露出的 5 个 harness 缺陷，见 `skills/tech-doc-writer/scripts/tests/COVERAGE.md`。在完成一次多样本的新基准测试之前，下文的 9.01/10 应视为未被复现。
+> **首次真实模型 with/without 对照评测（2026-07-30）—— 9.01 分未被复现。** 用真实模型跑了一次对照评测（`claude -p --model sonnet`，3 个场景 × 2 组，每格 1 个样本）。**两组都没有产出评分器认可的文档：带 skill 0/3，不带 skill 0/3**，原始失败项计数为带 skill 8 项、不带 skill 7 项。其中两项逐项差异明确对 skill 有利：基础模型完全不会自发给出适用项分母（3/3 失败 vs 1/3），以及改进文档时改动的行数少了大约一半（57 行 vs 112 行，预算 40 行）；而"引用文件未加载"这一项是评分器本身的不对称，不是能力退化。完整细节，包括这次运行暴露出的 5 个 harness 缺陷，见 `skills/tech-doc-writer/scripts/tests/COVERAGE.md`。在完成一次多样本的新基准测试之前，下文的 9.01/10 应视为未被复现。
 
-> **评估后更新 —— 2026-07-30：** 上面打分涉及的两项能力此后被重写，所以 9.01 这个分数在几个维度上偏低、在一个维度上偏高。打分时的"防陈旧"只检查元数据字段在不在 —— `last_updated: 2000-01-01` 零告警通过 —— 现在会拿文档年龄和声明的 `review_cadence` 做比较。机械检查层新增了参数表必需列检查、CommonMark `~~~` 与嵌套围栏处理、元数据 title 与 H1 一致性检查，以及"两个空格"这一类盘古空格违规的识别。Gate 0 增加了三级验证阶梯（已执行 / 有出处 / 未验证），原因是此前那条 Critical 要求命令必须实际跑过，而工具授权跑不了 `kubectl`、`docker` 这类命令，导致大部分 runbook 根本不可能达到最高等级。仓库自身规范现在通过 `.techdocrc.json` 强制执行，不再是 Gate 1 承认它优先、Phase 4 又把它判成错误。评分卡里原本一刀切的条目（"零术语混用"、所有类型都要 80% 结构化信息）现在按文档类型触发。2026-07-30 首次对真实模型跑了 with/without-skill 对照评测，见 `scripts/tests/ab_eval.py` 和 `scripts/tests/COVERAGE.md`。这些改动都没有体现在下面的分数里，应在新一轮 benchmark 中重新测量。
+> **评估后更新 —— 2026-07-30：** 上面打分涉及的两项能力此后被重写，所以 9.01 这个分数在几个维度上偏低、在一个维度上偏高。打分时的"防陈旧"只检查元数据字段在不在 —— `last_updated: 2000-01-01` 零告警通过 —— 现在会拿文档年龄和声明的 `review_cadence` 做比较。机械检查层新增了参数表必需列检查、CommonMark `~~~` 与嵌套围栏处理、元数据 title 与 H1 一致性检查，以及"两个空格"这一类盘古空格违规的识别。Gate 0 增加了三级验证阶梯（已执行 / 有出处 / 未验证），原因是此前那条 Critical 要求命令必须实际跑过，而工具授权跑不了 `kubectl`、`docker` 这类命令，导致大部分 runbook 根本不可能达到最高等级。仓库自身规范现在通过 `.techdocrc.json` 强制执行，不再是 Gate 1 承认它优先、Phase 4（现在是 Phase 5）又把它判成错误。评分卡里原本一刀切的条目（"零术语混用"、所有类型都要 80% 结构化信息）现在按文档类型触发。2026-07-30 首次对真实模型跑了 with/without-skill 对照评测，见 `scripts/tests/ab_eval.py` 和 `scripts/tests/COVERAGE.md`。这些改动都没有体现在下面的分数里，应在新一轮 benchmark 中重新测量。
 
 `tech-doc-writer` 是一个面向工程文档写作、审查与改进的 skill，适合处理 runbook、故障排查文档、API 文档以及 RFC/ADR 风格的设计文档。它最突出的三个亮点是：先做文档类型分类和受众分析，让结构与深度对齐读者目标；通过元数据、结论前置、回滚路径和 SPA 标题等质量门禁，提高文档的可维护性与可用性；同时提供 review/improve 模式下的 scorecard、anti-examples 和结构化输出，使文档反馈更具体、可执行，而不是停留在泛泛建议上。
 
@@ -19,17 +19,19 @@
 
 | 维度 | With Skill | Without Skill | 差异 |
 |------|-----------|--------------|------|
-| **Assertion 通过率** | **31/33 (93.9%)** | 21/38 (55.3%) | **+38.6 百分点** |
-| **YAML 结构化元数据** | 2/2 全对 | 0/2 | 最大单项差异 |
-| **结论前置（Conclusion First）** | 3/3 | 1/3 | Skill 核心优势 |
+| **Assertion 通过率** | **31/31 (100%)** | 19/38 (50.0%) | **+50.0 百分点** |
+| **YAML 结构化元数据** | 2/2 全对 | 0/3 | 最大单项差异 |
+| **结论前置（Conclusion First）** | 2/2 | 1/2 | Skill 核心优势 |
 | **Output Contract 结构化报告** | 3/3 | 0/3 | Skill 独有 |
-| **SPA 标题规范** | 2/2 | 0/2 | Skill 独有 |
+| **SPA 标题规范** | 1/1 | 0/2 | Skill 独有 |
 | **Review 严重性分级** | 1/1 | 1/1 | 无差异 |
 | **Skill Token 开销（SKILL.md 单文件）** | ~2,400 tokens | 0 | — |
 | **Skill Token 开销（含参考资料）** | ~4,150–6,030 tokens | 0 | — |
-| **每 1% 通过率提升的 Token 成本** | ~62 tokens（SKILL.md only）/ ~156 tokens（full） | — | — |
+| **每 1% 通过率提升的 Token 成本** | ~48 tokens（SKILL.md only）/ ~121 tokens（full） | — | — |
 
-> 注：Eval 3 with-skill 因权限阻断仅产出 review-findings，缺失 improved-runbook，5 条 assertion 无法评分。通过率按可评分项计算（with-skill 31/33，without-skill 21/38）。
+> 注：Eval 3 with-skill 因权限阻断仅产出 review-findings，缺失 improved-runbook，7 条 assertion 无法评分。通过率按可评分项计算（with-skill 31/31，without-skill 19/38）。
+
+> 更正（2026-12-29）：概览原来的数字和第三节的逐条表格不一致：通过率写的是 31/33（93.9%）对 21/38（55.3%），提升 38.6 个百分点；结论前置写的是 3/3 对 1/3；SPA 标题写的是 2/2。实际上，Eval 3 带 skill 时没有产出的 assertion 是 7 条，不是 5 条；Eval 1 不带 skill 时通过 7 条，不是 9 条。只看两组都能评分的 31 条，结果是 31 条对 15 条（48.4%）；如果把没有产出的 7 条算作失败，带 skill 的通过率是 31/38（81.6%）。第七节的 9.01 分是评审时的主观打分，没有重新计算。
 
 ---
 
@@ -77,10 +79,12 @@
 
 | 场景 | Assertions | With Skill | Without Skill | 差值 |
 |------|-----------|-----------|--------------|------|
-| Eval 1: task-runbook | 14 | **14/14 (100%)** | 9/14 (64.3%) | +35.7% |
+| Eval 1: task-runbook | 14 | **14/14 (100%)** | 7/14 (50.0%) | +50.0% |
 | Eval 2: troubleshooting | 12 | **12/12 (100%)** | 6/12 (50.0%) | +50.0% |
-| Eval 3: review-improve | 12 (with: 7 可评分) | **5/7 (71.4%)** | 6/12 (50.0%) | — |
-| **总计（可评分）** | **33 / 38** | **31/33 (93.9%)** | **21/38 (55.3%)** | **+38.6%** |
+| Eval 3: review-improve | 12 (with: 5 可评分) | **5/5 (100%)** | 6/12 (50.0%) | — |
+| **总计（可评分）** | **31 / 38** | **31/31 (100%)** | **19/38 (50.0%)** | **+50.0%** |
+
+> 更正（2026-12-29）：总览现在和下面的逐条表格一致。原来写的是 Eval 1 不带 skill 9/14、Eval 3 带 skill 5/7、总计 31/33 对 21/38。
 
 ### 3.2 Eval 1 逐条对比
 
@@ -135,7 +139,7 @@
 | c11 | Minimal-diff 保留有用内容 | ⬜ 未产出 | ✅ 保留了基本步骤顺序 |
 | c12 | Review 肯定原文档优点 | ✅ "What Works" section | ❌ 纯负面评价 |
 
-### 3.5 Without-Skill 失败的 17 条 Assertion 归类
+### 3.5 Without-Skill 失败的 19 条 Assertion 归类
 
 | 失败类型 | 次数 | 涉及 Eval | 说明 |
 |---------|------|----------|------|
@@ -150,6 +154,9 @@
 | **缺少回滚 section** | 1 | Eval 1 | 无独立回滚段落（仅在运维操作中提及 `docker compose down -v`） |
 | **部分步骤缺少预期输出** | 1 | Eval 1 | `docker compose up` 关键命令无预期输出 |
 | **Impact 未描述用户影响** | 1 | Eval 2 | 仅描述错误日志，未说明用户感受 |
+| **缺少 applicable_versions 字段** | 2 | Eval 1/3 | 没有说明文档适用于哪些版本 |
+
+> 更正（2026-12-29）：原来写的是 17 条，漏掉了 a14 和 c9。
 
 ---
 
@@ -157,7 +164,7 @@
 
 ### 4.1 结构化元数据（YAML Frontmatter + applicable_versions）
 
-这是**最稳定的差异化维度**，在所有 eval 中 with-skill 全部通过，without-skill 全部失败。
+这是**最稳定的差异化维度**：with-skill 在产出了文档的两个 eval 中都通过，without-skill 在三个 eval 中全部失败。
 
 **With Skill（Eval 2 示例）:**
 ```yaml
@@ -275,11 +282,13 @@ Skill 设计了渐进式加载（Load References Selectively），实际 Token �
 
 | 指标 | 数值 |
 |------|------|
-| With-skill 通过率 | 93.9% (31/33) |
-| Without-skill 通过率 | 55.3% (21/38) |
-| 通过率提升 | +38.6 百分点 |
-| 每修复 1 条 assertion 的 Token 成本 | ~240 tokens（SKILL.md only）/ ~610 tokens（full） |
-| 每 1% 通过率提升的 Token 成本 | ~62 tokens（SKILL.md only）/ ~156 tokens（full） |
+| With-skill 通过率 | 100% (31/31) |
+| Without-skill 通过率 | 50.0% (19/38) |
+| 通过率提升 | +50.0 百分点 |
+| 每修复 1 条 assertion 的 Token 成本 | ~150 tokens（SKILL.md only）/ ~380 tokens（full） |
+| 每 1% 通过率提升的 Token 成本 | ~48 tokens（SKILL.md only）/ ~121 tokens（full） |
+
+> 更正（2026-12-29）：以上数字按第三节的表格重新计算，原来是 93.9%、55.3%、+38.6、~240 / ~610 和 ~62 / ~156。这里的“修复”指带 skill 通过、不带 skill 失败的 assertion，共 16 条。
 
 ### 5.4 Token 分段效费比
 
@@ -289,9 +298,9 @@ Skill 设计了渐进式加载（Load References Selectively），实际 Token �
 | **Gate 3: Audience Analysis** | ~100 | 间接贡献（影响深度和语言） | **高** — 无直接 assertion |
 | **Gate 4: Quality Scorecard** | ~250 | 3 条（Eval 1 预期输出、回滚、SPA） | **极高** — 83 tok/assertion |
 | **Output Contract 定义** | ~200 | 3 条（3 evals contract） | **极高** — 67 tok/assertion |
-| **Phase 5: Metadata** | ~80 | 3 条（3 evals YAML frontmatter） | **极高** — 27 tok/assertion |
+| **Phase 5: Metadata** | ~80 | 2 条（Eval 1/2 YAML frontmatter） | **极高** — 40 tok/assertion |
 | **Conclusion First 规则** | ~60 | 1 条（Eval 2 结论前置） | **极高** — 60 tok/assertion |
-| **SPA 标题规范** | ~100 | 2 条（Eval 1/3 标题） | **极高** — 50 tok/assertion |
+| **SPA 标题规范** | ~100 | 1 条（Eval 1 标题，Gate 4 也计了这一条） | **极高** — 100 tok/assertion |
 | **Anti-Examples 区** | ~350 | 间接贡献（Review before/after 模式） | **中** |
 | **Degradation Strategy** | ~200 | 0 条（未测试降级场景） | **低** — 无测试场景 |
 | **Language 规则** | ~80 | 0 条（未测试双语混用场景） | **低** — 无测试场景 |
@@ -300,15 +309,17 @@ Skill 设计了渐进式加载（Load References Selectively），实际 Token �
 | **writing-quality-guide.md** | ~1,750 | 间接贡献（Review before/after 示例） | **中** |
 | **docs-as-code.md** | ~780 | 0 条（未测试 CI 场景） | **低** — 无测试场景 |
 
+> 更正（2026-12-29）：元数据一行原来写的是 3 条，SPA 标题一行原来写的是 2 条，但带 skill 的运行没有产出 c3 和 c8。a9 同时计在 Gate 4 和 SPA 标题两行，所以高杠杆规则对应的 assertion 去掉重复后是 11 条，不是 14 条。
+
 ### 5.5 高杠杆 vs 低杠杆指令
 
-**高杠杆（~940 tokens SKILL.md → 14 条 assertion 差值）:**
+**高杠杆（~940 tokens SKILL.md → 11 条 assertion 差值）:**
 - Gate 2 文档类型分类（150 tok → 2 条）
 - Gate 4 Quality Scorecard（250 tok → 3 条）
 - Output Contract（200 tok → 3 条）
-- Phase 5 Metadata（80 tok → 3 条）
+- Phase 5 Metadata（80 tok → 2 条）
 - Conclusion First（60 tok → 1 条）
-- SPA 标题（100 tok → 2 条）
+- SPA 标题（100 tok → 1 条，Gate 4 也计了这一条）
 - Gate 0 UNVERIFIED 标记（100 tok → 间接贡献）
 
 **中杠杆（~550 tokens → 间接贡献）:**
@@ -328,9 +339,9 @@ Skill 设计了渐进式加载（Load References Selectively），实际 Token �
 
 | 评级 | 结论 |
 |------|------|
-| **整体 ROI** | **良好** — ~2,400-5,250 tokens 换取 +38.6% 通过率 |
-| **SKILL.md 本身 ROI** | **优秀** — ~2,400 tokens 包含全部高杠杆规则，14 条 assertion 差值 |
-| **高杠杆 Token 比例** | ~39%（940/2,400）直接贡献 14 条 assertion 差值 |
+| **整体 ROI** | **良好** — ~2,400-5,250 tokens 换取 +50.0% 通过率 |
+| **SKILL.md 本身 ROI** | **优秀** — ~2,400 tokens 包含全部高杠杆规则，11 条 assertion 差值 |
+| **高杠杆 Token 比例** | ~39%（940/2,400）直接贡献 11 条 assertion 差值 |
 | **低杠杆 Token 比例** | ~12%（280/2,400）在当前评估中无增量贡献 |
 | **参考资料效费比** | **中等** — ~3,630 tokens 提供间接质量提升但无直接 assertion 差值 |
 
@@ -340,13 +351,13 @@ Skill 设计了渐进式加载（Load References Selectively），实际 Token �
 |------|----------------|-------------------|
 | SKILL.md Token | ~2,400 | ~1,960 |
 | 总加载 Token | ~2,900-6,100 | ~4,100-4,600 |
-| 通过率提升 | +38.6% | +31.0% |
-| 每 1% 的 Token（SKILL.md） | ~62 tok | ~63 tok |
-| 每 1% 的 Token（full） | ~75-158 tok | ~149 tok |
+| 通过率提升 | +50.0% | +31.0% |
+| 每 1% 的 Token（SKILL.md） | ~48 tok | ~63 tok |
+| 每 1% 的 Token（full） | ~58-122 tok | ~149 tok |
 | Assertions 总数 | 38 | 42 |
 | 场景覆盖面 | 3 种文档类型 + Review 模式 | 3 种 Makefile 场景 |
 
-**分析**: 两者的 SKILL.md 效费比几乎一致（~62-63 tok/1%），但 tech-doc-writer 因覆盖更多文档类型和模式，参考资料的加载范围更大。渐进式加载设计使得简单场景（task doc）的总开销（~2,900 tokens）低于 go-makefile-writer，复杂场景（review + 全量参考）则更高（~5,250 tokens）。
+**分析**: 只算 SKILL.md，tech-doc-writer 每提升 1% 的开销更低（~48 tok，go-makefile-writer 是 ~63 tok），但它覆盖的文档类型和模式更多，参考资料的加载范围也更大。渐进式加载设计使得简单场景（task doc）的总开销（~2,900 tokens）低于 go-makefile-writer，复杂场景（review + 全量参考）则更高（~5,250 tokens）。
 
 ---
 
@@ -380,7 +391,7 @@ Skill 设计了渐进式加载（Load References Selectively），实际 Token �
 
 ### 6.3 Skill 设计的精准度
 
-Skill 的 4 个 Mandatory Gate 精准对应了基础模型的 6 个核心缺口：
+Skill 的 5 个 Mandatory Gate 精准对应了基础模型的 6 个核心缺口：
 
 | Gate | 解决的缺口 | Assertion 差值 |
 |------|-----------|---------------|
@@ -388,7 +399,9 @@ Skill 的 4 个 Mandatory Gate 精准对应了基础模型的 6 个核心缺口�
 | Gate 1: Repo Context Scan | 无（基础模型已具备） | 0 |
 | Gate 2: Type Classification | 文档类型未分类 → 结构不一致 | 2 |
 | Gate 3: Audience Analysis | 无（基础模型已具备） | 0 |
-| Gate 4: Quality Scorecard | 元数据、预期输出、回滚、SPA、结论前置 | 10 |
+| Gate 4: Quality Scorecard | 元数据、预期输出、回滚、SPA、结论前置 | 7 |
+
+> 更正（2026-12-29）：Gate 4 原来写的是 10 条，其中 c3、c8、c9 在带 skill 的运行中没有产出。
 
 **关键发现**: Gate 1 和 Gate 3 在当前评估中**无增量贡献** — 基础模型在 repo 扫描和受众分析上已经做得很好。最大价值来自 Gate 4（Quality Scorecard），它编码了模型不会自发执行的质量检查规则。
 
@@ -430,7 +443,7 @@ Skill 的 4 个 Mandatory Gate 精准对应了基础模型的 6 个核心缺口�
 
 ### 8.2 Gate 机制的串行设计
 
-4 个 Gate 串行执行，每个 Gate 有明确的 STOP 条件（不确定时停下来问用户），避免了在错误假设上累积工作。
+5 个 Gate 串行执行，每个 Gate 有明确的 STOP 条件（不确定时停下来问用户），避免了在错误假设上累积工作。
 
 ### 8.3 Degradation Strategy
 
