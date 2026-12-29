@@ -5,6 +5,7 @@ output contract fields exist in SKILL.md and reference files.
 NOT testing LLM behavior — only verifies rule surface is present.
 """
 
+import fnmatch
 import pathlib
 import re
 
@@ -48,6 +49,28 @@ class TestFrontmatter:
     def test_allowed_tools_present(self):
         assert "allowed-tools:" in self.front
 
+    def test_no_command_that_sends_load_is_pre_approved(self):
+        """A grant that ends in `*` accepts every further argument: `wrk -v <url>`
+        prints the version and then runs the load test, `vegeta -version=false
+        attack …` attacks. The version grants must be the exact commands."""
+        tools = re.search(r"^allowed-tools:\s+(.+)$", self.front, re.MULTILINE).group(1)
+        grants = re.findall(r"Bash\(([^)]*)\)", tools)
+
+        def approved(command):
+            return any(fnmatch.fnmatchcase(command, grant) for grant in grants)
+
+        for command in ("k6 version", "vegeta -version", "wrk -v", "k6 inspect script.js",
+                        "k6 inspect --execution-requirements script.js"):
+            assert approved(command), f"`{command}` would ask for permission"
+        for command in ("wrk -v http://127.0.0.1:8080/",
+                        "wrk -v -t12 -c400 -d30s http://api.example.com/",
+                        "wrk -t12 -c400 -d30s http://api.example.com/",
+                        "vegeta -version=false attack -rate=500/s -targets=targets.txt",
+                        "vegeta attack -rate=500/s -targets=targets.txt",
+                        "k6 version --log-output=file=notes.txt",
+                        "k6 run script.js"):
+            assert not approved(command), f"`{command}` would run without asking"
+
 
 # ──────────────────────────────────────────────────────────────────────
 def gate_body(n: int) -> str:
@@ -89,7 +112,7 @@ class TestMandatoryGates:
         assert "A PASS/FAIL verdict requires an SLO" in body
         # exploratory work must remain legitimate without a pre-set SLO —
         # this is the exact rigidity the skill was reviewed for
-        assert "Exploratory work does NOT need a pre-set SLO" in body
+        assert "Exploratory work, declared as such before the run, does NOT need a pre-set SLO" in body
         assert "STOP" in body, "Gate 2 lost its STOP condition"
 
     def test_gate_2_slo_examples_are_realistic(self):

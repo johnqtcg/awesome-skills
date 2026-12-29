@@ -75,28 +75,33 @@ runtime for a suite advertising real k6 executions is the tell. Two mitigations:
   "passed EXCEPT the layers noted above", with a loud WARNING naming what did
   not run.
 
+What a real run needs from the documents must not hide behind the skip either:
+a lookup that no longer matched `k6-patterns.md` raised `ValueError` wherever the
+run was possible and stayed invisible everywhere else. Finding and shortening the
+scripts is therefore tested without k6 and without a port
+(`ReferenceScriptLookupTests`, `ShortenedScriptTests`,
+`FilteredThresholdTests::test_ae1_right_example_is_found_without_k6`).
+
 The same applies to `outputexample/load-test/`, which ships with the repository
-and not with the skill bundle: its 14 checks skip with an explicit reason when
-the skill is installed standalone, and the runner says so.
+and not with the skill bundle: its checks skip with an explicit reason when the
+skill is installed standalone, and the runner says so.
 
 ## Contract Tests (`test_skill_contract.py`)
 
 | Test Class | Tests | Validates |
 |------------|:-----:|-----------|
-| `TestFrontmatter` | 3 | name=load-test; description trigger keywords (k6, vegeta, wrk, SLO, bottleneck, latency, throughput); allowed-tools present |
-| `TestMandatoryGates` | 6 | §2 section exists; Gate 1-4 content; STOP semantics (>= 3 occurrences); Write/Review/Analyze modes |
+| `TestFrontmatter` | 4 | name=load-test; description trigger keywords (k6, vegeta, wrk, SLO, bottleneck, latency, throughput); allowed-tools present, and no grant covers a command that sends load (`wrk -v <url>` runs a test after printing the version) |
+| `TestMandatoryGates` | 7 | §2 section exists; Gate 1-4 content; STOP semantics (>= 3 occurrences); Write/Review/Analyze modes |
 | `TestDepthSelection` | 5 | Lite/Standard/Deep headings; Standard is default; Force Standard/Deep conditions; reference loading mentions all 3 files |
 | `TestDegradationModes` | 5 | 5 modes (Full/Script/Partial/Analysis/Planning); Can Deliver/Cannot Claim columns; fabrication prohibition; degraded marker |
 | `TestLoadTestChecklist` | 6 | 4 subsections (5.1-5.4); SLO/script/analysis/environment items; >= 18 numbered checklist items (19 present) |
 | `TestScenarioAndToolSelection` | 4 | k6/vegeta/wrk table; default to k6; 6 scenario types (Smoke/Load/Stress/Breakpoint/Soak/Spike); goal mapping |
-| `TestAntiExamples` | 8 | AE-1 through AE-6 verified by title (8 AEs total in §7); >= 6 WRONG/RIGHT pairs |
+| `TestAntiExamples` | 9 | AE-1 through AE-6 verified by title (8 AEs total in §7); >= 6 WRONG/RIGHT pairs |
 | `TestScorecard` | 6 | §8 exists; Critical tier (3 items); Standard tier (5 items); Hygiene tier (5 items); passing criteria; verdict format |
 | `TestOutputContract` | 12 | §9.1-9.9 exist; each section has expected content; volume rules; scorecard appended; uncovered risks mandatory |
 | `TestReferenceFiles` | 9 | 3 files exist; SKILL.md references them; k6 executor types; thresholds; vegeta attack/report/pipeline; analysis percentile/saturation/bottleneck; SLO verdicts |
 | `TestLineCount` | 1 | SKILL.md <= 500 lines |
 | `TestCrossFileConsistency` | 10 | Shared terms (p99, percentile, SLO, warmup, saturation, bottleneck) across SKILL.md + refs; dropped_iterations; min lines per reference (k6>=400, vegeta>=200, analysis>=250) |
-
-**Contract test count: 77**
 
 ## Behavioral k6 Script Tests (`test_k6_scripts_valid.py`)
 
@@ -106,11 +111,12 @@ the skill is installed standalone, and the runner says so.
 | `MemoryHygieneAndCompositionRegressionTests` | 4 | no Gauge fed by `__VU` (records a VU id, not a concurrency count — §7); §1 canonical skeleton has no Trend duplicating `http_req_duration` (§11.3); §10 CI example doesn't use `--out csv`/`--out json` (§11.2); §9's "breakpoint" composition actually defines a `ramping-arrival-rate` breakpoint scenario |
 | `RateMetricSemanticsTests` | 1 | a custom `Rate` in a reference script is never fed only literal `1` (the 0%/100% anti-pattern); it must record a boolean every iteration |
 | `K6InspectTests` | 1 | `k6 inspect` parses each local script and runs its init context (skipped when k6 is not installed) |
-| `RealK6RunTests` | 2 | real `k6 run` executes default(): (1) the §7 script against a local HTTP stub, asserting exit 0, the stub received requests, and all four custom metrics appear in `--summary-export` output; (2) the §6 no-remote-dependency `handleSummary()` script, asserting exit 0 and that `results.json` was actually written with valid JSON — skipped when k6 is not installed, or when the sandbox denies binding a local listen socket |
+| `ReferenceScriptLookupTests` | 1 | the two scripts that `RealK6RunTests` executes are found by their headings, can be redirected to the stub and need no remote import — runs without k6 and without a port |
+| `RealK6RunTests` | 2 | real `k6 run` executes default(): (1) the §7 script against a local HTTP stub, asserting exit 0, the stub received requests, and all four custom metrics appear in `--summary-export` output; (2) the §6 no-remote-dependency `handleSummary()` script, asserting exit 0 and that `results.json` was written and holds the completed iterations and requests — skipped when k6 is not installed, or when the sandbox denies binding a local listen socket |
 
-**Behavioral test count: 13** (9 static, always run; 4 need a live k6 binary
-or the network — `K6InspectTests`, `OptionsFragmentTests::test_options_fragments_are_valid_k6_config`,
-both `RealK6RunTests` methods and `RemoteImportReachabilityTests`)
+Need a live k6 binary, a port or the network, and skip without it: `K6InspectTests`,
+`OptionsFragmentTests::test_options_fragments_are_valid_k6_config`, both
+`RealK6RunTests` methods and `RemoteImportReachabilityTests`. The others always run.
 
 | Added in this round | Tests | Validates |
 |---|:-:|---|
@@ -124,11 +130,12 @@ both `RealK6RunTests` methods and `RemoteImportReachabilityTests`)
 | `FilesExistTests` | 1 | the script and its paired analysis doc both exist on disk |
 | `ScriptSyntaxTests` | 1 | `node --check` on the published script (skipped without node) |
 | `K6InspectTests` | 1 | `k6 inspect` on the published script (skipped without k6) |
+| `ShortenedScriptTests` | 1 | every edit that shortens the published script for `RealRunTests` still matches it, so no full-rate number is left — runs without k6 and without a port |
 | `RealRunTests` | 1 | real `k6 run` of the published script (rate/VU numbers shrunk, thresholds stripped) against a local stub, proving `default()`/`handleSummary()` execute without a runtime error and `results.json` is written — skipped when k6 is not installed, or when the sandbox denies binding a local listen socket. Does not validate SLO/threshold pass-fail at scale — a local stub can't sustain 2000 req/s, so thresholds are deliberately removed for this run; see the test's docstring |
 | `K6ExecutionRequirementsTests` | 2 | `k6 inspect --execution-requirements` (the ground truth for peak VU count and total wall-clock time, since scenarios reuse VU capacity across non-overlapping windows rather than summing) matches the analysis doc's stated `maxVUs` and total run duration — skipped without k6 |
 | `CrossFileConsistencyTests` | 8 | error-rate threshold matches the declared <0.1% SLO; script's arrival-rate target matches the analysis doc's stated RPS; no `ramping-vus` executor (regression guard — a closed model can't guarantee an exact-RPS SLO); `dropped_iterations` threshold present; all four scenarios (warmup/ramp/load_test/cooldown) present; the Scorecard line's tier scores sum to its stated total; every percentile-table row's verdict (PASS/FAIL) matches what its value vs. SLO threshold actually implies; Hygiene score is capped at 3/5 whenever `discardResponseBodies` is absent from the script (regression guard against an unearned Hygiene #13) |
 
-**outputexample test count: 14** (13 collected here; all skip with an explicit reason when the skill is installed without the repository) (9 static, always run; 5 require a live k6/node binary, skipped without them; 1 of those additionally skips under a sandbox that denies local socket binding)
+All of them skip with an explicit reason when the skill is installed without the repository. `ScriptSyntaxTests` needs node; `K6InspectTests`, `K6ExecutionRequirementsTests` and `RealRunTests` need k6; `RealRunTests` also needs a listening port.
 
 ## Golden Fixtures + Per-Fixture Test Classes (`test_golden_scenarios.py`)
 
@@ -157,12 +164,11 @@ both `RealK6RunTests` methods and `RemoteImportReachabilityTests`)
 | Class | Fixture | Tests | Validates |
 |-------|---------|:-----:|-----------|
 | `TestFixtureIntegrity` | all | 8 | count>=11; required fields; valid types/severities; defect!=none; non-defect=none; unique IDs; coverage_rules findable |
+| `TestFixturesFollowTheSkillRules` | all | 1 each + 1 | a fixture is an expected answer, so it follows the present rules: open model for p(N) verdicts, `count>0` guard, `tags.name`, no think time under an arrival rate, errors checked next to p99. A snippet may break a rule only when its answer names it |
 | `TestLT001`–`TestLT007` | 001-007 | 3 each | type/severity; violated_rule keyword; feedback keyword |
 | `TestLT008` | 008 | 4 | good_practice/none; "no violation"; SharedArray; **Rate recorded every iteration (regression guard)** |
 | `TestLT009`–`TestLT014` | 009-014 | 3 each | type/severity; feedback keywords per scenario |
 | `TestLT015` | 015 | 3 | defect/standard; violated_rule mentions Rate; feedback explains the `add(!ok)` fix |
-
-**Golden test count: 54** (8 integrity + 46 behavioral)
 
 ## Empty sub-metric thresholds (2026-09-25)
 
@@ -175,6 +181,7 @@ and the run exited **0** with every measured sample at 900 ms against a 200 ms S
 | Test | Tests | Validates |
 |---|:-:|---|
 | `FilteredThresholdTests::test_every_filter_is_set_and_guarded_where_samples_are_produced` | 1 | every `metric{tag:value}` threshold in a sample-producing block of SKILL.md or k6-patterns.md has that tag set **and** a lower-bound guard on the same filter (`count>0`, `rate>=N`). Mutation-checked: reverting AE-1, dropping only its guard, and dropping one §9 guard each fail it |
+| `FilteredThresholdTests::test_ae1_right_example_is_found_without_k6` | 1 | the AE-1 block that the next two tests run can be found and shrunk — also where k6 is missing |
 | `FilteredThresholdTests::test_skill_ae1_right_example_matches_its_filter` / `..._guard_fails_the_run_when_the_tag_is_forgotten` | 2 | runs SKILL.md's AE-1 block **as shipped** (time scale shrunk): exit 0; with the tag removed, the guard fails the run with exit 99. No server or bind needed — requests to an unresolvable host still produce tagged `http_reqs` samples, so these run inside the sandbox |
 | `FilteredThresholdTests::test_k6_still_passes_a_threshold_on_an_empty_sub_metric` | 1 | pins the k6 behaviour the rule exists for; if it starts failing, k6 fails empty sub-metrics itself and the warning in k6-patterns.md §3 should be revisited |
 | `LowerBoundGuardPredicateTests` | 2 | the guard predicate accepts `count>0`, `rate>0.5`, `rate>=1990` and rejects `count>=0`, `count==0`, `rate<0.01` — a ceiling passes on an empty sub-metric, so it is not a guard |
@@ -192,7 +199,10 @@ and contradicted the skill itself; each is now checked for what it *does*.
 | `VuMemoryIsScriptControlledTests` | 1 | **k6 fact**: per-VU init data multiplies VU memory, a `SharedArray` does not. Peak RSS via `getrusage` (`/usr/bin/time -l` needs sysctl, which the sandbox denies). Discrimination shown: shared-vs-shared differs by 2 MB, per-VU-vs-shared by 379 MB, threshold 60 MB |
 | `MemoryModelProseTests` | 4 | the "VU floor cannot be optimized in script" claim stays gone (whitespace-normalised — it was wrapped across a line break, which a raw substring check missed); item 18 and AE-7 present the per-VU figure as measured and name per-VU data as an OOM cause; SKILL.md states the open-model rule |
 | `LatencyVerdictUsesOpenModelTests` | 1 | every `http_req_duration` p(N) threshold judges only arrival-rate scenarios, resolved by **`k6 inspect`** (executor + tags exactly as k6 will run them). Red before: AE-1, the §1 canonical skeleton, and §9 smoke/load/stress all gave p99 verdicts from closed models |
-| `VegetaRampTests` | 1 | the stepped vegeta ramp piped every step into ONE report, hiding the knee; loops are found by an attack *inside* the body (a loop that only writes a targets file is not a ramp) |
+| `DroppedIterationsTests::test_every_diagnosis_refers_to_the_list_of_causes` | 1 | AE-7 blamed the service for every dropped iteration, analysis-guide §5 blamed the generator; both now send the reader to the ordered checks in k6-patterns.md §2 |
+| `DroppedIterationsTests::test_k6_drops_for_a_low_vu_limit_and_for_a_slow_service` | 1 | **k6 fact**: at the same rate, a too-low `maxVUs` drops iterations although they stay fast, and slow iterations drop although `maxVUs` covers the healthy case. In-sandbox: the iterations only sleep |
+| `VegetaRampTests::test_ramp_loops_report_each_step` | 1 | the stepped vegeta ramp piped every step into ONE report, hiding the knee; loops are found by an attack *inside* the body (a loop that only writes a targets file is not a ramp) |
+| `VegetaRampTests::test_the_breakpoint_script_stops_at_the_first_missed_slo` | 1 | the breakpoint script judged by p99 alone and ran on to the last step while the service answered fast 503s. Runs with a stand-in for vegeta (healthy, too slow, fails fast); needs jq |
 | `UsageReportTests` | 1 | the CI example sets `K6_NO_USAGE_REPORT=true` |
 
 **Harness defect fixed alongside:** `test_k6_scripts_valid.js_blocks()` used
@@ -223,13 +233,11 @@ model behaves this way at runtime." See the caveat at the top of this file.
 | Golden Fixture Types | 4/4 | 4 | 100% |
 | Golden Severity Levels | 3/3 | 3 | 100% |
 
-**Total tests: 192** (77 contract + 54 golden + 19 behavioral k6-script +
-14 outputexample + 17 content-consistency + 11 copyable-semantics). On this
-machine with k6 installed but a sandbox that denies loopback bind and egress:
-**188 run + 4 skipped** (2026-12-04) — the 3 real-`k6 run` tests and the
-network-dependent remote-import check.
-Installed standalone (no repository around it): **154 run + 17 skipped**, zero
-failures; before this change the same layout produced **13 hard failures**.
+`pytest --collect-only -q` prints the number of tests. With k6 installed but a
+sandbox that denies loopback bind and egress, the three real-`k6 run` tests and
+the network-dependent remote-import check skip. Installed standalone (no
+repository around it), the tests of the published example skip as well; nothing
+fails in either case.
 
 ## Content-Consistency Tests (`test_content_consistency.py`)
 
@@ -238,7 +246,7 @@ failures; before this change the same layout produced **13 hard failures**.
 | `ThresholdMatchesItsOwnComment` | 1 | a `rate<N` threshold equals the percentage in the comment beside it |
 | `PercentileSemantics` | 2 | percentile rows are ordered and self-consistent; no percentile is ever defined as an average |
 | `WorkedArithmeticHolds` | 1 | the "why percentiles" worked mean is actually the weighted mean of its own inputs |
-| `ScorecardInternalConsistency` | 5 | three tiers parse; each heading's `of N` matches its item count; items numbered 1..N; tier sizes sum to §9's `X/13`; §8 verdict thresholds match the tier headings |
+| `ScorecardInternalConsistency` | 7 | three tiers parse; each heading's `of N` matches its item count; items numbered 1..N; tier sizes sum to §9's `X/13`; §8 verdict thresholds match the tier headings; a run declared exploratory can pass — §8 and §9 leave out exactly the item marked N/A, and only a declaration made before the run counts |
 | `DurationsAreOnTheRightScale` | 2 | steady-state floors are in minutes (§8 vs AE-5); soak is tens of minutes |
 | `VegetaCliSurface` | 2 | only real vegeta subcommands and flags appear (vegeta is not installed; an allowlist binds them to a real CLI surface rather than to nothing) |
 | `OutputContractSections` | 4 | all nine §9 sections present with expected titles AND a substantive body; §9.6 still demands percentiles; §9.9 still says "never empty" |

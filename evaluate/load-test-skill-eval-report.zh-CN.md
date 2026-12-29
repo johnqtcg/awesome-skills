@@ -122,12 +122,14 @@ scripts, reviewing test results...
 | N2 | 「优化这条 SQL 查询的性能」 | ✅ 不触发 | 低（非 HTTP 服务层） |
 | N3 | 「配置 Prometheus 告警规则」 | ✅ 不触发 | 低（monitoring-alerting skill） |
 | N4 | 「做 A/B feature flag 实验」 | ✅ 不触发 | 低（产品侧 A/B ≠ 负载测试） |
-| N5 | 「我的服务 CPU 很高，怎么优化」 | ⚠️ 可能触发 | 中（「bottleneck」隐式触发词；但 Applicability Gate 可过滤） |
+| N5 | 「我的服务 CPU 很高，怎么优化」 | ⚠️ 可能触发 | 中（「bottleneck」是隐式触发词，触发之后也没有门控会过滤这类请求） |
 | N6 | 「设置 k6 Cloud 账号」（纯操作问题） | ⚠️ 可能触发 | 低（触发后 skill 可识别 Lite 模式降级） |
 | N7 | 「我的 Go HTTP handler 太慢了，profile 一下」 | ✅ 不触发 | 低（go-benchmark skill 接手） |
 | N8 | 「测试我的 React 页面加载速度」 | ✅ 不触发 | 低（frontend 性能 ≠ 后端负载测试） |
 
-**触发准确率估算：F1 ≈ 87%**（Should-trigger 10/10；Should-not-trigger 6/8，N5/N6 属于合理模糊边界，Applicability Gate 可托底）
+**触发准确率估算：F1 ≈ 91%**（Should-trigger 10/10；Should-not-trigger 6/8，N5/N6 属于合理模糊边界）
+
+> 更正（2026-12-29）：这一行原来写的是 F1 ≈ 87%。按上面两张表计算：应该触发的 10 条全部触发，没有遗漏；不应触发的有 2 条可能误触发（N5、N6）。因此精确率为 10/12 = 83%，召回率为 100%，F1 = 20/22 = 91%。原文还说 Applicability Gate 可以过滤误触发的请求，但这个 skill 没有这道门控。
 
 ---
 
@@ -191,6 +193,8 @@ scripts, reviewing test results...
 | **§9.2 Mode & Depth 声明** | S2/S3 With-Skill：每次输出声明 Mode（Review / Analyze）和 Depth（Standard），附选择理由；Without-Skill 两场景均无此声明 |
 | **30s 时长不足的显式识别** | S2 With-Skill：「CRITICAL-4：30 秒时长不足，最短稳态 ≥5 分钟，统计样本约 10,000 次，尾部百分位不稳定」；Without-Skill 修正脚本延长至约 4.5 分钟但未将此作为独立 critical 缺陷指出 |
 
+> 更正（2026-12-29）：第一行引用的输出把「30 秒时长不足」标为 AE-3。在 SKILL.md 中，这条规则的编号是 AE-5；AE-3 说的是负载生成器与被测服务在同一台机器上。原始输出没有保存在仓库里，所以也不能排除是本报告抄写时出错。
+
 ### 4.2 Without-Skill 能做到但质量较低的行为
 
 | 行为 | With-Skill 质量 | Without-Skill 质量 |
@@ -204,7 +208,7 @@ scripts, reviewing test results...
 
 **场景 2（Review 缺陷诊断）— 差距最大（+62.5pp）**:
 - **With-Skill**：识别 4 个缺陷（CRITICAL-1~4），每个附 AE 编号、违规行、机制解释、修复代码；Scorecard 明确标注 Critical 0/3（全线 FAIL）；§9.9 指出 5 个生产盲区，包括「支付幂等性未测试」（payments 场景专有高风险）和「无 teardown / 数据污染」。
-- **Without-Skill**：识别了相同核心问题（avg misuse、no ramp、hardcoded token、static payload），但 30s 时长问题被隐式处理（脚本改为 3m，未作为缺陷列出）；无 Scorecard，无 Uncovered Risks；B4/B5/B7/B8 共 4 项失败。
+- **Without-Skill**：识别了相同核心问题（avg misuse、no ramp、hardcoded token、static payload），但 30s 时长问题被隐式处理（脚本改为 3m，未作为缺陷列出）；无 Scorecard，无 Uncovered Risks；B2/B4/B5/B7/B8 共 5 项失败。
 
 **场景 3（Analyze SLO 裁决）— 差距最小（+14.3pp）**:
 - **With-Skill**：在 Without-Skill 的基础上额外输出 §9.9 Uncovered Risks 6 条，包括「真实 500 RPS 下错误率未验证」「Spike 场景下 DB 连接池行为」等关键盲区。分析质量与 Without-Skill 相当——两者均计算了 `200 VU / 0.471s ≈ 424~425 RPS`，均识别 DB 连接池（18/20 = 90%）为首要瓶颈，均给出 P0/P1/P2 优先级建议。
@@ -233,7 +237,9 @@ Without-Skill S1 代理 token 消耗（37,725）高于 With-Skill S1（32,633）
 **With-Skill 均值（全部 3 场景）**：29,807 tokens，102.0s，6.3 tool uses
 **Without-Skill 均值（S2+S3 清洁）**：13,699 tokens，25.7s，0 tool uses
 **额外 token 开销（S2+S3）**：+14,695 tokens/eval（**+107%**）
-**额外时间开销（S2+S3）**：+65.3s/eval（**+254%**）— 主要耗时来自加载并处理 SKILL.md 和 reference files
+**额外时间开销（S2+S3）**：+60.6s/eval（**+236%**）— 主要耗时来自加载并处理 SKILL.md 和 reference files
+
+> 更正（2026-12-29）：额外时间原来写的是 +65.3s（+254%）。按上表计算，带 skill 的平均耗时是 (87.7 + 84.8) / 2 = 86.25 秒，不带 skill 的平均耗时是 (21.4 + 30.0) / 2 = 25.7 秒。
 
 ### 5.2 Skill 上下文成本
 
@@ -258,11 +264,13 @@ Without-Skill S1 代理 token 消耗（37,725）高于 With-Skill S1（32,633）
 | Skill 上下文成本（最低，Lite） | ~2,500 tokens |
 | Skill 上下文成本（典型，Standard Write） | ~6,780 tokens |
 | 运行时额外 token 开销（S2+S3 实测均值） | +14,695 tokens/eval（+107%） |
-| **每 1% 通过率提升的 Token（仅上下文，Lite）** | **~52 tokens/1%** |
-| **每 1% 通过率提升的 Token（仅上下文，Standard）** | **~112 tokens/1%** |
+| **每 1% 通过率提升的 Token（仅上下文，Lite）** | **~63 tokens/1%** |
+| **每 1% 通过率提升的 Token（仅上下文，Standard）** | **~170 tokens/1%** |
 | **每 1% 通过率提升的 Token（含运行时开销）** | **~367 tokens/1%** |
 
-**运行时开销偏高的原因**：S2/S3 With-Skill 代理各需 4~8 次工具调用读取 SKILL.md 和 reference files（总计 1,250 行文本），导致每次评估引入较大上下文加载时间。在直接集成场景（skill 已在 system prompt 中，无需运行时加载），上下文成本（2,100~4,500 tokens）是更准确的效费比参照。
+> 更正（2026-12-29）：只计上下文的两个比值，在这里以及 §5.4、§6.2 中原来写的是 ~52 和 ~112。它们对应评估当时的 skill 大小（约 2,100 和 4,500 tokens）；本表的上下文成本在 2026-07-23 更新过，比值却没有一起更新。按本表计算，2,500 / 40 ≈ 63，6,780 / 40 ≈ 170。+40pp 是用四月份较小的版本测得的，所以这两个比值只能作为大致参考。
+
+**运行时开销偏高的原因**：S2/S3 With-Skill 代理各需 4~8 次工具调用读取 SKILL.md 和 reference files（总计 1,250 行文本），导致每次评估引入较大上下文加载时间。在直接集成场景（skill 已在 system prompt 中，无需运行时加载），上下文成本（2,500~6,780 tokens）是更准确的效费比参照。
 
 ### 5.4 与其他 Skill 效费比对比
 
@@ -270,7 +278,7 @@ Without-Skill S1 代理 token 消耗（37,725）高于 With-Skill S1（32,633）
 |-------|:------------------:|:-------------------:|:-------------:|:--------------:|
 | `git-commit` | ~1,300 | +77pp | ~17 | ~73 |
 | `go-benchmark` | ~2,380–3,330 | +54pp | ~44–62 | ~177 |
-| **`load-test`** | **~2,100–4,500** | **+40pp (核心)** | **~52–112** | **~367** |
+| **`load-test`** | **~2,500–6,780** | **+40pp (核心)** | **~63–170** | **~367** |
 
 **load-test 效费比特征分析**：
 
@@ -300,7 +308,7 @@ Without-Skill S1 代理 token 消耗（37,725）高于 With-Skill S1（32,633）
 | 输出结构合规性 | 25% | 9.5/10 | Without-Skill 在 S2/S3 两个无污染场景输出合规率 0/2（Scorecard）和 0/2（Uncovered Risks）；With-Skill 3/3 全覆盖；结构完整性是 skill 最强保障 | 2.38 |
 | 缺陷规则名称映射 | 20% | 9.5/10 | Without-Skill 完全不输出 AE-x 规则编号（B4 FAIL）；With-Skill 系统映射为首选结果；利于工程团队追溯修复根因 | 1.90 |
 | 测试方法论知识 | 15% | 7.0/10 | Without-Skill 在 Analyze 场景表现接近 With-Skill（8/9 实质性通过率）；差距主要在 30s 时长识别（B2）；skill 增量有限，但 AE-5 关键防线仍值得保留 | 1.05 |
-| Token 效费比 | 15% | 6.0/10 | ~52 tok/1%（Lite 上下文），略高于 go-benchmark 最低值；运行时 +107% 开销是主要压力来源，预加载场景可显著改善 | 0.90 |
+| Token 效费比 | 15% | 6.0/10 | ~63 tok/1%（Lite 上下文），略高于 go-benchmark 的范围（~44–62）；运行时 +107% 开销是主要压力来源，预加载场景可显著改善 | 0.90 |
 | **加权总分** | **100%** | | | **8.23/10** |
 
 ---

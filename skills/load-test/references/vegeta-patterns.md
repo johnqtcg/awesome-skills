@@ -12,14 +12,20 @@
 
 ## 1 Core Concepts
 
-Vegeta is a constant-rate HTTP load testing tool. Unlike k6's virtual-user
-model, vegeta sends requests at a fixed rate regardless of response time.
-This means slow responses don't reduce throughput — they queue up, which
-is exactly how you find saturation points.
+Vegeta is a constant-rate HTTP load testing tool: it sends requests at a fixed
+rate regardless of response time. This means slow responses don't reduce
+throughput — they queue up, which is exactly how you find saturation points.
 
-**Key difference from k6**: k6 models user behavior (VUs with think time);
-vegeta models traffic arrival (fixed RPS). Choose vegeta when you need
-precise rate control; choose k6 when you need realistic user simulation.
+**vegeta or k6**: k6 holds a fixed rate too, with `constant-arrival-rate` and
+`ramping-arrival-rate` (`k6-patterns.md §2`), so rate control does not decide.
+
+- Choose vegeta when a constant rate is the only requirement (SKILL.md §6.1) and
+  a list of requests is enough. You need no script: one command in a Unix pipe
+  (§5), raw results that can be reported again later (§4), or a Go library inside
+  a Go test (§6).
+- Choose k6 when an iteration needs logic (a multi-step journey, a value taken
+  from a response, a check on the body), when several scenarios or ramps belong
+  in one run, or when thresholds must fail a CI job.
 
 ---
 
@@ -174,21 +180,26 @@ Vegeta's power is Unix-pipe composability:
 ### Breakpoint test (find ceiling)
 ```bash
 #!/bin/bash
-# breakpoint.sh — increase rate until p99 > SLO
+# breakpoint.sh — increase rate until p99 or the success ratio misses its SLO
 SLO_P99_MS=200
+SLO_SUCCESS=0.999
+
+# warm-up, not measured
+echo "GET http://api/endpoint" | vegeta attack -rate=100/s -duration=60s > /dev/null
 
 for rate in 100 200 500 1000 2000 5000; do
   echo "Testing at ${rate} RPS..."
-  p99=$(echo "GET http://api/endpoint" | \
+  report=$(echo "GET http://api/endpoint" | \
     vegeta attack -rate=${rate}/s -duration=30s | \
-    vegeta report -type=json | \
-    jq '.latencies."99th"' | \
-    awk '{printf "%.0f", $1/1000000}')  # ns to ms
+    vegeta report -type=json)
+  p99=$(jq '.latencies."99th" / 1000000 | round' <<< "$report")  # ns to ms
+  success=$(jq '.success' <<< "$report")
 
-  echo "  p99 = ${p99}ms (SLO: ${SLO_P99_MS}ms)"
+  echo "  p99 = ${p99}ms (SLO: ${SLO_P99_MS}ms), success = ${success} (SLO: ${SLO_SUCCESS})"
 
-  if [ "$p99" -gt "$SLO_P99_MS" ]; then
-    echo "BREAKPOINT: p99 exceeded SLO at ${rate} RPS"
+  # check both: requests that fail fast keep p99 low
+  if [ "$p99" -gt "$SLO_P99_MS" ] || jq -e ".success < $SLO_SUCCESS" <<< "$report" > /dev/null; then
+    echo "BREAKPOINT: SLO missed at ${rate} RPS"
     break
   fi
 done

@@ -211,6 +211,34 @@ class ScorecardInternalConsistency(unittest.TestCase):
             "the Hygiene heading and the Verdict line disagree on the "
             "pass threshold")
 
+    def test_a_declared_exploratory_run_can_pass(self) -> None:
+        """Gate 2 lets an exploratory run go without an SLO. While Critical item 1
+        demanded one of every run, such a run failed the scorecard however well it
+        was done. §8 and §9 must leave out exactly the items marked N/A."""
+        critical = section(SKILL_MD, "### Critical", "### Standard")
+        exempt = re.findall(r"^\d+\. \*\*([^*]+)\*\*.*N/A.*exploratory", critical, re.MULTILINE)
+        self.assertEqual(["SLO defined before test"], exempt)
+        left = self.tiers["Critical"]["items"] - len(exempt)
+        total = sum(t["items"] for t in self.tiers.values()) - len(exempt)
+        self.assertIn(f"Exploratory run: Critical {left}/{left}, and no PASS/FAIL on performance", self.body)
+        self.assertIn(f"Exploratory run: `X/{total}`, `Critical Y/{left}`", SKILL_MD)
+
+    def test_only_a_declaration_made_before_the_run_counts(self) -> None:
+        """Otherwise a missed SLO is dropped by calling the run exploratory afterwards."""
+        guide = (SKILL_DIR / "references" / "analysis-guide.md").read_text(encoding="utf-8")
+        for where, text, wanted in (
+            ("Gate 2", section(SKILL_MD, "### Gate 2", "### Gate 3"),
+             r"Exploratory work, declared as such before the run, does NOT need"),
+            ("Critical item 1", section(SKILL_MD, "### Critical", "### Standard"),
+             r"N/A if the run was declared exploratory before it started"),
+            ("§9.3", section(SKILL_MD, "### 9.3", "### 9.4"), r"declared before the run"),
+            ("analysis-guide.md §6", guide, r"\| No SLO, declared exploratory before the run +\| none"),
+            ("analysis-guide.md §6", guide, r"\| No SLO, not declared before the run .*Critical item 1"),
+        ):
+            with self.subTest(where):
+                self.assertRegex(text, wanted)
+        self.assertNotRegex(SKILL_MD, r"(?i)exploratory[^.\n]*after the results")
+
 
 # ----------------------------------------------------------------------
 # Durations: a load test measured in seconds is the thing this skill forbids
@@ -271,7 +299,7 @@ class VegetaCliSurface(unittest.TestCase):
         bad = []
         for m in self.INVOCATION.finditer(VEGETA):
             sub = m.group("sub")
-            # prose like "vegeta models traffic arrival" is not an invocation
+            # prose like "choose vegeta when the load is …" is not an invocation
             if not m.group("rest").lstrip().startswith("-") and sub not in self.SUBCOMMANDS:
                 continue
             if sub not in self.SUBCOMMANDS:

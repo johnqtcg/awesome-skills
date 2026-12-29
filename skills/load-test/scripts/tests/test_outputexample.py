@@ -146,6 +146,44 @@ class K6ExecutionRequirementsTests(unittest.TestCase):
             "missing one defaults to +30s")
 
 
+def _shortened_script(base_url: str) -> str:
+    """The published script against `base_url`: a few seconds, a few requests
+    per second, no thresholds.
+
+    Kept out of RealRunTests so that ShortenedScriptTests can check it where k6
+    or a listening port is missing: each edit depends on the published text, and
+    one that no longer matches would leave the run at full length or full rate."""
+    src = _script_text()
+    for long, short in [("https://checkout.example.com", base_url),
+                        ("'30s'", "'1s'"), ("'3m'", "'2s'"),
+                        ("'1m'", "'2s'"), ("'4m'", "'4s'"),
+                        ("rate: 2000,", "rate: 20,"),
+                        ("startRate: 200,", "startRate: 5,"),
+                        ("startRate: 2000,", "startRate: 20,"),
+                        ("target: 2000 }", "target: 20 }"),
+                        ("preAllocatedVUs: 400", "preAllocatedVUs: 20"),
+                        ("maxVUs: 800", "maxVUs: 40"),
+                        ("vus: 20,", "vus: 5,")]:
+        if long not in src:
+            raise AssertionError(f"the published script no longer contains {long!r}")
+        src = src.replace(long, short)
+    thresholds_start = src.index("  thresholds: {")
+    options_end = src.index("};", thresholds_start) + len("};")
+    return src[:thresholds_start] + "  thresholds: {},\n};" + src[options_end:]
+
+
+@requires_example
+class ShortenedScriptTests(unittest.TestCase):
+    """Runs in every environment: needs neither k6 nor a port."""
+
+    def test_every_edit_still_matches_the_published_script(self) -> None:
+        src = _shortened_script("http://127.0.0.1:1")
+        self.assertIn("http://127.0.0.1:1", src)
+        self.assertIn("thresholds: {},", src)
+        self.assertNotIn("2000", re.sub(r"//.*", "", src),
+                         "a full-rate number is left in the shortened run")
+
+
 class _StubHandler(http.server.BaseHTTPRequestHandler):
     request_log: list[str] = []
 
@@ -208,23 +246,7 @@ class RealRunTests(unittest.TestCase):
         # every rate/VU number so the run is trivially light, and strip
         # thresholds entirely — pass/fail here is exit-code-from-a-runtime-
         # error, not exit-code-from-a-threshold-breach.
-        src = _script_text()
-        src = src.replace("https://checkout.example.com",
-                           f"http://127.0.0.1:{self.port}")
-        for long, short in [("'30s'", "'1s'"), ("'3m'", "'2s'"),
-                            ("'1m'", "'2s'"), ("'4m'", "'4s'")]:
-            src = src.replace(long, short)
-        for long, short in [("rate: 2000,", "rate: 20,"),
-                            ("startRate: 200,", "startRate: 5,"),
-                            ("startRate: 2000,", "startRate: 20,"),
-                            ("target: 2000 }", "target: 20 }"),
-                            ("preAllocatedVUs: 400", "preAllocatedVUs: 20"),
-                            ("maxVUs: 800", "maxVUs: 40"),
-                            ("vus: 20,", "vus: 5,")]:
-            src = src.replace(long, short)
-        thresholds_start = src.index("  thresholds: {")
-        options_end = src.index("};", thresholds_start) + len("};")
-        src = src[:thresholds_start] + "  thresholds: {},\n};" + src[options_end:]
+        src = _shortened_script(f"http://127.0.0.1:{self.port}")
 
         with tempfile.TemporaryDirectory() as tmp:
             tmpdir = Path(tmp)

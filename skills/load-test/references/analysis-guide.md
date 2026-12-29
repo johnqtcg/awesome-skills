@@ -128,9 +128,9 @@ These require infrastructure changes:
 
 9. **Load generator is the bottleneck** — k6 CPU at 100%.
    Signal: `dropped_iterations > 0` **and** the generator's own CPU is maxed. If
-   the generator CPU is healthy, `dropped_iterations` instead means the *service*
-   cannot sustain the rate (see `k6-patterns.md §2`) — do not blame the test rig
-   on the metric alone.
+   the generator is healthy, the metric still has two possible causes: `maxVUs`
+   is too low (also a test error), or the *service* became too slow for the rate.
+   Check them in the order of `k6-patterns.md §2`; the metric alone blames nobody.
 
 10. **Network between generator and target** — cross-region testing.
     Signal: min latency equals network RTT. Latency floor is high.
@@ -233,11 +233,15 @@ or increase cache hit rate.
 
 ### Pattern 5: Load generator artifact
 ```
-RPS target: 5000    Actual RPS: 3200    dropped_iterations: 1800
+RPS target: 5000    Actual RPS: 3200    dropped_iterations: 1800/s
 p99=45ms  errors=0%
 ```
-**Diagnosis**: generator can't keep up. Service is fine — test is broken.
-Fix: use more powerful generator, distributed k6, or reduce per-request overhead.
+**Diagnosis**: k6 had no free VU for 1,800 iterations per second. Latency did not
+climb, so suspect the test rig first: the generator is at its limit, or `maxVUs`
+is too low for the rate. Confirm which one with the checks in `k6-patterns.md §2`.
+This run shows the service at 3,200 RPS; it proves nothing about 5,000 RPS.
+Fix: raise `maxVUs`, or use a more powerful generator, distributed k6, or less
+per-request overhead. Then rerun.
 
 ---
 
@@ -251,6 +255,8 @@ Fix: use more powerful generator, distributed k6, or reduce per-request overhead
 | All SLOs pass, anomalies found   | **WARN**     | Investigate anomalies before ship    |
 | Any SLO fails                    | **FAIL**     | Fix bottleneck, retest              |
 | Insufficient data                | **INCONCLUSIVE** | Extend test duration/scope       |
+| No SLO, declared exploratory before the run | none | Report the numbers; SKILL.md §2 Gate 2 |
+| No SLO, not declared before the run | none     | Define SLOs, retest; SKILL.md §8 Critical item 1 |
 
 ### Verdict report template
 ```

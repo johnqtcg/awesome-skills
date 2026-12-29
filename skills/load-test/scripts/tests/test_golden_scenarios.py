@@ -7,6 +7,7 @@ and that all coverage_rules strings exist in SKILL.md + references.
 
 import json
 import pathlib
+import re
 
 import pytest
 
@@ -88,6 +89,57 @@ class TestFixtureIntegrity:
             for rule in fx["coverage_rules"]:
                 assert rule.lower() in ALL_DOCS, \
                     f"{fx['id']} coverage_rule not found: {rule!r}"
+
+
+# ──────────────────────────────────────────────────────────────────────
+LATENCY_VERDICT_RE = re.compile(r"http_req_duration(?:\{phase:(\w+)\})?'?: \[[^\]]*p\(")
+SCENARIO_RE = re.compile(r"executor: '([\w-]+)'.*?tags: \{ phase: '(\w+)' \}", re.DOTALL)
+
+
+def unnamed_violations(fx: dict) -> list[str]:
+    """Rules that the snippet or the answer breaks without the answer naming them."""
+    snippet, answer = fx["code_snippet"], fx["expected_feedback"]
+    scenarios = SCENARIO_RE.findall(snippet)
+
+    def from_closed_model(phase):
+        judged = [executor for executor, tag in scenarios if phase in ("", tag)]
+        return not judged or any(e.endswith("-vus") for e in judged)
+
+    def unguarded(phase):
+        return f"'http_reqs{{phase:{phase}}}': ['count>0']" not in snippet
+
+    rules = [  # (rule, is it broken?, how an answer names it)
+        ("a p(N) verdict needs an open model — SKILL.md §6.2",
+         any(map(from_closed_model, LATENCY_VERDICT_RE.findall(snippet))), "closed model"),
+        ("the answer recommends a closed-model executor — SKILL.md §6.2",
+         re.search(r"(constant|ramping)-vus", answer), "closed model"),
+        ("a filtered threshold needs a count>0 guard — k6-patterns.md §3",
+         any(map(unguarded, re.findall(r"\{phase:(\w+)\}'", snippet))) or "{phase:" in answer,
+         "count>0"),
+        ("one URL per user needs tags.name — SKILL.md AE-4",
+         re.search(r"`[^`]*/\$\{", snippet) and "tags: { name:" not in snippet
+         or "SharedArray" in answer, "tags.name"),
+        ("an arrival-rate script has no think time — k6-patterns.md §2",
+         "-arrival-rate" in snippet and "sleep(" in snippet, "think time"),
+        ("failed requests keep p99 low, so a p99 loop checks them too — SKILL.md §8 item 5",
+         "vegeta report" in snippet and ".success" not in snippet, "success"),
+    ]
+    return [rule for rule, broken, name in rules if broken and name not in answer]
+
+
+class TestFixturesFollowTheSkillRules:
+    """A fixture is an expected answer, so a rule the skill gains later applies to it
+    too. LT-008 judged p(99) with `ramping-vus` and expected "No violations", LT-007
+    and LT-012 recommended that executor, LT-014 reviewed it without a word."""
+
+    @pytest.mark.parametrize("fx", _load_fixtures(), ids=lambda fx: fx["id"])
+    def test_every_broken_rule_is_named_in_the_answer(self, fx):
+        assert unnamed_violations(fx) == []
+
+    def test_the_fixtures_still_contain_latency_verdicts(self):
+        judged = [fx["id"] for fx in _load_fixtures()
+                  if LATENCY_VERDICT_RE.search(fx["code_snippet"])]
+        assert len(judged) >= 5, f"only {judged} — the open-model rule above checks nothing"
 
 
 # ──────────────────────────────────────────────────────────────────────

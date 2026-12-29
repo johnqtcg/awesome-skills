@@ -35,6 +35,7 @@ SKILL_DIR = Path(__file__).resolve().parents[2]
 SKILL_MD = SKILL_DIR / "SKILL.md"
 K6_PATTERNS = SKILL_DIR / "references" / "k6-patterns.md"
 VEGETA = SKILL_DIR / "references" / "vegeta-patterns.md"
+ANALYSIS = SKILL_DIR / "references" / "analysis-guide.md"
 K6 = shutil.which("k6")
 
 JS_DOCS = (SKILL_MD, K6_PATTERNS)
@@ -317,6 +318,56 @@ class LatencyVerdictUsesOpenModelTests(unittest.TestCase):
 
 
 # ---------------------------------------------------------------------------
+# dropped_iterations does not say who is to blame
+# ---------------------------------------------------------------------------
+
+class DroppedIterationsTests(unittest.TestCase):
+    """k6 drops an iteration when no VU is free to start it. AE-7 read that as
+    "the service can't sustain the rate", the analysis guide as "service is fine,
+    test is broken". k6-patterns.md §2 has the causes and the order to check them."""
+
+    def test_every_diagnosis_refers_to_the_list_of_causes(self) -> None:
+        skill, guide = (p.read_text(encoding="utf-8") for p in (SKILL_MD, ANALYSIS))
+        ae7 = skill[skill.index("### AE-7"):skill.index("### AE-8")]
+        for where, text in (
+            ("SKILL.md AE-7", "\n".join(fenced_blocks(ae7, {""}))),
+            ("analysis-guide.md §3", guide[guide.index("### Tier 3"):guide.index("## 4 ")]),
+            ("analysis-guide.md §5", guide[guide.index("### Pattern 5"):guide.index("## 6 ")]),
+        ):
+            with self.subTest(where):
+                self.assertIn("dropped_iterations", text)
+                self.assertIn("k6-patterns.md §2", text, "names a culprit without the checks")
+
+    @unittest.skipUnless(K6, "k6 not installed")
+    def test_k6_drops_for_a_low_vu_limit_and_for_a_slow_service(self) -> None:
+        """Pins the k6 behaviour the list rests on: at 50/s, iterations of 0.1 s need
+        5 VUs and iterations of 1 s need 50. They only sleep, so no server is needed."""
+        source = (
+            "import { sleep } from 'k6';\n"
+            "const at50 = (maxVUs, seconds) => ({ executor: 'constant-arrival-rate', rate: 50,\n"
+            "  timeUnit: '1s', duration: '2s', gracefulStop: '2s', preAllocatedVUs: maxVUs, maxVUs,\n"
+            "  env: { SECONDS: `${seconds}` } });\n"
+            "export const options = {\n"
+            "  scenarios: { enough: at50(20, 0.1), low_limit: at50(2, 0.1), slow: at50(20, 1) },\n"
+            "  thresholds: {\n"
+            "    'iterations{scenario:enough}': ['count>0'],\n"
+            "    'dropped_iterations{scenario:enough}': ['count==0'],\n"
+            "    'dropped_iterations{scenario:low_limit}': ['count>0'],\n"
+            "    'iteration_duration{scenario:low_limit}': ['med<200'],\n"
+            "    'dropped_iterations{scenario:slow}': ['count>0'],\n"
+            "  },\n"
+            "};\n"
+            "export default function () { sleep(Number(__ENV.SECONDS)); }\n")
+        with tempfile.TemporaryDirectory() as tmp:
+            script = Path(tmp) / "s.js"
+            script.write_text(source)
+            proc = subprocess.run(["k6", "run", "--quiet", str(script)], capture_output=True,
+                                  text=True, env=_k6_env(), timeout=60)
+        self.assertEqual(0, proc.returncode, "k6 drops iterations for other reasons now — "
+                         "revisit k6-patterns.md §2:\n" + proc.stdout + proc.stderr)
+
+
+# ---------------------------------------------------------------------------
 # vegeta: a stepped ramp is reported per step
 # ---------------------------------------------------------------------------
 
@@ -337,6 +388,38 @@ class VegetaRampTests(unittest.TestCase):
                 self.assertNotRegex(m.group("after"), r"\|\s*vegeta report",
                                     "the whole ramp is piped into one report")
                 self.assertIn("vegeta report", m.group("body"), "no per-step report inside the loop")
+
+    def test_the_breakpoint_script_stops_at_the_first_missed_slo(self) -> None:
+        """Runs the shipped script with a stand-in for vegeta whose results change at
+        1000 RPS. Requests that fail fast keep p99 low, so the script that looked at
+        p99 alone went on to 5000 RPS and reported no breakpoint."""
+        [script] = [b for b in fenced_blocks(VEGETA.read_text(encoding="utf-8"), {"bash"})
+                    if "BREAKPOINT" in b]
+        if not shutil.which("jq"):
+            self.skipTest("jq not installed")
+        stand_in = (
+            "#!/bin/bash\n"
+            'if [ "$1" = attack ]; then cat > /dev/null; echo "$*"; exit; fi\n'
+            "read -r args; rate=${args#*-rate=}; rate=${rate%%/*}\n"
+            'if [ "$rate" -lt 1000 ]; then P99_MS=20 SUCCESS=1; fi\n'
+            'echo "{\\"latencies\\": {\\"99th\\": ${P99_MS}000000}, \\"success\\": $SUCCESS}"\n')
+        with tempfile.TemporaryDirectory() as tmp:
+            vegeta = Path(tmp) / "vegeta"
+            vegeta.write_text(stand_in)
+            vegeta.chmod(0o755)
+            for service, p99_ms, success, stops_at in (
+                ("healthy", "20", "1", []),
+                ("too slow", "900", "1", ["1000"]),
+                ("fails fast", "1", "0.2", ["1000"]),
+            ):
+                with self.subTest(service=service):
+                    env = {**os.environ, "PATH": f"{tmp}{os.pathsep}{os.environ['PATH']}",
+                           "P99_MS": p99_ms, "SUCCESS": success}
+                    proc = subprocess.run(["bash", "-c", script], capture_output=True, text=True,
+                                          env=env, timeout=30)
+                    self.assertEqual(
+                        stops_at, re.findall(r"^BREAKPOINT: .* at (\d+) RPS$", proc.stdout, re.M),
+                        proc.stdout + proc.stderr)
 
 
 class UsageReportTests(unittest.TestCase):

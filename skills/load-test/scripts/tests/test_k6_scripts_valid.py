@@ -233,6 +233,41 @@ class RateMetricSemanticsTests(unittest.TestCase):
                          "Rate metric recorded only on failure:\n  " + "\n  ".join(violations))
 
 
+# The scripts the real-run layer executes: heading in k6-patterns.md -> the URL
+# the run redirects to the local stub.
+REAL_RUN_SCRIPTS = {
+    "## 7 Custom Metrics": "http://api/orders",
+    "### handleSummary()": "http://api.example.com/endpoint",
+}
+
+
+def reference_script(heading: str) -> str:
+    """First javascript block under `heading`, up to the next heading.
+
+    Headings delimit it, not the prose around it. A lookup by a sentence that
+    k6-patterns.md no longer contained raised ValueError, but only where k6 and
+    a listening port were available — everywhere else the skip came first.
+    ReferenceScriptLookupTests therefore calls this without either.
+    """
+    text = K6_PATTERNS.read_text(encoding="utf-8")
+    section = text[text.index(f"\n{heading}") + 1 + len(heading):]
+    section = re.split(r"^#{2,3} ", section, maxsplit=1, flags=re.MULTILINE)[0]
+    return re.search(r"```javascript\n(.*?)```", section, re.DOTALL).group(1)
+
+
+class ReferenceScriptLookupTests(unittest.TestCase):
+    """Runs in every environment: needs neither k6 nor a port."""
+
+    def test_every_real_run_script_is_found(self) -> None:
+        for heading, url in REAL_RUN_SCRIPTS.items():
+            with self.subTest(heading=heading):
+                src = reference_script(heading)
+                self.assertIn("export default function", src)
+                self.assertIn(url, src, "nothing to redirect to the stub — a real "
+                              "run would send its requests somewhere else")
+                self.assertNotIn("https://", src, "a remote import needs the network")
+
+
 class _StubHandler(http.server.BaseHTTPRequestHandler):
     """Minimal local HTTP target for a real k6 run. Always succeeds so the
     script's own thresholds (order_latency/order_errors) pass on their
@@ -281,14 +316,12 @@ class RealK6RunTests(unittest.TestCase):
         self.server.shutdown()
         self.server.server_close()
 
+    def _script(self, heading: str, path: str) -> str:
+        return reference_script(heading).replace(
+            REAL_RUN_SCRIPTS[heading], f"http://127.0.0.1:{self.port}{path}")
+
     def test_custom_metrics_script_runs_against_real_server(self) -> None:
-        text = K6_PATTERNS.read_text(encoding="utf-8")
-        start = text.index("## 7 Custom Metrics")
-        end = text.index("## 8 Checks")
-        block = text[start:end]
-        src_match = re.search(r"```javascript\n(.*?)```", block, re.DOTALL)
-        src = src_match.group(1).replace(
-            "http://api/orders", f"http://127.0.0.1:{self.port}/orders")
+        src = self._script("## 7 Custom Metrics", "/orders")
 
         with tempfile.TemporaryDirectory() as tmp:
             tmpdir = Path(tmp)
@@ -319,13 +352,7 @@ class RealK6RunTests(unittest.TestCase):
         current recommendation over --summary-export. k6 inspect never calls
         handleSummary(), so a bug in the file it writes (wrong path, bad
         JSON, wrong key) would pass every static check silently."""
-        text = K6_PATTERNS.read_text(encoding="utf-8")
-        start = text.index("### handleSummary()")
-        end = text.index("A fuller human-readable report")
-        block = text[start:end]
-        src_match = re.search(r"```javascript\n(.*?)```", block, re.DOTALL)
-        src = src_match.group(1).replace(
-            "http://api.example.com/endpoint", f"http://127.0.0.1:{self.port}/endpoint")
+        src = self._script("### handleSummary()", "/endpoint")
 
         with tempfile.TemporaryDirectory() as tmp:
             tmpdir = Path(tmp)
@@ -341,10 +368,11 @@ class RealK6RunTests(unittest.TestCase):
                 "handleSummary() ran but results.json was never written to "
                 "disk — the file-writing side of its return value")
             data = json.loads(results.read_text(encoding="utf-8"))
-            assert_k6_run_clean(self, proc, 2, data.get("metrics", {}),
-                                "§6 handleSummary()")
-            self.assertIn("metrics", data)
-            self.assertIn("http_reqs", data["metrics"])
+            # handleSummary(data) nests the numbers under `values`; the flat
+            # shape assert_k6_run_clean reads is what --summary-export writes.
+            metrics = {name: metric["values"] for name, metric in data["metrics"].items()}
+            assert_k6_run_clean(self, proc, 2, metrics, "§6 handleSummary()")
+            self.assertEqual(2, metrics["http_reqs"]["count"])
 
 
 if __name__ == "__main__":
@@ -424,6 +452,9 @@ def js_blocks(path: Path) -> list[tuple[int, str]]:
 def _k6_env() -> dict:
     env = dict(os.environ)
     env["K6_NO_USAGE_REPORT"] = "true"   # k6 otherwise phones stats.grafana.org
+    # An HTTP proxy would answer for the unresolvable host in _ae1_right(), and the
+    # time it takes would count as http_req_duration: p(99)<200 failed at random.
+    env["NO_PROXY"] = env["no_proxy"] = "*"
     return env
 
 
@@ -494,6 +525,9 @@ class FilteredThresholdTests(unittest.TestCase):
             body = body.replace(old, new)
         return ("import http from 'k6/http';\nimport { sleep } from 'k6';\n" + body +
                 "\nexport default function () { http.get('http://api/endpoint'); sleep(0.2); }\n")
+
+    def test_ae1_right_example_is_found_without_k6(self) -> None:
+        self.assertIn("tags: { phase: 'test' }", self._ae1_right())
 
     @unittest.skipUnless(shutil.which("k6"), "k6 not installed")
     def test_skill_ae1_right_example_matches_its_filter(self) -> None:

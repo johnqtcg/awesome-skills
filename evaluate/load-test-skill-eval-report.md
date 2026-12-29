@@ -122,12 +122,14 @@ scripts, reviewing test results...
 | N2 | "Optimize this SQL query's performance" | ✅ no trigger | Low (not an HTTP service layer concern) |
 | N3 | "Configure Prometheus alerting rules" | ✅ no trigger | Low (monitoring-alerting skill) |
 | N4 | "Run an A/B feature flag experiment" | ✅ no trigger | Low (product A/B ≠ load testing) |
-| N5 | "My service CPU is high — how do I optimize it?" | ⚠️ may trigger | Medium ("bottleneck" is an implicit trigger word; Applicability Gate can filter) |
+| N5 | "My service CPU is high — how do I optimize it?" | ⚠️ may trigger | Medium ("bottleneck" is an implicit trigger word, and no gate filters the request afterwards) |
 | N6 | "Set up a k6 Cloud account" (pure operational question) | ⚠️ may trigger | Low (skill can downgrade to Lite mode after triggering) |
 | N7 | "My Go HTTP handler is slow — profile it" | ✅ no trigger | Low (go-benchmark skill handles it) |
 | N8 | "Test my React page load speed" | ✅ no trigger | Low (frontend performance ≠ backend load testing) |
 
-**Estimated trigger accuracy: F1 ≈ 87%** (Should-trigger 10/10; Should-not-trigger 6/8; N5/N6 are reasonable boundary cases, Applicability Gate provides a safety net).
+**Estimated trigger accuracy: F1 ≈ 91%** (Should-trigger 10/10; Should-not-trigger 6/8; N5/N6 are reasonable boundary cases).
+
+> Correction (2026-12-29): this line said F1 ≈ 87%. The two tables above give 10 true positives, 0 misses and 2 false positives (N5, N6): precision 10/12 = 83%, recall 100%, F1 = 20/22 = 91%. It also named an "Applicability Gate" as a safety net; the skill has no such gate.
 
 ---
 
@@ -191,6 +193,8 @@ scripts, reviewing test results...
 | **§9.2 Mode & Depth declaration** | S2/S3 With-Skill: every output declares Mode (Review / Analyze) and Depth (Standard) with a rationale; Without-Skill omits this declaration in both scenarios |
 | **Explicit identification of 30s duration as a defect** | S2 With-Skill: "CRITICAL-4: 30-second duration is insufficient — minimum steady-state ≥5 minutes yields ~10,000 samples; tail percentiles are unstable at 30s"; Without-Skill extends the corrected script to ~4.5 minutes but never flags this as a standalone critical defect |
 
+> Correction (2026-12-29): the first row quotes the 30-second finding as AE-3. In SKILL.md that rule is AE-5; AE-3 is the load generator on the target's machine. The raw output is not in the repository, so a copying error in this report cannot be ruled out.
+
 ### 4.2 Behaviors Where Without-Skill Is Qualitatively Comparable
 
 | Behavior | With-Skill quality | Without-Skill quality |
@@ -205,7 +209,7 @@ scripts, reviewing test results...
 **Scenario 2 (Review — defect diagnosis) — Largest gap (+62.5pp)**
 
 - **With-Skill**: Identifies 4 defects (CRITICAL-1 through CRITICAL-4), each with an AE rule ID, the offending line, a mechanism explanation, and fix code. Scorecard clearly marks Critical 0/3 (all failing). §9.9 calls out 5 production blind spots, including "payment idempotency untested" (high-risk for a payment scenario) and "no teardown / potential data contamination".
-- **Without-Skill**: Correctly identifies the core issues (avg misuse, no ramp, hardcoded token, static payload), but the 30s duration problem is handled implicitly — the corrected script extends duration but the issue is never raised as a defect. No Scorecard, no Uncovered Risks. Assertions B4, B5, B7, B8 all fail.
+- **Without-Skill**: Correctly identifies the core issues (avg misuse, no ramp, hardcoded token, static payload), but the 30s duration problem is handled implicitly — the corrected script extends duration but the issue is never raised as a defect. No Scorecard, no Uncovered Risks. Assertions B2, B4, B5, B7, B8 all fail.
 
 **Scenario 3 (Analyze — SLO verdict) — Smallest gap (+14.3pp)**
 
@@ -236,7 +240,9 @@ Without-Skill S1 consumed 37,725 tokens (vs. 32,633 for With-Skill S1), and the 
 **With-Skill average (all 3 scenarios):** 29,807 tokens, 102.0 s, 6.3 tool uses  
 **Without-Skill average (S2 + S3 clean):** 13,699 tokens, 25.7 s, 0 tool uses  
 **Runtime token overhead (S2 + S3):** +14,695 tokens/eval (**+107%**)  
-**Runtime time overhead (S2 + S3):** +65.3 s/eval (**+254%**) — primarily from loading and processing SKILL.md and reference files
+**Runtime time overhead (S2 + S3):** +60.6 s/eval (**+236%**) — primarily from loading and processing SKILL.md and reference files
+
+> Correction (2026-12-29): the time overhead was given as +65.3 s (+254%). The table gives (87.7 + 84.8) / 2 = 86.25 s with the skill and (21.4 + 30.0) / 2 = 25.7 s without it.
 
 ### 5.2 Skill Context Cost
 
@@ -261,11 +267,13 @@ Without-Skill S1 consumed 37,725 tokens (vs. 32,633 for With-Skill S1), and the 
 | Skill context cost (minimum, Lite) | ~2,500 tokens |
 | Skill context cost (typical, Standard Write) | ~6,780 tokens |
 | Runtime token overhead (S2 + S3 measured average) | +14,695 tokens/eval (+107%) |
-| **Tokens per 1pp improvement (context only, Lite)** | **~52 tokens/1pp** |
-| **Tokens per 1pp improvement (context only, Standard)** | **~112 tokens/1pp** |
+| **Tokens per 1pp improvement (context only, Lite)** | **~63 tokens/1pp** |
+| **Tokens per 1pp improvement (context only, Standard)** | **~170 tokens/1pp** |
 | **Tokens per 1pp improvement (including runtime overhead)** | **~367 tokens/1pp** |
 
-The elevated runtime overhead arises because S2/S3 With-Skill agents each make 4–8 tool calls to read SKILL.md and reference files (~1,250 lines total). In direct-integration deployments (skill pre-loaded in the system prompt), the runtime load cost disappears and context cost (~2,100–4,500 tokens) is the accurate efficiency baseline.
+> Correction (2026-12-29): the two context-only ratios were ~52 and ~112 here and in §5.4 and §6.2. They belong to the skill size at the time of the evaluation (~2,100 and ~4,500 tokens); the context costs in this table were updated on 2026-07-23, the ratios were not. From this table: 2,500 / 40 ≈ 63 and 6,780 / 40 ≈ 170. The +40pp was measured with the smaller April version, so read both as directional.
+
+The elevated runtime overhead arises because S2/S3 With-Skill agents each make 4–8 tool calls to read SKILL.md and reference files (~1,250 lines total). In direct-integration deployments (skill pre-loaded in the system prompt), the runtime load cost disappears and context cost (~2,500–6,780 tokens) is the accurate efficiency baseline.
 
 ### 5.4 Cross-Skill Cost-Efficiency Comparison
 
@@ -273,7 +281,7 @@ The elevated runtime overhead arises because S2/S3 With-Skill agents each make 4
 |-------|:------------------------:|:--------------------------------------:|:---------------:|:--------------------:|
 | `git-commit` | ~1,300 | +77pp | ~17 | ~73 |
 | `go-benchmark` | ~2,380–3,330 | +54pp | ~44–62 | ~177 |
-| **`load-test`** | **~2,100–4,500** | **+40pp (core)** | **~52–112** | **~367** |
+| **`load-test`** | **~2,500–6,780** | **+40pp (core)** | **~63–170** | **~367** |
 
 **load-test cost-efficiency characteristics:**
 
@@ -303,7 +311,7 @@ The elevated runtime overhead arises because S2/S3 With-Skill agents each make 4
 | Output structure compliance | 25% | 9.5/10 | Without-Skill scores 0/2 on both Scorecard and Uncovered Risks in clean scenarios; With-Skill achieves 3/3 across the board; structural completeness is the skill's strongest guarantee | 2.38 |
 | Defect rule-name mapping | 20% | 9.5/10 | Without-Skill never outputs AE-x rule IDs (B4 FAIL); With-Skill maps every defect systematically; traceability directly supports engineering teams in prioritizing fixes | 1.90 |
 | Testing methodology knowledge | 15% | 7.0/10 | Without-Skill nearly matches With-Skill in Analyze (8/9 substantive pass rate); gap is mainly the 30s duration identification (B2); incremental value is limited, but the AE-5 guardrail remains worth retaining | 1.05 |
-| Token cost-efficiency | 15% | 6.0/10 | ~52 tokens/1pp (Lite context) — slightly above go-benchmark's floor; runtime +107% overhead is the main pressure; pre-load deployment significantly improves this | 0.90 |
+| Token cost-efficiency | 15% | 6.0/10 | ~63 tokens/1pp (Lite context) — just above go-benchmark's range (~44–62); runtime +107% overhead is the main pressure; pre-load deployment significantly improves this | 0.90 |
 | **Weighted total** | **100%** | | | **8.23/10** |
 
 ---

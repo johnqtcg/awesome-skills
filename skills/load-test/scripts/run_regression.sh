@@ -45,7 +45,7 @@ if grep -q "k6 not installed" <<< "${OUT}"; then
 fi
 if grep -q "not found beside this skill" <<< "${OUT}"; then
   echo "NOTE: outputexample/load-test/ is absent (skill installed standalone);" >&2
-  echo "      its 14 cross-file checks were skipped, not run." >&2
+  echo "      the checks of that example were skipped, not run." >&2
   DEGRADED=1
 fi
 

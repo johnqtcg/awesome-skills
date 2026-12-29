@@ -1,10 +1,10 @@
 {
   "id": "LT-009",
-  "title": "Well-formed vegeta breakpoint test — step-increase rate, p99 SLO check, warmup",
+  "title": "Well-formed vegeta breakpoint test — step-increase rate, p99 and success check, warmup",
   "type": "good_practice",
   "severity": "none",
-  "code_snippet": "#!/bin/bash\n# breakpoint.sh — find service ceiling via vegeta\nSLO_P99_MS=200\n\n# Warmup (discard)\necho \"GET http://api/endpoint\" | vegeta attack -rate=50/s -duration=15s > /dev/null\n\nfor rate in 100 200 500 1000 2000 5000; do\n  echo \"Testing at ${rate} RPS...\"\n  p99=$(echo \"GET http://api/endpoint\" | \\\n    vegeta attack -rate=${rate}/s -duration=30s | \\\n    vegeta report -type=json | \\\n    jq '.latencies.\"99th\"' | \\\n    awk '{printf \"%.0f\", $1/1000000}')\n  echo \"  p99 = ${p99}ms (SLO: ${SLO_P99_MS}ms)\"\n  if [ \"$p99\" -gt \"$SLO_P99_MS\" ]; then\n    echo \"BREAKPOINT: p99 exceeded SLO at ${rate} RPS\"\n    break\n  fi\ndone",
-  "expected_feedback": "No violations. Correctly implements vegeta breakpoint test: (1) warmup phase discarded, (2) step-increase rate pattern, (3) p99 SLO threshold check per step, (4) stops at breakpoint, (5) uses constant-rate attack for precise RPS control.",
+  "code_snippet": "#!/bin/bash\n# breakpoint.sh — find service ceiling via vegeta\nSLO_P99_MS=200\nSLO_SUCCESS=0.999\n\n# Warmup (discard)\necho \"GET http://api/endpoint\" | vegeta attack -rate=50/s -duration=15s > /dev/null\n\nfor rate in 100 200 500 1000 2000 5000; do\n  echo \"Testing at ${rate} RPS...\"\n  report=$(echo \"GET http://api/endpoint\" | \\\n    vegeta attack -rate=${rate}/s -duration=30s | \\\n    vegeta report -type=json)\n  p99=$(jq '.latencies.\"99th\" / 1000000 | round' <<< \"$report\")\n  success=$(jq '.success' <<< \"$report\")\n  echo \"  p99 = ${p99}ms (SLO: ${SLO_P99_MS}ms), success = ${success} (SLO: ${SLO_SUCCESS})\"\n  if [ \"$p99\" -gt \"$SLO_P99_MS\" ] || jq -e \".success < $SLO_SUCCESS\" <<< \"$report\" > /dev/null; then\n    echo \"BREAKPOINT: SLO missed at ${rate} RPS\"\n    break\n  fi\ndone",
+  "expected_feedback": "No violations. Correctly implements vegeta breakpoint test: (1) warmup phase discarded, (2) step-increase rate pattern with one report per step, (3) p99 and success ratio checked against the SLO at every step — requests that fail fast keep p99 low, so p99 alone would miss them, (4) stops at breakpoint, (5) uses constant-rate attack, so a slow service does not slow the test down.",
   "coverage_rules": [
     "Breakpoint",
     "saturation point",

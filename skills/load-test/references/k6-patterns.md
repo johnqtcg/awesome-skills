@@ -215,18 +215,23 @@ HTTP run, 8,000 VUs is 24 GB — the load generator OOMs before the test finishe
 With the correct cap, k6 surfaces over-saturation as `dropped_iterations`
 instead of OOM-ing.
 
-**`dropped_iterations > 0` has two causes — disambiguate with the generator's
-own CPU/RSS before blaming the service:**
+**With an arrival rate, `dropped_iterations > 0` only says that no VU was free
+when an iteration was due.** It does not say why. Check in this order before
+blaming the service:
 
-- **Generator-bound**: the load generator's CPU is maxed (or it hit its own VU
-  ceiling). The number reflects the *test rig*, not the service — not a service
-  finding. (This is `analysis-guide.md §3` Tier-3 "generator is the bottleneck".)
-- **Service-bound**: the generator is healthy but `maxVUs` was reached because
-  per-iteration latency climbed, so k6 cannot start iterations on schedule. Only
-  this case means the *service* cannot sustain the target rate.
+1. **Generator exhausted**: its CPU, memory or network is at the limit. The number
+   reflects the *test rig*, not the service — not a service finding. (This is
+   `analysis-guide.md §3` Tier-3 "generator is the bottleneck".)
+2. **VU limit too low**: `maxVUs` is below rate × *healthy* `iteration_duration`
+   (sizing above), so iterations are dropped although the service is as fast as it
+   should be. The test rig again: raise the limit and rerun. Drops only while k6
+   is still adding VUs mean that `preAllocatedVUs` is too low.
+3. **Service too slow**: the generator is healthy and the limit covers the healthy
+   case, but `iteration_duration` climbed until every VU was busy. Only this case
+   means the *service* cannot sustain the target rate.
 
-Never read `dropped_iterations` alone as "the service is fine, the test broke" —
-that conclusion requires confirming the generator was saturated.
+Never read `dropped_iterations` alone as "the service is fine, the test broke",
+nor as "the service cannot keep up" — each conclusion needs these checks.
 
 Measured once (2026-05-14, an internal 4k-TPS HTTP test, k6 v0.4x): the VU
 "floor" once k6 ramped to maxVUs was ≈ `maxVUs × 3 MB`. That figure belongs to
@@ -649,7 +654,8 @@ export const options = {
     'http_reqs{scenario:load}': ['count>0'],
     'http_reqs{scenario:stress}': ['count>0'],
     // breakpoint has no threshold — its goal is finding the ceiling, not a
-    // verdict (SKILL.md §2 Gate 2 exploratory case); read dropped_iterations.
+    // verdict (SKILL.md §2 Gate 2 exploratory case); read dropped_iterations
+    // with the checks in §2 above.
   },
 };
 ```

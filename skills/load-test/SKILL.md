@@ -9,7 +9,7 @@ description: >
   function profiling) with macro-level end-to-end service testing. Use proactively
   for any pre-release performance validation, capacity planning, or production
   incident investigation involving latency/throughput.
-allowed-tools: Read, Write, Grep, Glob, Bash(k6 version*), Bash(k6 inspect*), Bash(vegeta -version*), Bash(wrk -v*), Bash(cat *), Bash(jq *)
+allowed-tools: Read, Write, Grep, Glob, Bash(k6 version), Bash(k6 inspect*), Bash(vegeta -version), Bash(wrk -v), Bash(cat *), Bash(jq *)
 ---
 
 ## Quick Reference
@@ -70,10 +70,10 @@ A PASS/FAIL verdict requires an SLO to test against — without one, "p99=180ms"
 is a number, not a decision. Help the user define SLOs whenever the goal is
 validation, regression, or capacity sign-off.
 
-Exploratory work does NOT need a pre-set SLO — baseline measurement,
-breakpoint/ceiling discovery (§6.2), tool calibration, and regression-data
-collection all proceed normally; they just cannot carry a PASS/FAIL verdict
-(§4 Partial mode marks this explicitly).
+Exploratory work, declared as such before the run, does NOT need a pre-set SLO —
+baseline measurement, breakpoint/ceiling discovery (§6.2), tool calibration, and
+regression-data collection all proceed normally; they just cannot carry a
+PASS/FAIL verdict (§4 Partial mode marks this explicitly).
 
 STOP only when the user wants a pass/fail decision and has no SLO — define
 SLOs first. Minimum SLO set:
@@ -274,7 +274,7 @@ every sample over the SLO), so tag the measured scenario and pin the filter — 
 ### AE-2: No SLO — testing into the void
 
 ```
-# WRONG: "let's see how fast it is"
+# WRONG: "let's see how fast it is" as the basis for a release (exploratory run: Gate 2)
 k6 run --vus 100 --duration 30s test.js
 // Output: avg=45ms, p99=312ms, 4500 RPS
 // ...so? Is this good? Bad? No one knows. No decision can be made.
@@ -380,9 +380,8 @@ scenarios: {
     gracefulStop:    '0s',
   },
 }
-// When the service saturates now, k6 reports dropped_iterations instead
-// of OOM-ing. dropped_iterations IS the correct signal that the service
-// can't sustain target rate — it's data, not a test failure.
+// Saturation now shows as dropped_iterations instead of an OOM. It only says "no VU was
+// free": check the generator and maxVUs before you blame the service (k6-patterns.md §2).
 ```
 
 Sizing: `references/k6-patterns.md §2`; full memory model (VU floor + samples + bodies + tags): `§11`.
@@ -408,7 +407,7 @@ Three-tier scoring applied after every test run analysis.
 
 ### Critical (must all pass — any failure = redo test)
 
-1. **SLO defined before test** — thresholds exist, not post-hoc
+1. **SLO defined before test** — thresholds exist, not post-hoc; N/A if the run was declared exploratory before it started (Gate 2)
 2. **Warmup period excluded** — measurement starts after warmup
 3. **Steady state duration sufficient** — >= 1 min smoke, >= 3 min load/stress
 
@@ -434,7 +433,8 @@ Three-tier scoring applied after every test run analysis.
     `discardResponseBodies` + `responseType:'text'` override in setup. See
     `k6-patterns.md §2 + §11`. Load generator OOMing invalidates the run.
 
-**Verdict**: Critical 3/3 AND Standard >= 4/5 AND Hygiene >= 3/5 = **PASS**
+**Verdict**: Critical 3/3 AND Standard >= 4/5 AND Hygiene >= 3/5 = **PASS**. It rates the
+test, not the service. Exploratory run: Critical 2/2, and no PASS/FAIL on performance.
 
 ---
 
@@ -454,7 +454,7 @@ Target service, protocol, deployment, SLOs — table format.
 
 ### 9.3 SLO Definition
 Latency (p50/p99), throughput (RPS), error rate, availability.
-If user-provided SLOs are incomplete, state what was assumed.
+If user-provided SLOs are incomplete, state what was assumed. Exploratory run: say so here; in Analyze mode, name where it was declared before the run (none: Critical item 1 fails).
 
 ### 9.4 Scenario Design
 Selected scenario type, rationale, VU/RPS targets, duration, stages.
@@ -466,7 +466,7 @@ Analyze mode: omit or reference original script.
 
 ### 9.6 Results Analysis (Analyze mode)
 Percentile table (p50/p95/p99/p99.9/max), throughput, error breakdown.
-SLO pass/fail for each metric. Trend analysis if multiple runs.
+SLO pass/fail for each metric (exploratory run: none). Trend analysis if multiple runs.
 
 ### 9.7 Bottleneck Assessment
 Identified bottlenecks ranked by impact. For each: evidence, affected SLO,
@@ -482,7 +482,7 @@ not run — memory leak risk unvalidated", "only read endpoints tested — write
 path capacity unknown", "single-region test — cross-region latency not measured".
 
 **Scorecard appended**: `X/13 — Critical Y/3, Standard Z/5, Hygiene W/5 — PASS/FAIL`
-+ data basis (script only | results available | full profiling).
++ data basis (script only | results available | full profiling). Exploratory run: `X/12`, `Critical Y/2`.
 
 ---
 

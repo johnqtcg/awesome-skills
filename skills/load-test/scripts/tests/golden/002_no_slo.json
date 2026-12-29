@@ -3,9 +3,9 @@
   "title": "No SLO thresholds — test results are meaningless numbers",
   "type": "defect",
   "severity": "critical",
-  "code_snippet": "// 'Let's see how fast it is'\nimport http from 'k6/http';\n\nexport const options = {\n  vus: 100,\n  duration: '30s',\n};\n\nexport default function() {\n  const res = http.get('http://api.example.com/endpoint');\n  console.log(`status: ${res.status}`);\n}\n// Output: avg=45ms, p99=312ms, 4500 RPS\n// ...so? Is this good? Bad? No one knows.",
+  "code_snippet": "// Release check: 'let's see how fast it is'\nimport http from 'k6/http';\n\nexport const options = {\n  vus: 100,\n  duration: '30s',\n};\n\nexport default function() {\n  const res = http.get('http://api.example.com/endpoint');\n  console.log(`status: ${res.status}`);\n}\n// Output: avg=45ms, p99=312ms, 4500 RPS\n// ...so? Is this good? Bad? No one knows.",
   "violated_rule": "SLO defined before test — thresholds exist, not post-hoc",
-  "expected_feedback": "Critical: no SLOs defined. Without SLOs, test results are meaningless numbers — no decision can be made. Define thresholds first: latency (p50, p99), throughput (RPS), error rate. SLOs drive everything: scenario selection, pass/fail criteria, analysis focus.",
+  "expected_feedback": "Critical: no SLOs defined, although the run is meant to decide on a release. Without SLOs, test results are meaningless numbers — no decision can be made. Define thresholds first: latency (p50, p99), throughput (RPS), error rate. SLOs drive everything: scenario selection, pass/fail criteria, analysis focus. Only a run declared exploratory before it starts may go without them, and it gives no PASS/FAIL.",
   "coverage_rules": [
     "A PASS/FAIL verdict requires an SLO",
     "SLO defined before test",
