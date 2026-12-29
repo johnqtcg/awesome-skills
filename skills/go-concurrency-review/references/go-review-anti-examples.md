@@ -1,6 +1,6 @@
 # Go Code Review Anti-examples
 
-Reference for the **False-Positive Suppression Gate** in SKILL.md. These are the most common false positives in Go code review. If a finding matches one of these patterns **and** the stated precondition is satisfied, suppress it.
+Reference for the **Anti-Example Suppression Gate** in SKILL.md. These are the most common false positives in Go code review. If a finding matches one of these patterns **and** the stated precondition is satisfied, suppress it.
 
 ---
 

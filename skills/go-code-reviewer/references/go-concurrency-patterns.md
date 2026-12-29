@@ -1,6 +1,6 @@
 # Go Concurrency Patterns
 
-Deep-dive reference for the **Concurrency & Lifecycle (High)** category in SKILL.md step 5.
+Deep-dive reference for the **Concurrency & Lifecycle (High)** category in SKILL.md step 6.
 
 ## Goroutine Leak
 
@@ -37,7 +37,7 @@ Red flags:
 ## Race Conditions on Shared State
 
 ```go
-// BAD: concurrent map write (panic at runtime)
+// BAD: concurrent map write (fatal error at runtime; recover cannot stop it)
 var cache = map[string]string{}
 go func() { cache["a"] = "1" }()
 go func() { cache["b"] = "2" }()
@@ -158,7 +158,7 @@ if err := g.Wait(); err != nil {
 }
 ```
 
-Note: `errgroup.SetLimit(n)` for bounded concurrency (Go 1.20+).
+Note: `errgroup.SetLimit(n)` for bounded concurrency (`golang.org/x/sync` v0.1.0+).
 
 ## Context Propagation
 
@@ -288,7 +288,7 @@ func handleRequests(ctx context.Context, requests []Request) {
     wg.Wait()
 }
 
-// GOOD: errgroup.SetLimit for bounded concurrency (Go 1.20+)
+// GOOD: errgroup.SetLimit for bounded concurrency (golang.org/x/sync v0.1.0+)
 func handleRequests(ctx context.Context, requests []Request) error {
     g, ctx := errgroup.WithContext(ctx)
     g.SetLimit(10)
@@ -322,7 +322,7 @@ go func(u *UserKey) {
 
 // GOOD: every goroutine has its own recover guard
 go func(u *UserKey) {
-    defer wg.Done()
+    defer wg.Done() // registered first, so it runs last: after the recovery
     defer func() {
         if r := recover(); r != nil {
             log.ErrorContextf(ctx, "panic in getBatchUser goroutine: %v\n%s",
@@ -340,8 +340,9 @@ go func(u *UserKey) {
 Key rules:
 - Go panics do **not** cross goroutine boundaries. The parent goroutine cannot catch a child goroutine's panic.
 - An unrecovered panic in any goroutine — including library code it calls — terminates the whole process immediately.
-- `recover()` is only effective inside a `defer` function. `defer recover()` alone does nothing useful; it must be `defer func() { recover() }()`.
-- Place the recover defer **before** any other defers to ensure it runs even if another defer panics.
+- `recover()` stops a panic only when the deferred function itself calls it: `defer func() { recover() }()`, or `defer logPanic()` where `logPanic` calls `recover()` in its own body. `defer recover()`, or a helper called from the deferred function, does not stop the panic.
+- Register `defer wg.Done()` (or `defer close(resultCh)`) **before** the recover defer. Deferred calls run last-in, first-out, so the recovery finishes first and only then does the parent continue. In the opposite order the parent can continue while the recovery is still running: it misses the failure that the recovery records (a data race), or the recovery sends on a closed channel and crashes the process.
+- Register cleanup defers (such as `rows.Close()`) **after** the recover defer. They then run before it, so a panic inside them is recovered too. A cleanup registered before the recover defer runs after it, and a panic inside that cleanup crashes the process.
 - Always log the stack trace (`debug.Stack()`) alongside the recovered value for diagnosis.
 
 Red flags:

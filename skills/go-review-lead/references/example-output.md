@@ -6,12 +6,12 @@ A complete review report produced by the go-review-lead orchestrator. Use this a
 ---
 Review Mode
 
-- Review depth: Standard (4 production files, concurrency primitives present but no auth/schema changes)
+- Review depth: Strict (4 production files; two high-risk signals: concurrency primitives and persistence)
 - Compile pre-check: PASS
-- Dispatched skills: go-security-reviewer, go-concurrency-reviewer, go-quality-reviewer, go-logic-reviewer
-- Skipped skills: go-test-reviewer (no _test.go in diff), go-performance-reviewer (no hot-path patterns), go-error-reviewer (no sql.Rows/resp.Body patterns)
-- Scope narrowing: Applied to go-logic-reviewer: skipped Concurrency (go-concurrency-reviewer dispatched), Security (go-security-reviewer dispatched)
-- Triage rationale: diff includes database/sql and go func patterns; no test files or performance-sensitive loops
+- Dispatched skills: go-security-reviewer, go-concurrency-reviewer, go-error-reviewer, go-performance-reviewer, go-quality-reviewer, go-logic-reviewer
+- Skipped skills: go-test-reviewer (no _test.go in diff), go-observability-reviewer (no logging, tracing or metrics code in diff)
+- Scope narrowing: Not applied (Strict)
+- Triage rationale: database/sql import → security, error, performance; go func at store.go:38 → concurrency; the path internal/repo/ confirms error and performance
 
 ---
 Findings
@@ -24,8 +24,8 @@ Findings
 - Principle: N/A (no constitution.md)
 - Category: Concurrency
 - Location: internal/cache/store.go:42
-- Impact: Concurrent HTTP handlers write to unprotected map; will panic under load
-- Evidence: go func at store.go:38 writes to s.items without lock; concurrent read at store.go:57 has no synchronization. go test -race confirms.
+- Impact: Concurrent HTTP handlers write to an unprotected map; under load the process dies with "fatal error: concurrent map writes", which recover cannot stop
+- Evidence: go func at store.go:38 writes to s.items at L42 without lock; concurrent read at store.go:57 has no synchronization. go test -race ./... reports DATA RACE for these two lines.
 - Recommendation: Replace s.items with sync.Map or wrap all accesses with sync.RWMutex
 - Action: must-fix
 
@@ -38,7 +38,7 @@ Findings
 - Category: Security
 - Location: internal/repo/user.go:67
 - Impact: Attacker can execute arbitrary SQL via search parameter
-- Evidence: fmt.Sprintf("SELECT * FROM users WHERE name LIKE '%%%s%%'", name) — name flows from r.URL.Query().Get("q") without sanitization
+- Evidence: fmt.Sprintf("SELECT * FROM users WHERE name LIKE '%%%s%%'", name) — internal/handler/user.go:31 passes r.URL.Query().Get("q") as name, unchecked
 - Recommendation: db.QueryContext(ctx, "SELECT * FROM users WHERE name LIKE ?", "%"+name+"%")
 - Action: must-fix
 
@@ -59,24 +59,28 @@ Findings
 Suppressed Items
 
 [Suppressed] MD5 Usage in Cache Key
-- Reason: go-security-reviewer suppressed: MD5 at cache.go:15 used for non-cryptographic cache key derivation (anti-example: over-cautious crypto on non-password use)
+- Reason: go-security-reviewer suppressed: MD5 at store.go:15 used for non-cryptographic cache key derivation (anti-example: over-cautious crypto on non-password use)
 - Location: internal/cache/store.go:15
 - Residual risk: None — cache key collision is acceptable
 
 ---
 Execution Status
-- Go version: 1.22
-- Skills dispatched: go-security-reviewer, go-concurrency-reviewer, go-quality-reviewer, go-logic-reviewer
-- Per-skill tool runs:
-  - go-security-reviewer: gosec Not available (command: gosec ./...)
-  - go-concurrency-reviewer: go test -race PASS
-  - go-quality-reviewer: golangci-lint PASS
+- Go version: 1.22 (from go.mod)
+- Dispatch validation grep: 0 overrides applied (no overrides needed)
+- Skills dispatched: go-security-reviewer, go-concurrency-reviewer, go-error-reviewer, go-performance-reviewer, go-quality-reviewer, go-logic-reviewer
+- Per-skill grep audit:
+  - go-security-reviewer: Grep pre-scan 2/14 hit, 1 confirmed | gosec Not available (command: gosec ./...)
+  - go-concurrency-reviewer: Grep pre-scan 3/13 hit, 1 confirmed | go test -race FAIL (REV-001)
+  - go-error-reviewer: Grep pre-scan 2/12 hit, 0 confirmed
+  - go-performance-reviewer: Grep pre-scan 1/11 hit, 0 confirmed
+  - go-quality-reviewer: Grep pre-scan 2/8 hit, 1 confirmed | golangci-lint FAIL (cyclop, REV-003)
+  - go-logic-reviewer: Semantic-only (no grep patterns)
 - Excluded (generated): internal/proto/user.pb.go
 
 ---
 Risk Acceptance / SLA
-- High findings: must-fix before merge
-- Medium findings: follow-up within 2 weeks
+- High findings: must-fix before merge (REV-001, REV-002)
+- Medium findings: follow-up within 2 weeks (REV-003)
 - Low findings: discretionary
 
 ---
@@ -89,5 +93,5 @@ Residual Risk / Testing Gaps
 ---
 Summary
 
-2 introduced / 0 pre-existing / 0 uncertain. 2 High / 1 Medium / 0 Low.
+3 introduced / 0 pre-existing / 0 uncertain. 2 High / 1 Medium / 0 Low.
 ```

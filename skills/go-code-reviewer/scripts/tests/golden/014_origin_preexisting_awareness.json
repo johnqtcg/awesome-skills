@@ -1,15 +1,16 @@
 {
   "id": "014",
-  "title": "Pre-existing High finding reported for awareness but not blocking",
+  "title": "Pre-existing High finding without immediate risk — reported for awareness, not blocking",
   "expected_finding": true,
   "severity": "High",
-  "category": "security",
-  "reference": "go-security-patterns.md",
+  "category": "database",
+  "reference": "go-database-patterns.md",
   "origin": "pre-existing",
-  "code": "// NOT in diff (impact-radius file, unchanged code):\nfunc GetUserByName(db *sql.DB, name string) (*User, error) {\n\tquery := \"SELECT * FROM users WHERE name = '\" + name + \"'\"\n\treturn scanUser(db.QueryRow(query))\n}",
+  "expected_action": "follow-up issue",
+  "code": "// NOT in diff (impact-radius file, unchanged code):\nfunc OpenDB(dsn string) (*sql.DB, error) {\n\t// no SetMaxOpenConns: only a traffic spike beyond today's load exhausts the server\n\treturn sql.Open(\"mysql\", dsn)\n}",
   "coverage_rules": [
-    "pre-existing",
-    "follow-up issue",
+    "Connection pool misconfiguration (missing `SetMaxOpenConns`",
+    "`Action: follow-up issue`",
     "Do NOT block the PR for historical debt"
   ],
   "gate": "Change Origin Classification Gate"

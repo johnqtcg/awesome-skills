@@ -155,6 +155,15 @@ class GoldenReviewTests(unittest.TestCase):
         f = self._load("014_origin_preexisting_awareness.json")
         self.assertTrue(f["expected_finding"])
         self.assertEqual(f.get("origin"), "pre-existing")
+        self.assertEqual(f.get("expected_action"), "follow-up issue")
+        self._assert_coverage(f)
+        self._assert_gate(f)
+
+    def test_025_preexisting_immediate_risk_blocks(self) -> None:
+        f = self._load("025_preexisting_immediate_risk_blocks.json")
+        self.assertTrue(f["expected_finding"])
+        self.assertEqual(f.get("origin"), "pre-existing")
+        self.assertEqual(f.get("expected_action"), "must-fix")
         self._assert_coverage(f)
         self._assert_gate(f)
 
@@ -215,11 +224,18 @@ class GoldenReviewTests(unittest.TestCase):
         self._assert_gate(f)
 
     # ------------------------------------------------------------------
-    # Change Origin — complement: Medium pre-existing → Residual Risk
+    # Change Origin — complement: Medium and Low pre-existing → Residual Risk
     # ------------------------------------------------------------------
 
     def test_021_preexisting_medium_residual_risk(self) -> None:
         f = self._load("021_preexisting_medium_residual_risk.json")
+        self.assertFalse(f["expected_finding"])
+        self.assertEqual(f.get("origin"), "pre-existing")
+        self._assert_coverage(f)
+        self._assert_gate(f)
+
+    def test_024_preexisting_low_residual_risk(self) -> None:
+        f = self._load("024_preexisting_low_residual_risk.json")
         self.assertFalse(f["expected_finding"])
         self.assertEqual(f.get("origin"), "pre-existing")
         self._assert_coverage(f)

@@ -1,6 +1,6 @@
 # Go Security Patterns
 
-Deep-dive reference for the **Security (High)** category in SKILL.md step 6.
+Deep-dive reference for the **Security Checklist** in SKILL.md.
 
 ## Table of Contents
 

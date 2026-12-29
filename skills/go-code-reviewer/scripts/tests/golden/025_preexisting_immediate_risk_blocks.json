@@ -1,0 +1,16 @@
+{
+  "id": "025",
+  "title": "Pre-existing SQL injection that user input reaches today — immediate risk, blocks the merge",
+  "expected_finding": true,
+  "severity": "High",
+  "category": "security",
+  "reference": "go-security-patterns.md",
+  "origin": "pre-existing",
+  "expected_action": "must-fix",
+  "code": "// NOT in diff (impact-radius file, unchanged code):\nfunc GetUserByName(db *sql.DB, name string) (*User, error) {\n\tquery := \"SELECT * FROM users WHERE name = '\" + name + \"'\"\n\treturn scanUser(db.QueryRow(query))\n}\n\n// NOT in diff either: the public handler that calls it\nfunc (h *UserHandler) Get(w http.ResponseWriter, r *http.Request) {\n\tuser, err := GetUserByName(h.db, r.URL.Query().Get(\"name\"))\n\twriteUser(w, user, err)\n}",
+  "coverage_rules": [
+    "No (unless High severity with immediate security/data-integrity/crash risk)",
+    "`Action: must-fix` when the risk is immediate"
+  ],
+  "gate": "Change Origin Classification Gate"
+}

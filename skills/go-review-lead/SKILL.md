@@ -1,6 +1,6 @@
 ---
 name: go-review-lead
-description: Orchestrate a comprehensive Go code review by triaging code changes, dispatching vertical review skills (security, concurrency, error, logic, performance, quality, test, observability) as parallel agents, then consolidating results into a unified report. Use for full Go PR review or comprehensive code review. Replaces the monolithic go-code-reviewer with focused parallel analysis.
+description: Orchestrate a comprehensive Go code review by triaging code changes, dispatching vertical review skills (security, concurrency, error, logic, performance, quality, test, observability) as parallel agents, then consolidating results into a unified report. Use for full Go PR review or comprehensive code review. Needs the go-*-reviewer agents; for a quick review, for CI, or where they are not installed, use go-code-reviewer.
 allowed-tools: Read, Grep, Glob, Bash(go build*), Bash(go vet*), Bash(git diff*), Bash(git log*), Agent
 ---
 
@@ -32,6 +32,7 @@ Triage Go code changes and dispatch vertical review skills as parallel agents, t
 
 ## When NOT To Use
 - User explicitly asks for single-dimension review (e.g., "check security only") → dispatch the specific vertical skill directly
+- Quick review, review in CI, or the `go-*-reviewer` agents are not installed → `go-code-reviewer`, where one agent does the whole review
 - Non-Go code review
 
 ## Workflow
@@ -408,7 +409,7 @@ Execution Status
 
 ---
 Risk Acceptance / SLA
-- SLA recommendation by severity: High = must-fix before merge; Medium = follow-up within 2 weeks; Low = discretionary
+- SLA recommendation by severity: High = must-fix before merge, except a `pre-existing` High without immediate security, data-integrity or crash risk = follow-up; Medium = follow-up within 2 weeks; Low = discretionary
 - Optional risk acceptance entries for deferred fixes:
   - Finding ID: REV-NNN
   - Owner: [name]

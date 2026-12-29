@@ -63,8 +63,8 @@ This is a supplement to `SKILL.md`, not a replacement.
 
 ## 11) Change Origin
 - Each finding labeled `introduced` / `pre-existing` / `uncertain`.
-- Pre-existing findings do NOT block merge unless High severity with immediate risk.
-- Pre-existing findings recommend follow-up issue rather than inline fix.
+- Pre-existing findings do NOT block merge and recommend a follow-up issue rather than an inline fix, unless High severity with immediate security/data-integrity/crash risk: such a finding is `must-fix`.
+- Pre-existing Medium and Low issues outside the diff are listed in `Residual Risk / Testing Gaps`, one line each.
 
 ## 12) Baseline Continuity
 - Each finding labeled `new/regressed/unchanged`.

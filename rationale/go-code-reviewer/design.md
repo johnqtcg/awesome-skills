@@ -2,7 +2,7 @@
 title: go-code-reviewer skill design rationale
 owner: awesome-skills maintainers
 status: active
-last_updated: 2026-03-27
+last_updated: 2026-12-29
 applicable_versions: current repository version
 ---
 
@@ -39,14 +39,18 @@ Before looking at the details, it helps to compare the skill with a few common a
 |-----------|--------------------------|-------------------------------------|------------------|
 | Defect-first focus | Strong | Medium | Weak |
 | Risk-calibrated depth | Strong | Weak | Weak |
-| False-positive suppression | Strong | Weak | Medium |
-| Separation of legacy debt from current change | Strong | Weak | Weak |
-| Impact-radius expansion | Strong | Weak | Weak |
+| False-positive suppression | Strong | Medium | Medium |
+| Separation of legacy debt from current change | Strong | Medium | Weak |
+| Impact-radius expansion | Strong | Medium | Weak |
 | Domain knowledge loaded on demand | Strong | Weak | Weak |
 | Actionability of output | Strong | Medium | Weak |
 | Team collaboration friendliness | Strong | Medium | Weak |
 
+The ratings for the generic model take the March 2026 evaluation into account. Without the skill, the model also left the harmless grey-area patterns unreported, separated introduced from pre-existing issues by section in one scenario, and found every planted defect in the multi-file change. What it lacked was a consistent record: a rationale for each suppressed item, an origin label on each finding, and a separate place for known debt.
+
 The skill is not a replacement for `golangci-lint`, `go vet`, or `go test`. It turns their signals, together with code context, project rules, and reviewer judgment, into a review result that is easier for a team to use.
+
+The repository also contains a multi-agent alternative, `go-review-lead`. It decides which review dimensions a change needs, sends them to separate agents that run in parallel, and consolidates their findings into one report. The two skills divide the work, and their descriptions point to each other: a full PR review goes to `go-review-lead`; `go-code-reviewer`, which runs the whole review in one context, is for a quick review, for CI, and for environments where the reviewer agents are not installed. The evaluation behind this document compared the skill only with a model that had no skill. The architecture chapter of the best-practice docs does compare the two designs, on one function with several concurrency bugs: this skill reported 8 of the 13 expected findings, the first multi-agent version still missed several, and the revised one reported all 13. The chapter puts the misses down to attention: when one context holds every checklist, `High` findings crowd out the checks for `Medium` ones. One function does not settle which design gives better reviews in general.
 
 ## 4. Core Design Rationale
 
@@ -61,6 +65,8 @@ That choice comes from two observations:
 
 So the goal is not "say as many things as possible." The goal is "surface the issues most worth fixing."
 
+Project policy has a fixed order of precedence: `constitution.md` first, then `AGENTS.md`, then local package conventions, and finally general Go practice. If `constitution.md` is missing, the review says so and continues with `AGENTS.md` and general Go practice. Every finding also carries a `Principle` field: the `constitution.md` clause it rests on, or `N/A` with a reason.
+
 ### 4.2 Review Mode Is Selected Up Front
 
 Before the actual review starts, `go-code-reviewer` chooses one of three modes: `Lite`, `Standard`, or `Strict`, and requires the result to state both the selected mode and the reason.
@@ -71,9 +77,11 @@ This aligns review depth with risk:
 |------|-------------|----------------|
 | `Lite` | Small, low-risk changes | Quickly surface high-confidence defects without turning a small change into a large process |
 | `Standard` | Most day-to-day PRs | Balance depth, speed, and review cost |
-| `Strict` | Security, concurrency, public API, or broad refactors | Expand impact radius and demand stronger verification and reporting |
+| `Strict` | Any one high-risk signal: security, concurrency, HTTP/API contracts, persistence or schema, exported signatures, or a broad refactor | Expand impact radius and demand stronger verification and reporting |
 
 Without this step, review tends to fail in two opposite ways: simple changes get over-reviewed, while risky changes receive only a surface pass. Mode selection solves the basic question of where review effort should go.
+
+`Standard` is the default. The mode also sets the minimum set of tools and tests to run and the soft target for the number of findings (see 4.14). The tool and test minimums are written in one place only, so that the workflow steps cannot drift away from them.
 
 ### 4.3 Execution Integrity Is the First Gate
 
@@ -84,6 +92,8 @@ This sounds simple, but it is foundational. A common review failure is not incor
 - `go test` was not run, but the review sounds as if test health is known.
 - `go test -race` was not run, but the review implies concurrency safety has been checked.
 - No linter environment is available, but the review reads as if lint has effectively passed.
+
+The gate therefore prescribes what the report says. If `go test` or `go test -race` did not run, the report states `Not run in this environment`, gives the reason, and lists the exact commands to run. `go vet` and `staticcheck` count as covered by `golangci-lint` only when the project's config enables them explicitly; otherwise the reviewer runs them directly. The skill's `allowed-tools` lists the verification commands that the workflow names, so that the instructions and the allowlist agree.
 
 This gate matters because it:
 
@@ -99,25 +109,27 @@ The second Mandatory Review Gate is the Baseline Comparison Gate. When prior rev
 
 This rule is easy to overlook because many reviews answer only one question: "is there a problem here?" But teams usually need two more answers:
 
-- Is this issue newly introduced, or did it already exist?
+- Has an earlier review already reported this issue, or is it being reported for the first time?
 - Compared with the previous review state, is the code getting better, getting worse, or staying the same?
 
 Baseline comparison increases the information value of the review:
 
-- `new` means the issue is introduced by the current change.
+- `new` means the earlier review record does not contain the issue. It does not mean that the current change introduced it; the origin label answers that question (see 4.12).
 - `regressed` means something that used to be fixed or controlled has come back.
 - `unchanged` means a known issue still exists, but its status has not changed.
 - `resolved` helps the team confirm that previously known issues have actually been removed.
+
+For example, the skill's sample report contains a SQL injection in code that the change did not touch, so its origin is `pre-existing`. No earlier review had reported it, so its baseline is `new`.
 
 The point is not to make the output more complex. The point is to place a review back into the project's ongoing history instead of treating every review as an isolated snapshot.
 
 ### 4.5 False-Positive Suppression Is a Mandatory Gate
 
-The third Mandatory Review Gate is the False-Positive Suppression Gate. Before reporting a finding, the reviewer must check whether the risk is already blocked by an upstream guard, middleware, constrained input path, or runtime guarantee.
+The third Mandatory Review Gate is the False-Positive Suppression Gate. Before reporting a finding, the reviewer must check whether the risk is already blocked by an upstream guard, middleware, an input path that users do not control, or a runtime guarantee.
 
 This is one of the skill's most important design choices, because it directly determines whether the result has signal.
 
-The evaluation report makes this concrete: across four subtle scenarios, the with-skill false-positive rate was `0/19`, while without-skill was about `5/32`, and signal-to-noise improved from `53%` to `89%`. So the value is not just "better structure." It is **finding the same real problems while reporting far fewer unnecessary ones**.
+The March 2026 evaluation makes this concrete: across four subtle scenarios, each run once with the skill and once without it, the with-skill false-positive rate was `0/19`, while without-skill was about `5/32`, and signal-to-noise improved from `53%` to `89%`. Both configurations found all 17 real defects. So the value is not just "better structure." It is **finding the same real problems while reporting far fewer unnecessary ones**.
 
 This design addresses two common failures:
 
@@ -128,7 +140,7 @@ That is why the skill requires more than suppression. It requires suppressed ite
 
 ### 4.6 There Is a Risk Acceptance and SLA Gate
 
-The fourth Mandatory Review Gate establishes that every unresolved finding must carry a recommended resolution timeline (SLA), and — when an immediate fix is not chosen — a structured risk acceptance entry.
+The fourth Mandatory Review Gate establishes that every unresolved finding must carry a recommended resolution timeline (SLA). When an immediate fix is not chosen, the report can add a structured risk acceptance entry; in `Strict` mode, every deferred finding needs one.
 
 This gate addresses a practical gap in most code review workflows: a finding lands in a comment thread, the author acknowledges it, and then nothing is explicitly recorded about when it will be resolved or who is accountable. The issue slowly disappears from visibility.
 
@@ -144,11 +156,11 @@ The risk acceptance entry — with fields for owner, justification, compensating
 - attributed to a named owner,
 - given a review date, so the open issue cannot remain open indefinitely.
 
-Without this gate, "we'll fix it later" is a verbal acknowledgment that leaves no trace in the review record. With it, the same decision becomes a tracked team obligation that can be followed up on.
+Without this gate, "we'll fix it later" is a verbal acknowledgment that leaves no trace in the review record. With it, the same decision has a place in the review record, with an owner and a review date that the team can follow up on.
 
 ### 4.7 Anti-examples Are Compiled and Maintained
 
-`go-code-reviewer` includes a curated list of explicit anti-examples in its Evidence Rules section: patterns that commonly appear risky during review but, on closer inspection, should not be reported. This list is checked before any finding is promoted to the output.
+`go-code-reviewer` keeps a curated list of explicit anti-examples in `references/go-review-anti-examples.md`: patterns that commonly appear risky during review but, on closer inspection, should not be reported. The list is loaded for every review and checked before any finding is promoted to the output.
 
 The need for explicit anti-examples comes from a specific failure mode: reviewers — including models — can correctly identify a pattern as theoretically risky while missing the contextual signals that make it safe in practice. For example:
 
@@ -161,7 +173,9 @@ None of these are false positives because the reviewer failed to understand Go. 
 
 By compiling these patterns explicitly, the skill creates a shared calibration point across reviewers. A reviewer does not need to re-derive from first principles why `json.Marshal` error suppression on a statically-known struct is acceptable, or why `errors.Is` is not required when the sentinel and the caller live in the same package. The anti-examples encode that institutional knowledge directly.
 
-This is also why the list grows over time: each entry represents a class of false alarm that real reviews produced, evaluated, and agreed should be filtered. It is not a static checklist but a living record of lessons from actual use.
+A matching category is not enough to suppress a finding. Each anti-example states a precondition, and the reviewer must quote the code that satisfies it; without that evidence, the finding has to be reported. This rule comes from a real review recorded in the iteration chapter of the best-practice docs. The review missed two unwrapped errors. When asked why, the model said it had applied an anti-example, although nothing in the code wrapped those errors. The rule was added after the March 2026 evaluation, so the false-positive figures in 4.5 do not measure it.
+
+Some entries also explain why the suggestion itself would do harm. For example, the entry on struct field alignment covers structs that are serialized as API responses: reordering their fields changes the JSON output order, which is a breaking change, not a performance win.
 
 ### 4.8 There Is a Go Version Gate
 
@@ -172,6 +186,8 @@ This prevents a common failure mode: good advice applied to the wrong project. F
 - Recommending `slog` to a Go 1.20 project is not actionable.
 - Recommending typed atomics to a pre-1.19 project is not actionable.
 - Expecting newer syntax or standard library packages in an older codebase only creates noise.
+
+When `go.mod` cannot be read, the review records `Go version: unknown` and states the minimum Go version next to each version-specific recommendation.
 
 The point is not to show how many modern features the reviewer knows. The point is to make sure the recommendations can actually be used in the current project.
 
@@ -185,7 +201,9 @@ This rule:
 
 - keeps attention on the real source files,
 - prevents wasted effort in noisy generated artifacts,
-- makes it clear when the correct target is the generator config or template instead.
+- keeps the exclusion visible, because each excluded file is listed in Execution Status.
+
+The generator config or template is reviewed only when the user asks for it.
 
 ### 4.10 Reference Files Must Be Loaded by Trigger
 
@@ -197,11 +215,13 @@ This is not a soft suggestion. It is a hard requirement. The reason is that many
 - In concurrent code, they may fixate on mutexes and miss goroutine lifecycle, cancellation paths, or error aggregation.
 - In tests, they may check only for the existence of tests and miss boundary cases, failure paths, or incomplete assertions.
 
-`Eval 7` in the evaluation report is a strong example. With reference loading, the skill correctly suppressed `err == sql.ErrNoRows` in a grey-area case while still catching the real gRPC / database issues. Without the skill, the review added four noisy findings.
+Two files do not wait for a domain trigger: the anti-examples are loaded for every review, and `pr-review-quick-checklist.md` for every PR or diff. The report lists the references that were loaded. `references/example-output.md` is not part of this gate. It is read only when the report format needs checking, so a low-frequency example does not take up space in `SKILL.md`.
+
+`Eval 7` in the March 2026 evaluation used gRPC and database code. The reviews with and without the skill both found all five planted defects, so the difference was in noise: 8 findings and no noise with the skill, and 12 findings, 4 of them noise, without it. In the same scenario the skill suppressed the comparison `err == sql.ErrNoRows`, although its references ask for the opposite: a sentinel error from another package must be compared with `errors.Is`, because it might be wrapped. That part of the result is therefore not evidence for reference loading.
 
 ### 4.11 It Expands Impact Radius but Still Enforces Boundaries
 
-In diff review, the skill does not look only at the patch itself. It also traces implementors, cross-package callers, struct construction sites, and usage sites, and adds them to the review scope. This is one of its strongest capabilities.
+In diff review, the skill does not look only at the patch itself. It also traces implementors, cross-package callers, struct construction sites, and usage sites, and adds them to the review scope.
 
 At the same time, it enforces a Diff-boundary rule: for impact-radius files that are not in the diff, review only the functions and code paths affected by the current change. Do not turn the entire file into an opportunistic audit of unrelated legacy issues.
 
@@ -212,22 +232,24 @@ These two design choices only work when paired:
 | Impact-radius expansion | Prevents missing cascading effects from interface, signature, or struct-field changes |
 | Diff-boundary limit | Prevents reviewers from surfacing every old problem in a nearby file and flooding the result with noise |
 
-That is exactly why the skill stands out in `Eval 8`: with-skill output becomes "4 issues to fix + 4 recorded legacy risks," while without-skill becomes "10 issues mixed together." The first is easier to act on and easier for a team to reason about.
+Legacy defects found along those code paths are handled by severity. A `High` one is reported as a finding; its action is `follow-up issue`, or `must-fix` if its security, data-integrity, or crash risk is immediate. A `Medium` or `Low` one gets one line in `Residual Risk / Testing Gaps`, so that no confirmed problem is dropped.
+
+`Eval 8` in the March 2026 evaluation tested an interface change that affected an implementation and a caller. The reviews with and without the skill both found all the planted defects. The difference was in how the result was organized: "4 issues to fix + 4 known debt recorded" with the skill, and "10 issues, mixed together" without it. The evaluation report attributes this to merging findings, origin classification, and Residual Risk, which the next sections describe. The first form is easier to act on and easier for a team to reason about.
 
 ### 4.12 It Distinguishes `introduced`, `pre-existing`, and `uncertain`
 
-The Change Origin Classification Gate requires every finding to carry an origin:
+The Change Origin Classification Gate requires every finding to carry an origin. The reviewer first looks at where the finding sits in the diff, and uses `git blame` or file history when in doubt:
 
 - `introduced`: caused or modified by the current change
 - `pre-existing`: already present before the current change
-- `uncertain`: not enough evidence to classify confidently yet
+- `uncertain`: not enough evidence to classify confidently yet, for example in a review without a diff
 
 This is one of the most team-aware parts of the skill. It addresses a central fairness problem: **developers should not be blocked by debt they did not introduce, but high-risk legacy issues also should not disappear just because they are not new.**
 
 So the skill does not treat this as a binary:
 
 - `introduced` issues usually block merge or require explicit risk acceptance.
-- `pre-existing` issues are normally visible but not merge-blocking, and should be tracked separately.
+- `pre-existing` issues are normally visible but not merge-blocking, and should be tracked separately. The exception is a `High` issue with an immediate security, data-integrity, or crash risk.
 - `uncertain` issues are treated as `introduced` by default, while still allowing reclassification with evidence such as `git blame`.
 
 This is a very practical design choice. It protects authors, preserves fairness, and still keeps the repository's health visible.
@@ -241,11 +263,11 @@ This solves a real problem: what should happen to information that matters but s
 - lower-priority issues moved out by the volume cap,
 - medium/low-risk historical issues outside the diff,
 - verification gaps and missing test coverage,
-- risk signals that deserve attention even when evidence is not complete enough for a main finding.
+- parts of the change whose risk could not be assessed, for example because test fixtures are missing.
 
 The value is simple: **it keeps Findings focused without letting already-validated risk quietly disappear.**
 
-The four Residual Risk items in `Eval 8` show why this matters. They turn the review result from "merge blockers only" into "merge blockers + debt ledger + verification gaps," which is much closer to what real teams need.
+The four Residual Risk items in `Eval 8` show why this matters. All four are `Medium` issues that existed before the change. Recording them turns the review result from "merge blockers only" into "merge blockers + a record of known debt," which is much closer to what real teams need.
 
 ### 4.14 Severity Tiers and a Volume Cap Are Necessary
 
@@ -264,6 +286,10 @@ This strategy has three benefits:
 - findings remain in a workable size range,
 - repeated conceptual issues can be merged instead of explained five times in five different places.
 
+The tiers follow the severity rubric. `High` means functional breakage, data loss, a security risk, a race or deadlock, or production instability. `Medium` means a maintainability or reliability risk without immediate failure. `Low` means a clarity, readability, or non-critical consistency problem.
+
+The cap itself is a soft target that depends on the mode: 5 findings in `Lite`, 10 in `Standard`, and 15 in `Strict`. The evaluation chapter of the best-practice docs records why `High` findings are exempt from it: with an earlier hard cap of 10 findings, a review in `Eval 6` missed a nil map panic.
+
 ### 4.15 Strict Output Format
 
 The required output format is detailed: Review Mode, Findings, Suppressed Items, Execution Status, Risk Acceptance / SLA, Open Questions, Residual Risk / Testing Gaps, and Summary.
@@ -277,7 +303,15 @@ This is not formality for its own sake. It lets one review result serve several 
 
 Without fixed sections, review quality becomes too dependent on individual reviewer writing style.
 
-The strict format also extends to the No-Finding Case. When no actionable issues are discovered, the review must still produce a Review Mode declaration, Execution Status, and baseline summary. This is deliberate: a review that goes silent when nothing is found is not auditable. A structured minimal output — matching the form of any other review result — documents that the code was examined, the standard was applied, and nothing warranting a finding was observed.
+The strict format also extends to the No-Finding Case. When no actionable issues are discovered, the review must say `No actionable findings found.` and still produce a Review Mode declaration, Execution Status, the baseline status, and the residual risks or testing gaps. This is deliberate: a review that goes silent when nothing is found is not auditable. A structured minimal output — matching the form of any other review result — documents that the code was examined, the standard was applied, and nothing warranting a finding was observed.
+
+### 4.16 The Full Checklist Is Run Even After High Findings
+
+The skill requires every applicable checklist category to be run no matter how many `High` findings have already turned up, and the scan has to be finished before findings are consolidated.
+
+This rule also comes from a real review recorded in the iteration chapter of the best-practice docs. A concurrent function contained four `High` defects, and the review skipped the Performance category, although the checklist already listed the item it missed: a slice without pre-allocated capacity. The same records led to new checklist items, such as a goroutine without `recover`, an unbounded number of goroutines, and a missing nil check on the elements of a pointer slice (`[]*T`).
+
+The rule reduces such omissions but does not rule them out. When the recorded cases were run again after the changes, two of the three misses attributed to the model not carrying out a listed check were fixed. The architecture chapter describes a review of the same function that still missed the slice although the rule was already in the skill. It attributes such misses to holding every checklist in one context, which a rule can mitigate but not remove, and gives this as the reason for the multi-agent design (see section 3).
 
 ## 5. Problems This Design Addresses
 
@@ -287,18 +321,19 @@ Cross-referencing `SKILL.md` and the evaluation report, the skill is mainly solv
 |---------|----------------------|------------------|
 | Review depth mismatch | `Lite / Standard / Strict` mode selection | Small changes are not over-reviewed, and risky changes are not under-reviewed |
 | Weak link between evidence and conclusion | Execution Integrity Gate | Unverified claims are not written as though they were verified |
-| No time dimension in review judgment | Baseline Comparison Gate | Teams can distinguish newly introduced issues from regressions, ongoing issues, and resolved ones |
+| No time dimension in review judgment | Baseline Comparison Gate | Teams can distinguish issues reported for the first time from regressions, ongoing issues, and resolved ones |
 | Too many false positives | False-Positive Suppression Gate + Suppressed Items | Keeps signal-to-noise high and makes filtering visible |
-| Deferred issues with no ownership or timeline | Risk Acceptance and SLA Gate | Every open finding carries a committed deadline; deferrals are recorded, attributed, and given a review date |
-| Theoretically risky patterns that are safe in context | Anti-examples list in Evidence Rules | Calibration is shared and cumulative; reviewers do not re-derive from first principles why known-safe patterns should not be reported |
+| Deferred issues with no ownership or timeline | Risk Acceptance and SLA Gate | Every open finding carries a recommended deadline; a deferral can be recorded with an owner, a justification, and a review date, and must be recorded in `Strict` mode |
+| Theoretically risky patterns that are safe in context | Anti-examples list loaded for every review, with quoted code evidence for each suppression | Calibration is shared; a known-safe pattern is filtered only when the code meets its precondition |
 | Recommendations that do not fit the project version | Go Version Gate | Avoids advice the current project cannot adopt |
 | Generated files distracting the review | Generated Code Exclusion Gate | Keeps attention on code that should actually be changed |
 | Weak domain judgment | Reference Loading Gate | Brings in the right review frame for concurrency, security, DB, HTTP, and tests |
 | Looking only at changed lines and missing side effects | Impact-radius expansion | Catches ripple effects from interface, signature, and struct changes |
 | Legacy debt blocking the current PR | Origin classification + Residual Risk | Keeps historical issues visible without assigning them all to the current author |
+| Remaining checks skipped once serious defects are found | Full checklist scan before findings are consolidated | Lower-severity issues in other categories are still looked for |
 | Overlong but non-actionable review output | Severity tiers, volume cap, structured output | Keeps the result focused and easier for teams to work with |
 
-The evaluation data supports this clearly: across four subtle scenarios, with-skill false-positive rate was `0/19`, while without-skill was about `5/32`; signal-to-noise improved from `53%` to `89%`; and only with-skill consistently produced structured `Residual Risk`. So the value is not "finding more bugs." It is **producing review results that are more precise, more stable, and more usable by a team without missing the high-risk issues.**
+The March 2026 evaluation supports this for the version it measured: across four subtle scenarios, with-skill false-positive rate was `0/19`, while without-skill was about `5/32`; signal-to-noise improved from `53%` to `89%`; and only with-skill produced structured `Residual Risk`. Both configurations found all 17 real defects, so the value is not "finding more bugs." It is **producing review results that are more precise, more consistent in form, and more usable by a team without missing the high-risk issues.**
 
 ## 6. Key Highlights
 
@@ -326,7 +361,7 @@ Many review systems emphasize strictness but end up mixing historical debt with 
 - `pre-existing` issues remain visible but do not normally block merge,
 - `uncertain` issues are handled conservatively first and can later be reclassified with evidence.
 
-The Risk Acceptance and SLA Gate reinforces this further. When a finding cannot be fixed immediately, the gate requires an explicit decision — not a verbal acknowledgment that disappears into the comment thread, but a recorded entry with an owner, a justification, and a review date. This keeps the team's obligations visible and time-bounded.
+The Risk Acceptance and SLA Gate reinforces this further. An `introduced` finding that is not fixed before merge has to be accepted explicitly, and the gate provides a recorded entry for that decision, with an owner, a justification, and a review date. The entry is optional in `Lite` and `Standard`, and required in `Strict` when a fix is deferred. This keeps the team's obligations visible and time-bounded.
 
 This keeps quality standards high without dumping the entire repository's history onto the current author.
 
@@ -334,13 +369,13 @@ This keeps quality standards high without dumping the entire repository's histor
 
 Many review tools never explain whether an unreported concern was intentionally examined and dismissed or simply overlooked. `go-code-reviewer` makes that distinction visible through `Suppressed Items`.
 
-The Anti-examples list in the Evidence Rules section deepens this further: it explicitly records patterns that, by accumulated experience, should never be reported. This means both layers of suppression are visible — the per-instance `Suppressed Items` for context-specific decisions, and the Anti-examples list for class-level calibration shared across all reviews.
+The Anti-examples list deepens this further: it explicitly records patterns that should not be reported once a stated precondition is met, and the reviewer has to quote the code that meets it. This means both layers of suppression are visible — the per-instance `Suppressed Items` for context-specific decisions, and the Anti-examples list for class-level calibration shared across all reviews.
 
 That matters because it improves interpretability. The team learns not only what was reported, but also why some suspicious-looking patterns were intentionally not reported.
 
 ### 6.5 Its Advantage Grows in Complex Scenarios
 
-The evaluation results are clear: in textbook scenarios, the skill and generic Claude have the same defect-detection power, and the gain is mostly process quality. In subtle scenarios, the gap becomes much larger.
+In the March 2026 evaluation, the skill and generic Claude found the same defects: all 22 in the textbook scenarios and all 17 in the subtle ones. In textbook scenarios, the gain is mostly process quality. In subtle scenarios, the gap in signal-to-noise becomes much larger.
 
 This is especially true in:
 
@@ -349,14 +384,18 @@ This is especially true in:
 
 That tells us the skill is not meant to replace Go fundamentals. It is meant to provide a steadier frame in the review situations that are easiest to distort.
 
+The evaluation has limits. It ran each scenario once per configuration, and it measured the version of that month. The evidence rule for suppression (4.7) and the full-checklist rule (4.16) were added later. The skill's regression tests check the text of its files, not how a model behaves when it follows them. The skill also costs more: the report estimates an average of 28,800 tokens per review with the skill and 4,081 without it, not counting the base context of a real session.
+
 ## 7. When to Use It — and When Not To
 
 | Scenario | Suitable | Reason |
 |----------|----------|--------|
-| Reviewing a Go PR, diff, or a set of changed files | Yes | This is where mode selection, boundary control, origin classification, and structured output create the most value |
+| A quick review of a Go PR, diff, or a set of changed files | Yes | One agent covers every review dimension, with mode selection, boundary control, origin classification, and structured output |
+| A review in CI, or where the `go-*-reviewer` agents are not installed | Yes | The skill needs no other agents, so it can also review a full PR there |
 | Checking whether code follows repository policy | Yes | The skill prioritizes `constitution.md`, then `AGENTS.md` |
-| Changes involving concurrency, security, database code, HTTP, or public interfaces | Especially yes | Reference loading and impact-radius expansion materially improve review quality |
-| Wanting only a quick subjective opinion | Not really | That is not what the skill is designed to provide |
+| Security, concurrency, HTTP/API contract, persistence or schema, and exported-signature changes | Yes, in `Strict` mode | Each of these is a high-risk signal that selects this mode; the matching references are loaded whenever the code hits their triggers |
+| Wanting only a quick subjective opinion | Not really | Even a quick review with this skill goes through the gates and needs evidence for each finding |
+| A full PR review outside CI, where the `go-*-reviewer` agents are installed | No, use `go-review-lead` | `go-code-reviewer` runs the whole review in one context; `go-review-lead` (see section 3) sends the review dimensions to parallel agents (installation: `outputexample/go-review-lead/README.md`) |
 | The task is writing code, debugging, or adding tests | No | Those belong to other skills or workflows, not review |
 
 ## 8. Conclusion
@@ -369,9 +408,11 @@ From a design perspective, the skill is a strong example of production-grade rev
 
 This document should be updated when:
 
-- the review modes, gates, workflow, or output format in `skills/go-code-reviewer/SKILL.md` changes,
-- the checks, triggers, or domain guidance in `skills/go-code-reviewer/references/*.md` change,
-- key data in `evaluate/go-code-reviewer-skill-eval-report.md` that supports the claims here changes,
+- the review modes, gates, reference triggers, workflow, or output format in `skills/go-code-reviewer/SKILL.md` changes,
+- the checks or domain guidance in `skills/go-code-reviewer/references/*.md` change,
+- the division of work between `go-code-reviewer` and `go-review-lead` changes in either `SKILL.md`,
+- the cases or figures cited here from `bestpractice/Architecture.md`, `bestpractice/Evaluation.md`, or `bestpractice/Iteration.md` change,
+- key data in `evaluate/go-code-reviewer-skill-eval-report.md` or `evaluate/go-code-reviewer-skill-eval-report.zh-CN.md` that supports the claims here changes,
 - the project's team conventions for review rules, SLA, Residual Risk, or origin classification change.
 
 Review quarterly; review immediately if the `go-code-reviewer` skill undergoes substantial refactoring.
@@ -380,6 +421,7 @@ Review quarterly; review immediately if the `go-code-reviewer` skill undergoes s
 
 - `skills/go-code-reviewer/SKILL.md`
 - `skills/go-code-reviewer/references/pr-review-quick-checklist.md`
+- `skills/go-code-reviewer/references/go-review-anti-examples.md`
 - `skills/go-code-reviewer/references/go-security-patterns.md`
 - `skills/go-code-reviewer/references/go-concurrency-patterns.md`
 - `skills/go-code-reviewer/references/go-error-and-quality.md`
@@ -388,4 +430,11 @@ Review quarterly; review immediately if the `go-code-reviewer` skill undergoes s
 - `skills/go-code-reviewer/references/go-database-patterns.md`
 - `skills/go-code-reviewer/references/go-performance-patterns.md`
 - `skills/go-code-reviewer/references/go-modern-practices.md`
+- `skills/go-code-reviewer/references/example-output.md`
+- `skills/go-review-lead/SKILL.md`
+- `outputexample/go-review-lead/README.md`
+- `bestpractice/Architecture.md`
+- `bestpractice/Iteration.md`
+- `bestpractice/Evaluation.md`
 - `evaluate/go-code-reviewer-skill-eval-report.md`
+- `evaluate/go-code-reviewer-skill-eval-report.zh-CN.md`

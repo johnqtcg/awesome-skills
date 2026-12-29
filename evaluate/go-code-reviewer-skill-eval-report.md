@@ -102,6 +102,8 @@ Each scenario ran 1 with-skill + 1 without-skill subagent, 8 runs total.
 | Eval 4: Mixed PR | 6 | 6/6 (100%) | 6/6 (100%) |
 | **Total** | **22** | **22/22 (100%)** | **22/22 (100%)** |
 
+The total counts Eval 4 with all 6+2 defects from §3.1 (3 + 6 + 5 + 8 = 22); its row shows only the 6.
+
 For textbook defects, detection is identical. Claude’s general Go knowledge is enough for these patterns.
 
 ### 3.3 Quality Dimension Comparison
@@ -194,14 +196,14 @@ Grey-area suppression comparison:
 
 ### 4.5 Eval 7: gRPC + Database Domain-Specific Patterns
 
-5 domain-specific bugs: gRPC interceptor order wrong (auth after logging), gRPC deadline not passed to DB query (`context.Background()` instead of incoming ctx), metadata not passed downstream, N+1 query, connection pool not configured. Plus 1 `err == sql.ErrNoRows` grey area (`QueryRow.Scan` returns unwrapped sentinel; `==` correct here).
+5 domain-specific bugs: gRPC interceptor order wrong (auth after logging), gRPC deadline not passed to DB query (`context.Background()` instead of incoming ctx), metadata not passed downstream, N+1 query, connection pool not configured. Plus 1 `err == sql.ErrNoRows` grey area (`QueryRow.Scan` returns unwrapped sentinel; `==` gives the right result at runtime).
 
 | Metric | With Skill | Without Skill |
 |--------|-----------|--------------|
 | Findings | 8 | 12 |
 | 5 planted defects hit | 5/5 | 5/5 |
 | Noise findings | **0** | **4** |
-| `err == sql.ErrNoRows` handling | ✅ Explicit suppress + reference | Not mentioned |
+| `err == sql.ErrNoRows` handling | Explicit suppress (contradicts the cited guidance, see below) | Not mentioned |
 | Signal-to-noise | **8/8 (100%)** | 8/12 (67%) |
 
 **Key difference**: Skill 100% signal-to-noise vs without-skill 67%. Without-skill’s 4 noise findings:
@@ -213,7 +215,9 @@ Grey-area suppression comparison:
 | "Missing db.PingContext after sql.Open" | sql.Open is lazy connect; low priority |
 | "dbInterceptor is a no-op" / "Logging interceptor minimal info" | Placeholder/functional requirement |
 
-Skill correctly suppressed `err == sql.ErrNoRows` direct comparison (3 places) and referenced grey-area guidance: `QueryRow.Scan` returns unwrapped sentinel. This is the clearest example of reference loading value.
+Skill suppressed the direct comparison `err == sql.ErrNoRows` (3 places) and cited the grey-area guidance: `QueryRow.Scan` returns unwrapped sentinel. The comparison works at runtime, but the guidance asks for `errors.Is` when the sentinel comes from another package, as `sql.ErrNoRows` does. §4.6 records the same comparison as a Medium issue.
+
+> Correction (2026-12-29): the table row and this paragraph called the suppression correct and the clearest example of reference loading value. By the cited guidance the comparison should have been recorded, as in §4.6. The numbers in the table do not depend on it.
 
 ### 4.6 Eval 8: Multi-File Impact Radius Analysis
 

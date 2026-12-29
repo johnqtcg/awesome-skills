@@ -30,7 +30,7 @@ This skill does NOT cover: security, concurrency correctness, code style, test q
 ## Mandatory Gates
 
 ### 1) Go Version Gate
-Read `go.mod`. Key: `strings.Clone` (1.20+), `slices.Clone` (1.21+).
+Read `go.mod`. Key: `strings.Clone` (1.18+), `slices.Clone` (1.21+).
 
 ### 2) Anti-Example Suppression Gate
 MUST quote specific evidence. Category match alone insufficient.
@@ -88,7 +88,7 @@ All Medium severity unless marked (Low).
 | 4 | **Missing connection pool config** | Missing `SetMaxOpenConns`, `SetMaxIdleConns`, `SetConnMaxLifetime` — connection exhaustion risk | `SetMaxOpenConns\|SetMaxIdleConns\|SetConnMaxLifetime\|sql\.Open\|pgx\.Connect` |
 | 5 | **Missing sync.Pool** | Hot-path allocations without pooling; pool without Reset before Put — quantify allocation frequency | `sync\.Pool` |
 | 6 | **Struct memory alignment** | Fields poorly ordered → `fieldalignment` tool — quantify savings in bytes per instance | Semantic-Only (struct field alignment requires counting fields and sizes) |
-| 7 | **Substring memory retention** | Large string sliced, small substring retains backing array → `strings.Clone` (Go 1.20+) | `strings\.Clone\|[:]\w*\]` (substring retention — semantic confirmation required) |
+| 7 | **Substring memory retention** | Large string sliced, small substring retains backing array → `strings.Clone` (Go 1.18+) | `strings\.Clone\|[:]\w*\]` (substring retention — semantic confirmation required) |
 | 8 | **Oversized lock scope** | Mutex where `atomic` suffices; critical section includes non-critical I/O — quantify contention | `sync\.Mutex\|sync\.RWMutex\|\.Lock\(\)` (compound: check if lock held across I/O) |
 | 9 | **Missing sharded lock** (Low) | Single mutex on high-contention data → sharded locks — only for proven bottleneck | Semantic-Only (sharded lock pattern requires understanding contention — rarely applicable) |
 | 10 | **Missing buffered I/O** | Frequent small reads/writes without `bufio` — "5-50x syscall reduction" | `os\.Open\|os\.Create\|os\.Write\|os\.Read\|net\.Conn` (compound: AND NOT `bufio\.`) |

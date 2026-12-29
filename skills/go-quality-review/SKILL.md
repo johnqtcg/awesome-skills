@@ -35,8 +35,8 @@ Read `go.mod` for `go` directive. Do NOT recommend features above project versio
 | Generics | 1.18 |
 | Typed atomics (`atomic.Int64`, `atomic.Bool`) | 1.19 |
 | `slog`, `slices`/`maps` packages, `min`/`max` builtins, `sync.OnceValue`/`OnceFunc` | 1.21 |
-| Range-over-func, enhanced loop variable semantics | 1.22 |
-| `iter.Seq`, `unique` package | 1.23 |
+| Range-over-int, enhanced loop variable semantics | 1.22 |
+| Range-over-func, `iter.Seq`, `unique` package | 1.23 |
 
 ### 2) Anti-Example Suppression Gate
 MUST quote specific code evidence. Category match alone insufficient.

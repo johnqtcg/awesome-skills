@@ -1,6 +1,6 @@
 # Go Modern Practices
 
-Deep-dive reference for the **Modern Go & Best Practices (Medium)** category in SKILL.md step 5.
+Deep-dive reference for the **Quality Checklist** in SKILL.md (modern Go features).
 
 ## Generics vs Interface Decision Matrix
 
@@ -82,7 +82,7 @@ import (
     "maps"
 )
 
-// slices.Sort, slices.Contains, maps.Keys, etc.
+// slices.Sort, slices.Contains, maps.Clone, etc.
 slices.Sort(items) // sorts in place; use slices.SortFunc for custom ordering
 ```
 
@@ -328,7 +328,7 @@ Selection principles:
 - **Size buffers based on measured needs**, not guesses
 - **Buffered channels are NOT queues** — for persistent work queues, use a proper queue
 
-## strings.Clone (Go 1.20+)
+## strings.Clone (Go 1.18+)
 
 Prevents large parent string from being retained in memory by a small substring:
 
@@ -520,7 +520,7 @@ copy(dst, src)
 // GOOD
 dst := slices.Clone(src)
 mcopy := maps.Clone(original)
-keys := slices.Collect(maps.Keys(m))
+keys := slices.Collect(maps.Keys(m)) // both functions need Go 1.23+
 ```
 
 ## min/max Builtins (Go 1.21+)

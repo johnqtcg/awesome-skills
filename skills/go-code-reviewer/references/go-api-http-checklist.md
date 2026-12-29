@@ -1,6 +1,6 @@
 # Go API & HTTP Checklist
 
-Deep-dive reference for the **API & HTTP (High)** category in SKILL.md step 5.
+Deep-dive reference for the **API & HTTP (High)** category in SKILL.md step 6.
 
 ## Request/Response Body Handling
 

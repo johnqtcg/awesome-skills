@@ -2,7 +2,7 @@
 title: go-code-reviewer skill 设计解析
 owner: awesome-skills maintainers
 status: active
-last_updated: 2026-03-27
+last_updated: 2026-12-29
 applicable_versions: current repository version
 ---
 
@@ -16,7 +16,7 @@ applicable_versions: current repository version
 
 ## 2. 背景与问题
 
-这个 skill 要解决的问题是：很多 review 要么太浅，要么太散，要么把历史债务和当前改动混在一起。
+这个 skill 要解决的问题是：很多 review 要么太浅，要么噪音太多，要么把历史债务和当前改动混在一起。
 
 在没有明确审查框架时，常见问题通常集中在 6 类：
 
@@ -29,7 +29,7 @@ applicable_versions: current repository version
 | 审查深度和风险不匹配 | 小改动被过度审查，高风险改动反而审得不够深 |
 | 输出不成体系 | 只有零散评论，没有严重性、证据、建议动作和后续时限 |
 
-`go-code-reviewer` 的设计逻辑，就是把这些常见失真点拆成明确步骤：先校准审查模式，再限定边界，再收集证据，再给出有分级、有来源、有处理建议的结果。
+`go-code-reviewer` 的设计逻辑，就是用明确的步骤逐一应对这些问题：先校准审查模式，再限定边界，再收集证据，再给出有分级、有来源、有处理建议的结果。
 
 ## 3. 与常见替代方案的对比
 
@@ -39,14 +39,18 @@ applicable_versions: current repository version
 |------|--------------------------|------------------------|------------------|
 | 缺陷优先 | 强 | 中 | 弱 |
 | 审查深度按风险调节 | 强 | 弱 | 弱 |
-| 误报抑制 | 强 | 弱 | 中 |
-| 历史债务与当前改动区分 | 强 | 弱 | 弱 |
-| 差异影响范围扩展 | 强 | 弱 | 弱 |
+| 误报抑制 | 强 | 中 | 中 |
+| 历史债务与当前改动区分 | 强 | 中 | 弱 |
+| 差异影响范围扩展 | 强 | 中 | 弱 |
 | 领域知识按需加载 | 强 | 弱 | 弱 |
 | 输出可执行性 | 强 | 中 | 弱 |
 | 团队协作友好度 | 强 | 中 | 弱 |
 
-它并不是要替代 `golangci-lint`、`go vet` 或 `go test`，而是把这些工具发现的信号、代码上下文、项目规范和审查者判断组织成一套更适合团队使用的审查结果。
+对通用大模型的评分参考了 2026 年 3 月的评估。没有 skill 时，模型同样没有报告那些看似可疑、实际无害的灰区写法；在一个场景里，它也按章节把新引入的问题和历史问题分开了；在多文件改动里，植入的缺陷它也全部找到了。它缺少的是固定的记录方式：每个被抑制的问题附上理由，每个 finding 标明来源，已知债务单独列出。
+
+`go-code-reviewer` 并不是要替代 `golangci-lint`、`go vet` 或 `go test`，而是把这些工具发现的信号、代码上下文、项目规范和审查者判断组织成一套更适合团队使用的审查结果。
+
+仓库里还有一个多 agent 的方案 `go-review-lead`：它先判断改动需要哪些审查维度，再交给多个并行运行的 agent 分别审查，最后把发现的问题合并成一份报告。这两个 skill 有明确的分工，各自的描述里都写了什么情况下应该改用另一个：完整的 PR 审查用 `go-review-lead`；`go-code-reviewer` 在一个上下文里完成整个审查，用于快速审查、CI，以及没有安装这些审查 agent 的环境。本文引用的评估只拿这个 skill 与没有 skill 的模型做了对比。最佳实践的架构篇直接对比过这两种设计，用的是同一个有多处并发缺陷的函数：这个 skill 报出了 13 个预期问题中的 8 个，多 agent 的第一版仍然漏了几个，改进后的版本把 13 个都报了出来。架构篇认为漏报的原因在注意力：所有清单都放在同一个上下文里时，`High` 问题会挤掉对 `Medium` 问题的检查。不过对比只用了一个函数，还不能说明哪种设计总体上审查得更好。
 
 ## 4. 核心设计逻辑
 
@@ -61,6 +65,8 @@ applicable_versions: current repository version
 
 所以这个 skill 的出发点不是"尽量多提意见"，而是"优先找出最应该修的问题"。
 
+项目规范的来源有固定的先后顺序：先看 `constitution.md`，再看 `AGENTS.md`，然后是包内已有的约定，最后才是通用的 Go 实践。仓库里没有 `constitution.md` 时，审查结果要说明这一点，再按 `AGENTS.md` 和通用的 Go 实践继续。每个 finding 还带有 `Principle` 字段，写明它依据的 `constitution.md` 条款；没有对应条款时写 `N/A` 并说明理由。
+
 ### 4.2 先选审查模式
 
 `go-code-reviewer` 在正式审查前先选 `Lite`、`Standard`、`Strict` 三种模式，并要求在结果里写明模式和选择理由。
@@ -71,11 +77,13 @@ applicable_versions: current repository version
 |------|----------|----------|
 | `Lite` | 小范围、低风险变更 | 快速筛出高置信度问题，避免把小改动审成大工程 |
 | `Standard` | 大多数日常 PR | 在深度、速度和成本之间保持平衡 |
-| `Strict` | 安全、并发、公共 API、大范围重构等高风险变更 | 主动扩大影响半径，执行更严格的验证和报告要求 |
+| `Strict` | 出现任意一个高风险信号：安全、并发、HTTP/API 契约、持久化或 schema、导出签名、大范围重构 | 主动扩大影响半径，执行更严格的验证和报告要求 |
 
-如果没有这一步，审查很容易出现两种失真：简单改动被过度放大，复杂改动却只得到表层点评。模式选择机制本质上是在解决"审查资源该花在哪里"的问题。
+如果没有这一步，审查很容易走向两个极端：简单的改动被过度审查，高风险的改动却只得到表面的点评。模式选择机制本质上是在解决"审查资源该花在哪里"的问题。
 
-### 4.3 把执行完整性放在第一道门禁
+默认模式是 `Standard`。模式还决定了至少要运行哪些工具和测试，以及 finding 数量的软上限（见 4.14）。工具和测试的最低要求只写在一个地方，避免工作流步骤里的说法与它不一致。
+
+### 4.3 把执行真实性放在第一道门禁
 
 第一道强制审查门禁是执行真实性门禁，要求：**没跑过的验证不能装作跑过**。
 
@@ -84,6 +92,8 @@ applicable_versions: current repository version
 - 没跑 `go test`，却暗示"测试看起来没问题"。
 - 没跑 `go test -race`，却给人一种并发安全已经确认过的印象。
 - 没有工具环境，却写出像是 lint 全部通过的结论。
+
+所以这个门禁规定了报告的写法。`go test` 或 `go test -race` 没有运行时，报告要写 `Not run in this environment`，说明原因，并列出应当执行的命令。只有项目配置里明确启用了 `go vet` 和 `staticcheck`，它们才算已由 `golangci-lint` 覆盖；否则要直接运行这两个工具。skill 的 `allowed-tools` 列出了工作流里提到的验证命令，让操作说明和工具白名单保持一致。
 
 这个门禁的价值在于：
 
@@ -99,42 +109,44 @@ applicable_versions: current repository version
 
 这条规则的重要性经常被低估，因为很多 review 默认只回答一个问题："这里有没有问题？" 但对团队来说，往往还需要回答另外两个问题：
 
-- 这个问题是新引入的，还是以前就有？
+- 以前的 review 已经报过这个问题，还是第一次发现？
 - 和上一次 review 相比，当前状态是在变好、变坏，还是没有变化？
 
 加入 baseline 对比后，review 的信息密度会明显提高：
 
-- `new` 说明这是本次改动新带来的问题。
+- `new` 说明以前的 review 记录里没有这个问题。它不表示问题是本次改动引入的，那要看来源标记（见 4.12）。
 - `regressed` 说明某个曾经解决或受控的问题又回来了。
 - `unchanged` 说明已知问题仍然存在，但状态没有变化。
 - `resolved` 则能帮助团队确认某些历史问题已经真正被消掉。
+
+例如，skill 自带的示例报告里有一处 SQL 注入，那次改动没有碰过它所在的代码，所以来源是 `pre-existing`；以前的 review 没有报过它，所以 baseline 是 `new`。
 
 它的作用不是让输出更复杂，而是让团队能把一次 review 放回连续的工程历史里理解，而不是把每次审查都当作彼此割裂的单次快照。
 
 ### 4.5 把误报抑制做成强制门禁
 
-第三道强制审查门禁是误报抑制门禁。它要求审查者在报告 finding 之前，先判断风险是否已经被上游 guard、中间件、调用路径限制或运行时保证挡住了。
+第三道强制审查门禁是误报抑制门禁。它要求审查者在报告 finding 之前，先判断风险是否已经被上游 guard、中间件、不受用户控制的输入路径或运行时保证挡住了。
 
-这是 `go-code-reviewer` 最关键的设计之一，因为它直接决定了审查结果有没有信噪比。
+这是 `go-code-reviewer` 最关键的设计之一，因为它直接决定了审查结果里有多少是值得看的问题。
 
-评估报告已经证明了这一点：在 4 个微妙场景里，with-skill 的误报率是 `0/19`，without-skill 大约是 `5/32`，信噪比从 `53%` 提升到 `89%`。这说明它的价值并不只是"结构更整齐"，而是**同样能发现真实问题，但能少报很多没必要报的东西**。
+2026 年 3 月的评估给出了具体数据：在 4 个微妙场景里，每个场景使用和不使用 skill 各运行一次，with-skill 的误报率是 `0/19`，without-skill 大约是 `5/32`，信噪比从 `53%` 提升到 `89%`，而 17 个真实缺陷两边都全部找到了。这说明它的价值并不只是“结构更整齐”，而是**同样能发现真实问题，但能少报很多没必要报的东西**。
 
 这种设计解决的是两个常见问题：
 
 - 没有抑制机制，review 会塞满"理论上可能出问题"但上下文里其实不会出问题的评论。
 - 没有抑制说明，读者无法区分"刻意不报"和"没看出来"。
 
-因此它不只是要求 suppress，还要求把 suppress 放进 `Suppressed Items`，并写清理由。这样团队知道哪些问题被过滤掉了，以及为什么过滤。
+因此它不只要求抑制误报，还要求把被抑制的问题列在 `Suppressed Items` 里，并写清理由。这样团队知道哪些问题被过滤掉了，以及为什么过滤。
 
 ### 4.6 设置 Risk Acceptance 和 SLA 门禁
 
-第四道强制审查门禁要求：对于每一条未解决的 finding，审查结果必须给出推荐的处理时限（SLA）；如果选择暂时不修，还必须附上结构化的风险接受记录。
+第四道强制审查门禁要求：对于每一条未解决的 finding，审查结果必须给出推荐的处理时限（SLA）。如果选择暂时不修，可以附上一条结构化的风险接受记录；在 `Strict` 模式下，每条暂缓处理的 finding 都必须有这样一条记录。
 
 这个门禁解决的是大多数代码审查流程里一个很实际的漏洞：finding 被写进评论，作者点了确认，然后什么也没记下来——没有截止时间，没有责任人，问题慢慢从视野里消失。
 
 SLA 的设计非常简洁：
 
-- `High`：3 个工作日内完成修复或有力缓解措施
+- `High`：3 个工作日内修复，或采取有力的缓解措施
 - `Medium`：14 个自然日内处理
 - `Low`：下一轮计划迭代时处理
 
@@ -144,11 +156,11 @@ Risk acceptance 记录包含责任人、理由、补偿性控制措施和复审�
 - 指定责任人
 - 设定复审时间，以免无限期搁置
 
-没有这个门禁，"之后再修"就是一句不留痕迹的口头表态。有了它，同一个决定变成了一条可以追踪、可以跟进的团队义务。
+没有这个门禁，“之后再修”就是一句不留痕迹的口头表态。有了它，同一个决定可以写进 review 记录，注明责任人和复审时间，方便团队跟进。
 
 ### 4.7 维护一份 Anti-examples 列表
 
-`go-code-reviewer` 在 证据 Rules 里内置了一份明确的 anti-examples 清单，列出了那些看起来像风险、但经过仔细分析后**不应该报出来**的模式。在 finding 进入输出之前，会先检查这份清单。
+`go-code-reviewer` 在 `references/go-review-anti-examples.md` 里维护了一份明确的 anti-examples 清单，列出了那些看起来像风险、但经过仔细分析后**不应该报出来**的模式。每次 review 都会加载这份清单，在 finding 进入输出之前先对照检查。
 
 引入 anti-examples 的原因，是一类特定的失误：reviewer（包括模型）完全理解某个模式在理论上的风险，却忽略了让这个模式在实际场景里安全的上下文信号。例如：
 
@@ -159,9 +171,11 @@ Risk acceptance 记录包含责任人、理由、补偿性控制措施和复审�
 
 这些误报不是因为 reviewer 不懂 Go，而是因为规则被套用时没有核查是否符合具体上下文。
 
-通过把这些模式显式地编成清单，skill 在所有 reviewer 之间建立了一个**共享的校准基准**。对于"为什么在同一个包里直接用 `==` 比较哨兵错误是可以接受的"、"为什么对只读文件忽略 Close 错误不是缺陷"，reviewer 不需要每次都从第一原理重新推导。anti-examples 把这些制度知识直接编进了 skill 里。
+通过把这些模式显式地编成清单，skill 在所有 reviewer 之间建立了一个**共享的校准基准**。对于“为什么对结构固定的 struct 忽略 `json.Marshal` 的错误是可以接受的”、“为什么哨兵错误和调用方在同一个包里时不必使用 `errors.Is`”，reviewer 不需要每次都从头推导。anti-examples 把团队积累的这些经验直接写进了 skill 里。
 
-这也是为什么 anti-examples 列表会随时间增长：每一条记录都代表一类在真实 review 中出现过、经过评估后大家认同应该过滤掉的误报。它不是一张静态清单，而是从实际使用中积累下来的经验记录。
+光是类别对得上，还不足以抑制一个 finding。每条 anti-example 都写明了前提条件，审查者必须引用满足这个条件的代码；拿不出证据，就必须报告这个 finding。这条规则来自一次真实的 review，记录在最佳实践的迭代篇里：那次 review 漏报了两处没有包装的错误，被追问时，模型说自己套用了 anti-example，可代码里根本没有包装这两个错误。这条规则是 2026 年 3 月评估之后加的，所以 4.5 里的误报数据反映不了它的效果。
+
+有些条目还说明了照着建议去改反而会造成什么问题。例如 struct 字段对齐这一条，专门提到了作为 API 响应序列化的 struct：调整字段顺序会改变 JSON 的输出顺序，这是破坏兼容性的改动，不是性能优化。
 
 ### 4.8 引入 Go 版本门禁
 
@@ -170,8 +184,10 @@ Go 生态迭代很快，但项目的最小 Go 版本并不总是最新。`go-cod
 这个门禁解决的是"好建议放错项目"的问题。比如：
 
 - 对 Go 1.20 项目推荐 `slog`，其实不成立。
-- 对 Go 1.18 之前的项目推荐 typed atomics，也不成立。
+- 对 Go 1.19 之前的项目推荐 typed atomics，也不成立。
 - 对旧版本项目要求用更高版本才有的语法或库，最终只会制造无效评论。
+
+读不到 `go.mod` 时，审查结果会写明 `Go version: unknown`，并为每条依赖版本的建议注明最低 Go 版本。
 
 这个设计的重点不是展示 reviewer 懂多少新特性，而是确保建议能在当前项目里真正落地。
 
@@ -185,7 +201,9 @@ Go 生态迭代很快，但项目的最小 Go 版本并不总是最新。`go-cod
 
 - 把审查注意力放回真正可维护的源头文件。
 - 避免审查者在噪音很多的生成文件里浪费精力。
-- 让"该去看生成器配置还是模板"这个判断变得清晰。
+- 让排除的结果可见：被排除的文件都会列在 Execution Status 里。
+
+只有用户明确要求时，才会审查生成器的配置或模板。
 
 ### 4.10 一定要按触发条件加载参考资料
 
@@ -197,11 +215,13 @@ Go 生态迭代很快，但项目的最小 Go 版本并不总是最新。`go-cod
 - 审查并发代码时，只盯住 `mutex`，忽略 goroutine 生命周期、取消路径和错误聚合。
 - 审查测试时，只看有没有测试，没看边界条件、失败路径和断言完整性。
 
-评估报告里 `Eval 7` 是一个很典型的例子：with-skill 借助 reference loading 正确抑制了 `err == sql.ErrNoRows` 这种灰区问题，同时把真正的 gRPC / DB 领域缺陷完整抓出来；without-skill 则多报了 4 条噪音意见。
+有两个文件不需要等领域触发条件：anti-examples 每次 review 都加载，`pr-review-quick-checklist.md` 在每次 PR 或 diff review 时加载。报告会列出加载了哪些参考资料。`references/example-output.md` 不属于这道门禁，只在需要核对报告格式时才读，这样低频使用的示例就不必占用 `SKILL.md` 的篇幅。
+
+2026 年 3 月评估里的 `Eval 7` 用的就是 gRPC 和数据库代码。使用和不使用 skill 的 review 都找到了全部 5 个植入的缺陷，所以差别在噪音上：使用 skill 时报了 8 个 finding，没有噪音；没有 skill 时报了 12 个，其中 4 个是噪音。在同一个场景里，skill 抑制了 `err == sql.ErrNoRows` 这个比较，而它的参考资料要求正好相反：来自其他包的哨兵错误必须用 `errors.Is` 比较，因为错误可能被包装过。所以这部分结果不能用来证明参考资料加载的作用。
 
 ### 4.11 做影响半径扩展，但又严格控制边界
 
-这个 skill 在 diff review 时不会只盯着 patch 本身，而是会主动追踪接口实现者、跨包调用方、结构体构造点和使用点，把这些加入审查范围。这是它很强的一点。
+这个 skill 在 diff review 时不会只盯着 patch 本身，而是会主动追踪接口实现者、跨包调用方、结构体构造点和使用点，把这些加入审查范围。
 
 但它又同时设置了 Diff-boundary rule：对于不在 diff 里的 impact-radius 文件，只看受当前改动影响的函数和路径，不顺手把整份文件审成一次历史债务大扫除。
 
@@ -212,25 +232,27 @@ Go 生态迭代很快，但项目的最小 Go 版本并不总是最新。`go-cod
 | 影响半径扩展 | 防止只看改动行，漏掉接口变更、签名变更、结构体字段变更带来的连锁影响 |
 | 差异边界限制 | 防止 reviewer 借机把整个文件的旧问题都翻出来，制造大量与本次改动无关的噪音 |
 
-这也是为什么它在 `Eval 8` 里表现非常突出：with-skill 输出是"4 个要修的问题 + 4 条已知历史债务记录"，without-skill 则是"10 个问题混在一起"。前者更适合开发者处理，也更适合团队决策。
+沿着这些路径发现的历史缺陷按严重性处理：`High` 作为 finding 报告，处理动作写 `follow-up issue`，如果马上会带来安全、数据完整性或崩溃风险，就写 `must-fix`；`Medium` 和 `Low` 在 `Residual Risk / Testing Gaps` 里各写一行，这样已经确认的问题一个都不会丢。
+
+2026 年 3 月评估里的 `Eval 8` 测的是一次接口变更，它影响到了实现和调用方。使用和不使用 skill 的 review 都找到了全部植入的缺陷，差别在于结果怎么组织：使用 skill 时是“4 个问题要修 + 4 个已知债务已记录”，没有 skill 时是“10 个问题，混在一起”。评估报告把这归功于 finding 合并、来源分类和 Residual Risk，也就是后面几节的内容。前者更适合开发者处理，也更适合团队决策。
 
 ### 4.12 区分 introduced / pre-existing / uncertain
 
-Change Origin Classification Gate 要求每个 finding 都标注来源：
+Change Origin Classification Gate 要求每个 finding 都标注来源。审查者先看 finding 在 diff 里的位置，拿不准时再用 `git blame` 或文件历史确认：
 
 - `introduced`：本次改动引入或修改出来的问题
 - `pre-existing`：原本就存在的历史问题
-- `uncertain`：当前证据不足，暂时无法准确归类
+- `uncertain`：当前证据不足，暂时无法准确归类，例如 review 时没有 diff 可以对照
 
 这是整份 skill 最有团队协作意识的一层设计。它解决的核心问题是：**不能让开发者为自己没引入的历史债务背锅，但也不能因为不是这次引入的，就把高风险问题当作没看见。**
 
 因此它的处理方式不是简单二选一，而是更细：
 
 - `introduced` 问题通常应当阻塞合并，或至少要求显式接受风险。
-- `pre-existing` 问题原则上不阻塞当前 PR，但要保留可见性，并建议后续建 issue 跟踪。
+- `pre-existing` 问题原则上不阻塞当前 PR，但要保留可见性，并建议后续建 issue 跟踪。例外是 `High` 级别、而且马上会带来安全、数据完整性或崩溃风险的问题。
 - `uncertain` 先按 `introduced` 处理，允许作者用 `git blame` 等证据重新归类。
 
-这个机制的意义非常实际：它同时保护了作者、公平性和代码库健康度。
+这个机制的意义非常实际：它既保护了作者，也保证了公平，还让代码库的健康状况保持可见。
 
 ### 4.13 有 Residual Risk vs 只保留 Findings
 
@@ -241,15 +263,15 @@ Change Origin Classification Gate 要求每个 finding 都标注来源：
 - 因为 volume cap 被挪出去的低优先级问题
 - 不在 diff 中、但确实存在的中低风险历史问题
 - 没跑到的验证项和测试空白
-- 证据还不够完整、但值得提醒的风险点
+- 改动中无法评估风险的部分，例如缺少测试 fixture
 
 它的价值在于：**既不让主 findings 失焦，也不让已经确认过的风险悄悄消失。**
 
-评估报告里 `Eval 8` 的 4 条 `Residual Risk` 就很能说明问题。它让 review 结果从"只有阻塞项"升级成了"阻塞项 + 债务台账 + 验证空白"，这更接近真实团队需要的输出。
+评估报告里 `Eval 8` 的 4 条 `Residual Risk` 就很能说明问题。这 4 条都是改动之前就存在的 `Medium` 问题。把它们记录下来，review 结果就从“只有阻塞项”变成了“阻塞项 + 已知债务的记录”，这更接近真实团队需要的输出。
 
 ### 4.14 设置严重性分层和数量上限
 
-工作流程 第 10 步要求对 findings 做合并、排序，并采用按严重性分层的数量上限策略：
+工作流程第 10 步要求对 findings 做合并、排序，并采用按严重性分层的数量上限策略：
 
 - `High` 全部保留
 - `Medium` 在剩余额度内优先保留
@@ -264,20 +286,32 @@ Change Origin Classification Gate 要求每个 finding 都标注来源：
 - 让 findings 保持可处理规模，不至于变成一份冗长清单。
 - 通过 merged finding，把同类问题集中表达，而不是在 5 个位置重复讲同一件事。
 
+分层依据的是严重性定义：`High` 指功能损坏、数据丢失、安全风险、竞态或死锁、生产环境不稳定；`Medium` 指不会立刻出错的可维护性或可靠性风险；`Low` 指清晰度、可读性或不关键的一致性问题。
+
+数量上限是软目标，随模式变化：`Lite` 5 个，`Standard` 10 个，`Strict` 15 个。最佳实践的评估篇记录了 `High` 不受上限约束的原因：早先采用 10 个 finding 的硬上限时，`Eval 6` 的一次 review 漏掉了一个 nil map panic。
+
 ### 4.15 严格输出格式
 
-`go-code-reviewer` 的输出格式要求非常细，包括 Review 模式、Findings、Suppressed Items、Execution Status、Risk Acceptance / SLA、Open Questions、Residual Risk / Testing Gaps、Summary。
+`go-code-reviewer` 的输出格式要求非常细，包括 Review Mode、Findings、Suppressed Items、Execution Status、Risk Acceptance / SLA、Open Questions、Residual Risk / Testing Gaps、Summary。
 
 这不是形式主义，而是为了让一份 review 结果能够同时服务几类读者：
 
-- 作者：知道哪些要立刻修，哪些是历史债务，哪些只是提醒
+- 作者：知道哪些必须现在修，哪些只是历史债务
 - 审查者 / 团队：知道结论建立在什么证据之上
 - 维护者：知道哪些验证没跑、哪些风险被暂时接受了
 - 后续流程：知道哪些问题需要建 issue、跟 SLA、做复审
 
 如果没有这些固定栏位，review 结果很容易因为 reviewer 风格不同而质量波动很大。
 
-这套严格格式同样延伸到 No-Finding Case：当没有发现任何可操作的问题时，review 仍然必须输出 Review 模式 声明、Execution Status 和 baseline 汇总。这是刻意为之——一份在没有 finding 时悄悄沉默的 review 是不可审计的。输出一份与其他任何 review 结果形式相同的最小化结构，能够证明：代码经过了审查，标准被执行了，没有发现值得报告的问题。
+这套严格格式同样延伸到 No-Finding Case：当没有发现任何可操作的问题时，review 必须写明 `No actionable findings found.`，并且仍然输出 Review Mode 声明、Execution Status、baseline 状态，以及残余风险或测试缺口。这是刻意为之：如果没有 finding 就什么都不写，事后就无从查证这次 review。输出一份与其他任何 review 结果形式相同的最小化结构，能够证明：代码经过了审查，标准被执行了，没有发现值得报告的问题。
+
+### 4.16 发现 High 问题之后，也要走完整份清单
+
+不管已经发现了多少个 `High` 问题，skill 都要求把适用的检查类别全部走完，并且在汇总 finding 之前完成扫描。
+
+这条规则也来自一次真实的 review，同样记录在最佳实践的迭代篇里。一个并发函数里有 4 个 `High` 缺陷，review 因此跳过了 Performance 类别；漏掉的是切片没有预分配容量，而这一项清单里本来就有。同一批记录还促成了几条新的检查项，例如 goroutine 里缺少 `recover`、goroutine 数量没有上限、访问指针切片（`[]*T`）的元素前没有检查 nil。
+
+这条规则能减少遗漏，但不能杜绝。改动之后重新运行这些案例，因为模型没有执行已有检查项而造成的 3 处遗漏里，有 2 处得到了修复。架构篇记录了对同一个函数的一次审查：当时 skill 里已经有这条规则，切片没有预分配容量的问题还是漏掉了。架构篇认为，这类遗漏来自把所有清单放进同一个上下文，规则只能减轻，不能消除，这也是改用多 agent 设计的原因（见第 3 节）。
 
 ## 5. 这个设计解决了哪些具体问题
 
@@ -285,20 +319,21 @@ Change Origin Classification Gate 要求每个 finding 都标注来源：
 
 | 问题类型 | skill 中的对应设计 | 实际效果 |
 |----------|-------------------|----------|
-| 审查深度失衡 | `Lite / Standard / Strict` 模式选择 | 小改动不被过审，高风险改动不被轻审 |
+| 审查深度失衡 | `Lite / Standard / Strict` 模式选择 | 小改动不会被过度审查，高风险改动也不会审得太浅 |
 | 证据与结论脱节 | 执行真实性门禁 | 没验证的内容不会被写成像是已经验证过 |
-| 缺少时间维度的判断 | Baseline Comparison Gate | 团队能分清问题是新增、回归、延续还是已解决 |
+| 缺少时间维度的判断 | Baseline Comparison Gate | 团队能分清问题是首次报告、回归、延续还是已解决 |
 | 误报过多 | 误报抑制门禁 + Suppressed Items | 保持高信噪比，并让过滤理由可见 |
-| 未解决的 finding 缺乏时限和责任人 | Risk Acceptance and SLA Gate | 每条 finding 都有承诺的处理期限；暂缓决定需要记录责任人、理由和复审时间 |
-| 理论上有风险但实际安全的模式被误报 | 证据 Rules 中的 Anti-examples 列表 | 校准基准在 reviewer 之间共享且持续积累，无需每次从第一原理重新推导 |
+| 未解决的 finding 缺乏时限和责任人 | Risk Acceptance and SLA Gate | 每条未解决的 finding 都有推荐的处理期限；暂缓决定可以记录责任人、理由和复审时间，在 `Strict` 模式下必须记录 |
+| 理论上有风险但实际安全的模式被误报 | 每次 review 都加载的 Anti-examples 列表，抑制时必须引用代码证据 | 校准基准在 reviewer 之间共享；只有代码满足前提条件时，才会过滤已知安全的模式 |
 | 建议不适配项目版本 | Go 版本门禁 | 避免给出当前项目无法采用的建议 |
 | 生成文件干扰审查 | 生成代码排除门禁 | 把注意力集中到真正该改的代码 |
-| 领域判断失准 | 参考资料加载门禁 | 审查时自动补足并发、安全、数据库、HTTP 等领域检查框架 |
+| 领域判断失准 | 参考资料加载门禁 | 审查时自动补足并发、安全、数据库、HTTP 和测试领域的检查框架 |
 | 只看改动行，漏掉连锁影响 | 影响半径扩展 | 能追踪接口、签名和结构体变更带来的外溢影响 |
 | 历史债务阻塞当前 PR | Origin 分类 + Residual Risk | 既保留历史问题可见性，又不把它们全算到作者头上 |
+| 发现严重缺陷后，其余检查被跳过 | 汇总 finding 之前走完整份清单 | 其他类别里级别较低的问题仍会被检查 |
 | 输出过长但不可执行 | 严重性分层、数量上限、结构化输出 | 结果更聚焦，也更方便团队协作 |
 
-评估数据也支持这一点：在 4 个微妙场景里，with-skill 的误报率是 `0/19`，without-skill 约为 `5/32`；信噪比从 `53%` 提升到 `89%`；并且只有 with-skill 能稳定产出结构化的 `Residual Risk`。这说明它的价值不是"多找 bug"，而是**在不漏掉高风险问题的前提下，让审查结果更准、更稳、更适合团队使用。**
+2026 年 3 月的评估支持这一点，不过测的是当时的版本：在 4 个微妙场景里，with-skill 的误报率是 `0/19`，without-skill 约为 `5/32`；信噪比从 `53%` 提升到 `89%`；并且只有 with-skill 产出了结构化的 `Residual Risk`。17 个真实缺陷两边都全部找到了，所以它的价值不是“多找 bug”，而是**在不漏掉高风险问题的前提下，让审查结果更准、形式更一致、更适合团队使用。**
 
 ## 6. 主要亮点
 
@@ -316,7 +351,7 @@ Change Origin Classification Gate 要求每个 finding 都标注来源：
 - 先触发 reference loading，再评价并发、安全、数据库等领域问题。
 - 先做 suppress，再决定哪些内容值得进 findings。
 
-这说明它追求的不是 reviewer 看起来多聪明，而是不同人用这套 skill 时，结果仍然有可预期的一致性。
+这说明它追求的不是 reviewer 看起来多聪明，而是不同的人在不同场景里使用这套 skill 时，结果仍然有可预期的一致性。
 
 ### 6.3 既讲严格，也讲公平
 
@@ -326,7 +361,7 @@ Change Origin Classification Gate 要求每个 finding 都标注来源：
 - 对 `pre-existing` 问题保留可见性，但默认不阻塞合并。
 - 对 `uncertain` 问题先保守处理，再允许用证据重新归类。
 
-Risk Acceptance and SLA Gate 进一步强化了这一点。当某个 finding 无法立即修复时，这个门禁要求做出明确决定——不是一句消失在评论里的口头承诺，而是一条记录了责任人、理由和复审时间的条目。这让团队的义务保持可见，也让期限有据可查。
+Risk Acceptance and SLA Gate 进一步强化了这一点。`introduced` 的 finding 如果不在合并前修复，就必须明确接受风险；门禁为这个决定准备了一条固定格式的记录，写明责任人、理由和复审时间。这条记录在 `Lite` 和 `Standard` 模式下是可选的，在 `Strict` 模式下暂缓修复时必须填写。这让团队的义务保持可见，也让期限有据可查。
 
 这种设计让它既能守住质量底线，也不会把代码库的全部历史问题一次性压到当前作者身上。
 
@@ -334,13 +369,13 @@ Risk Acceptance and SLA Gate 进一步强化了这一点。当某个 finding 无
 
 很多 review 工具即使没有报某个问题，也不会说明是"看过后认为没问题"，还是"根本没想到"。`go-code-reviewer` 则通过 `Suppressed Items` 把这种差别公开化。
 
-证据 Rules 里的 Anti-examples 列表进一步深化了这一点：它显式记录了那些经验积累后认为永远不该报的模式，让误报管理有两个可见层次——针对具体上下文的 `Suppressed Items`，以及跨所有 review 共享的类级校准基准 Anti-examples 列表。
+Anti-examples 列表进一步深化了这一点：它显式记录了哪些模式在满足前提条件时不该报，审查者还必须引用满足条件的代码。这让误报管理有两个可见层次——针对具体上下文的 `Suppressed Items`，以及所有 review 共用的 Anti-examples 列表，它统一了同一类问题的判断标准。
 
 这非常重要，因为它提升了结果的可解释性。团队不仅知道"报了什么"，也知道"为什么有些看起来可疑的点没有报"。
 
 ### 6.5 在复杂场景下优势更大
 
-评估结果很明确：教科书级场景里，它和通用 Claude 的缺陷检测能力没有差别，优势主要体现在流程；但在微妙场景里，它的差异化价值明显变大。
+在 2026 年 3 月的评估里，它和通用 Claude 找到的缺陷是一样的：教科书级场景的 22 个和微妙场景的 17 个，两边都全部找到了。在教科书级场景里，优势主要体现在流程；在微妙场景里，信噪比的差距明显变大。
 
 特别是以下两类场景：
 
@@ -349,14 +384,18 @@ Risk Acceptance and SLA Gate 进一步强化了这一点。当某个 finding 无
 
 这说明它不是为了替代 Go 基础知识，而是为了在复杂、容易失真的 review 场景里提供更稳的框架。
 
+这次评估也有局限：每个场景在每种配置下只运行了一次，测的是当时的版本。抑制时必须引用证据（4.7）和走完整份清单（4.16）这两条规则都是后来加的。skill 自带的回归测试检查的是文件里的文字，不是模型按规则执行的效果。使用 skill 的开销也更大：评估报告估算，每次 review 平均使用 28,800 个 token，没有 skill 时是 4,081 个，这里没有计入真实会话的基础上下文。
+
 ## 7. 什么时候适合用，什么时候不该硬用
 
 | 场景 | 是否适合 | 原因 |
 |------|----------|------|
-| 审查 Go PR、diff 或一组改动文件 | 适合 | 能完整发挥模式选择、边界控制、Origin 分类和结构化输出的价值 |
+| 快速审查 Go PR、diff 或一组改动文件 | 适合 | 由一个 agent 检查所有审查维度，同样有模式选择、边界控制、Origin 分类和结构化输出 |
+| 在 CI 里审查，或者环境里没有安装 `go-*-reviewer` 这些 agent | 适合 | 它不依赖其他 agent，所以在这些环境里也可以用它审查完整的 PR |
 | 需要判断代码是否符合仓库规范 | 适合 | 它会优先读取 `constitution.md`，其次 `AGENTS.md` |
-| 涉及并发、安全、数据库、HTTP、公共接口变更 | 非常适合 | 参考资料加载和影响半径扩展会明显提升审查质量 |
-| 只想要一句非常随意的主观评价 | 不太适合 | 这和 skill 的设计目标不一致 |
+| 涉及安全、并发、HTTP/API 契约、持久化或 schema、导出签名的改动 | 适合，使用 `Strict` 模式 | 这些都是会选中这个模式的高风险信号；代码命中触发条件时，还会加载对应的参考资料 |
+| 只想要一句非常随意的主观评价 | 不太适合 | 即使是快速审查，它也要走完各道门禁，每个 finding 都要有证据 |
+| 不在 CI 里、已经安装了 `go-*-reviewer` 这些 agent 的完整 PR 审查 | 不适合，改用 `go-review-lead` | `go-code-reviewer` 在一个上下文里完成整个审查；`go-review-lead`（见第 3 节）会把各个审查维度交给并行的 agent（安装步骤见 `outputexample/go-review-lead/README.md`） |
 | 任务是写代码、调试故障或补测试 | 不适合 | 这些属于别的 skill 或工作流，不是代码审查 |
 
 ## 8. 结论
@@ -369,9 +408,11 @@ Risk Acceptance and SLA Gate 进一步强化了这一点。当某个 finding 无
 
 当以下内容发生变化时，这份文档应该同步更新：
 
-- `skills/go-code-reviewer/SKILL.md` 的审查模式、门禁、工作流或输出格式发生变化。
-- `skills/go-code-reviewer/references/*.md` 的检查项、触发条件或领域指导发生变化。
-- `evaluate/go-code-reviewer-skill-eval-report.zh-CN.md` 中支撑本文结论的关键数据发生变化。
+- `skills/go-code-reviewer/SKILL.md` 的审查模式、门禁、参考资料触发条件、工作流或输出格式发生变化。
+- `skills/go-code-reviewer/references/*.md` 的检查项或领域指导发生变化。
+- `go-code-reviewer` 和 `go-review-lead` 的分工在任何一份 `SKILL.md` 里发生变化。
+- 本文引用的 `bestpractice/架构篇.md`、`bestpractice/评估篇.md` 或 `bestpractice/迭代篇.md` 里的案例或数字发生变化。
+- `evaluate/go-code-reviewer-skill-eval-report.md` 或 `evaluate/go-code-reviewer-skill-eval-report.zh-CN.md` 中支撑本文结论的关键数据发生变化。
 - 项目对 review 规则、SLA、Residual Risk 或 Origin 分类的团队约束发生变化。
 
 建议按季度复查一次；如果 `go-code-reviewer` skill 有明显重构，则应立即复查。
@@ -380,6 +421,7 @@ Risk Acceptance and SLA Gate 进一步强化了这一点。当某个 finding 无
 
 - `skills/go-code-reviewer/SKILL.md`
 - `skills/go-code-reviewer/references/pr-review-quick-checklist.md`
+- `skills/go-code-reviewer/references/go-review-anti-examples.md`
 - `skills/go-code-reviewer/references/go-security-patterns.md`
 - `skills/go-code-reviewer/references/go-concurrency-patterns.md`
 - `skills/go-code-reviewer/references/go-error-and-quality.md`
@@ -388,4 +430,11 @@ Risk Acceptance and SLA Gate 进一步强化了这一点。当某个 finding 无
 - `skills/go-code-reviewer/references/go-database-patterns.md`
 - `skills/go-code-reviewer/references/go-performance-patterns.md`
 - `skills/go-code-reviewer/references/go-modern-practices.md`
+- `skills/go-code-reviewer/references/example-output.md`
+- `skills/go-review-lead/SKILL.md`
+- `outputexample/go-review-lead/README.md`
+- `bestpractice/架构篇.md`
+- `bestpractice/迭代篇.md`
+- `bestpractice/评估篇.md`
+- `evaluate/go-code-reviewer-skill-eval-report.md`
 - `evaluate/go-code-reviewer-skill-eval-report.zh-CN.md`

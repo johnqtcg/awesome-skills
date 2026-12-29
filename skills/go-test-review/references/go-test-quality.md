@@ -1,6 +1,6 @@
 # Go Test Quality
 
-Deep-dive reference for the **Test Quality (High)** category in SKILL.md step 6.
+Deep-dive reference for the **Test Quality Checklist** in SKILL.md.
 
 ## Table-Driven Tests
 

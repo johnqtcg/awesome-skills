@@ -1,6 +1,6 @@
 # Go Error Handling & Code Quality
 
-Deep-dive reference for **Error Handling (High)** and **Code Quality (Medium)** categories in SKILL.md step 5.
+Deep-dive reference for the **Quality Checklist** in SKILL.md (code quality sections).
 
 ---
 
@@ -515,7 +515,7 @@ if result, err := fn(); err != nil { // this err is scoped to the if block
 // outer err is still nil here — fn's error was never assigned to it
 ```
 
-Tip: run `go vet -shadow` or enable the `shadow` analyzer in your linter to catch these automatically.
+Tip: `go vet` does not include the `shadow` check. Enable it in `golangci-lint` (`govet` settings, `enable: [shadow]`) to catch these automatically.
 
 ---
 

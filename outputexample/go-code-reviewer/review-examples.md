@@ -1,4 +1,4 @@
-
+> Note: these reports were produced by an earlier version of the skill and are kept as they were. The current output format also requires a `Location` for every finding and the sections `Execution Status` and `Open Questions`, and a finding with the origin `uncertain` is handled like an `introduced` one, so it is not left to a follow-up issue. For the current format, see `skills/go-code-reviewer/references/example-output.md`.
 
 # example one
 
@@ -29,6 +29,8 @@ func (s *LayoutService) ListLayout() (layouts []*db.Layout, total int64, err err
 ```
 
 ## AI code review output
+
+> Note: the mode is wrong. The report itself finds an SQL injection, and security is a high-risk signal, so the skill's rules select `Strict`, not `Lite`.
 
 ```markdown
 ---                                                                                                                                         
@@ -335,6 +337,8 @@ func getBatchUser(ctx context.Context, userKeys []*UserKey) (users []*User, erro
 
 ## AI code review output
 
+> Note: the report is kept as it was produced, but its mode is wrong. Concurrency is a high-risk signal, so the skill's rules select `Strict`, not `Standard`.
+
 ```markdown
  ---                                                                                                                                         
   Review Mode                                                                                                                               
@@ -536,6 +540,8 @@ func loadConfig(configFile string) error {
 ```
 
 ## AI code review output
+
+> Note: the impact of REV-001 is wrong. `Close` on a nil `*os.File` returns `os.ErrInvalid` and does not panic. Calling `defer` only after the error check is still the correct order, but this is not a crash and not a High finding.
 
 ```markdown
  Review Mode

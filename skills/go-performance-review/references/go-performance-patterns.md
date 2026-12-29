@@ -1,6 +1,6 @@
 # Go Performance Patterns
 
-Deep-dive reference for the **Performance (Medium)** category in SKILL.md step 5.
+Deep-dive reference for the **Performance Checklist** in SKILL.md.
 
 ## Slice Pre-allocation
 
@@ -310,10 +310,10 @@ A substring of a large string retains the entire original string in memory:
 // BAD: s holds reference to entire largeString (possibly MB)
 s := largeString[:10]
 
-// GOOD (Go 1.20+): strings.Clone creates independent copy
+// GOOD (Go 1.18+): strings.Clone creates independent copy
 s := strings.Clone(largeString[:10])
 
-// GOOD (pre-1.20): manual copy
+// GOOD (pre-1.18): manual copy
 s := string([]byte(largeString[:10]))
 ```
 

@@ -148,6 +148,27 @@ def test_frontmatter_fields(skill_text: str) -> None:
     assert "Agent" in fm, "allowed-tools must include the Agent tool for dispatch"
 
 
+def test_division_of_work_with_go_code_reviewer(skill_text: str) -> None:
+    """Both entry points stay: a full PR review comes here; a quick review, CI and a
+    machine without the reviewer agents go to go-code-reviewer."""
+    description = re.search(r"(?m)^description:\s*(.+)$", _frontmatter_block(skill_text)).group(1)
+    assert len(description) <= 1024
+    sentences = re.split(r"(?<=\.)\s+", description)
+    own = " ".join(s for s in sentences if not _mentions_token(s, "go-code-reviewer"))
+    other = " ".join(s for s in sentences if _mentions_token(s, "go-code-reviewer"))
+    assert "full Go PR review" in own and "comprehensive code review" in own
+
+    def section(title: str) -> str:
+        return re.search(rf"(?ms)^## {title}\n(.*?)(?=^## )", skill_text).group(1)
+
+    redirect = [li for li in section("When NOT To Use").splitlines() if "`go-code-reviewer`" in li]
+    assert len(redirect) == 1
+    for text in (other, redirect[0]):
+        assert re.search(r"(?i)\bquick review\b.*\bCI\b.*\bnot installed\b", text), text
+        assert not re.search(r"(?i)replace|monolithic|deprecated", text), text
+    assert "go-code-reviewer" not in section("When To Use")
+
+
 def test_required_sections_present(skill_text: str) -> None:
     for header in REQUIRED_SECTIONS:
         pattern = rf"(?mi)^#{{1,6}}\s+.*{re.escape(header)}"
@@ -223,6 +244,113 @@ def test_agent_prefixes_consistent() -> None:
 
 
 # --- Drift locks: 7-vs-8 workers, stale references ---
+
+
+# The one worker reference that shares a name with a go-code-reviewer reference but has its own text.
+OWN_TEXT = ("go-observability-review", "go-review-anti-examples.md")
+
+
+def test_shared_references_match_go_code_reviewer() -> None:
+    """Workers ship copies of go-code-reviewer references, because each skill can be installed
+    alone. Line 3 names the place in the skill's own SKILL.md that uses the file; everything else
+    must stay identical, or a correction reaches only one of the copies."""
+    compared = []
+    for skill in REQUIRED_WORKER_SKILLS:
+        skill_md = (SKILLS_DIR / skill / "SKILL.md").read_text(encoding="utf-8")
+        headings = re.findall(r"(?m)^#{2,3} (.+)$", skill_md)
+        for copy in sorted((SKILLS_DIR / skill / "references").glob("*.md")):
+            original = SKILLS_DIR / "go-code-reviewer" / "references" / copy.name
+            if not original.exists() or (skill, copy.name) == OWN_TEXT:
+                continue
+            lines = copy.read_text(encoding="utf-8").splitlines()
+            expected = original.read_text(encoding="utf-8").splitlines()
+            assert lines[:2] + lines[3:] == expected[:2] + expected[3:], (
+                f"{skill}/references/{copy.name} differs from the go-code-reviewer copy"
+            )
+            place = re.search(r"\*\*([^*]+)\*\*", lines[2]).group(1)
+            assert any(place in heading for heading in headings), (
+                f"{skill}/references/{copy.name}:3 names '{place}', which {skill} does not have"
+            )
+            compared.append((skill, copy.name))
+    assert ("go-concurrency-review", "go-concurrency-patterns.md") in compared
+
+
+# Facts that were wrong in at least one review skill: feature → the Go version that brought it.
+GO_VERSION_FACTS = {
+    r"strings\.Clone": "1.18",
+    r"[Rr]ange-over-int": "1.22",
+    r"[Rr]ange-over-func": "1.23",
+    r"maps\.Keys\(": "1.23",
+}
+
+
+def test_go_facts_in_all_review_skills() -> None:
+    """A wrong version makes a reviewer suppress a real finding or recommend code that does not
+    compile. The worker SKILL.md files repeat these facts, so all of them are read."""
+    checked = set()
+    for skill in ["go-code-reviewer", "go-review-lead", *REQUIRED_WORKER_SKILLS]:
+        root = SKILLS_DIR / skill
+        for path in [root / "SKILL.md", *sorted((root / "references").glob("*.md"))]:
+            for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+                where = f"{path.relative_to(SKILLS_DIR)}:{number}: {line}"
+                for feature, version in GO_VERSION_FACTS.items():
+                    stated = re.search(feature + r".*?\b(1\.\d\d)\b", line)
+                    if stated:
+                        assert stated.group(1) == version, where
+                        checked.add(feature)
+                assert "maps.Keys(" not in line or "1.23" in line, where
+                # errgroup's SetLimit comes with golang.org/x/sync, not with a Go version.
+                assert not re.search(r"SetLimit.*\bGo 1\.\d\d", line), where
+                assert not re.search(r"\bvet -(?:race|shadow)\b", line), where
+                # A concurrent map write is a fatal error; `recover` does not see a panic.
+                assert not re.search(r"(?i)will panic.*concurrent map|unprotected map.*will panic", line), where
+    assert checked == set(GO_VERSION_FACTS), "a fact is no longer stated anywhere"
+
+
+def test_example_report_follows_the_skill_rules() -> None:
+    """The example is the template an agent copies. It once chose Standard for a change with a
+    high-risk signal, reported a race next to `go test -race PASS`, and counted two of its three
+    findings."""
+    report = (REFERENCES_DIR / "example-output.md").read_text(encoding="utf-8").split("```")[1]
+    part = {title: body for title, body in re.findall(r"(?ms)^---\n([^\n]+)\n(.*?)(?=^---\n|\Z)", report)}
+
+    def field(body: str, name: str) -> str:
+        return re.search(rf"(?m)^- {re.escape(name)}: (.+)$", body).group(1)
+
+    mode = part["Review Mode"]
+    depth = field(mode, "Review depth")
+    if re.search(r"concurrency|persistence|auth|contract", depth):
+        assert depth.startswith("Strict"), depth
+    assert field(mode, "Scope narrowing").startswith("Applied" if depth.startswith("Standard") else "Not applied")
+
+    dispatched = re.findall(r"go-\w+-reviewer", field(mode, "Dispatched skills"))
+    skipped = re.findall(r"go-\w+-reviewer", field(mode, "Skipped skills"))
+    assert sorted(dispatched + skipped) == sorted(EXPECTED_AGENTS)
+    status = part["Execution Status"]
+    assert re.findall(r"go-\w+-reviewer", field(status, "Skills dispatched")) == dispatched
+    audit = dict(re.findall(r"(?m)^  - (go-\w+-reviewer): (.+)$", status))
+    assert list(audit) == dispatched, "one audit line for each dispatched agent"
+
+    findings = [
+        (severity, body) for severity, body in
+        re.findall(r"(?ms)^\[(High|Medium|Low)\] [^\n]+\n(.*?)(?=^\[(?:High|Medium|Low)\] |\Z)", part["Findings"])
+    ]
+    owners = [re.search(r"original: ([A-Z]+)-", body).group(1) for _, body in findings]
+    for agent, line in audit.items():
+        confirmed = re.search(r"(\d+) confirmed", line)
+        if confirmed:
+            assert int(confirmed.group(1)) == owners.count(AGENT_PREFIX[agent]), line
+    for tool in ("go test -race", "golangci-lint", "gosec"):
+        line = next(line for line in audit.values() if tool in line)
+        cited = any(tool in field(body, "Evidence") for _, body in findings)
+        assert cited == (f"{tool} FAIL" in line), f"{tool}: evidence and status disagree"
+
+    summary = part["Summary"]
+    for name in ("introduced", "pre-existing", "uncertain"):
+        count = sum(field(body, "Origin") == name for _, body in findings)
+        assert f"{count} {name}" in summary, name
+    for name in ("High", "Medium", "Low"):
+        assert f"{sum(severity == name for severity, _ in findings)} {name}" in summary, name
 
 
 def test_no_stale_seven_agent_counts(skill_text: str, readme_text: str) -> None:

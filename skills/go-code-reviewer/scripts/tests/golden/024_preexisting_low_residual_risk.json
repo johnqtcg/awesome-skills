@@ -1,0 +1,14 @@
+{
+  "id": "024",
+  "title": "Pre-existing Low defect — one line in Residual Risk, never dropped",
+  "expected_finding": false,
+  "severity": "Low",
+  "category": "code-quality",
+  "origin": "pre-existing",
+  "code": "// NOT in diff (unchanged code in an impact-radius file):\nfunc (h *UserHandler) List(w http.ResponseWriter, r *http.Request) { /* ... */ }\n\n// receiver named differently from the other methods\nfunc (handler *UserHandler) Get(w http.ResponseWriter, r *http.Request) { /* ... */ }",
+  "coverage_rules": [
+    "Medium- and Low-severity pre-existing defects in unchanged code MUST be listed in `Residual Risk / Testing Gaps`",
+    "no validated issue should be silently dropped"
+  ],
+  "gate": "Change Origin Classification Gate"
+}

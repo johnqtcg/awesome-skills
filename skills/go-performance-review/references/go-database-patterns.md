@@ -1,6 +1,6 @@
 # Go Database Patterns
 
-Deep-dive reference for database review patterns in SKILL.md step 6.
+Deep-dive reference for the **Performance Checklist** in SKILL.md (database code).
 
 ---
 

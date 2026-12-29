@@ -33,7 +33,7 @@ Never claim `go test -race` ran unless it actually produced output. If not run: 
 
 ### 2) Go Version Gate
 Read `go.mod` for `go` directive. Key version gates:
-- `errgroup.SetLimit` (Go 1.20+)
+- `errgroup.SetLimit` (`golang.org/x/sync` v0.1.0+ in `go.mod`, whatever the Go version)
 - `sync.OnceValue` / `sync.OnceFunc` (Go 1.21+)
 - Loop variable fix (Go 1.22+) — do NOT flag loop variable capture in Go ≥ 1.22
 
@@ -76,7 +76,7 @@ Include in Execution Status: `Grep pre-scan: X/13 items hit, Z confirmed as find
 
 ### Compound Pattern Protocol
 Several items share the trigger `go\s+func` but have different secondary conditions:
-- Item 8 (Unrecovered panic): `go\s+func` HIT AND `recover()` NOT found in goroutine body
+- Item 8 (Unrecovered panic): `go\s+func` HIT AND `recover()` NOT found in goroutine body (a bare `defer recover()` does not stop a panic: treat it as not found)
 - Item 12 (Loop variable capture): `go\s+func` HIT AND inside `for` loop AND Go version < 1.22
 - Item 14 (Unbounded goroutines): `go\s+func` HIT AND NONE of `SetLimit|semaphore|maxConcurrency|worker.*pool|make(chan struct` found in same scope
 
@@ -148,7 +148,7 @@ All High severity unless marked (Medium).
 #### [High] Race Condition on Package-Level Map
 - **ID:** CONC-001
 - **Location:** `internal/cache/store.go:12,15`
-- **Impact:** Concurrent HTTP handlers write to shared map — will panic with "concurrent map writes" under load
+- **Impact:** Concurrent HTTP handlers write to shared map — under load the process dies with `fatal error: concurrent map writes`, which `recover` cannot stop
 - **Evidence:** `var store = map[string]string{}` at L5; `store[k] = v` in Set() at L12 called from handler goroutines; no mutex protection
 - **Recommendation:** Use `sync.RWMutex` to protect map access, or replace with `sync.Map` if read-heavy
 - **Action:** must-fix

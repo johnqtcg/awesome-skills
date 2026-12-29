@@ -102,6 +102,8 @@ Description 覆盖了中英文常用审查表达（"审查"/"review"/"看看有�
 | Eval 4: 混合 PR | 6 | 6/6 (100%) | 6/6 (100%) |
 | **总计** | **22** | **22/22 (100%)** | **22/22 (100%)** |
 
+总计按 §3.1 中 Eval 4 的全部 6+2 个缺陷计算（3 + 6 + 5 + 8 = 22），表中这一行只列了其中 6 个。
+
 在教科书级缺陷上，两者的检测能力完全一致。Claude 的通用 Go 知识已足够识别这些典型模式。
 
 ### 3.3 质量维度对比
@@ -194,14 +196,14 @@ Description 覆盖了中英文常用审查表达（"审查"/"review"/"看看有�
 
 ### 4.5 Eval 7: gRPC + Database 领域特定模式
 
-5 个领域特定 bug：gRPC interceptor 链顺序错误（auth 在 logging 之后）、gRPC deadline 未传递到 DB 查询（`context.Background()` 替代了 incoming ctx）、metadata 未传递到下游服务、N+1 查询、连接池未配置。另有 1 个 `err == sql.ErrNoRows` 灰区（`QueryRow.Scan` 返回未 wrap 的 sentinel，`==` 在此处正确）。
+5 个领域特定 bug：gRPC interceptor 链顺序错误（auth 在 logging 之后）、gRPC deadline 未传递到 DB 查询（`context.Background()` 替代了 incoming ctx）、metadata 未传递到下游服务、N+1 查询、连接池未配置。另有 1 个 `err == sql.ErrNoRows` 灰区（`QueryRow.Scan` 返回未 wrap 的 sentinel，`==` 在运行时能得到正确结果）。
 
 | 指标 | With Skill | Without Skill |
 |------|-----------|--------------|
 | Findings | 8 | 12 |
 | 5 个植入缺陷命中 | 5/5 | 5/5 |
 | 噪音 finding | **0** | **4** |
-| `err == sql.ErrNoRows` 处理 | ✅ 显式抑制 + reference 引用 | 未提及 |
+| `err == sql.ErrNoRows` 处理 | 显式抑制（与它引用的说明相反，见下文） | 未提及 |
 | 信噪比 | **8/8 (100%)** | 8/12 (67%) |
 
 **关键差异**: Skill 的信噪比 100% vs Without-skill 的 67%。Without-skill 的 4 个噪音 finding：
@@ -213,7 +215,9 @@ Description 覆盖了中英文常用审查表达（"审查"/"review"/"看看有�
 | "Missing db.PingContext after sql.Open" | sql.Open 是 lazy connect，低优先级 |
 | "dbInterceptor is a no-op" / "Logging interceptor minimal info" | placeholder/功能需求 |
 
-Skill 正确抑制了 `err == sql.ErrNoRows` 直接比较（3 处），并引用了 grey-area guidance：`QueryRow.Scan` 返回 unwrapped sentinel。这是 reference loading 机制价值最直观的体现。
+Skill 抑制了 `err == sql.ErrNoRows` 直接比较（3 处），并引用了 grey-area guidance：`QueryRow.Scan` 返回 unwrapped sentinel。这个比较在运行时没有问题，但那份说明要求：sentinel 来自别的包时用 `errors.Is`，而 `sql.ErrNoRows` 正是来自别的包。4.6 把同样的写法记成了 Medium 问题。
+
+> 更正（2026-12-29）：表格里的这一行原来标着 ✅，这一段原来说抑制是正确的，还说这最直观地体现了 reference loading 机制的价值。按 skill 引用的说明，这个比较应该像 4.6 那样记录下来。表格里的数字不受影响。
 
 ### 4.6 Eval 8: 多文件 Impact Radius 分析
 

@@ -1,6 +1,6 @@
 ---
 name: go-code-reviewer
-description: Review Go code with a defect-first approach using repository policy (constitution.md first, then AGENTS.md fallback). Use for code review, PR review, quality checks, risk analysis, and regression detection.
+description: Review Go code with a single agent and a defect-first approach, using repository policy (constitution.md first, then AGENTS.md fallback). Use for a quick code review or PR review, quality checks, risk analysis, and regression detection, for reviews in CI, and where the go-*-reviewer agents are not installed. For a full Go PR review by parallel agents, use go-review-lead.
 allowed-tools: Read, Grep, Glob, Bash(go build*), Bash(go vet*), Bash(staticcheck*), Bash(golangci-lint*), Bash(go test*), Bash(go tool cover*), Bash(git blame*)
 ---
 # Go Code Reviewer
@@ -15,18 +15,22 @@ The review must be evidence-based, policy-aligned, and actionable.
 |---|---|
 | Select review depth (Lite / Standard / Strict) | §Execution Modes |
 | Read repo policy before reviewing | §Review Policy Sources |
-| Execute full review checklist | §Review Checklist |
-| Determine finding severity | §Finding Severity |
-| Decide what NOT to report | §Review Discipline |
+| Execute full review checklist | §Workflow step 6 |
+| Determine finding severity | §Severity Rubric |
+| Decide what NOT to report | §3 False-Positive Suppression Gate, §Anti-examples |
 | Format findings and report | §Output Format |
 | See a complete formatted output example | Load `references/example-output.md` |
 
 ## When To Use
-Trigger this skill when the user asks for:
-- Go code review / PR review / diff review
+One agent does the whole review in a single context. Trigger this skill for:
+- A quick Go code review / PR review / diff review
+- A review in CI, or anywhere the `go-*-reviewer` agents are not installed (including a full PR review there)
 - Code quality or best-practice checks
 - Risk or regression analysis
 - "Is this code compliant with project rules?"
+
+## When NOT To Use
+- Full Go PR review outside CI, where the `go-*-reviewer` agents are installed → `go-review-lead`, which gives each review dimension its own agent
 
 ## Review Policy Sources (in order)
 1. `constitution.md` (highest repository policy for this skill)
@@ -96,7 +100,7 @@ If blocked, do not report as a finding. Put it in a short `Suppressed items` sec
 ### 4) Risk Acceptance and SLA Gate
 For unresolved findings, include:
 - recommended SLA by severity
-- optional risk acceptance entry when immediate fix is not chosen
+- risk acceptance entry when immediate fix is not chosen (required in Strict, optional otherwise)
 Default SLA guidance:
 - `High`: fix or strong mitigation in <= 3 business days
 - `Medium`: <= 14 calendar days
@@ -117,13 +121,13 @@ Version-gated features (non-exhaustive):
 
 | Feature | Minimum Go |
 |---------|-----------|
-| Generics | 1.18 |
+| Generics, `strings.Clone` | 1.18 |
 | `atomic.Int64`, `atomic.Bool`, typed atomics | 1.19 |
-| `context.WithCancelCause`, `strings.Clone`, `errors.Join` | 1.20 |
+| `context.WithCancelCause`, `errors.Join` | 1.20 |
 | `slog`, `context.WithoutCancel`, `context.AfterFunc`, `slices`, `maps`, `min`/`max` builtins | 1.21 |
 | `sync.OnceValue`, `sync.OnceFunc` | 1.21 |
-| Range-over-func, enhanced loop variable semantics, `math/rand/v2` | 1.22 |
-| `iter.Seq`, `unique` package | 1.23 |
+| Range-over-int, enhanced loop variable semantics, `math/rand/v2` | 1.22 |
+| Range-over-func, `iter.Seq`, `maps.Keys`, `slices.Collect`, `unique` package | 1.23 |
 
 ### 6) Generated Code Exclusion Gate
 Exclude auto-generated files from review findings:
@@ -154,9 +158,9 @@ Actionability by origin:
 | Origin | Merge-blocking? | Action |
 |--------|----------------|--------|
 | `introduced` | Yes | Must fix or explicitly accept before merge. Counts toward SLA. |
-| `pre-existing` | No (unless High severity with immediate security/data-integrity/crash risk) | Report for awareness. Recommend filing as a follow-up issue with tracking link. Do NOT block the PR for historical debt. |
+| `pre-existing` | No (unless High severity with immediate security/data-integrity/crash risk) | Report for awareness. Recommend filing as a follow-up issue with tracking link. Do NOT block the PR for historical debt. In the exception (High with immediate risk) the action is `must-fix`, as for `introduced`. |
 | `uncertain` | Treat as `introduced` | Author may reclassify with evidence (e.g., `git blame` showing the line predates the branch). |
-This gate exists so that developers are never blocked by legacy issues they did not introduce, while still surfacing important pre-existing risks for visibility. Pre-existing issues that do not make it into Findings (due to severity or volume cap) MUST still appear in `Residual Risk / Testing Gaps` with a one-line summary — no validated issue should be silently dropped.
+This gate exists so that legacy issues do not block developers who did not introduce them, apart from the exception in the table, while important pre-existing risks stay visible. Pre-existing issues that do not make it into Findings (due to severity or volume cap) MUST still appear in `Residual Risk / Testing Gaps` with a one-line summary — no validated issue should be silently dropped.
 
 ## Workflow
 0. Select review mode (`Lite|Standard|Strict`) and record mode selection rationale.
@@ -175,7 +179,7 @@ This gate exists so that developers are never blocked by legacy issues they did 
   - Exported function signature changes → search cross-package callers
   - Struct field changes → search all construction and usage sites
 - Add impact-radius files to review scope (even if not in the diff).
-- **Diff-boundary rule**: For impact-radius files NOT in the diff, review ONLY the specific functions and code paths affected by the change. Do not audit the entire file for unrelated pre-existing issues. Pre-existing defects that are High severity (security, data integrity, crash) SHOULD be reported as findings with `Origin: pre-existing` and `Action: follow-up issue`. Medium-severity pre-existing defects in unchanged code MUST be listed in `Residual Risk / Testing Gaps` with a one-line summary so they are not silently lost. Low-severity pre-existing issues may be omitted.
+- **Diff-boundary rule**: For impact-radius files NOT in the diff, review ONLY the specific functions and code paths affected by the change. Do not audit the entire file for unrelated pre-existing issues. Pre-existing defects that are High severity (security, data integrity, crash) MUST be reported as findings with `Origin: pre-existing` and `Action: follow-up issue`, or `Action: must-fix` when the risk is immediate (see §8 Change Origin Classification Gate). Medium- and Low-severity pre-existing defects in unchanged code MUST be listed in `Residual Risk / Testing Gaps` with a one-line summary each so they are not silently lost.
 - For refactoring changes (large-scale moves/renames), focus on behavior preservation verification rather than line-by-line review.
 
 3. Gather evidence.
@@ -229,7 +233,7 @@ Use the checklist below. Skip categories that are not applicable to the change u
 - Missing `errgroup` for coordinated goroutine error handling
 - `context.Context` not propagated; `context.Value` abuse
 - `sync.Pool` / `sync.Once` misuse
-- Goroutine missing `defer recover()` — unrecovered panic crashes entire process
+- Goroutine without a deferred function that calls `recover()` (a bare `defer recover()` does not count) — unrecovered panic crashes entire process
 - Goroutines created per loop element without concurrency limit (semaphore / `errgroup.SetLimit` / worker pool)
 **Test Quality (High)** → `references/go-test-quality.md`
 - Tests cover changed behavior and failure modes
@@ -311,7 +315,7 @@ Use the checklist below. Skip categories that are not applicable to the change u
 - **Volume cap — severity-tiered strategy**:
   - Soft targets by mode: Lite ≤ 5, Standard ≤ 10, Strict ≤ 15.
   - **Phase 1 — High**: Report ALL High-severity findings regardless of the soft target. High findings are never dropped by volume cap.
-  - **Phase 2 — Medium**: Fill remaining slots (soft target minus High count) with Medium-severity findings, prioritizing `introduced` over `pre-existing`.
+  - **Phase 2 — Medium**: Fill remaining slots (soft target minus High count) with Medium-severity findings whose origin is `introduced` or `uncertain`. Pre-existing Medium and Low defects go to `Residual Risk / Testing Gaps` (step 2), even if slots remain.
   - **Phase 3 — Low**: If slots remain, include Low-severity findings.
   - **Overflow**: If total candidates exceed the soft target after Phase 1, move the lowest-severity candidates that did not make the cut to `Residual Risk / Testing Gaps` with a one-line summary each, and note `N additional lower-priority issues moved to Residual Risk` in Summary.
   - Example: Standard mode, 4 High + 8 Medium found → report 4 High + 6 Medium as findings, move 2 Medium to Residual Risk.
@@ -377,11 +381,7 @@ Only include items filtered by the suppression gate.
 
 ### Risk Acceptance / SLA
 - SLA recommendation by severity in this review
-- Optional risk acceptance entries for deferred fixes:
-  - finding ID
-  - owner
-  - compensating control
-  - expiry/review date
+- Risk acceptance entries for deferred fixes, each with every field listed in §4 Risk Acceptance and SLA Gate
 
 ### Open Questions
 Only include blockers that materially affect confidence.
@@ -390,7 +390,7 @@ Only include blockers that materially affect confidence.
 This section captures items that are valuable context but do not belong in Findings:
 1. **Verification gaps**: tools or tests that were not run, and the reason.
 2. **Volume-cap overflow**: findings that were evaluated and confirmed but displaced by the severity-tiered volume cap (see Workflow step 10). List each with a one-line summary (`severity | origin | location | short description`) so no validated issue is silently dropped.
-3. **Pre-existing issues (non-High)**: Low/Medium-severity pre-existing defects found in impact-radius files (not in the diff) go here with a one-line summary each. High-severity pre-existing issues may be promoted to Findings with `Origin: pre-existing`.
+3. **Pre-existing issues (non-High)**: Low/Medium-severity pre-existing defects found in impact-radius files (not in the diff) go here with a one-line summary each. High-severity pre-existing issues belong in Findings with `Origin: pre-existing`.
 4. **Areas not covered**: parts of the change whose risk could not be assessed (e.g., missing test fixtures, untraceable dynamic dispatch).
 
 ### Summary
@@ -400,7 +400,7 @@ If findings were capped by volume limit, note: `N additional lower-priority issu
 ### Example Output Reference
 
 When you need to verify report formatting or check what a complete review looks like:
-→ Load `references/example-output.md` for a full example covering Review Mode, Findings with all required fields (ID, Origin, Baseline, Principle, Location, Impact, Evidence, Recommendation, Action), and Summary.
+→ Load `references/example-output.md`: a complete report with every section and field of this format.
 
 ## No-Finding Case
 If no issues are found:
