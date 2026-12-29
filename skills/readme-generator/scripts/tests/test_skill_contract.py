@@ -168,6 +168,15 @@ class TestScorecard(unittest.TestCase):
         for scope in ("Service, Monorepo, Lightweight", "only when the repo has a linter"):
             self.assertIn(scope, data, f"missing applicability rule: {scope}")
 
+    def test_applies_to_column_matches_the_grader(self):
+        """`STANDARD_SCOPE` in lint_readme.py is the second copy of the "Applies to" column."""
+        documented = {}
+        for item, scope in re.findall(r"(?m)^\| (S\d) \| [^|]+ \| ([^|]+) \|", skill_text()):
+            if not scope.startswith("all"):
+                documented[item] = tuple(re.findall(
+                    r"service|library|cli|monorepo|lightweight", scope.lower()))
+        self.assertEqual(_load_linter().STANDARD_SCOPE, documented)
+
     def test_hygiene_tier(self):
         data = skill_text()
         self.assertIn("Hygiene Tier", data)
@@ -1092,6 +1101,32 @@ class TestDescriptionTriggers(unittest.TestCase):
         desc = re.search(r"^description:\s*(.+)$", frontmatter(skill_text()), re.M).group(1)
         self.assertRegex(desc, r"[一-鿿]")
         self.assertIn("README", desc)
+
+
+class TestCitedTestsExist(unittest.TestCase):
+    """A comment that names its guard tells the next editor that a one-sided change will be
+    caught. If the test does not exist, that comment is worse than none."""
+
+    def test_every_cited_test_exists(self):
+        import ast
+        tests = Path(__file__).resolve().parent
+        defined = set()
+        for path in tests.glob("test_*.py"):
+            for node in ast.parse(path.read_text()).body:
+                if isinstance(node, ast.ClassDef):
+                    defined.add(f"{path.name}::{node.name}")
+                    defined |= {f"{path.name}::{node.name}::{member.name}" for member in node.body
+                                if isinstance(member, ast.FunctionDef)}
+        cited = {}
+        for path in [SKILL_MD, COVERAGE_DOC, *(SKILL_DIR / "references").glob("*.md"),
+                     *(SKILL_DIR / "scripts").glob("*.py"), *(SKILL_DIR / "scripts").glob("*.sh"),
+                     *tests.glob("test_*.py")]:
+            for name in re.findall(r"\btest_\w+\.py(?:::\w+)+", path.read_text()):
+                cited.setdefault(name, path.name)
+        self.assertGreaterEqual(len(cited), 4, "found no citations: the pattern is broken")
+        self.assertEqual([], [f"{where} cites {name}" for name, where in sorted(cited.items())
+                              if name not in defined])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1,7 +1,7 @@
 # Golden Example: Monorepo (Template D)
 
-**Repo signals**: `apps/api/` and `apps/worker/` (each with `go.mod` and `README.md`) ·
-`packages/shared/` · `go.work` · `scripts/` · root `Makefile` targets `help install-tools
+**Repo signals**: `apps/{api,worker}/` and `packages/shared/` (each with `go.mod` and
+`README.md`) · `go.work` · `scripts/` · root `Makefile` targets `help install-tools
 run-api run-worker test test-api test-worker lint build-all ci` · `.github/workflows/ci.yml` ·
 no LICENSE.
 

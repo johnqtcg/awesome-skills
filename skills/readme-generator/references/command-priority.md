@@ -198,7 +198,7 @@ Note: `Command source: standard Go toolchain (no Makefile in repo).`
 ```makefile
 .PHONY: help
 help:  ## Show this help
-	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) | sort | \
+	@grep -E '^[a-zA-Z0-9_./-]+:.*?## .*$$' $(MAKEFILE_LIST) | sort | \
 		awk 'BEGIN {FS = ":.*?## "}; {printf "\033[36m%-20s\033[0m %s\n", $$1, $$2}'
 
 build-api:  ## Build API binary
@@ -212,7 +212,7 @@ Extract: target name from left of `:`, description from `##` comment.
 
 ### Non-self-documenting Makefile
 
-If no `##` comments, extract targets from `.PHONY` declarations or by listing targets with `:` that have recipe lines. Show targets without descriptions and note: `Run make <target> to see usage.`
+If no `##` comments, take the targets from discovery's `build make_targets` line, which lists every target that a rule in the `Makefile` names. A name that appears only after `.PHONY:` has no rule, so `make` does nothing for it. Show targets without descriptions and note: `Run make <target> to see usage.`
 
 ### No Makefile
 

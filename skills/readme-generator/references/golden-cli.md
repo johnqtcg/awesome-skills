@@ -6,7 +6,8 @@
 no committed sample output.
 
 The last signal is why the Quick Start below shows invocations and destinations but never a
-row count or a rendered result.
+row count or a rendered result. The destination file is evidence, because the flag parser
+defines `-o`; a row count depends on an input file that the repo does not ship.
 
 ````markdown
 ![CI](https://github.com/acme/csvtool/actions/workflows/ci.yml/badge.svg)
@@ -39,9 +40,6 @@ csvtool filter --where "age > 30" --format json data.csv
 csvtool sort --by name --limit 10 data.csv -o top10.csv
 # → writes top10.csv
 ```
-
-The destination file is evidence (the flag parser defines `-o`); the row count is not — it
-depends on the input file, which the repo does not ship.
 
 ## Commands
 

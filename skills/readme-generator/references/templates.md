@@ -1,7 +1,8 @@
 # README Templates by Project Type
 
 Each template is a fillable markdown skeleton. Replace `{PLACEHOLDER}` with repo evidence.
-Remove sections marked `<!-- optional -->` if not applicable.
+Remove sections marked `<!-- optional -->` if not applicable. HTML comments are notes for
+you: delete them from the finished README.
 
 **Structure here, commands elsewhere.** These skeletons define *which sections* a project
 type needs. The command bodies are placeholders — `{INSTALL_CMD}`, `{TEST_CMD}`,
@@ -75,8 +76,8 @@ the purpose, and a setup link when non-trivial.
 | `{DATA_DIR}` | Data access layer |
 | `{CONFIG_DIR}` | Configuration |
 
-List only directories that exist. `cmd/` + `internal/` is a Go convention, `src/` is
-Node/Python, `crates/` is a Rust workspace — use the repository's own layout.
+<!-- List only directories that exist. `cmd/` + `internal/` is a Go convention, `src/` is
+     Node/Python, `crates/` is a Rust workspace — use the repository's own layout. -->
 
 ## Configuration
 
@@ -109,8 +110,8 @@ cp .env.example .env
 {LINT_CMD}
 ```
 
-State a coverage target only when a config file commits one (`.codecov.yml`, a Makefile
-threshold). A measured percentage is not a repository fact — SKILL.md §Facts vs Results.
+<!-- State a coverage target only when a config file commits one (`.codecov.yml`, a Makefile
+     threshold). A measured percentage is not a repository fact — SKILL.md §Facts vs Results. -->
 
 <!-- optional: Architecture -->
 ## Architecture
@@ -335,10 +336,10 @@ Update this README when:
 | `{MODULE_ROOT}/{mod2}` | {Description} — see its own README |
 | `{WORKSPACE_MANIFEST}` | Workspace definition |
 
-`{MODULE_ROOT}` is whatever the repo uses: `apps/` and `packages/` (npm workspaces,
-`go.work`), `crates/` (Cargo workspace), `services/`, or a flat root. Read it from the
-discovery output rather than assuming — `discover_readme_needs.sh` emits one
-`entrypoint module <path>` line per module it found.
+<!-- `{MODULE_ROOT}` is whatever the repo uses: `apps/` and `packages/` (npm workspaces,
+     `go.work`), `crates/` (Cargo workspace), `services/`, or a flat root. Read it from the
+     discovery output rather than assuming — `discover_readme_needs.sh` emits one
+     `entrypoint module <path>` line per module it found. -->
 
 ## Adding a New Module
 
@@ -399,7 +400,7 @@ Use this when the repository is small and heavy sections would add maintenance b
 {LINT_CMD}
 ```
 
-> Resolve these from `language-snippets.md` using the repo's manifest.
+<!-- Resolve these from `language-snippets.md` using the repo's manifest. -->
 
 ## Project Structure
 

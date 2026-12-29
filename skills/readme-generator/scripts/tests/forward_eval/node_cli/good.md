@@ -31,7 +31,7 @@ The executable is registered through the `bin` field and resolves to `src/cli.js
 ## Commands
 
 Filtering logic lives in `src/filter.js`. Run the CLI with `--help` to list the
-flags it registers — this README does not restate them, so the two cannot drift.
+flags it registers.
 
 ## Development and Testing
 

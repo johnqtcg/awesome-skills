@@ -1,6 +1,7 @@
 # Golden Example: Lightweight (Template E)
 
-**Repo signals**: 3 Go files, `go.mod` (Go 1.22), no Makefile, no CI, no `.env.example`, no LICENSE. Internal tool for log parsing.
+**Repo signals**: `main.go` · `parser.go` · `parser_test.go` · `go.mod` (Go 1.22) · no Makefile ·
+no CI · no `.env.example` · no LICENSE. Internal tool for log parsing.
 
 ````markdown
 # logparser

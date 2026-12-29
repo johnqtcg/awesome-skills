@@ -173,8 +173,8 @@ def scan_repo(root, project_type: str = "") -> RepoFacts:
             facts.has_compose = value == "true"
         elif (dim, key) == ("config", "env_vars"):
             facts.env_vars = _csv_set(value)
-        elif (dim, key) == ("config", "env_example"):
-            facts.has_env_example = value == "true"
+        elif (dim, key) in {("config", "env_example"), ("config", "env_sample")}:
+            facts.has_env_example = facts.has_env_example or value == "true"
         elif (dim, key) == ("ci", "workflow_file"):
             facts.workflows.add(Path(value).name)
         elif (dim, key) == ("community", "license_type"):
@@ -221,7 +221,7 @@ def scan_repo(root, project_type: str = "") -> RepoFacts:
         or any(t in facts.make_targets for t in ("cover", "coverage", "test-cover"))
         or any("cover" in s for s in facts.npm_scripts)
     )
-    facts.make_recipes = _make_recipes(root)
+    facts.make_recipes = _make_recipes(root, facts.make_targets)
     facts.npm_script_bodies = _npm_script_bodies(root)
     facts.coverage_numbers = _coverage_numbers(root, facts.paths)
     facts.has_benchmarks = _has_benchmarks(root, facts.paths)
@@ -229,13 +229,18 @@ def scan_repo(root, project_type: str = "") -> RepoFacts:
     return facts
 
 
-# `target: prereqs ; inline-recipe` — all three parts optional after the colon.
-_MAKE_RULE = re.compile(r"^([A-Za-z0-9_.\-]+)\s*:(?!=)([^;\n]*)(?:;(.*))?$")
+# `target…: prereqs ; inline-recipe` — everything after the colon is optional. The
+# lookahead leaves out assignments: `V := x`, and `target: V = x`, which adds no rule.
+_MAKE_RULE = re.compile(
+    r"^([^\s#=:][^#=:]*)::?(?!\s*(?:(?:export|override|private)\s+)*[\w.-]*\s*[?+!:]*=)"
+    r"([^;\n]*)(?:;(.*))?$")
 
 
-def _make_recipes(root: Path) -> dict:
+def _make_recipes(root: Path, targets: set) -> dict:
     """{target: {"recipe": str, "prereqs": [str]}} — enough to answer "does this target
-    run tests?" without executing anything.
+    run tests?" without executing anything. `targets` is discovery's list: which names are
+    targets is decided there, and this only reads their recipes. A rule line can name
+    several of them.
 
     Three forms have to work, because all three are idiomatic:
 
@@ -259,20 +264,22 @@ def _make_recipes(root: Path) -> dict:
         return {}
     # Join escaped-newline continuations before parsing.
     text = re.sub(r"\\\n\s*", " ", text)
-    rules, current = {}, None
+    rules, current = {}, []
     for line in text.splitlines():
         m = _MAKE_RULE.match(line)
         if m:
-            current = m.group(1)
-            entry = rules.setdefault(current, {"recipe": "", "prereqs": []})
-            entry["prereqs"] += [w for w in m.group(2).split() if not w.startswith("$")]
-            if m.group(3):
-                entry["recipe"] += m.group(3).strip() + "\n"
+            current = [name for name in m.group(1).split() if name in targets]
+            for target in current:
+                entry = rules.setdefault(target, {"recipe": "", "prereqs": []})
+                entry["prereqs"] += [w for w in m.group(2).split() if not w.startswith("$")]
+                if m.group(3):
+                    entry["recipe"] += m.group(3).strip() + "\n"
             continue
         if current and (line.startswith("\t") or line.startswith("    ")):
-            rules[current]["recipe"] += line.strip() + "\n"
+            for target in current:
+                rules[target]["recipe"] += line.strip() + "\n"
         elif line.strip() and not line.startswith("#"):
-            current = None
+            current = []
     return rules
 
 
@@ -469,7 +476,7 @@ def section_body(text: str, keyword: str) -> str:
 
 # ── Required sections, by project type ──────────────────────────
 # Keep in sync with SKILL.md §Structure Policy (guarded by
-# tests/test_skill_contract.py::TestRequiredSectionMatrix).
+# tests/test_forward_eval.py::RequiredSectionSyncTest).
 
 REQUIRED_SECTIONS = {
     "service": ["quick start", "prerequisites", "structure", "commands", "configuration",
@@ -598,6 +605,13 @@ PM_BUILTINS = {
 }
 
 
+# A target or script name as typed after `make` / `npm run`. Dots and slashes belong to it:
+# cut at one, `make docs/api` became an undefined target `docs`. A script name does not
+# start with either, because `bun ./x.ts` runs a file.
+_TARGET = r"[A-Za-z0-9_./-]+"
+_SCRIPT = r"[A-Za-z0-9_:-][A-Za-z0-9_:./-]*"
+
+
 def _check_commands(text: str, f: RepoFacts) -> list:
     out = []
     for cmd in shell_commands(text):
@@ -605,7 +619,7 @@ def _check_commands(text: str, f: RepoFacts) -> list:
         if not head:
             continue
 
-        m = re.match(r"^make\s+(?:-C\s+\S+\s+)?([A-Za-z0-9_.-]+)", head)
+        m = re.match(rf"^make\s+(?:-C\s+\S+\s+)?({_TARGET})", head)
         if m:
             target = m.group(1)
             if not f.has_makefile:
@@ -616,7 +630,7 @@ def _check_commands(text: str, f: RepoFacts) -> list:
                                    f"make target {target!r} is not defined in the Makefile", head))
             continue
 
-        m = re.match(r"^(npm|pnpm|yarn|bun)\s+(run(?:-script)?\s+)?([A-Za-z0-9_:-]+)", head)
+        m = re.match(rf"^(npm|pnpm|yarn|bun)\s+(run(?:-script)?\s+)?({_SCRIPT})", head)
         if m:
             tool, via_run, script = m.group(1), m.group(2), m.group(3)
             if not via_run and script in PM_BUILTINS[tool]:
@@ -707,13 +721,14 @@ def _check_env_vars(text: str, f: RepoFacts) -> list:
     if not f.has_env_example and not any(p.startswith("config") for p in f.paths):
         return [Finding("R003", CRITICAL,
                         "Configuration table lists variables but the repo has no "
-                        ".env.example or config/ to source them from",
-                        ", ".join(sorted(cited)[:5]))]
+                        ".env.example, .env.sample or config/ to source them from",
+                        ", ".join(sorted(cited)))]
     unknown = sorted(v for v in cited if v not in f.env_vars) if f.env_vars else []
     if unknown:
         return [Finding("R003", CRITICAL,
-                        "Configuration table lists variables absent from .env.example",
-                        ", ".join(unknown[:5]))]
+                        "Configuration table lists variables absent from "
+                        ".env.example/.env.sample",
+                        ", ".join(unknown))]
     return []
 
 
@@ -985,7 +1000,7 @@ def _check_required_sections(text: str, f: RepoFacts) -> list:
 
 # ── Scorecard ───────────────────────────────────────────────────
 # Keep in sync with SKILL.md §README Quality Scorecard (guarded by
-# tests/test_skill_contract.py::TestScorecardApplicability).
+# tests/test_skill_contract.py::TestScorecard).
 
 NA = "N/A"
 UNCHECKED = "UNCHECKED"
@@ -1022,10 +1037,10 @@ def _resolve(head: str, f: RepoFacts) -> str:
     otherwise the command itself. `make check` whose recipe is `go test ./...` is a test
     command; `make check-types` whose recipe is `tsc --noEmit` is not. The target NAME
     settles neither."""
-    m = re.match(r"^make\s+(?:-C\s+\S+\s+)?([A-Za-z0-9_.\-]+)", head)
+    m = re.match(rf"^make\s+(?:-C\s+\S+\s+)?({_TARGET})", head)
     if m:
         return _make_effective_recipe(m.group(1), f.make_recipes) or head
-    m = re.match(r"^(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?([A-Za-z0-9_:\-]+)", head)
+    m = re.match(rf"^(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?({_SCRIPT})", head)
     if m:
         return f.npm_script_bodies.get(m.group(1), head)
     return head

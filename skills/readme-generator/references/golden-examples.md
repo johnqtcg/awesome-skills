@@ -90,7 +90,7 @@ that routing, and how evidence mapping should look in practice.
 - exported packages live under `pkg/`
 - no `.env.example`
 - public-facing API is code, not a server endpoint
-- `.github/workflows/ci.yml` and `LICENSE` exist
+- `.github/workflows/test.yml` and `LICENSE` exist
 
 ### Template routing
 

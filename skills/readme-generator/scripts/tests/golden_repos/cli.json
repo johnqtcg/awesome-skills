@@ -3,8 +3,8 @@
   "project_type": "cli",
   "note": "golden-cli.md declares no .env.example and no committed sample output.",
   "files": {
-    "go.mod": "module github.com/acme/csvtool\n\ngo 1.22\n",
-    "cmd/csvtool/main.go": "package main\n\nfunc main() {}\n",
+    "go.mod": "module github.com/acme/csvtool\n\ngo 1.22\n\nrequire github.com/spf13/cobra v1.8.0\n",
+    "cmd/csvtool/main.go": "package main\n\nimport \"github.com/spf13/cobra\"\n\nfunc main() {\n\troot := &cobra.Command{Use: \"csvtool\"}\n\tfor _, use := range []string{\"filter\", \"sort\", \"aggregate\", \"convert\", \"schema\"} {\n\t\troot.AddCommand(&cobra.Command{Use: use})\n\t}\n\troot.PersistentFlags().StringP(\"output\", \"o\", \"\", \"output file path\")\n}\n",
     "Makefile": "build:\n\t@true\ntest:\n\t@true\nlint:\n\t@true\nrelease:\n\t@true\n",
     ".github/workflows/ci.yml": "name: ci\non: [push]\n",
     "LICENSE": "MIT License\n\nCopyright (c) 2026 Acme\n"

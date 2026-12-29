@@ -16,6 +16,7 @@ the crash class cannot silently return.
 Uses stdlib only (subprocess/tempfile/unittest) — no new test dependencies.
 """
 
+import json
 import re
 import subprocess
 import tempfile
@@ -101,6 +102,80 @@ class DiscoveryScriptBehavior(unittest.TestCase):
         self.assertIn("build\tmakefile\ttrue", proc.stdout)
         self.assertIn("build\tmake_targets\tnone", proc.stdout)
 
+    def test_make_targets_in_every_spelling(self) -> None:
+        """Every name `make` accepts, and nothing else that happens to hold a colon.
+        lint_readme.py checks `make <target>` against this list, so a missed name turns a
+        correct README into a Critical finding."""
+        (self.repo / "Makefile").write_text(
+            "VERSION := 1.2\n"
+            "IMAGE = registry:5000/app\n"
+            "TEST_TARGETS := test-short test-race\n"
+            "$(info Building version: $(VERSION))\n"
+            'ifeq "$(VERSION):x" "1:x"\nendif\n'
+            ".PHONY: build test-e2e never-defined\n"
+            "build test-e2e: dep ## Build: fast\n\t@echo note: x\n"
+            "dep k8s-apply : \n\t@echo x\n"
+            "lint.fix docs/api \\\n  last:\n\t@echo x\n"
+            "clean::\n\t@echo 1\nclean::\n\t@echo 2\n"
+            "check: ; go test ./...\n"
+            "test-short: ARGS = -short\n"
+            "test-race: ARGS = -race\n"
+            "$(TEST_TARGETS):\n\tgo test $(ARGS) ./...\n"
+            "%.pb.go: %.proto\n\tprotoc $<\n"
+            "define HELP\nUsage: make build\nendef\n")
+        proc = run_script(self.repo)
+        self.assert_completes(proc)
+        self.assertIn(
+            "build\tmake_targets\tbuild,test-e2e,dep,k8s-apply,lint.fix,docs/api,last,clean,"
+            "check,test-short,test-race\n", proc.stdout)
+
+    def test_env_names_in_every_spelling(self) -> None:
+        (self.repo / ".env.example").write_text(
+            "# a comment\nS3_BUCKET=\nOAUTH2_CLIENT_ID = x\nexport HTTP_PORT=8080\nlog_level=info\n")
+        (self.repo / ".env.sample").write_text("REDIS_URL=\nHTTP_PORT=9090\n")
+        proc = run_script(self.repo)
+        self.assert_completes(proc)
+        self.assertIn(
+            "config\tenv_vars\tS3_BUCKET,OAUTH2_CLIENT_ID,HTTP_PORT,log_level,REDIS_URL\n",
+            proc.stdout)
+
+    def test_lists_the_linter_reads_are_never_cut(self) -> None:
+        """lint_readme.py calls a target, variable or workflow missing from these lists
+        fabricated, so a shortened list is a wrong one."""
+        names = [a + b for a in "abcdefgh" for b in "abcdefgh"]   # no digits: length only
+        targets = [f"step-{n}" for n in names]
+        variables = [f"SETTING_{n.upper()}" for n in names]
+        workflows = [f"job-{n}.yml" for n in names]
+        (self.repo / "Makefile").write_text("".join(f"{t}:\n\t@true\n" for t in targets))
+        (self.repo / ".env.example").write_text("".join(f"{v}=x\n" for v in variables))
+        wf = self.repo / ".github" / "workflows"
+        wf.mkdir(parents=True)
+        for name in workflows:
+            (wf / name).write_text("name: x\n")
+        out = run_script(self.repo).stdout
+        for label, expected, found in (
+            ("targets", targets, re.search(r"make_targets\t(.*)", out).group(1).split(",")),
+            ("variables", variables, re.search(r"env_vars\t(.*)", out).group(1).split(",")),
+            ("workflows", workflows, re.findall(r"workflow_file\t\.github/workflows/(.*)", out)),
+        ):
+            with self.subTest(list=label):
+                self.assertEqual(expected, found)
+
+    def test_every_executable_script_is_listed(self) -> None:
+        names = [f"scripts/{n}.sh" for n in ("build", "deploy", "lint", "release", "seed")]
+        (self.repo / "scripts").mkdir()
+        for name in names:
+            (self.repo / name).write_text("#!/bin/sh\n")
+            (self.repo / name).chmod(0o755)
+        self.assertEqual(
+            names, re.findall(r"entrypoint\texec_script\t(\S+)", run_script(self.repo).stdout))
+
+    def test_test_files_are_counted_not_capped(self) -> None:
+        (self.repo / "go.mod").write_text("module example.com/x\n\ngo 1.22\n")
+        for i in range(60):
+            (self.repo / f"a{i}_test.go").write_text("package x\n")
+        self.assertIn("quality\ttest_files\t60\n", run_script(self.repo).stdout)
+
     def test_env_example_with_only_comments(self) -> None:
         """Comment-only .env.example: zero variable matches — must not crash."""
         (self.repo / ".env.example").write_text("# no vars here yet\n")
@@ -179,6 +254,11 @@ class RoutingRegressions(unittest.TestCase):
         m = re.search(r"project_type\tdetected\t(\S+)", proc.stdout)
         self.assertIsNotNone(m, f"no project_type line in output:\n{proc.stdout}")
         return m.group(1)
+
+    def blockers(self) -> list:
+        """The reasons on the `lightweight_blocked_by` line; [] when there is none."""
+        m = re.search(r"project_type\tlightweight_blocked_by\t(.*)", run_script(self.repo).stdout)
+        return [b.strip() for b in m.group(1).split(";") if b.strip()] if m else []
 
     def entrypoint_count(self) -> int:
         proc = run_script(self.repo)
@@ -259,6 +339,31 @@ class RoutingRegressions(unittest.TestCase):
         self.assertNotEqual(self.detected(), "service")
         self.assertEqual(self.entrypoint_count(), 0)
 
+    def test_cobra_command_packages_are_not_modules(self) -> None:
+        """Cobra keeps each subcommand in its own package under cmd/, without a main.go."""
+        self.write("go.mod", "module example.com/tool\n\ngo 1.22\n")
+        self.write("main.go", "package main\n\nfunc main() {}\n")
+        self.write("cmd/root/root.go", "package root\n")
+        self.write("cmd/version/version.go", "package version\n")
+        self.assertEqual(self.detected(), "cli")
+
+    def test_two_programs_in_one_module_follow_the_single_module_rule(self) -> None:
+        self.write("go.mod", "module example.com/orders\n\ngo 1.22\n")
+        self.write("cmd/api/main.go", "package main\n\nfunc main() {}\n")
+        self.write("cmd/worker/main.go", "package main\n\nfunc main() {}\n")
+        self.assertEqual(self.detected(), "cli")
+        self.write("internal/order/order.go", "package order\n")
+        self.assertEqual(self.detected(), "service")
+        self.write("cmd/worker/go.mod", "module example.com/orders/cmd/worker\n\ngo 1.22\n")
+        self.assertEqual(self.detected(), "service", "one module of its own is not a workspace")
+
+    def test_go_work_with_several_modules_is_a_monorepo(self) -> None:
+        self.write("go.work", "go 1.22\n\nuse (\n\t./api\n\t./worker\n)\n")
+        for name in ("api", "worker"):
+            self.write(f"{name}/go.mod", f"module example.com/{name}\n\ngo 1.22\n")
+            self.write(f"{name}/cmd/{name}/main.go", "package main\n\nfunc main() {}\n")
+        self.assertEqual(self.detected(), "monorepo")
+
     def test_go_library_has_package_entrypoint(self) -> None:
         self.write("go.mod", "module example.com/lib\n\ngo 1.22\n")
         self.write("pkg/validate/v.go", "package validate\n")
@@ -268,6 +373,9 @@ class RoutingRegressions(unittest.TestCase):
     # ── package.json parsed, not grepped ────────────────────────
     def test_package_json_bin_object_is_cli(self) -> None:
         self.write("package.json", '{"name": "t", "bin": {"t": "./cli.js"}}')
+        self.assertEqual(self.detected(), "cli")
+        self.write("package.json", '{"name": "t", "bin": {"t": "./cli.js"}, '
+                                   '"scripts": {"start": "node cli.js"}, "dependencies": {"express": "4"}}')
         self.assertEqual(self.detected(), "cli")
 
     def test_package_json_dependency_named_bin_is_not_cli(self) -> None:
@@ -279,6 +387,57 @@ class RoutingRegressions(unittest.TestCase):
     def test_package_json_directories_bin_is_not_cli(self) -> None:
         self.write("package.json",
                    '{"name": "t", "exports": "./i.js", "directories": {"bin": "./scripts"}}')
+        self.assertEqual(self.detected(), "library")
+
+    # ── Programs that run as a server ───────────────────────────
+    def test_node_server_is_a_service_even_with_main(self) -> None:
+        """`npm init` writes "main" into every package.json, so the field says nothing
+        about who uses the package. A start script or a server framework does."""
+        for label, fields in {
+            "start script": {"scripts": {"start": "node server.js"}},
+            "framework": {"dependencies": {"express": "^4.19.0"}},
+        }.items():
+            with self.subTest(evidence=label):
+                self.write("package.json", json.dumps({"name": "s", "main": "server.js", **fields}))
+                self.assertEqual(self.detected(), "service")
+                self.assertEqual(self.blockers(), [], "a service has no public surface")
+
+    def test_node_library_is_not_taken_for_a_server(self) -> None:
+        demo = {"scripts": {"start": "node demo.js"}}
+        for label, fields in {
+            "main alone": {},
+            "framework only in its tests": {"devDependencies": {"express": "^4.19.0"}},
+            "middleware": {"peerDependencies": {"express": "^4.19.0"}},
+            "exports and a demo": {"exports": "./index.js", **demo},
+            "module and a demo": {"module": "index.mjs", **demo},
+            "types and a demo": {"types": "index.d.ts", **demo},
+            "typings and a demo": {"typings": "index.d.ts", **demo},
+        }.items():
+            with self.subTest(evidence=label):
+                self.write("package.json", json.dumps({"name": "l", "main": "index.js", **fields}))
+                self.assertEqual(self.detected(), "library")
+
+    def test_rust_binary_with_a_server_framework_is_a_service(self) -> None:
+        self.write("src/main.rs", "fn main() {}\n")
+        for spelling in ('[dependencies]\naxum = "0.7"\n',
+                         "[dependencies]\naxum.workspace = true\n",
+                         '[dependencies.axum]\nversion = "0.7"\n'):
+            with self.subTest(spelling=spelling):
+                self.write("Cargo.toml", f'[package]\nname = "s"\n\n{spelling}')
+                self.assertEqual(self.detected(), "service")
+
+    def test_rust_cli_is_not_taken_for_a_server(self) -> None:
+        self.write("src/main.rs", "fn main() {}\n")
+        for spelling in ('[dependencies]\nclap = "4"\n\n[dev-dependencies]\naxum = "0.7"\n',
+                         '[build-dependencies]\ntonic = "0.12"\n',
+                         '[dependencies]\naxum-core = "0.4"\n'):
+            with self.subTest(spelling=spelling):
+                self.write("Cargo.toml", f'[package]\nname = "t"\n\n{spelling}')
+                self.assertEqual(self.detected(), "cli")
+
+    def test_rust_library_for_a_server_framework_stays_a_library(self) -> None:
+        self.write("Cargo.toml", '[package]\nname = "l"\n\n[dependencies]\naxum = "0.7"\n')
+        self.write("src/lib.rs", "pub fn f() {}\n")
         self.assertEqual(self.detected(), "library")
 
     def test_malformed_package_json_does_not_crash(self) -> None:
@@ -339,8 +498,8 @@ class RoutingRegressions(unittest.TestCase):
         self.assertIn("public distribution surface", proc.stdout)
 
     def test_discovery_never_promotes_on_its_own(self) -> None:
-        """Three of the four lightweight triggers are mechanical; the fourth — audience
-        is internal — is a judgement no probe can make. The script reports eligibility;
+        """Whether the audience is internal is a judgement no probe can make; every other
+        lightweight trigger is mechanical. The script reports eligibility;
         the Audience Gate decides and records it with `--type=lightweight`."""
         self.write("go.mod", "module example.com/x\n\ngo 1.22\n")
         self.write("main.go", "package main\n")
@@ -357,6 +516,26 @@ class RoutingRegressions(unittest.TestCase):
         proc = run_script(self.repo)
         self.assertIn("CI present", proc.stdout)
         self.assertIn("deployment surface", proc.stdout)
+
+    def test_monorepo_and_directory_count_are_separate_blockers(self) -> None:
+        """The reason goes to the user, so a workspace with one directory must not be told
+        that it has five."""
+        self.write("go.work", "go 1.22\n\nuse ./apps/svc\n")
+        self.write("apps/svc/go.mod", "module svc\n\ngo 1.22\n")
+        self.write("apps/svc/main.go", "package main\n")
+        self.assertEqual(self.blockers(), ["monorepo"])
+        for name in ("docs", "scripts", "tools", "assets"):
+            (self.repo / name).mkdir()
+        self.assertEqual(self.blockers(), ["monorepo", "5+ top-level dirs"])
+
+    def test_directory_count_alone_blocks(self) -> None:
+        self.write("go.mod", "module example.com/x\n\ngo 1.22\n")
+        self.write("main.go", "package main\n")
+        for name in ("docs", "scripts", "tools", "assets"):
+            (self.repo / name).mkdir()
+        self.assertEqual(self.blockers(), [], "four directories are fewer than five")
+        (self.repo / "examples").mkdir()
+        self.assertEqual(self.blockers(), ["5+ top-level dirs"])
 
     def test_small_repo_with_ci_is_not_eligible(self) -> None:
         self.write("go.mod", "module example.com/x\n\ngo 1.22\n")
@@ -458,6 +637,78 @@ class TestRoutingSync(unittest.TestCase):
     def setUpClass(cls) -> None:
         cls.script_text = SCRIPT.read_text()
         cls.skill_text = SKILL_MD.read_text()
+
+    # Each workspace signal in SKILL.md's rule table: the variable or file that the script
+    # tests for it, and the smallest repository that shows it.
+    WORKSPACE_SIGNALS = {
+        "go.work": ("has_go_work", {"go.work": "go 1.22\n"}),
+        "workspaces": ("node_workspaces",
+                       {"package.json": '{"name": "r", "workspaces": ["libs/*"]}'}),
+        "pnpm-workspace.yaml": ("pnpm-workspace.yaml",
+                                {"pnpm-workspace.yaml": "packages: [libs/*]\n"}),
+        "lerna.json": ("lerna.json", {"lerna.json": "{}\n"}),
+        "nx.json": ("nx.json", {"nx.json": "{}\n"}),
+        "[workspace]": ("rust_workspace", {"Cargo.toml": '[workspace]\nmembers = ["a"]\n'}),
+        "apps/": ("apps_count", {"apps/a/x": ""}),
+        "packages/": ("packages_count", {"packages/a/x": "", "packages/b/x": ""}),
+        "cmd/*/go.mod": ("cmd_modules",
+                         {"cmd/a/go.mod": "module a\n", "cmd/b/go.mod": "module b\n"}),
+    }
+
+    def rule(self, look_at: str) -> str:
+        """The rule cell for one row of the table in §Project Type Routing."""
+        m = re.search(rf"(?m)^\| {look_at} \| (.+) \|$", self.skill_text)
+        self.assertIsNotNone(m, f"no {look_at!r} row in SKILL.md §Project Type Routing")
+        return m.group(1)
+
+    def detected(self, files: dict) -> str:
+        with tempfile.TemporaryDirectory() as tmp:
+            for rel, body in files.items():
+                target = Path(tmp) / rel
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text(body)
+            return re.search(r"project_type\tdetected\t(\S+)",
+                             run_script(Path(tmp)).stdout).group(1)
+
+    def test_every_documented_workspace_signal_means_monorepo(self) -> None:
+        documented = re.findall(r"`([^`]+)`", self.rule("Workspace").split("→")[0])
+        self.assertEqual(sorted(self.WORKSPACE_SIGNALS), sorted(documented))
+        for signal in documented:
+            with self.subTest(signal=signal):
+                self.assertEqual("monorepo", self.detected(self.WORKSPACE_SIGNALS[signal][1]))
+
+    def test_script_has_no_undocumented_workspace_signal(self) -> None:
+        condition = re.search(r'if \[\[((?:(?!if \[\[)[\s\S])*?)\]\]; then\n\s*project_type="monorepo"',
+                              self.script_text)
+        self.assertIsNotNone(condition, "monorepo condition not found in the script")
+        tested = [var or file for var, file in
+                  re.findall(r"\$(\w+)|-f (\S+)", condition.group(1))]
+        self.assertEqual(sorted(name for name, _ in self.WORKSPACE_SIGNALS.values()), sorted(tested),
+                         "the script tests a monorepo signal that SKILL.md does not list")
+
+    def test_lightweight_blockers_are_the_documented_ones(self) -> None:
+        listed = re.search(r"`lightweight_blocked_by` list \(([^)]+)\)", self.skill_text).group(1)
+        self.assertEqual(
+            {" ".join(name.split()) for name in listed.split("·")},
+            set(re.findall(r"\$\{lightweight_blockers\}([^;]+);", self.script_text)))
+
+    def test_server_frameworks_are_the_documented_ones(self) -> None:
+        """Each documented name makes a program a service, and the script knows no other."""
+        node = re.findall(r"`([^`]+)`", self.rule("Node").split("one of")[1].split(" in ")[0])
+        rust = re.findall(r"`([^`]+)`", self.rule("Rust").split("one of")[1].split(" in ")[0])
+        known = re.search(r"known = \(([^)]+)\)", self.script_text).group(1)
+        self.assertEqual(sorted(re.findall(r'"([^"]+)"', known)), sorted(node))
+        for names in re.findall(r"\((axum[a-z|-]+)\)", self.script_text):
+            self.assertEqual(sorted(names.split("|")), sorted(rust))
+        for name in node:
+            with self.subTest(node=name):
+                self.assertEqual("service", self.detected(
+                    {"package.json": json.dumps({"name": "s", "dependencies": {name: "*"}})}))
+        for name in rust:
+            with self.subTest(rust=name):
+                self.assertEqual("service", self.detected(
+                    {"Cargo.toml": f'[package]\nname = "s"\n\n[dependencies]\n{name} = "*"\n',
+                     "src/main.rs": "fn main() {}\n"}))
 
     def test_script_emits_every_documented_project_type(self) -> None:
         emitted = set(re.findall(r'project_type="(\w+)"', self.script_text))

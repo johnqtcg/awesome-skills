@@ -24,7 +24,7 @@ Comprehensive three-phase checklist for generating and reviewing README document
 | 7 | CI workflows inspected | `.github/workflows/*.yml` — extract badge URLs and test commands |
 | 8 | Existing README reviewed | Note what to preserve, what is stale, what to remove |
 | 9 | Repo visibility determined | Public / private — affects badge strategy |
-| 10 | Lightweight mode evaluated | Check trigger conditions: < 5 dirs, no CI, no API, internal-only |
+| 10 | Lightweight mode evaluated | Discovery reports `lightweight_eligible true` (`lightweight_blocked_by` names what rules it out) **and** the audience is internal contributors only |
 
 ## Phase 2: During Drafting
 
@@ -98,13 +98,13 @@ Use this when reviewing whether README is stale after code changes:
 | Showing CLI commands for a library | Focus on API, not CLI | Absence of `cmd/` directory |
 | Missing pkg.go.dev link | Add link if public Go module | `go.mod` module path |
 | No Compatibility section | Add supported Go versions and constraints | `go.mod` `go` directive |
-| No benchmark results | Include if `*_test.go` has `Benchmark*` functions | `*_test.go` files |
+| Benchmarks exist but the README does not mention them | Show `go test -bench=. ./...`; quote a number only when the repo commits the output (SKILL.md §Facts vs Results) | `Benchmark*` functions; a committed `benchstat` file |
 
 ### CLI Tool
 
 | Mistake | Fix | Evidence to Check |
 |---------|-----|-------------------|
-| No end-to-end example | Show input command + output result | `main.go` usage patterns |
+| No end-to-end example | Show the input command and where its output goes; show the output itself only when the repo commits a sample | Flag definitions; a sample output or fixture |
 | Missing flag table | Extract from `--help` or flag definitions | `flag` or `cobra` usage in code |
 | No install command | Show `go install ...@latest` or `brew install` | `go.mod` path, Homebrew formula |
 | Missing exit code documentation | Add exit code table if non-trivial | Error handling in `main.go` |
@@ -124,7 +124,7 @@ Use this when reviewing whether README is stale after code changes:
 
 | Mistake | Fix | Evidence to Check |
 |---------|-----|-------------------|
-| Over-engineering with heavy sections | Use Lightweight Template Mode | < 5 top-level dirs |
+| Over-engineering with heavy sections | Use Lightweight Template Mode | discovery's `lightweight_eligible` line, internal audience |
 | Adding badges for internal repo | Skip badges or add private-repo note | discovery's `repo private` line |
 | Formal Contributing section for 2-person team | Omit unless explicitly requested | Team size, no `CONTRIBUTING.md` |
 | Adding sections with no evidence | Required → heading + `Not found in repo`; optional → omit (SKILL.md §Evidence Precedence) | Evidence Completeness Gate results |
@@ -138,7 +138,7 @@ instances of SKILL.md §Evidence Precedence — required sections keep their hea
 | Missing Evidence | Degradation Action | README Impact |
 |-----------------|-------------------|---------------|
 | No Makefile and no task runner, but a manifest exists | Use the toolchain command the manifest implies (`go test ./...`, `pytest`, `cargo test`) | Note "Command source: standard toolchain (no Makefile in repo)" |
-| No `.env.example` and no `config/` | Apply SKILL.md §Evidence Precedence: **service** keeps the heading with `Not found in repo`; every other type omits the section and reports it in `sections_omitted` | Never both omit and annotate — that row used to say both |
+| No `.env.example`, `.env.sample` or `config/` | Apply SKILL.md §Evidence Precedence: **service** keeps the heading with `Not found in repo`; every other type omits the section and reports it in `sections_omitted` | Never both omit and annotate — that row used to say both |
 | No CI workflows | Omit Badges section entirely | No placeholder badges |
 | No `LICENSE` file | Add missing-license note | "License: Not found in repo — consider adding" |
 | Manifest exists but no test files | Show the toolchain test command, add `No test files found in repo` | The command is a manifest fact; a coverage or pass-rate claim would not be (SKILL.md §Facts vs Results) |

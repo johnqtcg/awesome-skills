@@ -54,6 +54,15 @@ elif key == "module_entry":
         if d.get(k):
             print(k)
             break
+elif key == "importable":
+    # Fields written for people who import the package ("typings" is another name for
+    # "types"). "main" is not one of them: `npm init` puts it into every package.json,
+    # applications included.
+    print("true" if any(d.get(k) for k in ("exports", "module", "types", "typings")) else "false")
+elif key == "server_framework":
+    deps = d.get("dependencies")
+    known = ("express", "fastify", "koa", "@nestjs/core", "hono")
+    print("true" if isinstance(deps, dict) and any(k in deps for k in known) else "false")
 elif key == "start_script":
     print("true" if isinstance(d.get("scripts"), dict) and d["scripts"].get("start") else "false")
 elif key == "scripts":
@@ -63,6 +72,28 @@ elif key == "engines_node":
     e = d.get("engines")
     print(e.get("node", "not specified") if isinstance(e, dict) else "not specified")
 PY
+}
+
+# make_target_names <makefile> — every target that a rule in the file names, one per line.
+# A rule line can name several, end in `::`, and use digits, dots or slashes. `t: V = x`
+# counts: it sets a variable for a target that a rule elsewhere defines, often through a
+# variable (`$(TEST_TARGETS): test`). Left out: assignments (`V := x`, `V = a:b`, `define`),
+# `.PHONY` and its relatives, pattern rules, names built from variables, and lines that
+# hold a colon but no target (`$(info Using: x)`, `ifeq "$(A):b" …`). A name listed only
+# as a prerequisite of `.PHONY` has no rule, so it is not a target either.
+make_target_names() {
+  awk '
+    { while (sub(/\\$/, " ") && (getline more) > 0) $0 = $0 more }
+    /^define[ \t]/ { while ((getline) > 0 && !/^endef/) { }; next }
+    /^[^ \t#]/ && (colon = index($0, ":")) {
+      names = substr($0, 1, colon - 1); rest = substr($0, colon + 1)
+      if (names ~ /[=#]|^(vpath|else|ifn?eq)[ \t]/) next
+      if (gsub(/[({]/, "&", names) != gsub(/[)}]/, "&", names)) next
+      if (rest ~ /^:*=/) next
+      n = split(names, name)
+      for (i = 1; i <= n; i++)
+        if (name[i] ~ "^[A-Za-z0-9_./-]+$" && name[i] !~ /^\.[A-Z_]+$/ && !seen[name[i]]++) print name[i]
+    }' "$1"
 }
 
 # ── 1. Project Type Detection ───────────────────────────────────
@@ -95,6 +126,7 @@ has_setup_py=false
 apps_count=$(count_subdirs apps)
 packages_count=$(count_subdirs packages)
 cmd_count=$(count_subdirs cmd)
+cmd_modules=$(find cmd -mindepth 2 -maxdepth 2 -name go.mod 2>/dev/null | wc -l | tr -d ' ')
 
 # Go main packages anywhere shallow, not just under cmd/. A root-level main.go
 # is the single most common small-Go-binary layout and used to route to
@@ -106,10 +138,16 @@ go_main_count=${go_main_count:-0}
 rust_workspace=false
 rust_bin=false
 rust_lib=false
+rust_server=false
 if [[ "$has_cargo" == "true" ]]; then
   grep -q '^\[workspace\]' Cargo.toml 2>/dev/null && rust_workspace=true
   { [[ -f src/main.rs ]] || grep -q '^\[\[bin\]\]' Cargo.toml 2>/dev/null; } && rust_bin=true
   { [[ -f src/lib.rs ]] || grep -q '^\[lib\]' Cargo.toml 2>/dev/null; } && rust_lib=true
+  # Under [dependencies] only: a dev- or build-dependency does not make the crate a server.
+  rust_server=$(awk '
+    /^\[/ { deps = /^\[dependencies\]/; if (/^\[dependencies\.(axum|actix-web|rocket|warp|tonic)\]/) found = 1 }
+    deps && /^(axum|actix-web|rocket|warp|tonic)[ \t]*[.=]/ { found = 1 }
+    END { print (found ? "true" : "false") }' Cargo.toml 2>/dev/null)
 fi
 
 py_scripts=false
@@ -124,17 +162,21 @@ fi
 node_workspaces=$(pkg_json workspaces)
 node_bin=$(pkg_json bin)
 node_module_entry=$(pkg_json module_entry)
+node_importable=$(pkg_json importable)
 node_start=$(pkg_json start_script)
+node_server=$(pkg_json server_framework)
 
 # Monorepo signals are checked first: they are structural and outrank the
-# single-module language heuristics below.
+# single-module language heuristics below. Several directories in cmd/ are not a signal:
+# one Go module keeps its programs (cmd/api, cmd/worker) or a CLI's packages (cmd/root,
+# cmd/version) there. Several go.mod files in cmd/ are.
 if [[ "$has_go_work" == "true" \
    || "$apps_count" -gt 0 \
    || "$packages_count" -gt 1 \
+   || "$cmd_modules" -gt 1 \
    || "$node_workspaces" == "true" \
    || -f pnpm-workspace.yaml || -f lerna.json || -f nx.json \
-   || "$rust_workspace" == "true" \
-   || "$cmd_count" -gt 1 ]]; then
+   || "$rust_workspace" == "true" ]]; then
   project_type="monorepo"
 elif [[ "$has_go_mod" == "true" || "$go_main_count" -gt 0 ]]; then
   if [[ "$go_main_count" -gt 0 ]]; then
@@ -155,15 +197,20 @@ elif [[ "$has_go_mod" == "true" || "$go_main_count" -gt 0 ]]; then
 elif [[ "$has_package_json" == "true" ]]; then
   if [[ -n "$node_bin" ]]; then
     project_type="cli"
-  elif [[ -n "$node_module_entry" ]]; then
+  elif [[ "$node_importable" == "true" ]]; then
     project_type="library"
-  elif [[ "$node_start" == "true" ]]; then
+  elif [[ "$node_start" == "true" || "$node_server" == "true" ]]; then
     project_type="service"
+  elif [[ -n "$node_module_entry" ]]; then
+    # Only "main", and nothing that says the package runs as a server.
+    project_type="library"
   else
     project_type="unknown"
   fi
 elif [[ "$has_cargo" == "true" ]]; then
-  if [[ "$rust_bin" == "true" ]]; then
+  if [[ "$rust_bin" == "true" && "$rust_server" == "true" ]]; then
+    project_type="service"
+  elif [[ "$rust_bin" == "true" ]]; then
     project_type="cli"
   elif [[ "$rust_lib" == "true" ]]; then
     project_type="library"
@@ -197,8 +244,8 @@ fi
 # sections. `effective` is that single answer — generation, the output contract, and
 # lint_readme.py all read it.
 #
-# But the script does NOT promote on its own. Of SKILL.md's four lightweight triggers,
-# three are mechanical and one — "audience is internal contributors only" — is a human
+# But the script does NOT promote on its own. All of SKILL.md's lightweight triggers but
+# one are mechanical; "audience is internal contributors only" is a human
 # judgement no probe can make. Inferring it was actively harmful: a minimal public Go
 # SDK (go.mod + pkg/, no CI, few directories) was silently downgraded to lightweight and
 # lost its Installation and API sections. Absence of CI is not evidence of absence of
@@ -218,16 +265,17 @@ has_deploy=false
 [[ -d deploy || -d deployments || -d k8s || -d charts || -d terraform ]] && has_deploy=true
 
 # A library exists to be imported by someone else — that IS a public surface, whatever
-# the manifest says. npm `bin`/`main`/`exports` and Python console scripts are the
-# explicit declarations; `project_type=library` is the structural one.
+# the manifest says. npm `bin`/`exports`/`module`/`types` and Python console scripts are
+# the explicit declarations; `project_type=library` is the structural one.
 has_public_surface=false
-[[ -n "$node_bin" || -n "$node_module_entry" ]] && has_public_surface=true
+[[ -n "$node_bin" || "$node_importable" == "true" ]] && has_public_surface=true
 [[ "$py_scripts" == "true" ]] && has_public_surface=true
 [[ "$project_type" == "library" ]] && has_public_surface=true
 
 lightweight_blockers=""
 [[ "$project_type" == "unknown" ]] && lightweight_blockers="${lightweight_blockers}unclassified; "
-[[ "$lightweight_candidate" == "false" ]] && lightweight_blockers="${lightweight_blockers}5+ top-level dirs; "
+[[ "$project_type" == "monorepo" ]] && lightweight_blockers="${lightweight_blockers}monorepo; "
+[[ "$top_dirs" -ge 5 ]] && lightweight_blockers="${lightweight_blockers}5+ top-level dirs; "
 [[ "$has_ci" == "true" ]] && lightweight_blockers="${lightweight_blockers}CI present; "
 [[ "$has_deploy" == "true" ]] && lightweight_blockers="${lightweight_blockers}deployment surface; "
 [[ "$has_public_surface" == "true" ]] && lightweight_blockers="${lightweight_blockers}public distribution surface; "
@@ -316,7 +364,7 @@ if [[ "$entrypoint_count" -eq 0 && ( "$has_pyproject" == "true" || "$has_setup_p
   emit_entry py_package "pyproject.toml/setup.py"
 fi
 
-exec_scripts=$(find . -maxdepth 2 -type d \( "${PRUNE[@]}" \) -prune -o -type f -perm -u+x \( -name '*.sh' -o -name '*.py' \) -print 2>/dev/null | sed 's|^\./||' | head -3)
+exec_scripts=$(find . -maxdepth 2 -type d \( "${PRUNE[@]}" \) -prune -o -type f -perm -u+x \( -name '*.sh' -o -name '*.py' \) -print 2>/dev/null | sed 's|^\./||' | sort)
 if [[ -n "$exec_scripts" ]]; then
   while IFS= read -r s; do
     [[ -n "$s" ]] && emit_entry exec_script "$s"
@@ -353,8 +401,10 @@ fi
 echo ""
 echo "--- build_system ---"
 
+# lint_readme.py reports a target, workflow or variable missing from these lists as
+# fabricated, so never cut one with `head`.
 if [[ -f Makefile ]]; then
-  make_targets=$(grep -E '^[a-zA-Z_-]+:' Makefile 2>/dev/null | cut -d: -f1 | head -20 | tr '\n' ',' | sed 's/,$//')
+  make_targets=$(make_target_names Makefile 2>/dev/null | tr '\n' ',' | sed 's/,$//')
   printf "build\tmakefile\ttrue\n"
   printf "build\tmake_targets\t%s\n" "${make_targets:-none}"
 else
@@ -378,13 +428,13 @@ echo "--- ci_platform ---"
 # report github_actions=true and invited a CI badge with no workflow behind it.
 wf_files=""
 if [[ -d .github/workflows ]]; then
-  wf_files=$(find .github/workflows -maxdepth 1 -type f \( -name '*.yml' -o -name '*.yaml' \) 2>/dev/null | sort | head -5)
+  wf_files=$(find .github/workflows -maxdepth 1 -type f \( -name '*.yml' -o -name '*.yaml' \) 2>/dev/null | sort)
 fi
 if [[ -n "$wf_files" ]]; then
   printf "ci\tgithub_actions\ttrue\n"
-  for f in $wf_files; do
+  while IFS= read -r f; do
     printf "ci\tworkflow_file\t%s\n" "$f"
-  done
+  done <<< "$wf_files"
 else
   printf "ci\tgithub_actions\tfalse\n"
   [[ -d .github/workflows ]] && printf "ci\tgithub_actions_note\tworkflows dir exists but contains no workflow file\n"
@@ -402,8 +452,12 @@ echo "--- configuration ---"
 [[ -f .env.sample ]] && printf "config\tenv_sample\ttrue\n"
 [[ -d config ]] && printf "config\tconfig_dir\ttrue\n" || printf "config\tconfig_dir\tfalse\n"
 
-if [[ -f .env.example ]]; then
-  env_vars=$(grep -E '^[A-Z_]+=' .env.example 2>/dev/null | cut -d= -f1 | head -20 | tr '\n' ',' | sed 's/,$//')
+env_files=()
+for f in .env.example .env.sample; do
+  [[ -f "$f" ]] && env_files+=("$f")
+done
+if [[ ${#env_files[@]} -gt 0 ]]; then
+  env_vars=$(sed -nE 's/^[[:space:]]*(export[[:space:]]+)?([A-Za-z_][A-Za-z0-9_]*)[[:space:]]*=.*/\2/p' "${env_files[@]}" 2>/dev/null | awk '!seen[$0]++' | tr '\n' ',' | sed 's/,$//')
   printf "config\tenv_vars\t%s\n" "${env_vars:-none}"
 fi
 
@@ -448,7 +502,7 @@ echo "--- quality_tools ---"
 [[ -f .eslintrc.js || -f .eslintrc.json || -f .eslintrc.yml || -f eslint.config.js ]] && printf "quality\teslint\ttrue\n"
 [[ -f .prettierrc || -f .prettierrc.json ]] && printf "quality\tprettier\ttrue\n"
 
-test_files=$(find . -maxdepth 4 -type d \( "${PRUNE[@]}" \) -prune -o -type f \( -name '*_test.go' -o -name 'test_*.py' -o -name '*_test.py' -o -name '*.test.ts' -o -name '*.test.js' -o -name '*.spec.ts' -o -name '*.spec.js' \) -print 2>/dev/null | head -50 | wc -l | tr -d ' ')
+test_files=$(find . -maxdepth 4 -type d \( "${PRUNE[@]}" \) -prune -o -type f \( -name '*_test.go' -o -name 'test_*.py' -o -name '*_test.py' -o -name '*.test.ts' -o -name '*.test.js' -o -name '*.spec.ts' -o -name '*.spec.js' \) -print 2>/dev/null | wc -l | tr -d ' ')
 printf "quality\ttest_files\t%s\n" "${test_files:-0}"
 
 # ── 8b. Publishing and Releases ────────────────────────────────

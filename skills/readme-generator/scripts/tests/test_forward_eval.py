@@ -10,8 +10,8 @@ Three layers, honesty boundary stated explicitly:
 
   1. `lint_readme.scan_repo` + `lint` — every check needs BOTH the document and a real
      repository, so it cannot be satisfied by keyword presence.
-  2. `GraderSelfTest` — hand-authored good/bad README pairs per fixture repo. The good
-     one must produce zero findings; the bad one must produce the SPECIFIC codes its
+  2. The `*Grading` classes — hand-authored good/bad README pairs per fixture repo. The
+     good one must produce zero findings; the bad one must produce the SPECIFIC codes its
      `expect.json` names. "Fails somehow" is not evidence a grader discriminates;
      "fails for the stated reason" is.
   3. `scripts/model_eval.py` — a live A/B (tests in test_model_eval.py) that has a model
@@ -706,6 +706,11 @@ class GraderPropertiesTest(_RepoCase):
             "chain":        ("ci", "ci: check\n\ncheck: test\n\ntest:\n\tgo test ./...\n", True),
             "continuation": ("check", "check: \\\n\ttest\n\ntest:\n\tgo test ./...\n", True),
             "lint-only":    ("check", "check: fmt\n\nfmt:\n\tgofmt -l .\n", False),
+            "shared rule":  ("check", "verify check:\n\tgo test ./...\n", True),
+            "double colon": ("check", "check::\n\tgo test ./...\n", True),
+            "path-like":    ("ci/check", "ci/check:\n\tgo test ./...\n", True),
+            "assignment":   ("check", "check: MODE = test\ncheck:\n\tgofmt -l .\n"
+                                      "test:\n\tgo test ./...\n", False),
         }
         for name, (target, makefile, expected) in forms.items():
             with self.subTest(form=name):
@@ -756,6 +761,102 @@ class GraderPropertiesTest(_RepoCase):
         self.assertEqual(1, bad.returncode, bad.stdout + bad.stderr)
         self.assertIn("R001", bad.stdout)
 
+    def test_skill_md_names_the_summary_fields_the_linter_fills_in(self) -> None:
+        """The JSON summary in SKILL.md is completed from two sources. A field credited to
+        the linter but missing from its output would be waited for, or invented."""
+        (self.repo / "README.md").write_text(read_exemplar("go_service", "good.md"))
+        proc = subprocess.run(["python3", str(LINTER), str(self.repo)],
+                              capture_output=True, text=True, timeout=180)
+        emitted = json.loads(proc.stdout.strip().splitlines()[-1])
+        skill = SKILL_MD.read_text(encoding="utf-8")
+        summary = json.loads(re.search(
+            r"### Machine-Readable Summary \(JSON\)\s+```json\n(.*?)\n```", skill, re.S).group(1))
+        credited = re.search(r"The last line of `scripts/lint_readme\.py` gives(.*?);", skill, re.S)
+        self.assertIsNotNone(credited, "SKILL.md does not say which fields the linter gives")
+        self.assertEqual(set(summary) & set(emitted),
+                         set(re.findall(r"`(\w+)`", credited.group(1))))
+
+
+# ── 3a. A correct README is not rejected ────────────────────────
+
+class NamesTheRepoDefines(unittest.TestCase):
+    """Names the repository defines, in the spellings real projects use, are not
+    fabricated; the name next to them that it does not define still is. A false Critical
+    finding sends correct work back and teaches the reader to ignore the linter."""
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.repo = Path(self._tmp.name)
+        self.addCleanup(self._tmp.cleanup)
+        self.write("go.mod", "module example.com/x\n\ngo 1.22\n")
+        self.write("main.go", "package main\n\nfunc main() {}\n")
+
+    def write(self, rel: str, body: str) -> None:
+        target = self.repo / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(body)
+
+    def flagged(self, code: str, readme: str) -> list:
+        """What the findings with `code` quote as their evidence."""
+        facts = lint_readme.scan_repo(self.repo)
+        return [f.evidence for f in lint_readme.lint(readme, facts) if f.code == code]
+
+    def test_make_targets(self) -> None:
+        many = [f"step-{a}{b}" for a in "abcdef" for b in "abcdef"]
+        self.write("Makefile", "".join(f"{t}:\n\t@true\n" for t in many)
+                   + "test-e2e k8s-apply: step-aa\n\tgo test ./...\nlint.fix docs/api:\n\t@true\n")
+        used = many + ["test-e2e", "k8s-apply", "lint.fix", "docs/api"]
+        self.assertEqual([], self.flagged(
+            "R001", "# x\n\n```bash\n" + "".join(f"make {t}\n" for t in used) + "```\n"))
+        self.assertEqual(["make docs/web"], self.flagged(
+            "R001", "# x\n\n```bash\nmake docs/web\n```\n"))
+
+    def test_npm_scripts(self) -> None:
+        self.write("package.json", json.dumps(
+            {"name": "x", "scripts": {"test:e2e": "t", "db/migrate": "m",
+                                      "check/all": "vitest run", "lint.fix": "eslint --fix ."}}))
+        self.assertEqual([], self.flagged(
+            "R002", "# x\n\n```bash\nnpm run test:e2e\npnpm run db/migrate\nyarn lint.fix\n"
+                    "bun ./src/index.ts\n```\n"))
+        self.assertEqual("PASS", lint_readme.scorecard(
+            "# x\n\n```bash\nnpm run check/all\nyarn lint.fix\n```\n",
+            lint_readme.scan_repo(self.repo))["standard"]["S4"], "they run the tests and a linter")
+        self.assertEqual(["npm run db/seed"], self.flagged(
+            "R002", "# x\n\n```bash\nnpm run db/seed\n```\n"))
+
+    def test_variables(self) -> None:
+        many = [f"SETTING_{a}{b}" for a in "ABCDEF" for b in "ABCDEF"]
+        table = "# x\n\n## Configuration\n\n| Variable | Description |\n|---|---|\n"
+        invented = [f"MADE_UP_{a}" for a in "ABCDEFGH"]
+        for env_file in (".env.example", ".env.sample", None):
+            with self.subTest(env_file=env_file):
+                if env_file:
+                    self.write(env_file, "".join(f"{v}=\n" for v in many) + "S3_BUCKET=\n")
+                    rows = "".join(f"| `{v}` | a |\n" for v in many + ["S3_BUCKET"])
+                    self.assertEqual([], self.flagged("R003", table + rows))
+                self.assertEqual(
+                    [", ".join(invented)],
+                    self.flagged("R003", table + "".join(f"| `{v}` | a |\n" for v in invented)),
+                    "the finding names every variable to correct, not the first few")
+                if env_file:
+                    (self.repo / env_file).unlink()
+
+    def test_env_sample_makes_the_configuration_item_apply(self) -> None:
+        readme = "# x\n\nA tool.\n"
+        self.assertEqual("N/A", lint_readme.scorecard(
+            readme, lint_readme.scan_repo(self.repo))["standard"]["S3"])
+        self.write(".env.sample", "PORT=8080\n")
+        self.assertEqual("FAIL", lint_readme.scorecard(
+            readme, lint_readme.scan_repo(self.repo))["standard"]["S3"])
+
+    def test_workflow_badges(self) -> None:
+        names = [f"job-{n}.yml" for n in "abcdefgh"]
+        for name in names:
+            self.write(f".github/workflows/{name}", "name: x\non: [push]\n")
+        badge = "![CI](https://github.com/acme/x/actions/workflows/{}/badge.svg)\n"
+        self.assertEqual([], self.flagged("R008", "".join(badge.format(n) for n in names) + "\n# x\n"))
+        self.assertEqual(1, len(self.flagged("R008", badge.format("job-z.yml") + "\n# x\n")))
+
 
 class RequiredSectionSyncTest(unittest.TestCase):
     """The required-section matrix exists in two places (SKILL.md prose and the
@@ -769,6 +870,13 @@ class RequiredSectionSyncTest(unittest.TestCase):
                 skill, rf"(?i)\|\s*{ptype}\s*\|",
                 f"SKILL.md §Structure Policy has no required-section row for {ptype!r}",
             )
+
+    def test_documented_sections_are_the_ones_the_grader_requires(self) -> None:
+        rows = re.findall(r"(?m)^\| (service|cli|library|monorepo|lightweight) \| ([^|]+) \|$",
+                          SKILL_MD.read_text(encoding="utf-8"))
+        self.assertEqual(
+            lint_readme.REQUIRED_SECTIONS,
+            {ptype: [s.strip().lower() for s in cells.split(",")] for ptype, cells in rows})
 
     def test_grader_covers_every_documented_project_type(self) -> None:
         for ptype in ("service", "library", "cli", "monorepo", "lightweight"):
@@ -823,6 +931,56 @@ class GoldenExamplesSurviveTheGrader(unittest.TestCase):
                    for p in self.REPOS.glob("*.json")}
         self.assertEqual(goldens, covered,
                          "a golden example with no fixture repo is never graded")
+
+    def test_fixture_holds_exactly_what_the_signals_declare(self):
+        """An example may use only what its Repo signals declare, and the grader checks it
+        against the fixture. Where the two differ, an example can show a command that its
+        own signals never mention and still come out clean."""
+        for name in ("service", "library", "cli", "monorepo", "lightweight"):
+            with self.subTest(golden=name):
+                manifest = json.loads((self.REPOS / f"{name}.json").read_text())
+                files = manifest["files"]
+                golden = (self.GOLDEN_DIR / manifest["golden_file"]).read_text()
+                signals = " ".join(
+                    golden.split("**Repo signals**:")[1].split("\n\n")[0].split())
+                declared = re.sub(r"\bno `[^`]+`", "", signals)   # "no `cmd/`" declares absence
+
+                def listed(introduction):
+                    m = re.search(re.escape(introduction) + r" `([^`]+)`", declared)
+                    return set(m.group(1).split()) if m else set()
+
+                self.assertEqual(
+                    listed("`Makefile` targets"),
+                    set(re.findall(r"(?m)^([\w-]+):", files.get("Makefile", ""))))
+                self.assertEqual(
+                    listed("`.env.example` with"),
+                    {line.rstrip("=") for line in files.get(".env.example", "").splitlines()})
+
+                paths, words = [], []
+                for token in re.findall(r"`([^`]+)`", declared):
+                    if re.fullmatch(r"(?!/)\S*[./]\S*|Makefile|Dockerfile|LICENSE", token):
+                        head, brace, tail = token.partition("{")
+                        choices, _, rest = tail.partition("}")
+                        paths += [head + c + rest for c in choices.split(",")] if brace else [token]
+                    else:
+                        words += token.split()
+
+                def covers(path, file):
+                    return (file == path or file.endswith("/" + path)
+                            or (path.endswith("/") and file.startswith(path)))
+
+                self.assertEqual([], [p for p in paths if not any(covers(p, f) for f in files)],
+                                 "declared, but not in the fixture")
+                self.assertEqual([], [f for f in files if not any(covers(p, f) for p in paths)],
+                                 "in the fixture, but not declared")
+                text = "\n".join(files.values())
+                self.assertEqual([], [w for w in words if w.rstrip("*") not in text],
+                                 "declared, but found in no fixture file")
+                for pattern, file, line in ((r"\(Go ([\d.]+)", "go.mod", "\ngo {}\n"),
+                                            (r"`LICENSE` \((\w+)", "LICENSE", "{} License")):
+                    m = re.search(pattern, declared)
+                    if m:
+                        self.assertIn(line.format(m.group(1)), files[file])
 
     def test_golden_examples_are_grader_clean(self):
         for name in ("service", "library", "cli", "monorepo", "lightweight"):

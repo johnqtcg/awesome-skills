@@ -1,10 +1,12 @@
 # Golden Example: Go Service (Template A)
 
-**Repo signals**: `go.mod` (Go 1.22) · `cmd/api/main.go` · `internal/{handler,service,repository,cache}/` ·
-`migrations/` · `config/` · `Makefile` targets `help build-api run-api test test-race lint cover
-migrate-up mock swagger docker-build docker-run ci` · `.env.example` with `DB_URL REDIS_URL PORT
-LOG_LEVEL` · `.github/workflows/ci.yml` · `.codecov.yml` with `target: 80%` · `Dockerfile` ·
-`deploy/k8s/` · `docs/swagger/` · `LICENSE` (MIT) · `CONTRIBUTING.md`.
+**Repo signals**: `go.mod` (Go 1.22; requires `chi`, `pgx`, `go-redis`) · `cmd/api/main.go` ·
+`internal/{handler,service,repository,cache}/` with a `/health` route · `migrations/` ·
+`config/config.yaml` · `Makefile` targets `help install-tools build-api run-api test test-race
+lint cover migrate-up mock swagger docker-build docker-run ci` · `.golangci.yml` ·
+`.env.example` with `DB_URL REDIS_URL PORT=8080 LOG_LEVEL=info` · `.github/workflows/ci.yml` ·
+`.codecov.yml` with `target: 80%` · `Dockerfile` · `deploy/k8s/` · `docs/swagger/` ·
+`LICENSE` (MIT) · `CONTRIBUTING.md`.
 
 Every number and command below traces to one of those signals. That is the point of the
 example: if a fact is not in the signal list, it does not appear in the README.
@@ -24,14 +26,14 @@ Order processing service backed by PostgreSQL, with a Redis caching layer.
 ### Prerequisites
 
 - Go 1.22+
-- PostgreSQL 15+
-- Redis 7+
+- PostgreSQL
+- Redis
 
 ### Run
 
 ```bash
 cp .env.example .env          # configure database and Redis URLs
-make install-tools             # install golangci-lint, mockgen
+make install-tools             # install development tools
 make run-api                   # start on :8080
 ```
 
@@ -40,9 +42,6 @@ Verify:
 ```bash
 curl localhost:8080/health
 ```
-
-The response body is not shown: the repo has no fixture or handler test pinning its shape,
-and inventing one is the single easiest way for this README to go stale.
 
 ## Project Structure
 
@@ -54,7 +53,7 @@ orderapi/
 │   ├── service/          # Business logic
 │   ├── repository/       # PostgreSQL data access
 │   └── cache/            # Redis caching layer
-├── migrations/           # SQL migration files (golang-migrate)
+├── migrations/           # SQL migration files
 ├── config/               # YAML config loader
 ├── docs/                 # API documentation
 ├── Makefile              # build/test/run targets — run `make help`
@@ -137,12 +136,15 @@ Update this README when:
 - CI workflows change in `.github/workflows/`
 ````
 
+**Why no response body after `curl`**: the repo has no fixture or handler test pinning its
+shape, and inventing one is the single easiest way for a README to go stale.
+
 **Evidence mapping (assistant response)**:
 
 | README Section | Evidence File(s) | Reason |
 |---|---|---|
 | Badges | `.github/workflows/ci.yml`, codecov config, `go.mod`, `LICENSE` | CI workflow, codecov, Go 1.22, MIT |
-| Quick Start | `Makefile` (run-api), `.env.example` | Targets and config exist |
+| Quick Start | `Makefile` (install-tools, run-api), `.env.example` | Targets and config exist |
 | Structure | `cmd/`, `internal/`, `migrations/`, `config/` | Directories present |
 | Configuration | `.env.example` | 4 variables defined |
 | Commands | root `Makefile` | targets listed in the repo signals above |

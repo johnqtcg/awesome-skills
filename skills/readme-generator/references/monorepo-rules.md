@@ -1,6 +1,6 @@
 # Monorepo README Rules
 
-Load this file when `discover_readme_needs.sh` detects `project_type = monorepo` (presence of `apps/`, `packages/`, or `go.work`).
+Load this file when `discover_readme_needs.sh` reports `project_type detected monorepo`. SKILL.md §Project Type Routing lists the signals behind that.
 
 ## Root README Scope
 

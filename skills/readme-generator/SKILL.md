@@ -68,26 +68,29 @@ Two independent questions, two sources:
 | Which sections, in what order | `project_type effective` → the template |
 | What the commands say | the **manifest in the repo** (`go.mod`, `package.json`, `Cargo.toml`, `pyproject.toml`) → `references/language-snippets.md` |
 
-`project_type detected` classifies the repo as Service, Library, CLI, or Monorepo, and is
-kept alongside `effective` so a lightweight promotion does not erase what the project
-structurally is. It does **not** choose the command snippets — a Go CLI and a Node CLI
-share a type and share no commands.
+`project_type detected` classifies the repo as Service, Library, CLI, or Monorepo. It does
+**not** choose the command snippets — a Go CLI and a Node CLI share a type and share no
+commands. **`effective` is the single answer** that generation, the Output Contract, and
+`scripts/lint_readme.py` read; `detected` keeps what the project structurally is.
 
-**`effective` is the single answer** — generation, the Output Contract, and
-`scripts/lint_readme.py` all read it, so they cannot disagree.
+`scripts/discover_readme_needs.sh` applies these rules: first match wins, `unknown` if none fits.
+Change both together (guarded by `scripts/tests/test_discovery_script.py::TestRoutingSync`).
 
-**Discovery never promotes to `lightweight` on its own.** It reports
-`lightweight_eligible` plus a named `lightweight_blocked_by` list (5+ dirs · CI present ·
-deployment surface · public distribution surface · unclassified). Promotion is *your* call
-at the Audience Gate, because the deciding trigger — audience is internal contributors only
-— is a judgement no probe can make. Absence of CI is not evidence of absence of users, and a
-`library` is a public surface by definition. When the Gate does establish an internal audience on an eligible repo, record it
-with `lint_readme.py --type=lightweight` and report `lightweight` in the Output Contract.
+| Look at | Rule |
+|---|---|
+| Workspace | `go.work`, npm `workspaces`, `pnpm-workspace.yaml`, `lerna.json`, `nx.json`, Cargo `[workspace]`, at least one directory in `apps/`, two in `packages/`, or two `cmd/*/go.mod` → monorepo. Several directories in `cmd/` of one module are not a workspace |
+| Go | `main.go` → service if `internal/` exists, else cli; other Go files only → library |
+| Node | `bin` → cli; `exports`, `module` or `types` → library; a `start` script or one of `express`, `fastify`, `koa`, `@nestjs/core`, `hono` in `dependencies` → service; `main` alone → library |
+| Rust | binary → service with one of `axum`, `actix-web`, `rocket`, `warp`, `tonic` in `[dependencies]`, else cli; library crate only → library |
+| Python | `manage.py`, `wsgi.py` or `asgi.py` → service; `[project.scripts]` or `[tool.poetry.scripts]` → cli; else library |
 
-> Routing logic lives in `scripts/discover_readme_needs.sh` — it reads Go, Node, Rust, and
-> Python manifests, workspace markers (`go.work`, `apps/`, `packages/`, npm `workspaces`,
-> Cargo `[workspace]`), and entrypoint locations. Change prose and script together; sync is
-> guarded by `scripts/tests/test_discovery_script.py::TestRoutingSync`.
+**Discovery never promotes to `lightweight` on its own.** It reports `lightweight_eligible`
+plus a named `lightweight_blocked_by` list (5+ top-level dirs · monorepo · CI present ·
+deployment surface · public distribution surface · unclassified). Promotion is *your* call at
+the Audience Gate, because an internal-only audience is a judgement no probe can make. Absence
+of CI is not evidence of absence of users, and a `library` is a public surface by definition.
+When the Gate does establish an internal audience on an eligible repo, record it with
+`lint_readme.py --type=lightweight` and report `lightweight` in the Output Contract.
 
 ### 3) Evidence Completeness Gate
 
@@ -206,12 +209,11 @@ omit — see §Evidence Precedence. License is deliberately not on this list
 
 ## Lightweight Template Mode
 
-Triggers: fewer than 5 top-level functional directories · no deployment/ops workflows in
-the repo · no public API/SDK surface · README targets internal contributors only. Discovery
-reports the first three as `lightweight_eligible`; the fourth is yours to assert
-(§Project Type Routing). Required sections: Project overview, Quick start, Common commands,
-Project structure (short), Testing and quality checks, Documentation maintenance note.
-Skip heavy optional sections unless explicitly requested.
+Triggers: fewer than 5 top-level functional directories · no CI · no deployment surface · no
+public API/SDK surface · README targets internal contributors only. Discovery settles all but
+the last (`lightweight_eligible`, §Project Type Routing); that one is yours to assert. Required
+sections: Project overview, Quick start, Common commands, Project structure (short), Testing
+and quality checks, Documentation maintenance note. Skip heavy optional ones unless asked.
 
 ## Chinese / Bilingual README Guidelines
 
@@ -321,7 +323,8 @@ maps to at least one evidence source, or to `Not found in repo`; one line per se
 }
 ```
 
-Denominators are *applicable* items; `scripts/lint_readme.py` emits this block.
+Denominators are *applicable* items. The last line of `scripts/lint_readme.py` gives
+`scorecard`, `machine_result`, `final_result` and `unchecked`; fill in the other fields yourself.
 
 ## README Quality Scorecard (3-Tier)
 
@@ -340,7 +343,7 @@ Standard Tier — **items that do not apply leave the denominator**:
 |---|-------|-----------|-----------|
 | S1 | Command source attribution | all | Every command resolves to a Makefile / script / manifest |
 | S2 | Structure section with purpose | Service, Monorepo, Lightweight | Key directories listed with one-line descriptions |
-| S3 | Config/env section present | Service, or any type with `.env.example` / `config/` | Required variables documented, source cited |
+| S3 | Config/env section present | Service, or any type with `.env.example` / `.env.sample` / `config/` | Required variables documented, source cited |
 | S4 | Testing commands included | all | A test command; **plus** a lint command only when the repo has a linter |
 | S5 | Badges evidence-based | all | Only real URLs; private-repo fallback applied if needed |
 | S6 | Audience and language explicit | all — **needs a human** | Stated in working notes, or in README when it helps |
@@ -368,10 +371,9 @@ becoming a real PASS only once you have judged those three. A machine FAIL stays
 
 `scripts/lint_readme.py` computes the whole card and checks the **high-frequency**
 violations: undefined `make`/npm targets (including behind `sudo`/`VAR=x` prefixes and on
-each half of a `&&` chain), env vars absent from `.env.example`, non-existent paths,
-placeholder residue, metrics with no committed artifact, unevidenced badges, missing
-required sections, ToC/heading mismatches, process labels. It also asserts every shipped
-golden example clears its own tier.
+each half of a `&&` chain), env vars absent from `.env.example` / `.env.sample`, non-existent
+paths, placeholder residue, metrics with no committed artifact, unevidenced badges, missing
+required sections, ToC/heading mismatches, process labels.
 
 It is a floor, not the tier. A linter-clean README can still fail C1/C2 — a plausible but
 wrong claim, a command that exists yet does the wrong thing, a structure description that is
