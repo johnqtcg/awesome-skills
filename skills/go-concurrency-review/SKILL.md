@@ -36,6 +36,7 @@ Read `go.mod` for `go` directive. Key version gates:
 - `errgroup.SetLimit` (`golang.org/x/sync` v0.1.0+ in `go.mod`, whatever the Go version)
 - `sync.OnceValue` / `sync.OnceFunc` (Go 1.21+)
 - Loop variable fix (Go 1.22+) — do NOT flag loop variable capture in Go ≥ 1.22
+- Unreferenced timers and tickers are garbage-collected (Go 1.23+) — do NOT report `time.After` in a loop or a `NewTimer`/`NewTicker` without `Stop()` as a leak in Go ≥ 1.23. `time.AfterFunc` without `Stop()` holds its function until it fires, at every version
 
 ### 3) Anti-Example Suppression Gate
 MUST quote specific code evidence satisfying precondition. Category match alone insufficient.
@@ -97,7 +98,7 @@ All High severity unless marked (Medium).
 | 7 | **sync.Pool / sync.Once misuse** | Pool without Reset before Put; Once panic caching (Go < 1.21, use OnceValue after) | `sync\.Pool\|sync\.Once` |
 | 8 | **Unrecovered goroutine panic** | Spawned goroutine without `defer func() { recover() }()` — unrecovered panic crashes process | `go\s+func` (compound: AND NOT `recover\(\)` in goroutine body — semantic confirmation required) |
 | 9 | **Missing graceful shutdown** | No shutdown sequence: stop accepting → drain in-flight → cleanup resources | `http\.Server\|ListenAndServe\|Shutdown` |
-| 10 | **Timer/Ticker leak** | `time.After` in loop (allocates each iteration), `ticker.Stop()` not called | `time\.After\|time\.NewTicker\|time\.NewTimer` |
+| 10 | **Timer/Ticker leak** (Go < 1.23) | `time.After` in loop, `ticker.Stop()` not called — check Go version first. In Go ≥ 1.23 not a leak, except `time.AfterFunc` without `Stop()`; the reference lists what else can remain (an allocation per iteration, a timeout that restarts with every message) | `time\.After\|time\.NewTicker\|time\.NewTimer` |
 | 11 | **Misplaced WaitGroup.Add** | `Add` inside goroutine instead of before `go` statement — must happen-before | `wg\.Add\|WaitGroup` |
 | 12 | **Loop variable capture** (Go < 1.22) | Missing `v := v` shadow in goroutine closure — check Go version first | `go\s+func` (compound: check if inside `for` loop — version-gated by Go < 1.22) |
 | 13 | **Missing singleflight** (Medium) | Concurrent identical requests without deduplication — cache stampede risk | Semantic-Only (no grep pattern — requires understanding concurrent request patterns) |

@@ -216,7 +216,7 @@ for i := range largeItems {
 }
 ```
 
-Note: As of Go 1.22+, the compiler optimizes some range-value copies. Still prefer index access for very large structs (>256 bytes).
+Note: do not count on the compiler to drop the copy. Measured with a 1 KB struct on Go 1.25 to 1.27, only Go 1.27 did, and only for a simple body (one field, passed to one call). It still copied when the body read another field after a function call, indexed an array field with a variable, took `&item` or passed `item` by value. Prefer index access for large structs; gocritic's `rangeValCopy` warns from 128 bytes by default.
 
 ## Lock Optimization
 

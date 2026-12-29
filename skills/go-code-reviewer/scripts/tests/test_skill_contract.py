@@ -1,4 +1,7 @@
+import os
 import re
+import subprocess
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -830,6 +833,53 @@ class GoCodeReviewerSkillContractTests(unittest.TestCase):
     def test_pr_review_checklist_trigger_declared(self) -> None:
         self.assertIn("pr-review-quick-checklist.md", self.skill_text)
         self.assertIn("Any PR or diff review", self.skill_text)
+
+
+class RegressionRunnerTests(unittest.TestCase):
+    """`run_regression.sh` against a throwaway skill directory with one stub test.
+
+    The real suite would call itself. A `yaml` module that raises ImportError stands in for a
+    Python without PyYAML.
+    """
+
+    def _run(self, validator: str, yaml_module: str = "") -> subprocess.CompletedProcess:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            files = {
+                "scripts/run_regression.sh": (SKILL_DIR / "scripts" / "run_regression.sh").read_text(),
+                "scripts/tests/test_stub.py": ("import unittest\n\nclass StubTests(unittest.TestCase):\n"
+                                               "    def test_stub_ran(self): pass\n"),
+                "modules/yaml.py": yaml_module,
+                "validator.py": validator,
+            }
+            for name, text in files.items():
+                (root / name).parent.mkdir(parents=True, exist_ok=True)
+                (root / name).write_text(text)
+            env = {**os.environ, "PYTHONPATH": str(root / "modules"),
+                   "SKILL_CREATOR_VALIDATOR": str(root / "validator.py")}
+            return subprocess.run(["bash", str(root / "scripts" / "run_regression.sh")],
+                                  env=env, capture_output=True, text=True)
+
+    def test_missing_pyyaml_skips_the_validator_and_runs_the_tests(self) -> None:
+        result = self._run("import yaml\n", yaml_module="raise ImportError('no PyYAML')\n")
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertIn("SKIPPED: quick_validate needs PyYAML", result.stdout)
+        self.assertIn("test_stub_ran", result.stderr)
+
+    def test_a_failing_validator_still_stops_the_run(self) -> None:
+        for name, validator in (("rejects the skill", "import yaml\nraise SystemExit(1)\n"),
+                                ("lacks another module", "import yaml\nimport no_such_module\n")):
+            with self.subTest(validator=name):
+                result = self._run(validator)
+                self.assertNotEqual(0, result.returncode)
+                self.assertNotIn("test_stub_ran", result.stderr)
+
+    def test_an_accepting_validator_is_run_and_not_reported_as_skipped(self) -> None:
+        result = self._run("import yaml\nprint('validator ran')\n")
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertIn("validator ran", result.stdout)
+        self.assertNotIn("SKIPPED", result.stdout)
+        self.assertIn("test_stub_ran", result.stderr)
 
 
 if __name__ == "__main__":
