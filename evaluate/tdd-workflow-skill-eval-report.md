@@ -22,8 +22,10 @@ This evaluation reviews the tdd-workflow skill along two axes: **actual task per
 | **Coverage report** | 3/3 | 0/3 | Skill-only |
 | **Change Size classification** | 3/3 | 0/3 | Skill-only |
 | **Skill Token cost (SKILL.md only)** | ~2,400 tokens | 0 | — |
-| **Skill Token cost (typical load)** | ~3,650 tokens | 0 | — |
-| **Token cost per 1% pass-rate gain** | **~52 tokens (SKILL.md only) / ~79 tokens (typical)** | — | — |
+| **Skill Token cost (typical load)** | ~3,600 tokens | 0 | — |
+| **Token cost per 1% pass-rate gain** | **~52 tokens (SKILL.md only) / ~78 tokens (typical)** | — | — |
+
+> Correction (2026-12-29): the two typical-load numbers said ~3,650 and ~79. The three scenarios in §5.2 average ~3,600 tokens, which gives ~78 per 1% as in §5.3.
 
 ---
 
@@ -254,11 +256,13 @@ This risk analysis is entirely absent from Without-skill and is especially impor
 
 | Metric | tdd-workflow | e2e-test | thirdparty-api-integration-test | go-makefile-writer | git-commit |
 |--------|--------------|-------------------|----------------------|--------------------|------------|
-| SKILL.md tokens | ~2,400 | ~1,800 | ~680 | ~1,960 | ~1,120 |
-| Typical load tokens | ~3,600 | ~4,600 | ~2,050 | ~4,600 | ~1,120 |
+| SKILL.md tokens | ~2,400 | ~1,800 | ~680 | ~1,960 | ~1,150 |
+| Typical load tokens | ~3,600 | ~4,600 | ~2,050 | ~4,600 | ~1,150 |
 | Pass-rate gain | **+46.2%** | +48.7% | +33.3% | +31.0% | +22.7% |
 | Tokens per 1% (SKILL.md) | **~52 tok** | ~37 tok | ~20 tok | ~63 tok | ~51 tok |
 | Tokens per 1% (typical) | **~78 tok** | ~94 tok | ~62 tok | ~149 tok | ~51 tok |
+
+> Correction (2026-12-29): the `git-commit` column gave ~1,120 tokens, which does not fit ~51 tokens per 1%. The pass-rate gain and the ~51 come from the `git-commit` report of 2026-03-11, which gives ~1,150 tokens (1,150 / 22.7 ≈ 51).
 
 **Analysis**:
 
@@ -271,7 +275,7 @@ This risk analysis is entirely absent from Without-skill and is especially impor
 
 | SKILL.md module | Est. tokens | Related assertion delta | Cost-effectiveness |
 |-----------------|-------------|-------------------------|--------------------|
-| **6 Mandatory Gates (defect hypothesis, killer, coverage, execution integrity, concurrency, change-size)** | ~600 | 15 assertions (A1–A3, A7, A10–A11, B1–B3, B9, B11–B12, C1–C3, C10, C12–C13) | **Very high** — 40 tok/assertion |
+| **6 Mandatory Gates (defect hypothesis, killer, coverage, execution integrity, concurrency, change-size)** | ~600 | 15 assertions (A1–A3, A7, A11, B1–B3, B9, B12, C1–C3, C10, C13) | **Very high** — 40 tok/assertion |
 | **Quality Scorecard** | ~350 | Indirect (report structure) | **High** |
 | **Output Contract definition** | ~100 | 3 assertions (A10, B11, C12) | **Very high** — 33 tok/assertion |
 | **Workflow 8-step** | ~150 | Indirect (process guidance) | **High** |
@@ -282,6 +286,8 @@ This risk analysis is entirely absent from Without-skill and is especially impor
 | references/fake-stub-template.md | ~300 | 0 direct | **Low** — no fake/stub in this eval |
 | references/tdd-workflow.md | ~1,050 | 0 direct | **Low** — only Eval 2 loaded |
 | references/api-3layer-template.md | ~800 | 0 direct | **Low** — not loaded in this eval |
+
+> Correction (2026-12-29): the row for the six gates also named A10, B11 and C12, which made 18 assertions instead of 15. These three check the output contract and have their own row; the two rows together give the 18 in §5.6.
 
 ### 5.6 Token Efficiency Rating
 

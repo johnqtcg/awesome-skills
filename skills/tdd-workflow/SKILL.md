@@ -234,7 +234,7 @@ Mark each as `PASS` / `FAIL` / `N/A (reason)`.
 Scoring:
 - **PASS**: All Critical pass AND ≥4/5 Standard AND ≥3/4 Hygiene
 - **FAIL**: Any Critical fails → overall FAIL regardless of other scores
-- **PENDING (not run)**: no test could be run here at all (no Go toolchain, or `go` is not permitted). Score the items, but do not report PASS: nothing was executed (same rule as unit-test § Reporting Integrity)
+- **PENDING (not run)**: no test could be run here at all (no Go toolchain, or `go` is not permitted). Score the items, but do not report PASS: nothing was executed. PENDING replaces only PASS, never FAIL: a Critical item that the code alone shows to fail (C2 without a killer case, C3 with a high-risk hypothesis no test covers) makes the verdict FAIL here too; only what a run would have to show stays open (same rule as unit-test § Reporting Integrity)
 - When only the Red run or a kill check could not be run, the verdict must name it: `PASS (C1 unverified: <reason>)`, `PASS (kill unverified: <case>, <reason>)`. C1 as `Red: Unverified` is `N/A` and does not count as passed
 
 ## Output Contract

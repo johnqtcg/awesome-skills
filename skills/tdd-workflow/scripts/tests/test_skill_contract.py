@@ -268,6 +268,34 @@ class TestTDDWorkflowReference(unittest.TestCase):
         self.assertIn("Red", content)
         self.assertIn("Green", content)
 
+    def test_every_case_of_the_walkthrough_is_complete(self) -> None:
+        """Iteration 3 called a `svc` that nothing defined, and had no Red output and no
+        implementation. The line numbers in the quoted output are those of the test file
+        that the blocks of the page add up to."""
+        content = TDD_REF.read_text()
+        walk = content[content.index("## End-to-End TDD"):content.index("\n## Refactor Patterns")]
+        blocks = re.findall(r"^```go\n(.*?)^```", walk, re.M | re.S)
+        header = next(b for b in blocks if b.startswith("package account"))
+        first, *others = [b for b in blocks if "t.Run(" in b]
+        self.assertEqual(2, len(others))
+        for case in (first, *others):
+            with self.subTest(case=re.search(r't\.Run\("([^"]+)"', case).group(1)):
+                self.assertRegex(case, r"repo := &fakeAccountRepo\{[^`]*"
+                                       r"svc := NewAccountService\(repo\)\s+err := svc\.")
+
+        test_file = (header + "\n" + first.rstrip("}\n") + "\n"
+                     + "".join("\n" + case for case in others) + "}\n").split("\n")
+        quoted = re.findall(r"account_test\.go:(\d+)(:\d+: svc\.TransferFunds undefined)?", walk)
+        self.assertEqual(4, len(quoted))
+        for number, undefined in quoted:
+            with self.subTest(line=number):
+                self.assertRegex(test_file[int(number) - 1].strip(),
+                                 r"^err := svc\.TransferFunds\(" if undefined
+                                 else r"^(?:assert\.Equal|require\.Error)\(")
+        for iteration in re.split(r"^### Iteration ", walk, flags=re.M)[1:4]:
+            self.assertIn("FAIL: TestTransferFunds/", iteration)
+            self.assertRegex(iteration, r"(?m)^\*\*Green\*\*")
+
     def test_refactor_patterns_table(self) -> None:
         content = TDD_REF.read_text()
         self.assertIn("Refactor Patterns", content)
@@ -602,6 +630,17 @@ class TestSameVerdictAsUnitTest(unittest.TestCase):
         verdict = next(l for l in scoring.split("\n") if "the verdict must name it" in l)
         self.assertIn("`PASS (kill unverified:", verdict)
         self.assertIn("`PASS (C1 unverified:", verdict)
+
+    def test_a_failure_the_code_already_shows_is_fail_without_go(self) -> None:
+        """"Any Critical fails → FAIL" and "nothing ran → PENDING" both applied to a missing
+        killer case on a machine without Go. Both skills settle it the same way."""
+        rule = "PENDING replaces only PASS, never FAIL"
+        self.assertIn(rule, md_section(self.theirs, "Reporting Integrity"))
+        scoring = self.skill[self.skill.index("\nScoring:"):self.skill.index("\n## Output Contract")]
+        pending = next(l for l in scoring.split("\n") if l.startswith("- **PENDING (not run)**"))
+        self.assertIn(rule, pending)
+        self.assertIn("C2 without a killer case", pending)
+        self.assertIn("makes the verdict FAIL here too", pending)
 
 
 class TestGoldenCharacterizationExample(unittest.TestCase):

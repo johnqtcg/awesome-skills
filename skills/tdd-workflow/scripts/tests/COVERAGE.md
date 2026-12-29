@@ -74,6 +74,8 @@
 | 71 | TestGoldenCharacterizationExample | test_the_quoted_runs_are_what_go_prints | needs Go: runs the example, injects every defect of its table through an overlay, compares the failing cases, the quoted failure and the coverage lines |
 | 72 | TestAPILayerReference | test_first_layer_is_the_same_in_every_file | handler first or service first: `tdd-workflow.md`, the layer template and the golden scenarios |
 | 73 | TestFakeTemplate | test_skeleton_records_state_not_calls | the fake skeleton has no call counter |
+| 74 | TestTDDWorkflowReference | test_every_case_of_the_walkthrough_is_complete | every case of the walkthrough builds its own `repo` and `svc`, every iteration has a Red output and a Green step, and the quoted line numbers fit the test file |
+| 75 | TestSameVerdictAsUnitTest | test_a_failure_the_code_already_shows_is_fail_without_go | both skills: PENDING replaces only PASS, never FAIL |
 
 ### Evidence rules aligned with unit-test (2026-12-04)
 

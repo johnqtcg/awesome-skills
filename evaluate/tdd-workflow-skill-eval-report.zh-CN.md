@@ -22,8 +22,10 @@
 | **Coverage 报告** | 3/3 | 0/3 | Skill 独有 |
 | **Change Size 分类** | 3/3 | 0/3 | Skill 独有 |
 | **Skill Token 开销（SKILL.md 单文件）** | ~2,400 tokens | 0 | — |
-| **Skill Token 开销（典型加载）** | ~3,650 tokens | 0 | — |
-| **每 1% 通过率提升的 Token 成本** | **~52 tokens（SKILL.md only）/ ~79 tokens（typical）** | — | — |
+| **Skill Token 开销（典型加载）** | ~3,600 tokens | 0 | — |
+| **每 1% 通过率提升的 Token 成本** | **~52 tokens（SKILL.md only）/ ~78 tokens（typical）** | — | — |
+
+> 更正（2026-12-29）：典型加载的两个数字原来写的是 ~3,650 和 ~79。§5.2 中三个场景的平均值是 ~3,600 tokens，每 1% 约 78，与 §5.3 一致。
 
 ---
 
@@ -254,11 +256,13 @@ With-skill 的 Eval 3 报告列出了 4 个 residual risks：
 
 | 指标 | tdd-workflow | e2e-test | thirdparty-api-integration-test | go-makefile-writer | git-commit |
 |------|------|------|------|------|------|
-| SKILL.md Token | ~2,400 | ~1,800 | ~680 | ~1,960 | ~1,120 |
-| 典型加载 Token | ~3,600 | ~4,600 | ~2,050 | ~4,600 | ~1,120 |
+| SKILL.md Token | ~2,400 | ~1,800 | ~680 | ~1,960 | ~1,150 |
+| 典型加载 Token | ~3,600 | ~4,600 | ~2,050 | ~4,600 | ~1,150 |
 | 通过率提升 | **+46.2%** | +48.7% | +33.3% | +31.0% | +22.7% |
 | 每 1% Token（SKILL.md） | **~52 tok** | ~37 tok | ~20 tok | ~63 tok | ~51 tok |
 | 每 1% Token（typical） | **~78 tok** | ~94 tok | ~62 tok | ~149 tok | ~51 tok |
+
+> 更正（2026-12-29）：`git-commit` 一列的 token 数原来写的是 ~1,120，与每 1% 约 51 对不上。这一列的通过率提升和 ~51 都出自 2026-03-11 的 `git-commit` 报告，那份报告写的是 ~1,150 tokens（1,150 / 22.7 ≈ 51）。
 
 **分析**:
 
@@ -271,7 +275,7 @@ With-skill 的 Eval 3 报告列出了 4 个 residual risks：
 
 | SKILL.md 模块 | 估算 Token | 关联 Assertion 差值 | 效费比 |
 |------|-----------|-------------------|--------|
-| **6 Mandatory Gates（defect hypothesis, killer, coverage, execution integrity, concurrency, change-size）** | ~600 | 15 条（A1-A3,A7,A10-A11, B1-B3,B9,B11-B12, C1-C3,C10,C12-C13） | **极高** — 40 tok/assertion |
+| **6 Mandatory Gates（defect hypothesis, killer, coverage, execution integrity, concurrency, change-size）** | ~600 | 15 条（A1-A3,A7,A11, B1-B3,B9,B12, C1-C3,C10,C13） | **极高** — 40 tok/assertion |
 | **Quality Scorecard** | ~350 | 间接贡献（报告结构化） | **高** |
 | **Output Contract 定义** | ~100 | 3 条（A10, B11, C12） | **极高** — 33 tok/assertion |
 | **Workflow 8-step** | ~150 | 间接贡献（流程引导） | **高** |
@@ -282,6 +286,8 @@ With-skill 的 Eval 3 报告列出了 4 个 residual risks：
 | references/fake-stub-template.md | ~300 | 0 条直接贡献 | **低** — 本次评估无 fake/stub |
 | references/tdd-workflow.md | ~1,050 | 0 条直接贡献 | **低** — 仅 Eval 2 加载 |
 | references/api-3layer-template.md | ~800 | 0 条直接贡献 | **低** — 本次未加载 |
+
+> 更正（2026-12-29）：6 个门禁这一行原来还列了 A10、B11 和 C12，实际列出了 18 条，而不是 15 条。这三条检查的是 Output Contract，已经单独成行；两行相加就是 §5.6 中的 18 条。
 
 ### 5.6 Token 效率评级
 

@@ -7,12 +7,59 @@ This example shows building a `TransferFunds` service method from scratch using 
 ### Context
 
 ```go
-type AccountService struct { repo AccountRepo }
+type Account struct {
+	ID      string
+	Balance int64 // cents
+}
+
+type AccountRepo interface {
+	Get(ctx context.Context, id string) (*Account, error)
+	SaveBatch(ctx context.Context, accounts []*Account) error
+}
+
+type AccountService struct{ repo AccountRepo }
+
+func NewAccountService(repo AccountRepo) *AccountService { return &AccountService{repo: repo} }
 
 type TransferRequest struct {
 	FromID string
 	ToID   string
 	Amount int64 // cents
+}
+```
+
+`account_test.go` starts with a fake repository. `Get` hands out the stored accounts, so a test
+sees every change of a balance, saved or not:
+
+```go
+package account
+
+import (
+	"context"
+	"fmt"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+var ctx = context.Background()
+
+type fakeAccountRepo struct{ accounts map[string]*Account }
+
+func (f *fakeAccountRepo) Get(_ context.Context, id string) (*Account, error) {
+	a, ok := f.accounts[id]
+	if !ok {
+		return nil, fmt.Errorf("account %q not found", id)
+	}
+	return a, nil
+}
+
+func (f *fakeAccountRepo) SaveBatch(_ context.Context, accounts []*Account) error {
+	for _, a := range accounts {
+		f.accounts[a.ID] = a
+	}
+	return nil
 }
 ```
 
@@ -124,12 +171,36 @@ if from.Balance < req.Amount {
 
 ### Iteration 3: Red → Green (boundary — zero amount)
 
+**Red:**
+
 ```go
 t.Run("boundary: zero amount returns error", func(t *testing.T) {
+	repo := &fakeAccountRepo{
+		accounts: map[string]*Account{
+			"a-1": {ID: "a-1", Balance: 1000},
+			"a-2": {ID: "a-2", Balance: 500},
+		},
+	}
+	svc := NewAccountService(repo)
 	err := svc.TransferFunds(ctx, TransferRequest{FromID: "a-1", ToID: "a-2", Amount: 0})
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "positive")
 })
+```
+
+```bash
+$ go test -run TestTransferFunds ./internal/account
+    --- FAIL: TestTransferFunds/boundary:_zero_amount_returns_error (0.00s)
+        account_test.go:71:
+            Error:  An error is expected but got nil.
+```
+
+**Green** — add guard before the accounts are loaded:
+
+```go
+if req.Amount <= 0 {
+	return fmt.Errorf("amount must be positive, got %d", req.Amount)
+}
 ```
 
 ### Iteration 4: Refactor

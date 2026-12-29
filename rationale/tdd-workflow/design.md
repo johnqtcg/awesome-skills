@@ -255,7 +255,7 @@ In practice, this means:
 
 - any failed Critical item (no Red evidence, no killer case, a kill claim without a label, or no risk-path coverage) makes the overall result FAIL,
 - a Red step that cannot be run is `N/A`, which does not count as passed, and a kill that could not be checked passes its item but remains a hypothesis, so the verdict must name either one, for example `PASS (kill unverified: <case>, <reason>)`,
-- when no test could be run at all, for example without a Go toolchain, the verdict is `PENDING (not run)` and never PASS,
+- when no test could be run at all, for example without a Go toolchain, the verdict is `PENDING (not run)` and never PASS; a Critical item that the code alone shows to fail, such as a missing killer case, still makes it FAIL,
 - Standard needs at least 4/5,
 - Hygiene needs at least 3/4.
 
@@ -346,7 +346,7 @@ In that evaluation, 39 of 39 assertions passed with the skill and 21 of 39 witho
 | Concurrency- or timing-sensitive logic | Very suitable | The determinism gate prevents fake-stable tests |
 | Very small pure-function fixes | Suitable but can be light | These often fit the S-size budget |
 | Quickly adding a few smoke tests only | Not always optimal | The process requirements are intentionally higher |
-| No Go toolchain in the current environment | Limited | Red and kill results can only be reported as unverified, and the verdict is `PENDING (not run)` |
+| No Go toolchain in the current environment | Limited | Red and kill results can only be reported as unverified, and the verdict is at best `PENDING (not run)` |
 
 ## 8. Conclusion
 

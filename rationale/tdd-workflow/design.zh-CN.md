@@ -255,7 +255,7 @@ skill 明确规定：
 
 - Critical 里有任何一项不通过（没有 Red evidence、没有 killer case、没有标明 killer case 是否验证过，或者没有 risk-path coverage），总评就是 FAIL
 - 运行不了的 Red 记为 `N/A`，不算通过；没能验证的 killer case 可以通过这一项，但仍然只是假设。这两种情况都必须在结论里写明，例如 `PASS (kill unverified: <case>, <reason>)`
-- 一个测试都运行不了时，例如没有 Go 工具链，结论只能是 `PENDING (not run)`，不能是 PASS
+- 一个测试都运行不了时，例如没有 Go 工具链，结论是 `PENDING (not run)`，不能是 PASS；但如果只看代码就能确定某个 Critical 项不通过，例如缺少 killer case，结论仍然是 FAIL
 - Standard 至少要过 4/5
 - Hygiene 至少要过 3/4
 
@@ -346,7 +346,7 @@ S/M/L 分类和安全敏感代码的预算加倍规则，让测试规模与风�
 | 并发或时序敏感代码 | 非常适合 | determinism gate 能避免伪稳定测试 |
 | 很小的纯函数修复 | 适合但可轻量执行 | 通常走 S-size 预算即可 |
 | 只想快速补几条 smoke test | 不一定最优 | 它会显著提高过程要求 |
-| 当前环境没有 Go 工具链 | 作用有限 | Red 和 killer case 都只能报告为未验证，结论是 `PENDING (not run)` |
+| 当前环境没有 Go 工具链 | 作用有限 | Red 和 killer case 都只能报告为未验证，结论最好也只能是 `PENDING (not run)` |
 
 ## 8. 结论
 
