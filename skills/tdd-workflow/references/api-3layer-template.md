@@ -1,10 +1,8 @@
 # API 3-Layer TDD Template
 
-Use this sequence for API-related changes:
-
-1. Service tests first (business contract) → Red
-2. Handler tests second (HTTP contract) → Red
-3. Repo tests only when data logic changed
+Which layer's test comes first depends on the change: handler first for a new endpoint, service
+first for a new business rule in an existing service. The steps are in § Layer Test Ordering for
+TDD at the end of this file. Write repo tests only when data logic changed.
 
 ## Scenario Matrix
 

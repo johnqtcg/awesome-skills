@@ -7,7 +7,7 @@
   "loc_changed": 200,
   "code_snippet": "func (s *AccountService) TransferFunds(ctx context.Context, req TransferRequest) error\n\ntype TransferRequest struct {\n\tFromID string\n\tToID   string\n\tAmount int64\n}",
   "expected_tdd_phases": {
-    "red": "Service tests first (transfer logic, insufficient balance, self-transfer), then handler tests (HTTP contract)",
+    "red": "Inside-Out: service test first (transfer logic, insufficient balance, self-transfer), then handler test (HTTP contract)",
     "green": "Implement with transaction boundary in repo, validation in service",
     "refactor": "Extract validateRequest(), extract applyTransfer(), simplify error paths"
   },

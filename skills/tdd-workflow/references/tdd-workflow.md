@@ -39,9 +39,23 @@ func TestTransferFunds(t *testing.T) {
 ```
 
 ```bash
-$ go test -run TestTransferFunds -v
---- FAIL: TestTransferFunds/success (0.00s)
-    # TransferFunds undefined
+$ go test -run TestTransferFunds ./internal/account
+# example.com/app/internal/account [example.com/app/internal/account.test]
+internal/account/account_test.go:40:14: svc.TransferFunds undefined (type *AccountService has no field or method TransferFunds)
+FAIL	example.com/app/internal/account [build failed]
+```
+
+The package does not compile, so no test has run yet. Add a stub that only returns `nil` and run
+again: the failing assertion is the Red evidence (output shortened).
+
+```bash
+$ go test -run TestTransferFunds ./internal/account
+--- FAIL: TestTransferFunds (0.00s)
+    --- FAIL: TestTransferFunds/success:_transfer_between_two_accounts (0.00s)
+        account_test.go:42:
+            Error:  Not equal:
+                    expected: 700
+                    actual  : 1000
 ```
 
 **Green** — implement minimal code:
@@ -63,8 +77,9 @@ func (s *AccountService) TransferFunds(ctx context.Context, req TransferRequest)
 ```
 
 ```bash
-$ go test -run TestTransferFunds -v
---- PASS: TestTransferFunds/success (0.00s)
+$ go test -run TestTransferFunds ./internal/account -v
+--- PASS: TestTransferFunds (0.00s)
+    --- PASS: TestTransferFunds/success:_transfer_between_two_accounts (0.00s)
 ```
 
 ### Iteration 2: Red → Green (killer case — insufficient balance)
@@ -90,10 +105,16 @@ t.Run("killer: insufficient balance returns error, no side effect", func(t *test
 ```
 
 ```bash
-$ go test → FAIL (no insufficient check, balance modified)
+$ go test -run TestTransferFunds ./internal/account
+    --- FAIL: TestTransferFunds/killer:_insufficient_balance_returns_error,_no_side_effect (0.00s)
+        account_test.go:55:
+            Error:  An error is expected but got nil.
 ```
 
-**Green** — add guard:
+`require.Error` stops the case here, so the balance assertions have not run yet. They catch the
+next mistake: a guard placed after the debit returns the error but leaves the balances changed.
+
+**Green** — add guard before the debit:
 
 ```go
 if from.Balance < req.Amount {

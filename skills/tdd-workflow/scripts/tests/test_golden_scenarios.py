@@ -144,6 +144,15 @@ class TestGolden006_RefactorExtractMethod(unittest.TestCase):
     def test_characterization_required(self):
         self.assertIn("Characterization", self.f["skill_rules_that_must_fire"])
 
+    def test_c1_rests_on_a_failing_run(self):
+        """C1 is PASS only for an executed failing run. A refactoring brings no failing
+        test of its own, so its Red run is an injected defect that an existing test
+        catches. Checking that tests exist is not a run."""
+        self.assertIn("C1", self.f["scorecard_must_pass"])
+        red = self.f["expected_tdd_phases"]["red"]
+        self.assertIn("go test -overlay", red)
+        self.assertIn("FAIL", red)
+
 
 class TestGolden007_LegacyCharacterization(unittest.TestCase):
     def setUp(self):

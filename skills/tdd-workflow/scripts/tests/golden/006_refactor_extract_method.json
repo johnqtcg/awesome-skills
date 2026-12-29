@@ -7,7 +7,7 @@
   "loc_changed": 25,
   "code_snippet": "func (s *UserService) Create(ctx context.Context, u User) (*User, error) {\n\t// inline validation — to be extracted\n\tif u.Name == \"\" { return nil, errors.New(\"name required\") }\n\tif u.Email == \"\" { return nil, errors.New(\"email required\") }\n\tif !strings.Contains(u.Email, \"@\") { return nil, errors.New(\"invalid email\") }\n\t// ... business logic\n}",
   "expected_tdd_phases": {
-    "red": "Characterization: ensure existing tests cover all validation paths BEFORE extracting",
+    "red": "Characterization BEFORE extracting: inject a defect into each validation path with go test -overlay and see an existing test FAIL; where a defect survives, add a test for that path first",
     "green": "N/A — refactor does not add new behavior",
     "refactor": "Extract validateUser() method; existing tests must stay green without modification"
   },

@@ -47,10 +47,14 @@ Per changed method/use-case, add at least one **killer case** that:
 ### 3) Coverage Gate (Line + Risk Path)
 
 - Line coverage gate: **>=80% per test target** by default — each function or method under test, read from its own line in `go tool cover -func=coverage.out`. Report the package total beside it, but do not gate on it: untested code the task never touched would fail a good change, and chasing 80% would mean testing code outside the task.
-- Package scope (gate the package total instead) applies only when the task is package-wide — the user asks for package coverage, or the repository config says so. This is the unit-test skill's rule (§ Coverage Gate Policy), so the two skills give the same verdict on the same tests.
+- This is the unit-test skill's gate. Its `SKILL.md` § Coverage Gate Policy is the source, and the exceptions below are the same there, so both skills call the same target met or not met:
+  - **Package scope** (gate the package total instead) applies only when the task is package-wide — the user asks for package coverage, the task is to recover a package's coverage, or the repository config says so.
+  - **Unreachable blocks**: a target below the gate still meets it when every block it misses is unreachable from its inputs and is listed as `file.go:line — reason`. Hard to reach is not unreachable; one reachable miss keeps the gate failed.
+  - **IO-heavy packages** (infra, clients, DB adapters) may stay at a typical 60–80%, only with explicit rationale.
+  - Thresholds and scope set in the repository's `.unit-test.yaml` or `.unit-test.json` (`coverage.*`) replace these defaults.
 - A Makefile `cover-check` (the total over `./...`) is the CI regression floor and answers a different question — whether the repository as a whole slipped — so its number is not expected to match the per-target one.
 - Risk-path gate: all high-risk branches/hypotheses must be covered even if line coverage already passes.
-- If gate waived, require explicit user approval and documented risk.
+- Any other waiver of the gate requires explicit user approval and documented risk.
 
 ### 4) Execution Integrity Gate
 
@@ -123,7 +127,7 @@ go test ./...
 
 ## Anti-Examples (Core TDD Mistakes)
 
-For the full set of 7 anti-examples, read `references/anti-examples.md`. The most critical TDD mistakes are inlined here so the contract is self-contained:
+The most critical TDD mistakes are inlined here so the contract is self-contained. For more, read `references/anti-examples.md`:
 
 ### Mistake 1: Writing all tests before any implementation (Big-Bang Red)
 
@@ -205,7 +209,7 @@ Mark each as `PASS` / `FAIL` / `N/A (reason)`.
 | # | Check | Criteria |
 |---|-------|----------|
 | C1 | Red evidence exists | An executed failing run with its failing line quoted — before implementation, or on an overlay-injected defect for pre-existing code. A written hypothesis alone is FAIL; `Red: Unverified` (not runnable here, reason + command given) is `N/A`, never PASS |
-| C2 | Killer case present | Each changed method/use-case has at least one killer case |
+| C2 | Killer case present | Each changed method/use-case has at least one killer case, linked to a defect hypothesis and labelled `Kill: Verified` (failing line quoted) or `Kill: Unverified` (+ reason). An honest `Kill: Unverified` passes and is named in the verdict; an unlabelled kill claim is FAIL (same rule as unit-test scorecard item 11) |
 | C3 | Risk-path coverage | All high-risk hypotheses have test coverage |
 
 ### Standard (≥4/5 must pass)
@@ -215,7 +219,7 @@ Mark each as `PASS` / `FAIL` / `N/A (reason)`.
 | S1 | Defect hypothesis list | Exists and maps to test case names |
 | S2 | Success + error + boundary paths | All three path categories covered |
 | S3 | High-signal assertions | Business fields asserted, not just nil/not-nil |
-| S4 | Coverage ≥80% | Each test target meets the line coverage gate on its own `go tool cover -func` line (the package total only under package scope) |
+| S4 | Coverage ≥80% | Each test target meets the line coverage gate on its own `go tool cover -func` line (the package total only under package scope; listed unreachable blocks excepted) |
 | S5 | Execution integrity | Run evidence provided, or explicit not-run note |
 
 ### Hygiene (≥3/4 must pass)
@@ -230,7 +234,8 @@ Mark each as `PASS` / `FAIL` / `N/A (reason)`.
 Scoring:
 - **PASS**: All Critical pass AND ≥4/5 Standard AND ≥3/4 Hygiene
 - **FAIL**: Any Critical fails → overall FAIL regardless of other scores
-- An `N/A` Critical item (e.g. C1 as `Red: Unverified`) does not count as passed: the verdict must name it, e.g. `PASS (C1 unverified: no Go toolchain)`
+- **PENDING (not run)**: no test could be run here at all (no Go toolchain, or `go` is not permitted). Score the items, but do not report PASS: nothing was executed (same rule as unit-test § Reporting Integrity)
+- When only the Red run or a kill check could not be run, the verdict must name it: `PASS (C1 unverified: <reason>)`, `PASS (kill unverified: <case>, <reason>)`. C1 as `Red: Unverified` is `N/A` and does not count as passed
 
 ## Output Contract
 
@@ -239,8 +244,8 @@ Scoring:
 - `Defect hypotheses -> test mapping`
 - `Killer cases` — each with `Kill: Verified` (failure line quoted) or `Kill: Unverified` (+ reason)
 - `Red -> Green evidence` — the executed failing line quoted; or `Red: Unverified` + reason + exact command (or `Not run in this environment`)
-- `Coverage` (line per test target + package total, scope stated; risk-path)
-- `Scorecard` (3-tier: Critical / Standard / Hygiene)
+- `Coverage` (line per test target + package total, scope stated, unreachable blocks listed; risk-path)
+- `Scorecard` (3-tier: Critical / Standard / Hygiene) and the verdict: `PASS`, `FAIL` or `PENDING (not run)`, naming whatever was not verified
 - `Residual risks / follow-ups` — must include:
   - untested edge cases beyond budget
   - design limitations of the target function
@@ -260,7 +265,7 @@ Scoring:
 - `references/tdd-workflow.md` — end-to-end walkthrough, Outside-In vs Inside-Out, characterization testing
 
 **Read when reviewing or generating TDD code**:
-- `references/anti-examples.md` — 5 additional TDD mistakes with BAD/GOOD examples
+- `references/anti-examples.md` — additional TDD mistakes with BAD/GOOD examples
 
 **Read for characterization testing (adding tests to pre-existing code)**:
 - `references/golden-characterization-example.md` — full output contract with overlay-injected Red evidence for a security-sensitive function

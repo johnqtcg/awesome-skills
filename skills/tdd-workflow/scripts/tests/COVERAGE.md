@@ -32,7 +32,7 @@
 | 26 | TestAssertionStrategy | test_testify_and_stdlib | testify + stdlib |
 | 27 | TestCrossReference | test_unit_test_skill_referenced | unit-test xref |
 | 28 | TestCrossReference | test_boundary_checklist_referenced | boundary xref |
-| 29 | TestReferences | test_all_reference_files_exist | 4 ref files |
+| 29 | TestReferences | test_all_reference_files_exist | SKILL.md § References lists exactly the files in `references/` |
 | 30 | TestTDDWorkflowReference | test_end_to_end_walkthrough | Walkthrough |
 | 31 | TestTDDWorkflowReference | test_red_green_refactor_iterations | Iterations |
 | 32 | TestTDDWorkflowReference | test_refactor_patterns_table | Refactor table |
@@ -65,8 +65,15 @@
 | 62 | TestEvidenceRulesAgreeWithUnitTest | test_golden_characterization_example_uses_an_overlay | golden example: overlay, quoted `--- FAIL`, no revert step, C1 row |
 | 63 | TestEvidenceRulesAgreeWithUnitTest | test_boundary_checklist_killer_design_has_kill_verification | boundary checklist element 4 |
 | 64 | TestEvidenceRulesAgreeWithUnitTest | test_retired_rules_do_not_reappear_anywhere | every .md and golden .json: no source-editing Red, no hypothesis-as-Red, no changed-package coverage gate, no Removal risk |
-
-**Total contract tests: 61** (row numbers skip 47–49; the previous total of 55 over-counted the 52 tests that existed)
+| 65 | TestSameVerdictAsUnitTest | test_every_coverage_rule_of_unit_test_applies_here | reads both skills: every bullet of unit-test § Coverage Gate Policy has a counterpart with the same value here; a bullet added there fails this test |
+| 66 | TestSameVerdictAsUnitTest | test_package_scope_has_the_same_triggers | reads both skills: when the package total is gated |
+| 67 | TestSameVerdictAsUnitTest | test_unverified_kill_is_graded_the_same_way | C2 and unit-test scorecard item 11: an honest `Kill: Unverified` passes, an unlabelled claim fails |
+| 68 | TestSameVerdictAsUnitTest | test_a_session_that_ran_nothing_is_pending_not_pass | `PENDING (not run)` in both skills; an unverified Red or kill is named in the verdict |
+| 69 | TestGoldenCharacterizationExample | test_case_count_fits_the_stated_budget | the example's case count against its own budget and the S row |
+| 70 | TestGoldenCharacterizationExample | test_every_check_and_every_hypothesis_has_an_injected_defect | no check of the function and no hypothesis is left out of the table |
+| 71 | TestGoldenCharacterizationExample | test_the_quoted_runs_are_what_go_prints | needs Go: runs the example, injects every defect of its table through an overlay, compares the failing cases, the quoted failure and the coverage lines |
+| 72 | TestAPILayerReference | test_first_layer_is_the_same_in_every_file | handler first or service first: `tdd-workflow.md`, the layer template and the golden scenarios |
+| 73 | TestFakeTemplate | test_skeleton_records_state_not_calls | the fake skeleton has no call counter |
 
 ### Evidence rules aligned with unit-test (2026-12-04)
 
@@ -78,18 +85,16 @@ phrase from its owning section while it still appears in another one.
 
 ## Golden Scenario Tests (`test_golden_scenarios.py`)
 
-| # | Fixture | Tests | Covers |
-|---|---------|-------|--------|
-| 1 | 001_s_bugfix_off_by_one | 4 | S bugfix, boundary, killer |
-| 2 | 002_s_bugfix_error_swallowed | 3 | S bugfix, error propagation |
-| 3 | 003_m_feature_new_endpoint | 5 | M feature, API 3-Layer, handler/service scenarios |
-| 4 | 004_m_feature_business_rule | 3 | M feature, Inside-Out, table-driven, tier boundaries |
-| 5 | 005_l_feature_transfer_funds | 5 | L feature, concurrency, full scorecard |
-| 6 | 006_refactor_extract_method | 3 | Refactor, characterization, no behavior change |
-| 7 | 007_legacy_code_characterization | 4 | Legacy code, characterization tests, pinned behavior |
-| 8 | 008_concurrency_safety | 5 | Concurrency, -race flag, determinism |
-
-**Total golden tests: 32**
+| # | Fixture | Covers |
+|---|---------|--------|
+| 1 | 001_s_bugfix_off_by_one | S bugfix, boundary, killer |
+| 2 | 002_s_bugfix_error_swallowed | S bugfix, error propagation |
+| 3 | 003_m_feature_new_endpoint | M feature, API 3-Layer, handler/service scenarios |
+| 4 | 004_m_feature_business_rule | M feature, Inside-Out, table-driven, tier boundaries |
+| 5 | 005_l_feature_transfer_funds | L feature, concurrency, full scorecard |
+| 6 | 006_refactor_extract_method | Refactor, characterization, no behavior change, C1 from an injected defect |
+| 7 | 007_legacy_code_characterization | Legacy code, characterization tests, pinned behavior |
+| 8 | 008_concurrency_safety | Concurrency, -race flag, determinism |
 
 ## Coverage Summary
 
@@ -97,22 +102,22 @@ phrase from its owning section while it still appears in another one.
 |----------|----------|-------|
 | Frontmatter | 100% | name, description, triggers |
 | 6 Mandatory Gates | 100% | All 6 gates verified with depth |
-| Anti-Examples | 100% | 7 mistakes, BAD/GOOD pairs, each verified |
+| Anti-Examples | 100% | The mistakes inlined in SKILL.md: BAD/GOOD pairs, each title checked |
 | Scorecard (3-tier) | 100% | C1-C3, S1-S5, H1-H4, decision rule |
 | Change-Size Budget | 100% | S/M/L with LOC thresholds |
 | Assertion Strategy | 100% | testify, stdlib, go-cmp |
 | Cross-references | 100% | unit-test, boundary |
-| References | 100% | All 4 files exist and content verified |
+| References | 100% | SKILL.md and the directory list the same files |
 | TDD Workflow ref depth | 100% | Walkthrough, refactor, Outside-In, legacy |
 | API 3-Layer ref depth | 100% | 3 layers, matrices, code, ordering |
 | Boundary ref depth | 100% | 12 items, hypothesis, killer design, code |
-| Golden coverage (sizes) | 100% | S (2), M (3), L (1) |
-| Golden coverage (types) | 100% | bugfix (3), feature (3), refactor (1), legacy (1) |
+| Golden coverage (sizes) | 100% | S, M and L each present |
+| Golden coverage (types) | 100% | bugfix, feature and refactor each present |
 | Output contract | 100% | Section exists |
 
 ## Known Gaps
 
-1. **fake-stub-template.md depth**: Not deeply tested (only existence check); could add content assertions
+1. **fake-stub-template.md depth**: Only the skeleton is checked (no call counter); the other examples are not
 2. **CI integration**: No GitHub Actions workflow tested
 3. **Mutation testing**: No tests verify skill detects mutation-resistant assertions in practice
 4. **Cross-project validation**: No end-to-end test running skill against a real Go project

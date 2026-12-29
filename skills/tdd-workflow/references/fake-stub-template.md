@@ -4,7 +4,7 @@
 
 - Keep fakes minimal: only methods used by current test scope.
 - Use function fields (`xxxFn`) for per-case behavior override.
-- Track `calls` and `lastArgs` for interaction assertions.
+- Record what the code under test hands to the fake (saved entities, published events) and assert on that state. Do not count calls or check their order: that locks the test to the implementation (`anti-examples.md` Mistake 5).
 - Instantiate new fakes per subtest; avoid shared mutable state.
 - Support error injection via `xxxFn` returning error.
 
@@ -12,18 +12,20 @@
 
 ```go
 type fakeRepo struct {
-    findFn    func(ctx context.Context, id int64) (Entity, error)
-    findCalls int
-    lastID    int64
+    findFn func(ctx context.Context, id int64) (Entity, error)
+    saved  []Entity // state the test asserts on
 }
 
 func (f *fakeRepo) Find(ctx context.Context, id int64) (Entity, error) {
-    f.findCalls++
-    f.lastID = id
     if f.findFn != nil {
         return f.findFn(ctx, id)
     }
     return Entity{}, nil
+}
+
+func (f *fakeRepo) Save(ctx context.Context, e Entity) error {
+    f.saved = append(f.saved, e)
+    return nil
 }
 ```
 

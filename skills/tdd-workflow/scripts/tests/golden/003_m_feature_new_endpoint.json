@@ -7,7 +7,7 @@
   "loc_changed": 120,
   "code_snippet": "// handler.go\nfunc (h *OrderHandler) CreateOrder(w http.ResponseWriter, r *http.Request)\n\n// service.go\nfunc (s *OrderService) CreateOrder(ctx context.Context, req CreateOrderRequest) (*Order, error)\n\n// repo.go\nfunc (r *OrderRepo) Save(ctx context.Context, order *Order) error",
   "expected_tdd_phases": {
-    "red": "Service test first (business contract: validation, idempotency), then handler test (HTTP status codes, body)",
+    "red": "Outside-In: handler test first with a stubbed service (HTTP status codes, body), then service test (business contract: validation, idempotency)",
     "green": "Implement repo → service → handler",
     "refactor": "Extract validation into separate method"
   },
