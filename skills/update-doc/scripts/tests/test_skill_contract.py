@@ -322,6 +322,23 @@ class TestCiDriftExamples(unittest.TestCase):
         scripts = re.findall(r"[\w./-]+\.(?:sh|py)\b", code)
         self.assertEqual(scripts, [], "the user's repository does not have these scripts")
 
+    def test_globs_reach_the_tool_unexpanded(self):
+        """bash without `globstar` reads an unquoted `docs/**/*.md` as `docs/*/*.md`, so the check
+        passed without looking at `docs/guide.md` or anything two directories down. Both tools
+        document that they expand a quoted glob themselves."""
+        commands = [ln for ln in fenced_blocks(self.text)[0].splitlines() if "**" in ln]
+        self.assertEqual([ln.split()[0] for ln in commands], ["markdownlint", "lychee"])
+        with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR") or None) as tmp:
+            for rel in ("README.md", "docs/guide.md", "docs/a/b/deep.md", "docs/a/one.md"):
+                (Path(tmp) / rel).parent.mkdir(parents=True, exist_ok=True)
+                (Path(tmp) / rel).write_text("# T\n", encoding="utf-8")
+            for command in commands:
+                tool = command.split()[0]
+                shim = f"{tool}() {{ printf '%s\\n' \"$@\"; }}\n{command}\n"
+                proc = subprocess.run(["bash", "-c", shim], cwd=tmp, capture_output=True, text=True)
+                with self.subTest(tool=tool):
+                    self.assertEqual(proc.stdout.split(), ["README.md", "docs/**/*.md"], proc.stderr)
+
     def test_drift_check_works_in_the_checkout_it_documents(self):
         """Run the documented step in a clone of the documented depth. A clone
         without the base commit exits 128 whether or not the docs changed."""

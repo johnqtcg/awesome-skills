@@ -250,7 +250,7 @@ Both configurations performed well on **factual accuracy**:
 
 | Module | Estimated tokens | Related assertion delta | Cost-effectiveness |
 |------|-----------|---------------------|--------|
-| **Hard Rules** | ~200 | 4 assertions (a4,a5,a12 -> passed; b5,b15,c6,c7 -> passed; c12 -> 1 delta) | **High** - 50 tok/delta |
+| **Hard Rules** | ~200 | 4 assertions (a4,a5,a12 -> passed; b5,b15,c6,c7 -> passed; c12 -> 1 delta) | **High** - 200 tok/delta |
 | **Gate 1: Audience / Language** | ~120 | 0 delta assertions (`c14` passed in both) | **Low** - no incremental gain |
 | **Gate 2: Project Type Routing** | ~100 | 3 delta assertions (a1,b1,c1) | **Very high** - 33 tok/delta |
 | **Gate 3: Diff Scope** | ~120 | 2 delta assertions (a2,a13) | **Very high** - 60 tok/delta |
@@ -269,7 +269,7 @@ Both configurations performed well on **factual accuracy**:
 
 ### 5.3 High-Leverage vs Low-Leverage Instructions
 
-**High leverage (~850 tokens -> 17 delta assertions, ~50 tok/delta):**
+**High leverage (~750 tokens -> 17 delta assertions, ~44 tok/delta):**
 
 | Module | Tokens | Delta |
 |------|-------|-------|
@@ -290,7 +290,7 @@ Both configurations performed well on **factual accuracy**:
 | Codemap Output Contract | ~200 | 2 |
 | Quality Scorecard (including Output Format) | ~150 | 1 |
 
-**Low leverage (~1,000 tokens -> 0 delta assertions):**
+**Low leverage (~900 tokens -> 0 delta assertions):**
 
 | Module | Tokens | Notes |
 |------|-------|------|
@@ -301,32 +301,36 @@ Both configurations performed well on **factual accuracy**:
 | Project-Type Guidance (partial) | ~180 | Service / library guidance did not create a difference |
 | Repeated Output Format section | ~100 | Overlaps with mode sections |
 
+> Correction (2026-12-29): the high-leverage rows add up to ~750 tokens (~44 per delta), not ~850 (~50), and the low-leverage rows to ~900, not ~1,000. The shares in §5.4, §5.5 and §8.1 follow: ~36% instead of ~40%, and ~43% instead of ~48%. The Hard Rules row in §5.2 said 50 tok/delta: it divided by four assertions, although only c12 is a delta. Two differences cannot be settled from this report. §5.2 names 25 different delta assertions, ten of them in Eval 3, while §3.2 counts 24, nine of them in Eval 3. And the module estimates in §5.2 add up to ~2,650 tokens, while §5.1 gives ~2,100 for the whole file, so the shares are only rough.
+
 ### 5.4 Token Efficiency Rating
 
 | Rating area | Conclusion |
 |------|------|
 | **Overall ROI** | **Excellent** - ~2,640 tokens for a +57.1% pass-rate gain |
 | **SKILL.md ROI alone** | **Excellent** - ~2,100 tokens contain all high-leverage rules |
-| **High-leverage token ratio** | ~40% (850 / 2,100) directly contributes 17 / 24 delta assertions |
-| **Low-leverage token ratio** | ~48% (1,000 / 2,100) contributes no incremental gain in this evaluation |
+| **High-leverage token ratio** | ~36% (750 / 2,100) directly contributes 17 / 24 delta assertions |
+| **Low-leverage token ratio** | ~43% (900 / 2,100) contributes no incremental gain in this evaluation |
 | **Reference material cost-effectiveness** | **Moderate** - ~540 tokens provide supplemental guidance but no standalone assertion delta |
 
 ### 5.5 Cross-Skill Cost-Effectiveness Comparison
 
 | Metric | update-doc | go-makefile-writer | git-commit |
 |------|-----------|-------------------|------------|
-| SKILL.md tokens | ~2,100 | ~1,960 | ~1,120 |
-| Total loaded tokens | ~2,640 | ~4,100-4,600 | ~1,120 |
+| SKILL.md tokens | ~2,100 | ~1,960 | ~1,150 |
+| Total loaded tokens | ~2,640 | ~4,100-4,600 | ~1,150 |
 | Pass-rate improvement | **+57.1%** | +31.0% | +22.7% |
 | Tokens per 1% gain (SKILL.md) | **~37 tok** | ~63 tok | ~51 tok |
 | Tokens per 1% gain (full) | **~46 tok** | ~149 tok | ~51 tok |
 | Total assertions | 42 | 42 | 22 |
 
+> Correction (2026-12-29): the `git-commit` column gave ~1,120 tokens, which does not fit ~51 tokens per 1%. The pass-rate gain and the ~51 come from the `git-commit` report of 2026-03-11, which gives ~1,150 tokens (1,150 / 22.7 ≈ 51).
+
 **`update-doc` has the highest token cost-effectiveness of the three skills**, for three reasons:
 
 1. **A very large pass-rate delta** (+57.1%): the skill injects 17 methodological capabilities that the baseline model does not have at all.
 2. **Compact reference materials** (~540 tokens): much smaller than the ~2,600 tokens of reference material in `go-makefile-writer`.
-3. **A reasonable share of high-leverage modules**: 40% of the SKILL.md directly drives 71% of the assertion delta.
+3. **A reasonable share of high-leverage modules**: 36% of the SKILL.md directly drives 71% of the assertion delta.
 
 ---
 
@@ -377,7 +381,9 @@ The base model is already strong at **fact extraction and basic documentation wr
 | Anti-pattern avoidance and README UX | 5.0/5 | 3.0/5 | +2.0 |
 | Token cost-effectiveness | 4.5/5 | - | - |
 | CI drift and maintainability | 5.0/5 | 1.0/5 | +4.0 |
-| **Overall average** | **4.92/5** | **1.75/5** | **+3.17** |
+| **Overall average** | **4.92/5** | **1.90/5** | **+3.10** |
+
+> Correction (2026-12-29): the averages said 1.75 without the skill and +3.17. The five dimensions that have a score on both sides average 1.90 and +3.10. The 4.92 also includes token cost-effectiveness, which has no score without the skill.
 
 ### 7.2 Weighted Total Score
 
@@ -397,7 +403,7 @@ The base model is already strong at **fact extraction and basic documentation wr
 
 ### 8.1 [P1] Trim Low-Leverage Modules
 
-Roughly 1,000 tokens (~48% of `SKILL.md`) produced no incremental gain in this evaluation:
+Roughly 900 tokens (~43% of `SKILL.md`) produced no incremental gain in this evaluation:
 
 | Module | Tokens | Suggestion |
 |------|-------|------|

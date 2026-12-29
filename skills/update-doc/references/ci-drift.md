@@ -11,11 +11,15 @@
 
 ```bash
 # markdown lint (example)
-markdownlint README.md docs/**/*.md
+markdownlint README.md 'docs/**/*.md'
 
 # link check (example)
-lychee README.md docs/**/*.md
+lychee README.md 'docs/**/*.md'
 ```
+
+Keep the quotes: both tools expand `**` themselves. Unquoted, bash expands it first, and unless
+`globstar` is on it reads `**` as `*`: only files exactly one directory below `docs/` are checked,
+and nothing says that the others were left out.
 
 If tooling is unavailable in the repo, mark it as a gap and provide next-step setup
 guidance rather than claiming a check that does not run.
