@@ -986,6 +986,9 @@ class TestTimeoutConsistency(unittest.TestCase):
 # ------------------------------------------------------------------
 
 class TestRunRegression(unittest.TestCase):
+    """The runner refuses to start when its `python3` cannot import yaml. No run started here
+    parses YAML, so an empty `yaml` module stands in for PyYAML, which may not be installed."""
+
     @classmethod
     def setUpClass(cls) -> None:
         cls.text = RUN_REGRESSION.read_text()
@@ -1005,7 +1008,9 @@ class TestRunRegression(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             validator = Path(tmp) / "fail_validator.py"
             validator.write_text("raise SystemExit(7)\n")
+            (Path(tmp) / "yaml.py").write_text("")
             env = dict(os.environ)
+            env["PYTHONPATH"] = tmp
             env["SKILL_CREATOR_VALIDATOR"] = str(validator)
             result = subprocess.run(
                 ["bash", str(RUN_REGRESSION)],
@@ -1046,7 +1051,9 @@ class TestRunRegression(unittest.TestCase):
             (root / "scripts" / "tests" / "test_stub.py").write_text("\n".join(body) + "\n")
             validator = root / "ok_validator.py"
             validator.write_text("raise SystemExit(0)\n")
+            (root / "yaml.py").write_text("")
             env = dict(os.environ)
+            env["PYTHONPATH"] = str(root)
             env["SKILL_CREATOR_VALIDATOR"] = str(validator)
             env.update(extra_env or {})
             return subprocess.run(

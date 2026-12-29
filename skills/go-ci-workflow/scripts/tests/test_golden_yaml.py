@@ -1309,6 +1309,7 @@ class SupplyChainTests(unittest.TestCase):
                                   f"{makefile.name}: `{target}` passes the tags in another way")
 
 
+@unittest.skipUnless(yaml is not None, "PyYAML not installed (pip install -r requirements.txt)")
 class CrossSkillLaneTests(unittest.TestCase):
     """The CI lanes call the Makefile targets go-makefile-writer ships, by the
     names the test skills use. Parsed from every job in every reference block,

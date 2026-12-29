@@ -255,12 +255,14 @@ Without-Skill 均无此类结构化输出。
 
 | Skill | SKILL.md Token | 通过率 delta | Tokens/1% (SKILL.md) | Tokens/1% (typical) |
 |-------|---------------|-------------|---------------------|---------------------|
-| `create-pr` | ~2,500 | +71pp | ~35 | ~48 |
+| `create-pr` | ~2,500 | +76pp | ~33 | ~44 |
 | `git-commit` | ~1,150 | +22pp | ~51 | ~51 |
 | `go-makefile-writer` | ~1,960 | +31pp | ~63 | ~149 |
 | **`go-ci-workflow`** | **~1,500** | **+33pp** | **~45** | **~136** |
 
-`go-ci-workflow` 的 **SKILL.md 效费比最优**（~45 tok/1%），但**参考资料体量大**（~10,100 tokens），导致典型加载的效费比较差（~136 tok/1%）。这与 `go-makefile-writer` 的模式类似。
+`go-ci-workflow` 的 **SKILL.md 效费比在四个 skill 中排第二**（~45 tok/1%，仅次于 `create-pr` 的 ~33），但**参考资料体量大**（~10,100 tokens），导致典型加载的效费比较差（~136 tok/1%）。这与 `go-makefile-writer` 的模式类似。
+
+> 更正（2026-12-29）：`create-pr` 这一行原来写的是 +71pp、~35 和 ~48，§7.3 写的是 +71pp 和 ~48。那个 skill 的报告已经按自己的逐条断言重新统计。这一段和 §7.3 原来还说 ~45 tok/1% 是最优的 SKILL.md 效费比，而表中 `create-pr` 的成本本来就更低。
 
 ### 6.5 Token 分段效费比
 
@@ -312,7 +314,7 @@ Without-Skill 均无此类结构化输出。
 
 | Skill | 加权总分 | 通过率 delta | Tokens/1% (typical) | 最大优势维度 |
 |-------|---------|-------------|---------------------|-------------|
-| create-pr | 9.55/10 | +71pp | ~48 | Gate 流程 (+3.5)、Output Contract (+4.0) |
+| create-pr | 9.55/10 | +76pp | ~44 | Gate 流程 (+3.5)、Output Contract (+4.0) |
 | go-makefile-writer | 9.16/10 | +31pp | ~149 | CI 可复现性 (+3.0)、Output Contract (+4.0) |
 | **go-ci-workflow** | **8.83/10** | +33pp | ~136 | 降级处理 (+4.5)、Output Contract (+4.0) |
 
@@ -324,7 +326,7 @@ Without-Skill 均无此类结构化输出。
 
 **亮点**:
 - **降级处理 (10.0/10)**: 场景 3 的 +94pp delta 是所有已评估 skill 中**单场景最大差异**，证明了 Degraded Output Gate 的独特价值
-- **SKILL.md 效费比**: ~45 tok/1% 是所有 skill 中最优的，说明核心规则本身非常紧凑高效
+- **SKILL.md 效费比**: ~45 tok/1% 在 §6.4 比较的 skill 中仅次于 `create-pr`（~33），说明核心规则本身非常紧凑高效
 
 ---
 

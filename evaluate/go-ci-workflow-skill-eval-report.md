@@ -255,12 +255,14 @@ Both set `permissions`, but With-Skill uses stricter deny-all default (`permissi
 
 | Skill | SKILL.md tokens | Pass-rate delta | Tokens/1% (SKILL.md) | Tokens/1% (typical) |
 |-------|-----------------|-----------------|----------------------|---------------------|
-| `create-pr` | ~2,500 | +71pp | ~35 | ~48 |
+| `create-pr` | ~2,500 | +76pp | ~33 | ~44 |
 | `git-commit` | ~1,150 | +22pp | ~51 | ~51 |
 | `go-makefile-writer` | ~1,960 | +31pp | ~63 | ~149 |
 | **`go-ci-workflow`** | **~1,500** | **+33pp** | **~45** | **~136** |
 
-`go-ci-workflow` has the **best SKILL.md cost-effectiveness** (~45 tok/1%) but **large reference set** (~10,100 tokens), so typical-load cost-effectiveness is worse (~136 tok/1%). Similar to `go-makefile-writer`.
+`go-ci-workflow` has the **second-best SKILL.md cost-effectiveness** of the four (~45 tok/1%, after `create-pr` with ~33) but a **large reference set** (~10,100 tokens), so typical-load cost-effectiveness is worse (~136 tok/1%). Similar to `go-makefile-writer`.
+
+> Correction (2026-12-29): the `create-pr` row said +71pp, ~35 and ~48, and §7.3 said +71pp and ~48. The report of that skill has been recounted from its own assertion rows. This paragraph and §7.3 also called ~45 tok/1% the best SKILL.md cost-effectiveness, although the table already showed a lower cost for `create-pr`.
 
 ### 6.5 Token Segment Cost-Effectiveness
 
@@ -312,7 +314,7 @@ Both set `permissions`, but With-Skill uses stricter deny-all default (`permissi
 
 | Skill | Weighted total | Pass-rate delta | Tokens/1% (typical) | Strongest dimension |
 |-------|----------------|-----------------|---------------------|----------------------|
-| create-pr | 9.55/10 | +71pp | ~48 | Gate flow (+3.5), Output Contract (+4.0) |
+| create-pr | 9.55/10 | +76pp | ~44 | Gate flow (+3.5), Output Contract (+4.0) |
 | go-makefile-writer | 9.16/10 | +31pp | ~149 | CI reproducibility (+3.0), Output Contract (+4.0) |
 | **go-ci-workflow** | **8.83/10** | +33pp | ~136 | Degradation handling (+4.5), Output Contract (+4.0) |
 
@@ -324,7 +326,7 @@ Both set `permissions`, but With-Skill uses stricter deny-all default (`permissi
 
 **Highlights**:
 - **Degradation handling (10.0/10)**: Scenario 3 +94pp delta is the **largest single-scenario delta** among evaluated skills, proving Degraded Output Gate value
-- **SKILL.md cost-effectiveness**: ~45 tok/1% is best among skills; core rules are compact and efficient
+- **SKILL.md cost-effectiveness**: ~45 tok/1% is second only to `create-pr` (~33) among the skills compared in §6.4; core rules are compact and efficient
 
 ---
 
