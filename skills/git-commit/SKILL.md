@@ -57,8 +57,8 @@ A detached `HEAD` is not a stop condition — proceed and note it in the report.
 - If `<= 8` files, read the diffs and split by logical intent. If one file mixes intents, use `git add -p`.
 - Stage task-related untracked files only when they clearly belong to the same change.
 - If unstaged or untracked changes remain after staging, the quality gate MUST run through the isolation wrapper (§4) so it sees exactly the staged snapshot.
-- Verify staging with `git diff --cached --stat`. If nothing is staged, stop.
-- Run `git diff --cached --submodule=short`. If a submodule pointer changed, confirm it is intentional.
+- Verify staging with `git -c core.quotePath=false diff --cached --stat`. If nothing is staged, stop.
+- Run `git -c core.quotePath=false diff --cached --submodule=short`. If a submodule pointer changed, confirm it is intentional.
 
 ### 3. Secret/sensitive-content gate
 
@@ -99,15 +99,15 @@ Deletions count. **Empty output = none; exit 2 = unknown** — never treat exit 
 - The marker list is not exhaustive. Detector prints nothing but the stage clearly belongs to an ecosystem (an unlisted marker such as an uncommon lockfile) → pick that gate by judgment and say so in the report; otherwise try `make test` / `make check`, else report `quality gate: not detected`.
 - Makefile wrappers take precedence over raw ecosystem commands.
 - If a check fails, stop and report it. The user may explicitly skip; report `quality gate: skipped by user`.
-- **Timeout (enforced, not advisory)**: default **120 seconds** per gate command (each invocation bounds one command). If the repo wrapper or environment sets `COMMIT_TEST_TIMEOUT`, `QUALITY_GATE_TIMEOUT_SECONDS`, or `SKILL_QUALITY_GATE_TIMEOUT_SECONDS`, use it and report the chosen timeout before running long tests. **Exit `124` = timed out** (one code on every host); **exit 2 = the timeout could not be enforced**, so no gate ran. Both block the commit.
+- **Timeout (enforced, not advisory)**: default **120 seconds** per gate command. If the repo wrapper or environment sets `COMMIT_TEST_TIMEOUT`, `QUALITY_GATE_TIMEOUT_SECONDS`, or `SKILL_QUALITY_GATE_TIMEOUT_SECONDS`, use it and report the chosen timeout before running long tests. **Exit `124` = timed out** (one code on every host); **exit 2 = the timeout could not be enforced**, so no gate ran. Both block the commit.
   ```bash
   bash "${CLAUDE_SKILL_DIR}/scripts/run-gate.sh" [-t <repo-wrapper-seconds>] <gate command>
   ```
-- **Isolation (guaranteed restore)**: when unstaged or untracked changes are present, wrap the enforcer in the stash guard so they are stashed and restored exactly once on **every** exit path — gate pass, gate failure, timeout, or interrupt (SIGINT/SIGTERM exit 130/143 after the restore):
+- **Isolation (guaranteed restore)**: when unstaged or untracked changes are present, wrap the enforcer in the stash guard so they are stashed and restored exactly once on **every** exit path — pass, failure, timeout, or interrupt (SIGINT/SIGTERM exit 130/143 after the restore):
   ```bash
   bash "${CLAUDE_SKILL_DIR}/scripts/stash-guard.sh" bash "${CLAUDE_SKILL_DIR}/scripts/run-gate.sh" make test
   ```
-  Its exit code is the gate's. **Only a failed restore keeps the stash** (a conflict, tracked files changed while the gate ran, another stash on top): it prints `git stash apply --index <OID>`, exits 1 if the gate had passed, and may leave a **partial** worktree, so follow the instructions rather than assume a clean tree. **The gate does not run** when `git stash` fails (exit 1) or cannot isolate everything, e.g. dirty submodule content or files marked assume-unchanged (exit 2).
+  Its exit code is the gate's. **Only a failed restore keeps the stash** (a conflict, tracked files changed while the gate ran, another stash on top): it prints `git stash apply --index <OID>`, exits 1 if the gate had passed, and may leave a **partial** worktree, so follow the instructions. **The gate does not run** when `git stash` fails (exit 1) or cannot isolate everything, e.g. dirty submodule content or files marked assume-unchanged (exit 2). **No commit yet** also exits 2: stage, move or ignore the leftovers, or run the empty first commit it prints (ask first); then rerun.
 
 ### 5. Compose commit message
 
@@ -189,12 +189,10 @@ Closes #245
 
 ## Edge Cases
 
-- `--allow-empty`: only if the user explicitly requests it. Note it in the post-commit report.
+- `--allow-empty`: only if the user requests or agrees to it. Note it in the post-commit report.
 - If the file at `git rev-parse --git-path SQUASH_MSG` exists (worktree-safe — never read `.git/` directly), warn that this may be a squash-merge residual state.
-- Submodule pointer changes are never auto-assumed safe.
 
 ## Failure Handling
 
-- No staged changes → stop and report.
 - Safety gate failure → stop and report the exact blocker.
 - Commit failure → report the git error and leave staging untouched.

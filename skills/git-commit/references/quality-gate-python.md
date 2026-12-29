@@ -31,8 +31,11 @@ CHANGED_COUNT=${#CHANGED_PY[@]}
     # Map source files to their test counterparts
     TEST_FILES=()
     for src in "${CHANGED_PY[@]}"; do
-      # Skip files already in test directories
-      echo "$src" | grep -qE '(^|/)tests?/' && TEST_FILES+=("$src") && continue
+      # A file in a test directory is its own target, unless this commit deletes it
+      if echo "$src" | grep -qE '(^|/)tests?/'; then
+        git cat-file -e ":$src" 2>/dev/null && TEST_FILES+=("$src")
+        continue
+      fi
       # Convert src/foo/bar.py → tests/foo/test_bar.py or tests/test_bar.py
       base=$(basename "$src" .py)
       dir=$(dirname "$src")

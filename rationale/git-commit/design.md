@@ -123,6 +123,8 @@ When it cannot isolate or restore cleanly, it stops instead of guessing:
 - If tracked files changed while the gate ran, for example because a formatter rewrote them, the script does not reset the working tree, because that would destroy those edits. It keeps the stash and prints how to restore it.
 - If restoring causes a conflict, the stash is also kept. The working tree may then hold only part of the changes, so the printed instructions have to be followed.
 
+Before the first commit, `git stash` cannot work at all, because it needs a commit to stash against. If changes are left over, the script then does not run the gate, changes nothing, and exits 2. It names two ways out: stage, move away, or ignore the leftovers, or, if the user agrees, create an empty first commit. Running the gate in a temporary copy of the staged files was tried and dropped. Packages installed in an ignored folder can point back to the user's own files, so the gate tested the unstaged code and passed a broken stage. And `uv run`, which installs the project again, left the user's own environment broken.
+
 ### 4.4 Secret Scanning Uses Regex Plus Layered Triage
 
 Manual diff review misses tokens, private keys, and connection strings. Broad regexes alone generate too many false positives. `git-commit` does not choose between these two approaches — it combines them:
@@ -163,9 +165,11 @@ More importantly, the decision of *which gate to run* is not left to the model's
 
 Judgment comes in only when the script finds nothing. Its marker list is not exhaustive, so if the change clearly belongs to an ecosystem, the model picks that gate and says so in the report. Otherwise the skill tries `make test` or `make check`, and if that is not possible either, it reports `quality gate: not detected`. Exit 2 is not the same as an empty list: it means that the script could not tell, and it is never treated as "nothing to gate." Where the repository wraps its checks in a Makefile, the wrapper takes precedence over the raw commands.
 
-The Go, Java, and Rust gate files avoid a similar trap when they narrow down which tests to run. If only a manifest such as `pom.xml` or `Cargo.toml` is staged, selecting tests by changed source files selects nothing, and the gate would pass without testing anything. In that case they run the full suite.
+The Go, Java, and Rust gate files avoid a similar trap when they narrow down which tests to run. If only a manifest such as `pom.xml` or `Cargo.toml` is staged, selecting tests by changed source files selects nothing, and the gate would pass without testing anything. In that case they run the full suite. The same goes for part of the stage: a file that cannot be traced to a module is named in the output, and the full suite runs too. Before December 2026 such a file dropped out of the list without a word whenever another staged file did have a module.
 
-These snippets also read the staged paths unescaped and keep each path in one piece. A file that cannot be traced to a module drops out of the list, and with git's escaped paths that would happen to every module with a Chinese name: staged together with an English-named module, only the English one would be tested, and nothing would say so.
+These snippets also read the staged paths unescaped and keep each path in one piece. With git's escaped paths, no file in a module with a Chinese name could be traced to its module. Packages, directories, and test files that the commit deletes are left out of the list, because a command that names them fails.
+
+Two details of the Go gate exist because the plain commands stay silent. `go build ./...` writes an executable into the repository when the module is a single `main` package, so the gate builds with `-o /dev/null`. Files behind a build tag are skipped by `go build`, `go vet`, and `go test`, so a change could break the integration tests and still pass; the gate lists the constraints in use and runs `go vet` once more for each alternative in them.
 
 ### 4.6 Message Generation Is Strictly Constrained
 
@@ -515,9 +519,10 @@ This is a written rule, not a technical barrier. Section 4.9 explains why.
 The skill runs many commands. Those listed under `allowed-tools` in its frontmatter run without asking the user. The list only grants approval; it does not forbid anything. The design therefore has to make sure that it approves no more than the workflow needs:
 
 - Gate commands are approved in the exact form that the gate files give, such as `npm run lint` or `golangci-lint run`. A looser pattern would approve more than a check: `npm run lint*` also covers `npm run lint:fix`, and `make*` covers `make deploy`. A `*` is used only where the arguments vary, such as test files or module names.
+- Three gate commands have no approval of their own: `go build -o /dev/null …`, `go vet -tags=…`, and `bun run test`. They are approved inside `run-gate.sh`, which the skill uses for every gate command anyway. A pattern for `go vet -tags=*` would also cover the same command with `-fix`.
 - The Git commands that pass `-c core.quotePath=false` have entries of their own, one per subcommand, because a pattern for `git status` does not match them.
 - The bundled scripts are approved by their full path, which starts with `${CLAUDE_SKILL_DIR}`. A pattern that looks only at the file name would also approve a script of the same name in the target repository, including one that a pull request has just added.
-- The contract tests check both directions. Every Git command that `SKILL.md` tells the model to run, and every gate command in the gate files, must be approved. No command on a list of destructive, publishing, and file-changing commands may be, such as `git push`, `npm publish`, or `golangci-lint run --fix`.
+- The contract tests check both directions. Every Git command that `SKILL.md` tells the model to run, and every gate command in the gate files, must be approved, the three above through `run-gate.sh`. No command on a list of destructive, publishing, and file-changing commands may be, such as `git push`, `npm publish`, or `golangci-lint run --fix`.
 
 One limit remains: a pattern cannot exclude an argument that its `*` covers. The approval for `git commit` also covers `--amend` and `--no-verify`. The approvals for `run-gate.sh` and `stash-guard.sh` cover whatever command they wrap. The approval for `mvn test -pl <modules> -am -q` still covers the same command with `deploy` after the modules. Here the skill relies on written rules: the two flags need an explicit request from the user, the two scripts may wrap only gate commands, and a gate command never gets an option that fixes files, deploys, or publishes.
 
@@ -576,7 +581,7 @@ The result is a skill that holds its safety line without becoming a workflow bur
 
 `git-commit` spells out what to do in a set of situations that commonly cause problems:
 
-- Empty commits are only allowed when the user explicitly requests one.
+- Empty commits are only allowed when the user requests or agrees to one.
 - Submodule pointer changes must be confirmed again after staging.
 - Hook rejections require an adapted message, not `--no-verify`.
 - `--amend` is used only when the user explicitly asks for it, with a warning about force push if the commit is already pushed.

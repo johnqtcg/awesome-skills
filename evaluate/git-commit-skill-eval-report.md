@@ -374,8 +374,10 @@ Note: "Context cost" counts only SKILL.md + reference loading; "runtime overhead
 | Skill | Context Tokens | Pass Rate Improvement | Context Tok/1% | With Runtime Tok/1% |
 |-------|---------------|----------------------|----------------|---------------------|
 | **`git-commit`** | **~1,300** | **+77pp** | **~17** | **~73** |
-| `create-pr` | ~3,400 | +71pp | ~48 | — |
+| `create-pr` | ~3,400 | +76pp | ~44 | — |
 | `go-makefile-writer` | ~1,960–4,300 | +31pp | ~63–139 | — |
+
+> Correction (2026-12-29): the `create-pr` numbers here and in §6.3 were +71pp and ~48. The report of that skill has been recounted from its own assertion rows. `git-commit` still has the largest delta.
 
 `git-commit` leads on context tokens per 1% improvement (~17), for three reasons:
 1. **SKILL.md is extremely lean** (169 lines) — progressive reference loading prevents context bloat while leaving room for executable guardrails
@@ -446,12 +448,12 @@ SKILL.md alone delivers ~85% of the value. The progressive reference loading des
 | Skill | Weighted Score | Pass Rate Delta | Tokens/1% | Top Advantage Dimension |
 |-------|---------------|-----------------|-----------|------------------------|
 | **git-commit** | **9.73/10** | +77pp | ~17 | Quality gate (+4.0), Preflight (+4.0) |
-| create-pr | 9.55/10 | +71pp | ~48 | Gate workflow (+3.5), Output Contract (+4.0) |
+| create-pr | 9.55/10 | +76pp | ~44 | Gate workflow (+3.5), Output Contract (+4.0) |
 | go-makefile-writer | 9.16/10 | +31pp | ~63 | CI reproducibility (+3.0), Output Contract (+4.0) |
 
 `git-commit` earns the highest overall score of the three skills, primarily because:
 
-1. **Token efficiency is significantly ahead** (~17 tok/1% vs ~48 and ~63): progressive reference loading keeps SKILL.md at just 169 lines while covering 5 ecosystems
+1. **Token efficiency is significantly ahead** (~17 tok/1% vs ~44 and ~63): progressive reference loading keeps SKILL.md at just 169 lines while covering 5 ecosystems
 2. **Largest pass rate delta** (+77pp): git commit is the domain where baseline models are weakest in structured safety workflows — baseline skipped tests in every scenario
 3. **No weak dimensions**: all 6 dimensions scored ≥ 9.0
 

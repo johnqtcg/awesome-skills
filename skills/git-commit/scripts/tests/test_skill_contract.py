@@ -42,12 +42,12 @@ REQUIRED_ALLOWED_TOOL_PATTERNS = [
 # The gate commands the references tell the agent to run. Matched as globs, the way
 # the permission layer matches, so a narrowed allowed-tools must still cover them.
 DOCUMENTED_GATE_COMMANDS = [
-    "go test ./...", "go vet ./...", "go build ./...", "golangci-lint run",
+    "go test ./...", "go vet ./...", "golangci-lint run",
     "pytest", "ruff check .", "mypy .", "flake8", "pyright",
     "cargo check", "cargo clippy -- -D warnings", "cargo test --workspace",
     "mvn test -q", "mvn test -pl core -am -q", "./gradlew test", "./gradlew :app:test",
     "npm test", "npm run lint", "npm exec -- tsc --noEmit", "npm run typecheck",
-    "pnpm test -- src", "pnpm exec -- vitest run src", "yarn run lint", "yarn test", "bun test",
+    "pnpm test -- src", "pnpm exec -- vitest run src", "yarn run lint", "yarn test", "bun test",   # without a "test" script
     "bunx tsc --noEmit", "deno lint", "deno check .", "deno task test", "deno test",
     "npx nx affected --target=test --base=HEAD", "npx turbo run test --filter='...[HEAD]'",
     "npx lerna run test --since=HEAD", "make test", "make check",
@@ -59,6 +59,14 @@ SAMPLE_ARGUMENTS = {
     '"${CHANGED_PKGS[@]}"': "./api ./core", '"$CHANGED_MODULES"': "api,core",
     '"${proj}:test"': ":api:test", '"$crate/Cargo.toml"': "api/Cargo.toml",
     '"${CHANGED_DIRS[@]}"': "api core", '"${TEST_FILES[@]}"': "tests/test_api.py",
+}
+
+# Approved through run-gate.sh only, which is how §4 runs every gate command. A direct grant would
+# need a `*` after an option, and `go vet -tags=*` covers `go vet -tags=x -fix ./...` as well.
+ONLY_THROUGH_RUN_GATE = {
+    "go build -o /dev/null ./...", "go build -o /dev/null ./api ./core",
+    "go vet -tags=<tags> ./...", "go vet -tags=<tags> ./api ./core",
+    "bun run test", "bun run test -- api core",
 }
 
 # In SKILL.md as text, not as a step: what stash-guard.sh does, and the recovery it prints.
@@ -198,10 +206,23 @@ class TestFrontmatter:
                     for variable, sample in SAMPLE_ARGUMENTS.items():
                         code = code.replace(variable, sample)
                     documented |= {code.replace("<pm>", pm) for pm in ("npm", "yarn", "pnpm")}
-                    documented.add(code.replace("<pm> exec --", "bunx").replace("<pm>", "bun"))
+                    documented.add(code.replace("<pm> exec --", "bunx").replace("<pm> test", "bun run test")
+                                   .replace("<pm>", "bun"))
         assert len(documented) >= 40, f"the references' commands were not found: {documented}"
-        uncovered = sorted(c for c in documented if not any(_approves(p, c) for p in patterns))
-        assert not uncovered, f"gate commands of the references would prompt: {uncovered}"
+        uncovered = {c for c in documented if not any(_approves(p, c) for p in patterns)}
+        assert uncovered == ONLY_THROUGH_RUN_GATE
+        wrapper = f'bash "{SKILL_DIR}/scripts/run-gate.sh" '
+        assert all(any(_approves(p, wrapper + c) for p in patterns) for c in uncovered)
+
+    def test_git_commands_that_print_paths_turn_quoting_off(self, skill_content):
+        """§2 states the rule, and two of its own commands broke it: a file named 源码 was
+        listed as "\\346\\272\\220…" in the very output that is shown to the user."""
+        body = skill_content.split("---\n", 2)[2]
+        prints_paths = re.compile(r"git (?:-c \S+ )*(?:diff|status|show|ls-files)\b[^`|)\n]*")
+        commands = [c.strip() for c in prints_paths.findall(body)]
+        assert len(commands) >= 7, f"the commands were not found: {commands}"
+        quoting = [c for c in commands if "core.quotePath=false" not in c and not c.startswith("git show -s ")]
+        assert not quoting, f"prints escaped paths: {quoting}"
 
     def test_documented_git_commands_are_pre_approved(self, skill_content):
         """A rule matches the literal text: `git -c core.quotePath=false status --short` does not

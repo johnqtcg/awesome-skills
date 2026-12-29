@@ -4,7 +4,7 @@ Marker: `package.json` in the repo root (Bun uses it too); `deno.json` / `deno.j
 
 ## Package Manager Detection
 
-Pick the first match: `bun.lock` or `bun.lockb` → bun, `pnpm-lock.yaml` → pnpm, `yarn.lock` → yarn, `package-lock.json` or none → npm. Abbreviate as `<pm>` below (for bun, `<pm> exec --` is `bunx`).
+Pick the first match: `bun.lock` or `bun.lockb` → bun, `pnpm-lock.yaml` → pnpm, `yarn.lock` → yarn, `package-lock.json` or none → npm. Abbreviate as `<pm>` below. For bun, `<pm> exec --` is `bunx` and `<pm> test` is `bun run test`: plain `bun test` starts Bun's own test runner and ignores the `"test"` script.
 
 ## Lint
 
@@ -31,8 +31,10 @@ FILE_COUNT=$(git diff --cached --name-only -- '*.js' '*.ts' '*.jsx' '*.tsx' | wc
   - **Manual path filtering** (if no workspace tool):
     ```bash
     CHANGED_DIRS=()   # -z reads names unescaped; the quoted array keeps each path in one piece
-    while IFS= read -r d; do CHANGED_DIRS+=("$d"); done < <(
-      git diff --cached --name-only -z -- '*.js' '*.ts' '*.jsx' '*.tsx' \
+    while IFS= read -r d; do   # Jest and Vitest fail when no filter matches; an emptied directory never does
+      [ -n "$(git ls-files -- ":(literal)$d")" ] && CHANGED_DIRS+=("$d")
+    done < <(
+      git diff --cached --name-only --no-renames -z -- '*.js' '*.ts' '*.jsx' '*.tsx' \
         | while IFS= read -r -d '' f; do dirname "$f"; done \
         | LC_ALL=C sort -u)
     # Jest
@@ -40,7 +42,7 @@ FILE_COUNT=$(git diff --cached --name-only -- '*.js' '*.ts' '*.jsx' '*.tsx' | wc
     # Vitest
     <pm> exec -- vitest run "${CHANGED_DIRS[@]}"
     ```
-- If no `"test"` script exists in `package.json`, skip and note it.
+- If no `"test"` script exists in `package.json`, skip and note it (bun: run `bun test` if the repo has test files for it).
 
 ## Deno
 

@@ -28,22 +28,22 @@ IS_WORKSPACE=$(grep -c '^\[workspace\]' Cargo.toml 2>/dev/null || true); IS_WORK
 ```
 
 - **Single-crate** (`IS_WORKSPACE` = 0): `cargo test`
-- **Workspace** (`IS_WORKSPACE` > 0): test only affected crates.
+- **Workspace** (`IS_WORKSPACE` > 0): test only affected crates. A staged file outside every crate directory below the root is printed as `UNMAPPED:` and adds the workspace run, which covers it if the root is a crate itself; if it belongs to no crate, say in the report that it was not checked.
   ```bash
-  CHANGED_CRATES=()   # -z reads names unescaped; the quoted array keeps each path in one piece
-  while IFS= read -r crate; do CHANGED_CRATES+=("$crate"); done < <(
-    git diff --cached --name-only -z -- '*.rs' | while IFS= read -r -d '' f; do
+  CHANGED_CRATES=() UNMAPPED=""   # -z reads names unescaped; the quoted array keeps each path in one piece
+  while IFS= read -r crate; do
+    if [ "$crate" = "." ]; then UNMAPPED=1; else CHANGED_CRATES+=("$crate"); fi
+  done < <(
+    git diff --cached --name-only --no-renames -z -- '*.rs' | while IFS= read -r -d '' f; do
       d=$(dirname "$f")
-      while [ "$d" != "." ]; do
-        [ -f "$d/Cargo.toml" ] && echo "$d" && break
-        d=$(dirname "$d")
-      done
+      while [ "$d" != "." ] && [ ! -f "$d/Cargo.toml" ]; do d=$(dirname "$d"); done
+      [ "$d" != "." ] || echo "UNMAPPED: $f" >&2
+      echo "$d"
     done | LC_ALL=C sort -u)
-  if [ "${#CHANGED_CRATES[@]}" -gt 0 ]; then
-    for crate in "${CHANGED_CRATES[@]}"; do
-      cargo test --manifest-path "$crate/Cargo.toml" || exit   # or the last crate's pass would hide this failure
-    done
-  else
+  for crate in "${CHANGED_CRATES[@]}"; do
+    cargo test --manifest-path "$crate/Cargo.toml" || exit   # or a later pass would hide this failure
+  done
+  if [ -n "$UNMAPPED" ] || [ "${#CHANGED_CRATES[@]}" -eq 0 ]; then
     cargo test --workspace   # empty-set rule: unmapped/root sources → full run, never a no-op
   fi
   ```

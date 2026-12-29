@@ -458,14 +458,83 @@ class StashGuardTests(_RepoTestCase):
         self.assertEqual("dirt\n", (self.repo / "sub" / "s.txt").read_text())
 
     def test_failing_git_stash_stops_before_the_gate(self):
-        # Without a first commit there is nothing to stash against, so `git stash` fails.
-        self.git("update-ref", "-d", "HEAD")
+        # `git stash` refuses an entry made with `git add -N`: its content was never staged.
         self._dirty()
+        (self.repo / "later.txt").write_text("later\n")
+        self.git("add", "-N", "later.txt")
         marker = self.repo / "gate-ran"
         out = self.script("stash-guard.sh", "sh", "-c", f'touch "{marker}"')
         self.assertEqual(1, out.returncode, out.stderr)
         self.assertFalse(marker.exists(), "the gate must not run against a mixed tree")
         self._assert_restored()
+
+    def _unborn(self):
+        """A repository before its first commit, with a staged and an ignored file."""
+        self.git("update-ref", "-d", "HEAD")
+        (self.repo / ".gitignore").write_text("node_modules/\n")
+        (self.repo / "file.txt").write_text("staged\n")
+        self.git("add", ".gitignore", "file.txt")
+        (self.repo / "node_modules").mkdir()
+        (self.repo / "node_modules" / "dep.js").write_text("dep\n")
+
+    def _whole_state(self):
+        files = {p.relative_to(self.repo).as_posix(): p.read_bytes() if p.is_file() else "directory"
+                 for p in self.repo.rglob("*") if ".git" not in p.parts}
+        return (files, self.git("ls-files", "--stage").stdout, self.git("for-each-ref").stdout,
+                self.git("stash", "list").stdout)
+
+    def _gate(self, script, marker):
+        return self.script("stash-guard.sh", "sh", "-c", f'touch "{marker}"; {script}')
+
+    def test_leftovers_before_the_first_commit_refuse_the_gate_and_change_nothing(self):
+        def edit():
+            (self.repo / "file.txt").write_text("unstaged\n")
+
+        def new_file():
+            (self.repo / "untracked.txt").write_text("untracked\n")
+
+        def new_file_marked_with_intent_to_add():
+            new_file()
+            self.git("add", "-N", "untracked.txt")
+
+        for leftover in (edit, new_file, new_file_marked_with_intent_to_add):
+            with self.subTest(leftover=leftover.__name__), tempfile.TemporaryDirectory() as tmp:
+                self.setUp()
+                self._unborn()
+                leftover()
+                before = self._whole_state()
+                marker = Path(tmp) / "gate-ran"
+                out = self._gate("exit 0", marker)
+                self.assertEqual(2, out.returncode, out.stderr)
+                self.assertFalse(marker.exists(), "the gate must not run against a mixed tree")
+                self.assertEqual(before, self._whole_state())
+                self.assertNotEqual(0, self.git("rev-parse", "-q", "--verify", "HEAD").returncode)
+                self.assertIn("stage the leftover changes too, move them away, or ignore them", out.stderr)
+                self.assertIn("if the user agrees, create an empty first commit", out.stderr)
+
+    def test_the_printed_empty_commit_lets_the_same_call_isolate_and_restore(self):
+        self._unborn()
+        (self.repo / "file.txt").write_text("unstaged\n")
+        (self.repo / "untracked.txt").write_text("untracked\n")
+        with tempfile.TemporaryDirectory() as tmp:
+            marker = Path(tmp) / "gate-ran"
+            gate = "cat file.txt; test ! -e untracked.txt || exit 9; exit 3"
+            command = re.search(r"empty first commit: (git commit .+)", self._gate(gate, marker).stderr).group(1)
+            index = self.git("ls-files", "--stage").stdout
+            self.assertEqual(0, self.bash(command).returncode)
+            self.assertEqual("", self.git("ls-tree", "-r", "--name-only", "HEAD").stdout,
+                             "it must not commit what is staged: no secret scan or gate has seen it")
+            self.assertEqual(index, self.git("ls-files", "--stage").stdout)
+            before = self._whole_state()
+            out = self._gate(gate, marker)
+            self.assertEqual((3, "staged\n"), (out.returncode, out.stdout), out.stderr)
+            self.assertTrue(marker.exists())
+        self.assertEqual(before, self._whole_state())
+
+    def test_without_leftovers_the_gate_runs_before_the_first_commit(self):
+        self._unborn()
+        out = self.script("stash-guard.sh", "sh", "-c", "cat file.txt node_modules/dep.js; exit 3")
+        self.assertEqual((3, "staged\ndep\n"), (out.returncode, out.stdout), out.stderr)
 
     def test_gate_side_effects_refuse_destructive_reset(self):
         # A tracked file changed while the gate ran (formatter, `go mod tidy`,
@@ -777,6 +846,12 @@ class NonAsciiPathTests(_RepoTestCase):
         (self.repo / "源码" / "私钥.pem").write_text("-----BEGIN RSA PRIVATE KEY-----\n")
         self.git("add", "-A")
 
+    def test_the_staging_check_prints_the_real_name(self):
+        [command] = re.findall(r"^- Verify staging with `([^`]+)`", SKILL_MD.read_text(encoding="utf-8"), re.M)
+        (self.repo / "源码.txt").write_text("x\n")
+        self.git("add", "源码.txt")
+        self.assertIn("源码.txt", self.bash(command).stdout)
+
     def test_cjk_source_file_selects_its_gate(self):
         self._stage_cjk()
         self.assertEqual(["python"], self.script("detect-ecosystems.sh").stdout.split())
@@ -836,7 +911,8 @@ class GateReferenceSnippetTests(_RepoTestCase):
 
     STUB = """#!/bin/sh
 { printf '%s' "${0##*/}"; for a in "$@"; do printf '\\037%s' "$a"; done; echo; } >> "$STUB_LOG"
-[ "$*" != "$STUB_FAIL" ] || exit 7
+[ "${0##*/} $1" != "go list" ] || printf '%s\\n' "$STUB_GO_PACKAGES" | sed "s|^|$PWD/|"
+[ -z "$STUB_FAIL" ] || [ "$*" != "$STUB_FAIL" ] || exit 7
 """
 
     def _stage(self, files):
@@ -846,9 +922,12 @@ class GateReferenceSnippetTests(_RepoTestCase):
             path.write_text("x\n")
         self.assertEqual(0, self.git("add", "--", *files).returncode)
 
-    def _calls(self, script, files, fail=""):
-        """Stage `files`, run `script` in every shell; return {shell: (exit code, tool calls)}."""
-        self._stage(files)
+    def _calls(self, script, files=(), fail="", go_packages=()):
+        """Stage `files`, run `script` in every shell; return {shell: (exit code, tool calls)}.
+        What the script printed is kept in self.printed. `go_packages` is what `go list` answers."""
+        if files:
+            self._stage(files)
+        self.printed = {}
         with tempfile.TemporaryDirectory() as tools:
             for name in ("cargo", "go", "mvn", "npm", "pytest"):
                 self._stub(Path(tools) / name)
@@ -860,11 +939,18 @@ class GateReferenceSnippetTests(_RepoTestCase):
                 out = subprocess.run(
                     [shell, "-fc" if shell.endswith("zsh") else "-c", script], cwd=self.repo,
                     env=_env({"PATH": f"{tools}:{os.environ['PATH']}", "STUB_LOG": str(log),
-                              "STUB_FAIL": fail}),
+                              "STUB_FAIL": fail, "STUB_GO_PACKAGES": "\n".join(go_packages)}),
                     capture_output=True, text=True, timeout=60)
                 results[shell] = (out.returncode, [
                     line.split("\x1f") for line in log.read_text(encoding="utf-8").splitlines()])
+                self.printed[shell] = out.stdout + out.stderr
         return results
+
+    def _assert_unmapped(self, *names):
+        for shell, text in self.printed.items():
+            with self.subTest(shell=shell):
+                self.assertEqual([f"UNMAPPED: {n}" for n in names],
+                                 [ln for ln in text.splitlines() if ln.startswith("UNMAPPED")], text)
 
     def _stub(self, path):
         path.write_text(self.STUB)
@@ -896,19 +982,98 @@ class GateReferenceSnippetTests(_RepoTestCase):
         self._assert_calls(out, [["cargo", "test", "--manifest-path", f"{crate}/Cargo.toml"]
                                  for crate in ("core", "my crate", "支付")])
 
-    def test_go_checks_every_staged_package(self):
+    GO_LIST = ["go", "list", "-f", "{{if .GoFiles}}{{.Dir}}{{end}}", "./..."]
+    MANY = [f"p{n}" for n in range(21)]   # above 20 packages the scoped forms apply
+
+    def _go_script(self):
         # The scoped forms are inline code in the "> 20 packages" bullets; run them as written.
         scoped = re.findall(r"\*\*> 20 packages\*\*: `(go .+?)`",
                             (REFERENCES / "quality-gate-go.md").read_text(encoding="utf-8"))
         self.assertEqual(["build", "vet"], [c.split()[1] for c in scoped if "./..." not in c])
-        script = "\n".join([_reference_block("quality-gate-go.md", "CHANGED_PKGS"),
-                            *(c for c in scoped if "./..." not in c)])
+        return "\n".join([_reference_block("quality-gate-go.md", "CHANGED_PKGS"),
+                          *(c for c in scoped if "./..." not in c)])
+
+    def _go_calls(self, *packages):
+        return [self.GO_LIST, ["go", "build", "-o", "/dev/null", *packages], ["go", "vet", *packages]]
+
+    def test_go_checks_every_staged_package(self):
+        script = self._go_script()
         # Go refuses an import path with a non-ASCII letter or a space, but not such a FILE name:
         # `api/配置.go` is a legal package that used to be checked as `./"api`, no such directory.
         out = self._calls(script, ["api/配置.go", "core/a.go", "支付/b.go", "my pkg/c.go"])
         packages = ["./api", "./core", "./my pkg", "./支付"]
-        self._assert_calls(out, [["go", "list", "./..."], ["go", "build", *packages],
-                                 ["go", "vet", *packages]])
+        self._assert_calls(out, self._go_calls("./..."))   # nothing listed: not one can be named
+        out = self._calls(script, go_packages=[*self.MANY, "api", "core", "支付", "my pkg"])
+        self._assert_calls(out, self._go_calls(*packages))
+        self._assert_unmapped()
+
+    def test_go_does_not_name_a_package_that_go_cannot_build(self):
+        """A deleted package stayed in the list, and `go build` stopped at `directory not found`.
+        So did one that holds only tests, or only files behind a build tag."""
+        self._stage(["core/a.go", "gone/b.go", "moved/c.go"])
+        self.git("commit", "-qm", "chore: add packages")
+        self.git("rm", "-q", "gone/b.go")
+        (self.repo / "core/a.go").write_text("changed\n")
+        self.git("add", "core/a.go")
+        out = self._calls(self._go_script(), go_packages=[*self.MANY, "core", "moved"])
+        self._assert_calls(out, self._go_calls("./..."))   # an importer of ./gone can be anywhere
+        self._assert_unmapped("./gone")
+        self.git("reset", "-q", "--hard")
+        self.git("mv", "moved", "core/moved")              # a rename deletes the old package too
+        out = self._calls(self._go_script(), go_packages=[*self.MANY, "core", "core/moved"])
+        self._assert_calls(out, self._go_calls("./..."))
+        self._assert_unmapped("./moved")
+
+    def test_go_file_deleted_from_a_package_that_stays_is_still_checked(self):
+        self._stage(["core/a.go", "core/b.go"])
+        self.git("commit", "-qm", "chore: add core")
+        self.git("rm", "-q", "core/b.go")
+        out = self._calls(self._go_script(), go_packages=[*self.MANY, "core"])
+        self._assert_calls(out, self._go_calls("./core"))
+
+    def test_go_manifest_or_small_module_is_checked_whole(self):
+        self._stage(["core/a.go"])
+        self._assert_calls(self._calls(self._go_script(), go_packages=["core"]), self._go_calls("./..."))
+        out = self._calls(self._go_script(), ["go.sum"], go_packages=[*self.MANY, "core"])
+        self._assert_calls(out, self._go_calls("./..."))
+
+    def test_go_prints_the_build_constraints_to_vet_with(self):
+        for name, tag in (("core/a_test.go", "integration"), ("other/b_test.go", "e2e"),
+                          ("vendor/v/v.go", "vendored")):
+            path = self.repo / name
+            path.parent.mkdir(parents=True)
+            path.write_text(f"//go:build {tag}\n\npackage p\n")
+        self.git("add", ".")
+        self.git("commit", "-qm", "test: add tagged tests")
+        for packages, expected in ((["core"], ["//go:build e2e", "//go:build integration"]),
+                                   ([*self.MANY, "core"], ["//go:build integration"])):
+            self._calls(self._go_script(), ["core/c.go"], go_packages=packages)
+            for shell, text in self.printed.items():
+                with self.subTest(shell=shell, packages=len(packages)):
+                    self.assertEqual(expected, text.splitlines())
+
+    def test_bun_runs_the_test_script_of_package_json(self):
+        """`bun test` starts Bun's own runner, which never looks at the script."""
+        text = (REFERENCES / "quality-gate-node.md").read_text(encoding="utf-8")
+        command = re.search(r"For bun, .*?`<pm> test` is `([^`]+)`", text).group(1)
+        self.assertEqual("bun run test", command)
+        for m in re.finditer(r"`bun test`", text):
+            sentence = text[text.rindex("\n", 0, m.start()):text.index("\n", m.end())]
+            self.assertRegex(sentence, r"plain `bun test` starts Bun's own|[Ii]f no `\"test\"` script exists")
+        if not shutil.which("bun"):
+            self.skipTest("bun not installed: the command itself was not run")
+        (self.repo / "package.json").write_text('{"scripts": {"test": "echo script ran"}}\n')
+        (self.repo / "a.test.ts").write_text('import {test} from "bun:test";\ntest("x", () => { throw new Error("own runner") });\n')
+        out = self.bash(command)
+        self.assertEqual((0, "script ran\n"), (out.returncode, out.stdout), out.stderr)
+
+    def test_node_leaves_out_a_directory_the_commit_empties(self):
+        script = _reference_block("quality-gate-node.md", "CHANGED_DIRS").replace("<pm>", "npm")
+        self._stage(["core/a.ts", "app/[id]/b.ts", "app/[id]/c.ts", "gone/d.ts"])
+        self.git("commit", "-qm", "chore: add sources")
+        self.git("rm", "-q", "gone/d.ts", "app/[id]/c.ts")
+        self._assert_calls(self._calls(script, ["root.ts"]), [
+            ["npm", "test", "--", ".", "app/[id]"], ["npm", "exec", "--", "vitest", "run", ".", "app/[id]"]])
 
     def test_node_passes_every_staged_directory(self):
         script = _reference_block("quality-gate-node.md", "CHANGED_DIRS").replace("<pm>", "npm")
@@ -927,6 +1092,16 @@ class GateReferenceSnippetTests(_RepoTestCase):
         self._assert_calls(out, [
             ["pytest", "tests/test_core.py", "tests/test_my mod.py", "tests/test_支付.py"],
             ["pytest", "counted 3"]])
+
+    def test_python_leaves_out_a_test_file_the_commit_deletes(self):
+        script = (_reference_block("quality-gate-python.md", "CHANGED_COUNT")
+                  + _reference_block("quality-gate-python.md", "TEST_FILES"))
+        self._stage(["src/core.py", "src/old.py", "tests/test_core.py", "tests/test_old.py", "tests/test_gone.py"])
+        self.git("commit", "-qm", "test: add tests")
+        self.git("rm", "-q", "tests/test_gone.py")
+        self._assert_calls(self._calls(script), [["pytest"]])       # nothing left: the full suite
+        self.git("rm", "-q", "src/old.py")                          # its test must still run, and fail
+        self._assert_calls(self._calls(script), [["pytest", "tests/test_old.py"]])
 
     def test_a_failing_project_or_crate_is_not_hidden_by_a_later_pass(self):
         """A `for` loop reports the status of its LAST round only."""
@@ -948,6 +1123,103 @@ class GateReferenceSnippetTests(_RepoTestCase):
                 ("quality-gate-rust.md", "CHANGED_CRATES", "src/lib.rs",
                  ["cargo", "test", "--workspace"])):
             self._assert_calls(self._calls(_reference_block(name, needle), [file]), [expected])
+
+    def test_a_file_no_module_owns_is_named_and_adds_the_full_gate(self):
+        """Staged next to a file that has a module, it was left out without a word."""
+        for name, needle, module, file, scoped, full in (
+                ("quality-gate-java.md", "mvn test -pl", "core/pom.xml", "A.java",
+                 ["mvn", "test", "-pl", "core", "-am", "-q"], ["mvn", "test", "-q"]),
+                ("quality-gate-java.md", "./gradlew", "core/build.gradle", "A.java",
+                 ["gradlew", ":core:test"], ["gradlew", "test"]),
+                ("quality-gate-rust.md", "CHANGED_CRATES", "core/Cargo.toml", "a.rs",
+                 ["cargo", "test", "--manifest-path", "core/Cargo.toml"], ["cargo", "test", "--workspace"])):
+            script = _reference_block(name, needle)
+            self._stage([module, f"core/src/{file}"])
+            self._assert_calls(self._calls(script), [scoped])      # negative case: all are mapped
+            self._assert_unmapped()
+            self._assert_calls(self._calls(script, [f"tools/支付/{file}"]), [scoped, full])
+            self._assert_unmapped(f"tools/支付/{file}")
+            results = self._calls(script, fail=" ".join(scoped[1:]))
+            self.assertEqual({7}, {code for code, _ in results.values()}, "the full gate hid a failure")
+            self.git("rm", "-rqf", "--cached", "core", "tools")
+
+    def test_a_file_moved_between_modules_tests_both(self):
+        for name, needle, manifest, file, call in (
+                ("quality-gate-java.md", "./gradlew", "build.gradle", "A.java", lambda m: ["gradlew", f":{m}:test"]),
+                ("quality-gate-rust.md", "CHANGED_CRATES", "Cargo.toml", "a.rs",
+                 lambda m: ["cargo", "test", "--manifest-path", f"{m}/Cargo.toml"])):
+            self._stage([f"core/{manifest}", f"web/{manifest}", f"core/{file}"])
+            self.git("commit", "-qm", "chore: add modules")
+            self.git("mv", f"core/{file}", f"web/{file}")
+            self._assert_calls(self._calls(_reference_block(name, needle)), [call("core"), call("web")])
+
+
+@unittest.skipUnless(GIT and shutil.which("go"), "git or the go toolchain is not installed")
+class GoGateRealToolchainTests(_RepoTestCase):
+    """The commands of quality-gate-go.md with the real go: what they write, and what they miss."""
+
+    ENV = {"GOFLAGS": "-mod=mod", "GOPROXY": "off", "GOTOOLCHAIN": "local"}
+
+    def _write(self, files):
+        for name, text in files.items():
+            path = self.repo / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text)
+        self.git("add", "-A")
+
+    def _commands(self, size):
+        text = (REFERENCES / "quality-gate-go.md").read_text(encoding="utf-8")
+        found = re.findall(rf"\*\*{re.escape(size)} packages\*\*: `(go (?:build|vet) .+?)`", text)
+        self.assertEqual(["build", "vet"], [c.split()[1] for c in found])
+        return " && ".join(found)
+
+    def _gate(self, script):
+        return self.bash(script, self.ENV)
+
+    def test_the_build_leaves_no_executable_behind(self):
+        self._write({"go.mod": "module app\n\ngo 1.21\n", "main.go": "package main\n\nfunc main() {}\n"})
+        self.git("commit", "-qm", "feat: add app")
+        for size, pkgs in (("<= 20", ""), ("> 20", "CHANGED_PKGS=(./.); ")):
+            out = self._gate(pkgs + self._commands(size))
+            self.assertEqual((0, ""), (out.returncode, self.git("status", "--porcelain").stdout), out.stderr)
+        self._write({"main.go": "package main\n\nfunc helper() {}\n"})
+        self.assertNotEqual(0, self._gate(self._commands("<= 20")).returncode, "no func main: must not link")
+
+    def test_alternatives_of_a_constraint_are_vetted_one_at_a_time(self):
+        text = (REFERENCES / "quality-gate-go.md").read_text(encoding="utf-8")
+        self.assertRegex(text, r"`\|\|` separates alternatives: run once for each")
+        self.assertRegex(text, r"Leave out .*`!\(…\)` group")
+        self._write({"go.mod": "module app\n\ngo 1.21\n",
+                     "db/my.go": "//go:build mysql\n\npackage db\n\nfunc Open() {}\n",
+                     "db/pg.go": "//go:build postgres\n\npackage db\n\nfunc Open() {}\n",
+                     "db/q.go": "//go:build mysql || postgres\n\npackage db\n\nfunc Q() { Open() }\n",
+                     "db/none.go": "//go:build !(mysql || postgres)\n\npackage db\n\nfunc Q() {}\n"})
+        vet = re.search(r"For each: `(go vet -tags=<tags> \./\.\.\.)`", text).group(1)
+        codes = {tags: self._gate(vet.replace("<tags>", tags)).returncode for tags in ("mysql", "postgres", "mysql,postgres")}
+        self.assertEqual({"mysql": 0, "postgres": 0, "mysql,postgres": 1}, codes, "both at once fail correct code")
+
+    def test_scoped_gate_with_deleted_test_only_and_tagged_packages(self):
+        self._write({"go.mod": "module app\n\ngo 1.21\n",
+                     **{f"p{n}/p.go": f"package p{n}\n\nfunc F() int {{ return {n} }}\n" for n in range(22)},
+                     "gone/g.go": "package gone\n\nfunc G() {}\n"})
+        self.git("commit", "-qm", "feat: add packages")
+        script = _reference_block("quality-gate-go.md", "CHANGED_PKGS") + self._commands("> 20")
+        self.git("rm", "-q", "gone/g.go")
+        self._write({"p1/p.go": "package p1\n\nfunc F() int { return 0 }\n",
+                     "only/x_test.go": "package only\n\nimport \"testing\"\n\nfunc TestX(t *testing.T) {}\n",
+                     "it/x_test.go": "//go:build integration\n\npackage it\n\nimport (\n\t\"testing\"\n\n\t\"app/p1\"\n)\n\n"
+                                     "func TestX(t *testing.T) { _ = p1.F(1) }\n"})
+        out = self._gate(script)
+        self.assertEqual(0, out.returncode, out.stderr)
+        self.assertEqual(["UNMAPPED: ./gone", "UNMAPPED: ./it", "UNMAPPED: ./only", "//go:build integration"],
+                         out.stdout.splitlines())
+        # The gate above passed although the tagged test no longer compiles; its tag shows it.
+        out = self._gate("go vet -tags=integration ./...")
+        self.assertNotEqual(0, out.returncode)
+        self.assertIn("too many arguments in call to p1.F", out.stderr)
+        # An importer of the deleted package, itself unchanged, is found.
+        self._write({"p2/p.go": "package p2\n\nimport _ \"app/gone\"\n"})
+        self.assertNotEqual(0, self._gate(script).returncode)
 
 
 @unittest.skipUnless(GIT, "git not installed")

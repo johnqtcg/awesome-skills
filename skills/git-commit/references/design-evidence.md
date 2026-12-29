@@ -195,12 +195,60 @@ Rule is all there is. Two details of the matching:
 - The space in `git diff *` keeps longer words out: `git diff*` also covered `git difftool -x
   <program>`, which runs the program. The bare command stays covered (Claude Code 2.1.331).
 
+Three documented forms have no grant of their own: `go build -o /dev/null …`, `go vet -tags=…`
+and `bun run test`. They are approved inside `run-gate.sh`, through which §4 runs every gate
+command; a grant for `go vet -tags=*` would also cover `go vet -tags=x -fix ./...`.
+`ONLY_THROUGH_RUN_GATE` in the contract test lists them.
+
 An exact grant is lost with any rewording, so the contract tests read the commands out of
 SKILL.md and the references. And a command that is granted literally has to be right first:
 `npm exec tsc --noEmit` hands `tsc` no option (npm 10.9.3, and likewise Yarn 1.22.22), and a real `tsc` then
 wrote `a.js` next to `a.ts`; with `--` npm, Yarn 1, Yarn 4 and pnpm all pass it on. An
 unquoted `--filter=...[HEAD]` never reaches turborepo in zsh, which stops at "no matches
 found".
+
+## What the plain gate commands do not show (2026-12-29)
+
+Measured on Go 1.24.0, 1.26.1 and 1.27.4 unless noted:
+
+- `go build ./...` writes an executable when it matches exactly one package and that is `main`;
+  with `-o /dev/null` nothing is written, for one package or several. cmd/go treats the null
+  device as "do not write" (`runBuild` in `work/build.go`); on Windows it accepts `NUL` — read in
+  the source, not run.
+- `go vet ./...` and `go test ./...` pass a `main` package without `func main` (Go 1.26.1); only
+  the build links it.
+- A file behind `//go:build integration` with a type error passes `go build`, `go vet` and
+  `go test ./...`; `go vet -tags=integration` reports it (Go 1.26.1). `-tags=tools` fails on a
+  correct `tools.go`: Go refuses to import a `main` package. `-tags=ignore` pulls in programs of
+  the standard library that are marked the same way and fails there.
+- Named on the command line, a deleted package fails `go build` and `go vet`; so does a package
+  whose files are all behind a tag; one with only tests fails `go build` (Go 1.26.1).
+- `bun test` does not read `package.json`: with a `"test"` script that runs another program, it ran
+  `*.test.ts` itself, and exited 1 where there was none. `bun run test` ran the script and passed
+  extra arguments on, with or without `--` (Bun 1.3.12).
+
+## Before the first commit, leftovers stop the gate (2026-12-29)
+
+`git stash` fails in a repository without a commit, so `stash-guard.sh` cannot set leftover changes
+aside there. It refuses (exit 2) and names two ways out. Running the gate in a temporary copy of the
+staged files, with the ignored files linked in, was written, tested and dropped. Two cases, both
+measured before the first commit:
+
+- **The gate tested the wrong code.** The stage held `add` returning `a - b`, the working tree the
+  corrected `a + b`. With an editable install (a `.pth` in the ignored `.venv` that names the user's
+  `src/`) pytest passed in the copy; so did the test script of an npm workspace (npm 10.9.3), whose
+  `node_modules/@s/lib` links to `../../packages/lib`. After an empty first commit the same pytest call
+  failed, as it should. Copying the ignored folders does not help the first case: a `.pth` holds an
+  absolute path.
+- **The gate changed the user's environment.** `uv run` in the copy installed the project again
+  through the linked `.venv`, now with the path of the copy. The copy was deleted, and `import demo`
+  in the user's `.venv` then failed with `ModuleNotFoundError` (uv 0.11.4). After an empty first commit
+  the same call left the `.venv` as it was.
+
+The empty commit needs `--only`. With files staged, `git commit --allow-empty` commits them, before
+any secret scan or gate; `git commit --allow-empty --only` makes an empty commit and leaves the stage
+alone (git 2.51.0 and Apple's 2.50.1; documented under `--only`). It puts a commit into the user's
+history, so it needs their consent.
 
 ## Verified environments
 

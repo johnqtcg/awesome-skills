@@ -12,7 +12,10 @@
 # restore failed exits 1. The gate NEVER RAN if `git stash` itself fails (exit
 # 1) or if the staged snapshot could not be fully isolated (exit 2, e.g. dirty
 # submodule content or files marked assume-unchanged, which stash cannot carry) — fail-closed, never a gate
-# against a mixed tree.
+# against a mixed tree. The same goes for leftover changes in a repository without a
+# commit (exit 2): `git stash` needs one. A temporary copy of the staged files is no
+# substitute: an editable install or a workspace link in an ignored folder leads back
+# to the user's own files (references/design-evidence.md).
 # On a restore conflict or a stash-OID mismatch it aborts loudly and PRESERVES
 # the exact stash — the data is never lost, but `git stash pop` can leave a
 # PARTIAL application in the worktree, so the printed recovery instructions
@@ -80,6 +83,16 @@ trap 'finish 130' INT
 trap 'finish 143' TERM
 
 if [ "$CHANGED" = 1 ]; then
+  if ! git rev-parse -q --verify HEAD >/dev/null 2>&1; then
+    # `--only` keeps the commit empty; without it, it would take everything that is staged.
+    cat >&2 <<'EOF'
+stash-guard: there is no commit yet, and git stash needs one to set the unstaged and untracked changes aside
+stash-guard: refusing to run the gate; nothing was changed. Do one of these, then run the same command again:
+stash-guard:   - stage the leftover changes too, move them away, or ignore them: without leftovers the gate runs as is
+stash-guard:   - if the user agrees, create an empty first commit: git commit --allow-empty --only -m "chore: initial commit"
+EOF
+    exit 2
+  fi
   # git does not look at files marked assume-unchanged: the stash would leave their edits out,
   # and the reset in restore() would overwrite them.
   HIDDEN=$(git ls-files -v -- ':/' | LC_ALL=C grep '^[a-z]')
