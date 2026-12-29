@@ -277,8 +277,8 @@ class TestMatrixRunner:
 
 
 class TestProbeInventory:
-    """Claims added on 2026-12-18 that only a live server can falsify. The probes
-    cannot run here; this keeps them from being dropped without anyone noticing."""
+    """Claims that only a live server can falsify. The probes cannot run here; this
+    keeps them from being dropped without anyone noticing."""
 
     SCRIPT_TEXT = SCRIPT.read_text(encoding="utf-8")
 
@@ -288,6 +288,12 @@ class TestProbeInventory:
         "5.7 CONVERT TO CHARACTER SET, ALGORITHM=INPLACE",
         "8.0 ALGORITHM=INSTANT with LOCK=NONE",
         "8.0 CONVERT TO CHARACTER SET, ALGORITHM=INPLACE, LOCK=SHARED",
+        "type change, ALGORITHM=COPY, LOCK=SHARED",
+        "type change, ALGORITHM=COPY, LOCK=NONE",
+        "ADD COLUMN NOT NULL without DEFAULT on a populated table",
+        "INSERT that does not name the new NOT NULL column",
+        "ADD COLUMN DATE NOT NULL under NO_ZERO_DATE",
+        "MODIFY NOT NULL while a row is NULL",
     ])
     def test_probe_is_present(self, label):
         assert f'probe "{label}"' in self.SCRIPT_TEXT, label

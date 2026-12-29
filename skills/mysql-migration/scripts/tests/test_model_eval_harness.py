@@ -13,6 +13,7 @@ from __future__ import annotations
 import importlib.util
 import json
 import pathlib
+import re
 import sys
 
 import pytest
@@ -322,8 +323,16 @@ class TestUnfencedSqlStillReachesTheLinter:
             "```sql\nALTER TABLE inside ADD COLUMN b INT;\n```")
         assert "inside" in got and "outside" not in got
 
+    @pytest.mark.parametrize("ddl", [
+        "RENAME TABLE a TO b;", "DROP TABLE t;", "TRUNCATE TABLE t;", "OPTIMIZE TABLE t;",
+        "CREATE FULLTEXT INDEX i ON t (a);",
+    ])
+    def test_every_statement_the_linter_checks_is_extracted(self, ddl):
+        assert ddl in ev.extract_sql(f"Run this:\n{ddl}\nThat should do it.")
+
     def test_prose_without_sql_extracts_nothing(self):
         assert ev.extract_sql("I would alter the table carefully.").strip() == ""
+        assert ev.extract_sql("Truncate long values first; then widen it.").strip() == ""
 
     def test_unfenced_bad_sql_is_graded_as_critical(self, tmp_path, capsys):
         """End to end: a response that hides its DDL still gets caught."""
@@ -601,6 +610,16 @@ class TestLintErrorIsNotACleanLint:
         g = self._grade("with_skill", lint_error=True)
         assert g.as_dict()["lint_error"] is True
         assert g.lint_critical == 0, "the error must not be smuggled into the count"
+
+
+class TestDocumentedReplayCommand:
+    def test_example_in_the_help_text_grades_transcripts(self, monkeypatch, capsys):
+        """The example named a directory that does not exist and exited with 2."""
+        example = re.search(r"run_model_eval\.py (--replay \S+)", ev.__doc__)
+        assert example, "the module docstring must show a --replay example"
+        monkeypatch.chdir(SKILL_DIR)
+        rc = ev.main(example.group(1).split())
+        assert rc == 0, capsys.readouterr()
 
 
 class TestSkillDocMatchesFileDiscovery:

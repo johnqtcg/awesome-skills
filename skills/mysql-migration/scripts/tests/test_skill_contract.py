@@ -169,6 +169,21 @@ class TestModifyAttributeRule:
         assert "not carried forward" in item6 and "SHOW CREATE TABLE" in item6, item6
 
 
+class TestNotNullRule:
+    """ADD COLUMN has no NULLs to fail on: existing rows get the type's implicit default.
+    MODIFY is the statement that fails while a NULL remains."""
+
+    def test_section5_separates_add_column_from_modify(self):
+        item5 = next(ln for ln in SKILL_MD.split("\n") if ln.startswith("5. **NOT NULL"))
+        assert re.search(r"`MODIFY … NOT NULL` fails", item5), item5
+        assert re.search(r"`ADD COLUMN … NOT NULL`[^.;]*does not fail", item5), item5
+
+    def test_ae2_names_the_silent_fill_and_the_old_application(self):
+        ae2 = SKILL_MD.split("### AE-2", 1)[1].split("\n### ", 1)[0]
+        wrong = next(ln for ln in ae2.split("\n") if ln.startswith("-- WRONG"))
+        assert "silently" in wrong and "INSERT" in wrong and "has NULL" not in wrong, wrong
+
+
 class TestMissingContextHasOneRule:
     """Gate 1, Gate 3 and §4 once gave three bands for the same context-free input:
     Gate 1 assumed high traffic (axis C UNSAFE), Gate 3 said unknown C is WARN, and
@@ -198,6 +213,12 @@ class TestMissingContextHasOneRule:
         assert "WARN" in hard_rule, hard_rule
         assert not re.search(r"mode, mark items as", hard_rule), (
             "§4 must not tell the reviewer to mark Minimal-mode items SAFE (assumed) wholesale")
+
+    def test_section4_scores_an_assumed_axis_as_gate3_does(self):
+        """Gate 3: an assumption may not lower an axis to SAFE. §4 said to label it SAFE."""
+        hard_rule = next(ln for ln in SKILL_MD.split("\n") if ln.startswith("**Hard rule**"))
+        band = re.search(r"only under an assumption.*?\b(SAFE|WARN|UNSAFE)\b", hard_rule)
+        assert band and band.group(1) == "WARN", hard_rule
 
     def test_ddl_guard_rule_matches_the_examples(self):
         """AE-3's RIGHT example and the linter (MM015) require only lock_wait_timeout

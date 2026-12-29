@@ -187,6 +187,12 @@ class TestMIG003:
         fb = self.fix["expected_feedback"].lower()
         assert "phased" in fb or "phase" in fb
 
+    def test_expected_says_the_add_column_succeeds(self):
+        """The ALTER fills existing rows; it is the old application's INSERT that fails."""
+        fb = self.fix["expected_feedback"]
+        assert "The ALTER does not fail on NULLs" in fb and "implicit default" in fb, fb
+        assert re.search(r"INSERT from the old application version[^.]*fails", fb), fb
+
 
 class TestMIG004:
     """MIG-004: Missing rollback plan."""
@@ -253,6 +259,12 @@ class TestMIG011:
     def test_expected_mentions_utf8mb4(self):
         fb = self.fix["expected_feedback"].lower()
         assert "utf8mb4" in fb
+
+    def test_expected_does_not_recommend_a_rejected_algorithm(self):
+        """The change is COPY-only, so INPLACE fails like INSTANT, and 8M rows need a tool."""
+        fb = self.fix["expected_feedback"]
+        assert not re.search(r"\buse ALGORITHM=(?:INPLACE|INSTANT)", fb), fb
+        assert re.search(r"8M-row table use gh-ost or pt-osc", fb), fb
 
 
 # ===========================================================================
@@ -551,9 +563,14 @@ class TestMIG014:
         assert "the sql is correct" in fb
         assert "in place = yes" in fb or "inplace" in fb
 
-    def test_expected_does_not_recommend_gh_ost_for_this(self):
-        fb = self.fix["expected_feedback"].lower()
-        assert "for nothing" in fb or "adds a ghost table" in fb
+    def test_expected_gives_the_valid_reason_for_a_tool(self):
+        """COPY is the wrong reason. The rebuild of 30M rows is a valid one: above ~10M rows
+        the matrix prefers gh-ost / pt-osc even for an online rebuild."""
+        fb = self.fix["expected_feedback"]
+        assert int(self.fix["context"]["table_rows"]) > 10_000_000
+        assert "for nothing" not in fb, fb
+        assert re.search(r"INPLACE still rebuilds the table", fb), fb
+        assert re.search(r"prefers gh-ost or pt-osc", fb), fb
 
     def test_snippet_uses_inplace_lock_none(self):
         assert "ALGORITHM=INPLACE, LOCK=NONE" in self.fix["migration_snippet"]

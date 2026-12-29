@@ -27,7 +27,7 @@ and COPY**:
 | **INSTANT** | (any) | **omit `LOCK`, or `LOCK=DEFAULT`** | *"Only `LOCK = DEFAULT` is permitted for operations that use `ALGORITHM=INSTANT`. The other LOCK clause parameters are not applicable."* Writing `LOCK=NONE` alongside INSTANT is an error |
 | INPLACE | Permits Concurrent DML = Yes | `LOCK=NONE` | reads **and** writes continue |
 | INPLACE | Permits Concurrent DML = No | `LOCK=SHARED` (best case) | reads continue, **writes block** |
-| COPY | In Place = No | `LOCK=EXCLUSIVE` | reads and writes both block |
+| COPY | In Place = No | `LOCK=SHARED` (best case); `LOCK=NONE` is an error, `LOCK=EXCLUSIVE` a choice | reads continue, **writes block for the whole copy**; a short exclusive lock at the end stops reads too |
 
 > **INSTANT is not lock-free.** The ALTER TABLE reference is explicit: *"INSTANT: Operations only
 > modify metadata in the data dictionary. **An exclusive metadata lock on the table may be taken
@@ -67,8 +67,8 @@ table size. *Online is not the same as free.*
 | Reorder columns (`MODIFY … FIRST/AFTER`) | INPLACE | INPLACE | Yes | Yes | Never INSTANT |
 | SET DEFAULT / DROP DEFAULT | INPLACE | **INSTANT** | Yes | No | Metadata only |
 | CHANGE column data type | **COPY** | **COPY** | **No** | Yes | `Changing the column data type is only supported with ALGORITHM=COPY` — no exceptions. Large table → gh-ost |
-| Extend VARCHAR, length bytes unchanged | INPLACE | **INPLACE — never INSTANT** | Yes | No | Official 8.0 matrix: `Instant = No`. In place only 0→≤255 bytes, or ≥256→larger. See §5 |
-| Extend VARCHAR across the 255/256 byte line | **COPY** | **COPY** | **No** | Yes | Length prefix grows 1→2 bytes. See §5 |
+| Extend VARCHAR, length bytes unchanged | INPLACE | **INPLACE — never INSTANT** | Yes | No | Official 8.0 matrix: `Instant = No`. In place only 0→≤255 bytes, or ≥256→larger. See §6 |
+| Extend VARCHAR across the 255/256 byte line | **COPY** | **COPY** | **No** | Yes | Length prefix grows 1→2 bytes. See §6 |
 | **Shrink** VARCHAR | **COPY** | **COPY** | **No** | Yes | `Decreasing VARCHAR size … requires a table copy` |
 | MODIFY NULL → NOT NULL | INPLACE³ | INPLACE³ | Yes | **Yes** | ³ Requires `STRICT_ALL_TABLES` or `STRICT_TRANS_TABLES` sql_mode; fails if any row is NULL; rejected on FK columns where it could break referential integrity |
 | MODIFY NOT NULL → NULL | INPLACE | INPLACE | Yes | **Yes** | Rebuilds the table — this is *not* a metadata-only change |
@@ -105,7 +105,7 @@ table size. *Online is not the same as free.*
 | RENAME TABLE | INPLACE | **INSTANT** | Yes | No | |
 | Set persistent statistics | INPLACE | INPLACE | Yes | No | |
 | Enable/disable file-per-table encryption | **COPY** | **COPY** | **No** | Yes | |
-| ADD FOREIGN KEY | INPLACE **only if `foreign_key_checks=0`**, else **COPY** | same | Yes | No | The manual is explicit: *"The INPLACE algorithm is supported when `foreign_key_checks` is disabled. Otherwise, only the COPY algorithm is supported."* See §5 |
+| ADD FOREIGN KEY | INPLACE **only if `foreign_key_checks=0`**, else **COPY** | same | Yes | No | The manual is explicit: *"The INPLACE algorithm is supported when `foreign_key_checks` is disabled. Otherwise, only the COPY algorithm is supported."* See §6 |
 | DROP FOREIGN KEY | INPLACE | INPLACE | Yes | No | Works with `foreign_key_checks` on **or** off |
 
 ## 4. Partitioning Operations — read this before writing any `ALGORITHM=`
@@ -154,7 +154,7 @@ makes the statement fail.
 
 2. Does §1–§4 list INPLACE for this operation AND this version?
      NO  → COPY. Table <1M rows and a maintenance window exists?
-             YES → ALGORITHM=COPY, LOCK=EXCLUSIVE in the window
+             YES → ALGORITHM=COPY, LOCK=SHARED in the window; writes block
              NO  → gh-ost / pt-osc (references/large-table-migration.md)
      YES → step 3
 

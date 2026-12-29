@@ -111,7 +111,7 @@ axes and take the **highest** band any axis reaches.
 
 | Axis | SAFE | WARN | UNSAFE |
 |------|------|------|--------|
-| **A. Concurrency** — does the server permit concurrent DML? | INSTANT, or INPLACE + `LOCK=NONE` | INPLACE + `LOCK=SHARED` (writes block) | COPY / `LOCK=EXCLUSIVE`, or the algorithm is unknown |
+| **A. Concurrency** — does the server permit concurrent DML? | INSTANT, or INPLACE + `LOCK=NONE` | INPLACE + `LOCK=SHARED` (writes block) | COPY (writes block for the whole copy), `LOCK=EXCLUSIVE` (reads too), or the algorithm is unknown |
 | **B. Work volume** — does it rewrite the table? | Metadata only, no rebuild | Rebuild under ~1M rows / ~1GB | Rebuild above ~10M rows or ~10GB |
 | **C. Write pressure** — QPS on the table × how long writers wait | Low traffic, or a maintenance window exists | Moderate traffic, off-peak reachable; **or** high traffic where the statement permits concurrent DML (INSTANT, or INPLACE + `LOCK=NONE`) and a `lock_wait_timeout` guard bounds the metadata-lock wait | High traffic with no window **and** the statement blocks writes for its duration (`LOCK=SHARED`/`EXCLUSIVE`, COPY); or any DDL on a hot table without a `lock_wait_timeout` guard — the MDL queue would cascade |
 | **D. Replication** — cost on the replica | Metadata event only | Rebuild the replicas can absorb inside the lag SLA | Rebuild exceeding the lag SLA, or 5.7 single-threaded applier on a large table |
@@ -164,7 +164,7 @@ When context is incomplete, degrade gracefully — never fabricate information.
 | Only migration SQL, no context | **Minimal** | Static DDL analysis, flag all unknowns | Algorithm version-match, replication assessment, an overall SAFE band |
 | No SQL (planning request) | **Planning** | Generate migration plan from requirements | Review existing SQL |
 
-**Hard rule**: Never claim "SAFE" without evidence. An axis you could not score is WARN (Gate 3), so a review with no traffic figure cannot reach SAFE overall. Where a single axis is SAFE only under an assumption (for example, the version was assumed to be 5.7), label that axis "SAFE (assumed — verify against production)". List every assumption in §9.9 Uncovered Risks.
+**Hard rule**: Never claim "SAFE" without evidence. An axis you could not score is WARN (Gate 3), so a review with no traffic figure cannot reach SAFE overall. An axis that would be SAFE only under an assumption (for example, the version was assumed to be 5.7) is WARN too: label it "WARN (assumed — verify against production)". List every assumption in §9.9 Uncovered Risks.
 
 ---
 
@@ -205,7 +205,7 @@ Execute every item for each DDL statement. Mark **SAFE** / **WARN** / **UNSAFE**
 
 ### 5.2 Data Integrity
 
-5. **NOT NULL + DEFAULT safety** — adding NOT NULL to column with existing NULLs → ALTER fails. Use phased approach.
+5. **NOT NULL + DEFAULT safety** — `MODIFY … NOT NULL` fails while any row is NULL. `ADD COLUMN … NOT NULL` without `DEFAULT` does not fail; it fills every existing row with the type's implicit default (AE-2). Use the phased approach for both.
 
 6. **Type change truncation** — narrowing VARCHAR, reducing DECIMAL precision → silent data loss. Widening may change algorithm. **`MODIFY`/`CHANGE` replace the whole column definition**: *"Attributes present in the original definition but not specified for the new definition are not carried forward."* On `INT UNSIGNED DEFAULT 1 COMMENT 'my column'`, `MODIFY col1 BIGINT` silently drops `UNSIGNED`, `DEFAULT` and `COMMENT`, and an unstated `NOT NULL` turns into nullable. Copy the current definition from `SHOW CREATE TABLE` and change only what you mean to.
 
@@ -284,12 +284,13 @@ ALTER TABLE users ADD COLUMN age INT DEFAULT NULL, ALGORITHM=INPLACE, LOCK=NONE;
 ```
 Explicit only helps when it is also correct for the version.
 
-### AE-2: NOT NULL on populated column without phased approach
+### AE-2: NOT NULL on a populated table without phased approach
 ```sql
--- WRONG: fails if any row has NULL
+-- WRONG: existing rows silently get '', and strict mode then rejects INSERTs from the old app version
 ALTER TABLE orders ADD COLUMN status VARCHAR(20) NOT NULL;
--- RIGHT: add nullable → backfill → enforce NOT NULL (see §6)
+-- RIGHT: add nullable → deploy code that writes it → backfill → enforce NOT NULL (see §6)
 ```
+The `ALTER` does not fail on NULLs, because there are none; `MODIFY … NOT NULL` is the statement that does. A date or datetime column fails instead, under strict mode with `NO_ZERO_DATE`. This follows the manual's rules for implicit defaults; no server has confirmed it yet (`verify_against_server.sh` probes whether each statement is accepted, not which value the rows get).
 
 ### AE-3: DDL without session guards
 ```sql
@@ -309,7 +310,7 @@ ALTER TABLE users DROP COLUMN legacy_field;
 
 ### AE-5: Native COPY on 100M-row table
 ```sql
--- WRONG: hours of exclusive lock
+-- WRONG: COPY blocks writes for hours
 ALTER TABLE events MODIFY COLUMN payload MEDIUMTEXT;
 -- RIGHT: use gh-ost (see references/large-table-migration.md)
 ```

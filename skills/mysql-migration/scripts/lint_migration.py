@@ -178,14 +178,13 @@ class Context:
     path: str
     version: Version
     segments: list[Segment]
-    # Whole-file signals, computed once.
-    has_set_vars_guard: bool = False
+    # Whole-file signal, computed once.
     mentions_backup: bool = False
 
 
 # ---------------------------------------------------------------------------
 # Declared coverage. Each entry MUST have a violating fixture in
-# scripts/tests/test_lint_migration.py::TestEveryDeclaredCheckFires.
+# scripts/tests/test_lint_migration.py::TestDeclaredCoverage.
 # ---------------------------------------------------------------------------
 
 CHECK_REGISTRY: dict[str, dict] = {
@@ -426,7 +425,7 @@ NO_CONCURRENT_DML = [
     (re.compile(r"\b(?:ADD\s+SPATIAL\s+(?:INDEX|KEY)|CREATE\s+SPATIAL\s+INDEX)\b", re.I),
      "ADD SPATIAL INDEX blocks writes for the whole build"),
     (re.compile(r"\bCONVERT\s+TO\s+CHARACTER\s+SET\b", re.I),
-     "CONVERT TO CHARACTER SET is COPY on 5.7 and SHARED-at-best on 8.0"),
+     "CONVERT TO CHARACTER SET is COPY on 5.7 and INPLACE on 8.0; both allow LOCK=SHARED at best"),
     (re.compile(r"\bADD\s+COLUMN\b[^;]*\bAUTO_INCREMENT\b", re.I),
      "adding an AUTO_INCREMENT column refuses concurrent DML; LOCK=SHARED is the minimum"),
 ]
@@ -543,6 +542,40 @@ CHARSET_BYTES = {
 # `ALGORITHM INSTANT, LOCK NONE` as a statement with no clauses at all.
 ALGO_RE = re.compile(r"\bALGORITHM\s*(?:=\s*)?(INSTANT|INPLACE|COPY|DEFAULT)\b", re.I)
 LOCK_RE = re.compile(r"\bLOCK\s*(?:=\s*)?(NONE|SHARED|EXCLUSIVE|DEFAULT)\b", re.I)
+
+_TABLE = r"(?:`[^`]+`|[\w$<>.])+"  # t, `t`, db.t, or <table> in a runbook template
+
+# The statements MM015 checks: each takes an exclusive metadata lock on the table it names.
+# run_model_eval.py extracts the same ones from a reply without code fences. TRUNCATE must
+# be the whole statement: TRUNCATE(x, d) is a function and TRUNCATE PARTITION a clause.
+LOCKING_DDL = (
+    r"(?:ALTER\s+(?:ONLINE\s+|IGNORE\s+)?TABLE"
+    r"|CREATE\s+(?:UNIQUE\s+|FULLTEXT\s+|SPATIAL\s+)?INDEX|DROP\s+INDEX"
+    r"|(?:RENAME|DROP)\s+TABLES?"
+    rf"|TRUNCATE(?=\s+(?:TABLE\s+)?{_TABLE}\s*(?:;|$))"
+    r"|OPTIMIZE\s+(?:NO_WRITE_TO_BINLOG\s+|LOCAL\s+)?TABLES?)\b")
+_LOCKING_STATEMENT = re.compile(rf"(?:^|;)[ \t]*({LOCKING_DDL}[^;]*)", re.I | re.M)
+
+# IF NOT EXISTS does not match: the table may have been there already.
+_NEW_TABLE = re.compile(
+    rf"(?:^|;)[ \t]*CREATE\s+(?:TEMPORARY\s+)?TABLE\s+(?!IF\s)({_TABLE})", re.I | re.M)
+_ALTERED_OR_INDEXED = re.compile(
+    rf"(?:ALTER\s+(?:\w+\s+)?TABLE|(?:CREATE|DROP)\s+(?:\w+\s+)?INDEX\s[^;]*?\sON)\s+({_TABLE})",
+    re.I)
+_OTHER_TABLE = re.compile(rf"\b(?:REFERENCES|WITH\s+TABLE)\s+({_TABLE})", re.I)
+# Only this session sees a temporary table, so even dropping one makes nobody wait.
+_TEMPORARY_TABLE = re.compile(
+    rf"(?:^|;)[ \t]*CREATE\s+TEMPORARY\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?({_TABLE})", re.I | re.M)
+_DROPPED_OR_EMPTIED = re.compile(
+    rf"(?:DROP\s+TABLES?\s+(?:IF\s+EXISTS\s+)?|TRUNCATE\s+(?:TABLE\s+)?)({_TABLE}(?:\s*,\s*{_TABLE})*)",
+    re.I)
+
+# Every spelling that sets the variable for this session. GLOBAL reaches new sessions only, and
+# the keyword also holds for the assignments after it: SET GLOBAL a = 1, lock_wait_timeout = 3.
+_LOCK_WAIT_GUARD = re.compile(
+    r"\bSET\s(?:(?:[^;]*,)?\s*(?:(?:SESSION|LOCAL)\s+|@@(?:(?:SESSION|LOCAL)\.)?)"
+    r"|(?:(?!\b(?:GLOBAL|PERSIST|PERSIST_ONLY)\s)[^;])*,\s*|\s*)"
+    r"lock_wait_timeout\s*:?=", re.I)
 
 
 # ---------------------------------------------------------------------------
@@ -803,29 +836,49 @@ def _check_sql_wholefile(ctx: Context, seg: Segment, masked: str,
                  "(O(n^2)). Batch by primary-key range.", ln)
 
     plain = unmask_to_space(masked)
-    plain_lines = plain.split("\n")
-    first_ddl = next(
-        (i for i, ln in enumerate(plain_lines)
-         if re.match(r"^\s*(?:ALTER\s+TABLE|CREATE\s+INDEX|DROP\s+INDEX)\b", ln, re.I)),
-        None)
+    new_tables: dict[str, int] = {}
+    for m in _NEW_TABLE.finditer(plain):
+        new_tables.setdefault(m.group(1).replace("`", ""), m.start())
+    temporary = {m.group(1).replace("`", ""): m.start() for m in _TEMPORARY_TABLE.finditer(plain)}
+    first_ddl = next((m.start(1) for m in _LOCKING_STATEMENT.finditer(plain)
+                      if not _only_on_new_tables(m, new_tables, temporary)), None)
     if first_ddl is not None:
         # A guard set *after* the DDL protects nothing, so compare positions
         # instead of asking "does this file mention lock_wait_timeout anywhere".
-        guard_lines = [
-            i for i, ln in enumerate(plain_lines)
-            if re.search(r"\bSET\s+(?:SESSION\s+)?lock_wait_timeout\s*=", ln, re.I)
-        ]
-        # pt-osc sets the variable through --set-vars rather than a SET statement.
-        covered_by_tool_flag = ctx.has_set_vars_guard
-        if not any(i < first_ddl for i in guard_lines) and not covered_by_tool_flag:
+        # A pt-osc --set-vars flag is no guard here: it reaches that tool's session only.
+        guards = [m.start() for m in _LOCK_WAIT_GUARD.finditer(plain)]
+        if not any(g < first_ddl for g in guards):
+            ddl_line, guard_line = (
+                plain.count("\n", 0, pos) for pos in (first_ddl, guards[0] if guards else 0))
             why = ("the `SET SESSION lock_wait_timeout` in this file appears at line "
-                   f"{seg.line_offset + guard_lines[0]}, AFTER the first DDL, so it does not "
+                   f"{seg.line_offset + guard_line}, AFTER the first DDL, so it does not "
                    "apply to it"
-                   if guard_lines else
+                   if guards else
                    "no `SET SESSION lock_wait_timeout` guard precedes the DDL")
-            _add(findings, ctx, seg, first_ddl, "MM015",
+            _add(findings, ctx, seg, ddl_line, "MM015",
                  f"{why}. A long-running transaction holding the MDL will queue this DDL, and "
-                 "every later query queues behind it.", plain_lines[first_ddl])
+                 "every later query queues behind it.", plain.split("\n")[ddl_line])
+
+
+def _only_on_new_tables(ddl: re.Match, new_tables: dict[str, int],
+                        temporary: dict[str, int]) -> bool:
+    """True for an ALTER TABLE or an index statement on tables this file created above it.
+
+    No other session uses such a table yet, so locking it queues nobody. DROP, TRUNCATE,
+    RENAME and OPTIMIZE are not excused: in a combined up/down file the DROP TABLE of a
+    table created above is the down step, and by then the table is in use. Only a DROP or
+    TRUNCATE whose tables were all created above as TEMPORARY is.
+    """
+    stmt = ddl.group(1)
+    dropped = _DROPPED_OR_EMPTIED.match(stmt)
+    if dropped:
+        return all(temporary.get(n.replace("`", ""), ddl.start()) < ddl.start()
+                   for n in re.findall(_TABLE, dropped.group(1)))
+    target = _ALTERED_OR_INDEXED.match(stmt)
+    if not target:
+        return False
+    names = [target.group(1), *_OTHER_TABLE.findall(stmt)]
+    return all(new_tables.get(n.replace("`", ""), ddl.start()) < ddl.start() for n in names)
 
 
 # ---------------------------------------------------------------------------
@@ -977,9 +1030,6 @@ def lint_text(path: str, text: str, version: Version,
     p = pathlib.Path(path)
     segments = extract_segments(p, text)
     ctx = Context(path=path, version=version, segments=segments)
-    joined = "\n".join(s.text for s in segments)
-    ctx.has_set_vars_guard = bool(
-        re.search(r"--set-vars[^\s]*lock_wait_timeout", joined, re.I))
     ctx.mentions_backup = _asserts_backup(text)
 
     findings: list[Finding] = []

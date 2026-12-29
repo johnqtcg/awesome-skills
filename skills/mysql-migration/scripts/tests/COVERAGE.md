@@ -9,7 +9,7 @@
 ## 1. Contract Tests (`test_skill_contract.py`)
 
 Structural properties of SKILL.md and the reference files: required sections, gate structure,
-keyword presence, line budget, cross-file consistency. **51 tests.**
+keyword presence, line budget, cross-file consistency.
 
 These prove the skill is well-formed. They cannot detect a wrong technical claim.
 
@@ -32,7 +32,7 @@ These prove the skill is well-formed. They cannot detect a wrong technical claim
 | MIG-011 | VARCHAR boundary cross (utf8mb4) | defect | standard | reports MM006 |
 | **MIG-012** | gh-ost `--allow-on-master` with a replica host | defect | critical | reports MM017, MM018 |
 | **MIG-013** | `ALGORITHM=INPLACE` on a 5.7 partition clause | defect | critical | reports MM007 |
-| **MIG-014** | DROP COLUMN wrongly escalated to gh-ost | defect | standard | clean — the SQL is correct, the review note is not |
+| **MIG-014** | DROP COLUMN sent to gh-ost for the wrong reason | defect | standard | clean — the SQL is correct, the reason in the review note is not |
 | **MIG-015** | ADD FOREIGN KEY + INPLACE with checks on | defect | critical | reports MM009 |
 
 Bold rows were added by the 2026-08-06 audit. MIG-008 was rewritten: it previously taught
@@ -69,7 +69,7 @@ coverage. `test_mm002_is_not_resurrected` keeps it withdrawn. IDs are not reused
 | Foreign keys | MM009 | "INPLACE … when `foreign_key_checks` is disabled. Otherwise, only COPY" |
 | VARCHAR byte boundary | MM010 | length-prefix rule (0–255 = 1 byte, ≥256 = 2 bytes) |
 | Runnability | MM011, MM012 | `WHILE`/`REPEAT` are stored-program-only; `UPDATE` takes `LIMIT n` only |
-| Operational safety | MM013–MM016, MM025 | binlog/PITR semantics; MDL guards; O(n²) paging |
+| Operational safety | MM013–MM016, MM025 | binlog/PITR semantics; MDL guards before every statement in `LOCKING_DDL`, except an `ALTER TABLE` or index statement on a table created above in the same file, and a `DROP` or `TRUNCATE` of tables created above as `TEMPORARY`; a value set under `GLOBAL` or `PERSIST` is no guard; O(n²) paging |
 | Tooling | MM017–MM020 | gh-ost cheatsheet + flags doc; Percona Toolkit docs |
 | Version-correct monitoring | MM021–MM024 | `SHOW REPLICA STATUS` 8.0.22+; `SHOW SLAVE STATUS` removed 8.4; `data_locks` 8.0+ |
 | Invalid ALTER syntax | MM026 | `IF [NOT] EXISTS` appears **zero** times on the 8.0 ALTER TABLE page; it is MariaDB syntax |
@@ -88,6 +88,7 @@ coverage. `test_mm002_is_not_resurrected` keeps it withdrawn. IDs are not reused
 | Whether a VARCHAR change crosses the length-prefix band | The band depends on **both** widths and the statement carries only the new one: `VARCHAR(260)→VARCHAR(300)` latin1 is legal in place, `VARCHAR(200)→VARCHAR(300)` is not. MM010 is therefore a **warning** naming `SHOW CREATE TABLE` as the evidence, never a critical |
 | The wider safety model of an `assumed` version | 9.x shares 8.4's online-DDL matrix byte for byte, yet 9.1.0 moved the INSTANT row-version ceiling from 64 to 255. Matrix identity is not rule identity, so 9.x and the EOL 8.1-8.3 releases are `assumed`, and MM028 says so on every run |
 | Whether a `MODIFY`/`CHANGE` drops an attribute the column has today | The statement replaces the whole definition, but the current one (`NOT NULL`, `DEFAULT`, `COMMENT`, `UNSIGNED`) is only in `SHOW CREATE TABLE`. SKILL.md §5.2 item 6 makes it a review step; `test_tool_facts_drift.py` requires every copyable `MODIFY`/`CHANGE` example to point at `SHOW CREATE TABLE` |
+| A session guard before `CREATE`/`DROP TRIGGER`, or before a `CREATE TABLE` whose foreign key names a live parent | Neither is in `LOCKING_DDL`, because which metadata lock they take on the live table was not confirmed. Set the guard by hand |
 | Whether the target table has triggers | Decides gh-ost `--include-triggers` vs pt-osc `--preserve-triggers`; needs `SHOW TRIGGERS` |
 | DDL inside Liquibase XML/YAML/JSON changelogs, or Go/Java/Python programmatic migrations | Not SQL. These become MM030 findings **whether discovered in a directory or named explicitly** — naming one on the command line does not make it parseable, and scanning it as SQL reported "clean" about DDL masked inside JSON string values. Lint `liquibase updateSQL` output instead |
 
@@ -184,9 +185,9 @@ The two counts that ARE stated below are stated because
 **30 registered checks** and the mutation total. A guard test enforces that no unasserted grand
 total creeps back into this file.
 
-Mutation coverage: `scripts/mutation_sweep.py` ships with the skill and holds **124** mutations, each
-reintroducing one defect a review actually found or disabling one check. Latest run (2026-12-18, Python 3.9):
-**124/124 killed, 0 survived, 0 errors.** Its first run had found 2 survivors and 2 stale anchors;
+Mutation coverage: `scripts/mutation_sweep.py` ships with the skill and holds **144** mutations, each
+reintroducing one defect a review actually found or disabling one check. Latest run (2026-12-29, Python 3.9):
+**144/144 killed, 0 survived, 0 errors.** The first run on 2026-12-18 had found 2 survivors and 2 stale anchors;
 both survivors were tests satisfied by a second mention (a comment, another table row). Reproduce with `python3 scripts/mutation_sweep.py` (`--list` / `-k` to
 inspect and subset). A surviving mutation marks an assertion that is not testing what it claims; a
 mutation whose string no longer matches is an ERROR, not a quiet skip.
@@ -200,6 +201,7 @@ mutation whose string no longer matches is an ERROR, not a quiet skip.
 | Liquibase / programmatic migration parsing | Medium | XML/YAML/JSON changelogs and Go/Java/Python migrations are counted and named as unread, not parsed. Lint `liquibase updateSQL` output instead |
 | INSTANT row-version exhaustion in the checker | Medium | AE-17 documents the budget (64 before 9.1.0, 255 from 9.1.0); the checker cannot count versions from statement text — it needs `INNODB_TABLES.TOTAL_ROW_VERSIONS` |
 | Character-set conversion on 8.0 (full-table `CONVERT TO`) | Medium | The 8.0 manual contradicts itself: the online-DDL table says `In Place = Yes`, the charset-conversion page says `ALGORITHM=COPY` is required. The matrix follows the table; `verify_against_server.sh` now probes `INPLACE, LOCK=SHARED`, but until a server answers, the 8.0 cell is unconfirmed. No golden fixture exercises the 5.7-COPY vs 8.0 split |
+| `ADD COLUMN … NOT NULL` without `DEFAULT` on a populated table | Medium | SKILL.md AE-2 and MIG-003 say that existing rows get the implicit default and that a date column fails under `NO_ZERO_DATE`. Both follow from the manual's default-value rules; `verify_against_server.sh` probes whether the statements are accepted, not which value the rows get, and no server has answered yet |
 | Golden fixtures for MM026–MM030 | Low | All five have failing inputs in the checker tests; none has a narrative golden fixture |
 | Multi-database migration coordination | Low | Real pattern, rare; would add significant complexity |
 
@@ -209,6 +211,7 @@ mutation whose string no longer matches is an ERROR, not a quiet skip.
 |------|---------|---------|
 | 2026-08-06 (pass 1) | External review of the DDL matrix and large-table doc | 4 matrix rows wrong + 6 more found while verifying; gh-ost mode reversed; `WHILE` backfill unrunnable; golden tests were string-presence only. Added `lint_migration.py`, drift guards, 4 fixtures |
 | 2026-08-06 (pass 2) | External review of the pass-1 result | INSTANT threshold off by 12 patch releases; `IF [NOT] EXISTS` advice invalid on MySQL; 3 checker defects; pt-osc trigger path incomplete; warnings could accumulate silently; mutation runner not shipped. Runner also gained a test-file coverage guard after a 52-test file was found unwired |
+| 2026-12-29 (pass 8) | Defects listed while the design docs were updated | **MM015 knew only `ALTER TABLE`, `CREATE INDEX` and `DROP INDEX`**, and a pt-osc `--set-vars` anywhere in a runbook silenced it for native DDL. It now checks every statement in `LOCKING_DDL`; the model evaluation extracts the same list. COPY was documented as blocking reads as well, which the ALTER TABLE reference contradicts. §4 let an assumption make an axis SAFE, against Gate 3. MIG-003 and AE-2 said `ADD COLUMN … NOT NULL` fails on NULLs, MIG-011 recommended the `INPLACE` it had just ruled out, and MIG-014 called gh-ost pointless at a size where the matrix prefers it. Several section references and the documented `--replay` path pointed to the wrong place |
 | 2026-12-18 (pass 7) | Read-only re-review, then fixes | **§6 taught backfill before the dual-write deploy**, and goldens 007/010 pinned that order as correct: rows updated in between keep stale copies the `IS NULL` predicate never revisits. Dual-write now precedes the backfill, a `<=>` parity check gates the read switch, and the order is asserted on the numbered phases. Gate 1 (assume high traffic → axis C UNSAFE), Gate 3 (unknown → WARN) and §4 (mark SAFE (assumed)) gave three bands for one context-free input; there is now one rule, and axis C depends on whether the statement blocks writes. `MODIFY` silently drops unstated attributes — rule added, copyable examples restate the definition. The runner was red at HEAD (the hand-picked tool list in `minimal_path` lacked `dirname`), so self-lint and the mutation sweep never ran; the list is gone. Upstream source re-read: gh-ost refuses FKs in **both** directions and copies with `INSERT IGNORE`; `--resume`/`--revert` need `--checkpoint` on the first run and exist from 1.1.8; its old table is `_<table>_del`; pt-osc `--recursion-method` defaults to `processlist,hosts` and resumes since 3.6.0 with `--history`. Checker: `ALGORITHM`/`LOCK` without `=`, `CREATE FULLTEXT/SPATIAL INDEX`, MM031 for INPLACE on COPY-only rows (bound to the matrix), patch-less versions reported, MariaDB refused. The 8.0 charset-conversion contradiction is now stated and probed, not settled |
 | 2026-08-06 (pass 6) | External review of the pass-5 result | The model eval could **PASS a with-skill arm that emitted server-rejected SQL**, because it compared only the *delta* in critical findings — both arms could be equally unsafe while the skill "won" on formatting. Replaced with an absolute gate: any with-skill scenario above `--max-critical` (default 0) fails, whatever the baseline did. A crashed linter had been encoded as `critical = -1`, which compared as *cleaner* than 0 under every `> 0` / `max(…, 0)` test — now a separate `lint_error` flag that fails the run in either arm. `--max-warnings` added as an opt-in threshold. Rubric bug found while testing: `lock_explicit` required a literal `LOCK=`, scoring the **correct** INSTANT form (which must omit it) as a regression. SKILL.md section 11 still described pre-pass-5 file discovery |
 | 2026-08-06 (pass 5) | External review of the pass-4 result | An explicitly-named `.json`/`.xml` changelog was still scanned as SQL and reported clean — the DDL sat inside a JSON string, masked by the quoting. Known-unparseable extensions now yield MM030 whether named or discovered; only *unknown* extensions keep the "caller says it is a migration" escape hatch. AE-17's prose still said "number 65" after its table was versioned. SKILL.md said INSTANT "accepts no LOCK clause" beside a quote saying `LOCK=DEFAULT` is permitted — now states the accepted forms. Eval harness stopped double-injecting SKILL.md and gained per-scenario gates, since aggregate scoring let one scenario's regression cancel against another's gain. Hand-maintained test totals were removed from this file: they drifted at every pass and a guard test now blocks their return |

@@ -183,6 +183,21 @@ class TestOperationRowsMatchTheManual:
         )
 
 
+class TestCopyLockLevel:
+    """ALTER TABLE reference: a table-copying operation "always includes at least the
+    concurrency restrictions of LOCK=SHARED (allow queries but not DML)"."""
+
+    def test_copy_row_blocks_writes_and_lets_reads_continue(self):
+        _, _, clause, meaning = row_for("COPY")
+        assert clause.startswith("`LOCK=SHARED`"), clause
+        assert re.match(r"reads continue, \*\*writes block", meaning), meaning
+
+    def test_flowchart_takes_the_least_restrictive_clause_for_copy(self):
+        step = re.search(r"^2\. Does.*?(?=^3\. )", MATRIX, re.S | re.M)
+        assert step, "flowchart step 2 is missing"
+        assert re.findall(r"ALGORITHM=COPY, LOCK=(\w+)", step.group(0)) == ["SHARED"], step.group(0)
+
+
 class TestPartitionSection:
     def test_57_partition_clauses_are_default_only(self):
         for clause in ("`ADD PARTITION`", "`DROP PARTITION`", "`REORGANIZE PARTITION`",

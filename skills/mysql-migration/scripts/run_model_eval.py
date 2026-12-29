@@ -10,16 +10,16 @@ without — and grading both arms with the same deterministic rubric.
 Grading is deliberately NOT done by a model. Every criterion is a regex or a
 `lint_migration.py` verdict over the response text, so a re-run on the same
 transcripts produces the same score, and the rubric can itself be unit-tested
-against recorded responses (`scripts/tests/eval_fixtures/`). A model grader would
+against recorded responses (`scripts/tests/eval_grader_fixtures/`). A model grader would
 make the headline number unfalsifiable, which is the failure mode this whole
 audit has been about.
 
     # Grade transcripts that already exist (no model needed, fully deterministic)
-    ./run_model_eval.py --replay scripts/tests/eval_fixtures
+    python3 scripts/run_model_eval.py --replay scripts/tests/eval_grader_fixtures
 
     # Generate transcripts, then grade them
-    ./run_model_eval.py --model-cmd 'claude -p --tools "" --permission-mode dontAsk' \
-                        --out results/
+    python3 scripts/run_model_eval.py --out results/ \
+        --model-cmd 'claude -p --tools "" --permission-mode dontAsk'
 
 Exit codes:
     0  graded successfully (or skipped because no model was configured)
@@ -130,8 +130,7 @@ class Grade:
 
 
 _BARE_SQL = re.compile(
-    r"^[ \t]*(ALTER\s+TABLE|CREATE\s+(?:UNIQUE\s+)?INDEX|DROP\s+INDEX|SET\s+SESSION)\b.*?;",
-    re.I | re.M | re.S)
+    rf"^[ \t]*(?:{LINT.LOCKING_DDL}|SET\s+SESSION\b).*?;", re.I | re.M | re.S)
 
 
 def extract_sql(response: str) -> str:

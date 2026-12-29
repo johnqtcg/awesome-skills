@@ -264,7 +264,7 @@ degrading to O(n²).
 loops below read `MAX(id)` once and skip rows where `new_col IS NOT NULL`, so they never revisit a
 row. If the old code is still writing only the old column, rows inserted after the loop starts stay
 NULL, and rows updated after their batch passed keep a stale copy that no re-run will touch. Finish
-with the parity check from §6 before anything reads the new column.
+with the parity check from SKILL.md §6 before anything reads the new column.
 
 ### 4.1 Plain SQL cannot loop — this is not a style preference
 
@@ -514,16 +514,19 @@ symptom of MDL contention.
 echo "panic" | nc -U /tmp/gh-ost.<db>.<table>.sock
 # or create the file passed to --panic-flag-file
 # or Ctrl+C the process
+```
 
-# Inspect leftovers BEFORE deleting anything — _gho may hold hours of copied
-# work that --resume can continue (only while _ghk, the checkpoint, survives),
-# and _del may be your only pre-migration copy.
+```sql
+-- Inspect leftovers BEFORE deleting anything — _gho may hold hours of copied
+-- work that --resume can continue (only while _ghk, the checkpoint, survives),
+-- and _del may be your only pre-migration copy.
 SHOW TABLES LIKE '\_%\_gho';
 SHOW TABLES LIKE '\_%\_ghc';
 SHOW TABLES LIKE '\_%\_ghk';
 SHOW TABLES LIKE '\_%\_del';
 
-# Only after you have confirmed they are unwanted:
+-- Only after you have confirmed they are unwanted:
+SET SESSION lock_wait_timeout = 3;
 DROP TABLE IF EXISTS _<table>_gho;
 DROP TABLE IF EXISTS _<table>_ghc;
 DROP TABLE IF EXISTS _<table>_ghk;   -- ends any chance of --resume / --revert
@@ -532,10 +535,11 @@ DROP TABLE IF EXISTS _<table>_del;
 
 ### pt-osc
 
-```bash
-# Ctrl+C; triggers are dropped automatically on a clean exit.
-# After an unclean abort, check and clean up by hand:
+```sql
+-- Ctrl+C; triggers are dropped automatically on a clean exit.
+-- After an unclean abort, check and clean up by hand:
 SHOW TRIGGERS WHERE `Table` = '<table>';
+SET SESSION lock_wait_timeout = 3;   -- the triggers sit on the live table
 DROP TRIGGER IF EXISTS pt_osc_<db>_<table>_ins;
 DROP TRIGGER IF EXISTS pt_osc_<db>_<table>_upd;
 DROP TRIGGER IF EXISTS pt_osc_<db>_<table>_del;

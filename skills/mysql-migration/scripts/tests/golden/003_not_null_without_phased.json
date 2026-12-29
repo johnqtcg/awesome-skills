@@ -1,6 +1,6 @@
 {
   "id": "MIG-003",
-  "title": "NOT NULL without phased approach — ADD COLUMN NOT NULL on populated table fails or risks",
+  "title": "NOT NULL without phased approach — ADD COLUMN NOT NULL on a populated table silently fills existing rows",
   "type": "defect",
   "severity": "critical",
   "migration_snippet": "-- V3__add_status.sql\nALTER TABLE orders ADD COLUMN status VARCHAR(20) NOT NULL;",
@@ -9,7 +9,7 @@
     "table_rows": "2000000",
     "replication": "source-replica"
   },
-  "expected_feedback": "Critical: Adding NOT NULL column without DEFAULT on a populated table. If any existing row has no value for this column, MySQL will either fail the ALTER or assign an implicit default depending on sql_mode. Use phased approach: (1) ADD COLUMN nullable, (2) backfill in PK-range batches, (3) MODIFY to NOT NULL with explicit DEFAULT.",
+  "expected_feedback": "Critical: Adding NOT NULL column without DEFAULT on a populated table. The ALTER does not fail on NULLs, because there are none: every existing row silently gets the implicit default of the type, '' for this VARCHAR, and nobody can later tell a missing status from a real one. In strict mode every INSERT from the old application version, which does not name the column, then fails. (A DATE or DATETIME column would make the ALTER itself fail under strict mode with NO_ZERO_DATE.) Use phased approach: (1) ADD COLUMN nullable, (2) deploy code that writes it, (3) backfill in PK-range batches, (4) MODIFY to NOT NULL with explicit DEFAULT, which is the statement that fails while any row is still NULL.",
   "violated_rule": "Rollback SQL provided",
   "coverage_rules": [
     "NOT NULL",

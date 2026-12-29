@@ -236,6 +236,26 @@ probe "ADD STORED generated column, ALGORITHM=INPLACE" reject "${BASE}" \
 probe "CREATE FULLTEXT INDEX, LOCK=NONE" reject "${BASE}" \
   "CREATE FULLTEXT INDEX ft_body ON probe_t (body) ALGORITHM=INPLACE LOCK=NONE"
 
+# COPY blocks writes, not reads: LOCK=SHARED is the least restrictive clause it accepts.
+probe "type change, ALGORITHM=COPY, LOCK=SHARED" accept "${BASE}" \
+  "ALTER TABLE probe_t MODIFY COLUMN legacy INT, ALGORITHM=COPY, LOCK=SHARED"
+probe "type change, ALGORITHM=COPY, LOCK=NONE" reject "${BASE}" \
+  "ALTER TABLE probe_t MODIFY COLUMN legacy INT, ALGORITHM=COPY, LOCK=NONE"
+
+# NOT NULL on a populated table (SKILL.md AE-2). ADD COLUMN gives existing rows the implicit
+# default instead of failing; the old application's INSERT is what strict mode rejects.
+STRICT="SET SESSION sql_mode = 'STRICT_TRANS_TABLES,NO_ZERO_IN_DATE,NO_ZERO_DATE'"
+POPULATED="${BASE}; INSERT INTO probe_t (legacy) VALUES (NULL)"
+probe "ADD COLUMN NOT NULL without DEFAULT on a populated table" accept "${POPULATED}" \
+  "${STRICT}; ALTER TABLE probe_t ADD COLUMN status VARCHAR(20) NOT NULL"
+probe "INSERT that does not name the new NOT NULL column" reject "${POPULATED}" \
+  "${STRICT}; ALTER TABLE probe_t ADD COLUMN status VARCHAR(20) NOT NULL;
+   INSERT INTO probe_t (legacy) VALUES ('x')"
+probe "ADD COLUMN DATE NOT NULL under NO_ZERO_DATE" reject "${POPULATED}" \
+  "${STRICT}; ALTER TABLE probe_t ADD COLUMN due DATE NOT NULL"
+probe "MODIFY NOT NULL while a row is NULL" reject "${POPULATED}" \
+  "${STRICT}; ALTER TABLE probe_t MODIFY COLUMN legacy VARCHAR(50) NOT NULL"
+
 # CONVERT TO CHARACTER SET: the 8.0 online-DDL table says In Place = Yes with
 # concurrent DML = No; the Column Character Set Conversion page says such changes
 # "must be performed using ALGORITHM=COPY". The matrix follows the table. This
@@ -274,7 +294,7 @@ echo
 echo "matched ${PASS}, mismatched ${FAIL}"
 if [[ ${FAIL} -gt 0 ]]; then
   echo
-  echo "The server contradicted references/ddl-algorithm-matrix.md:" >&2
+  echo "The server contradicted references/ddl-algorithm-matrix.md (or SKILL.md AE-2, for NOT NULL):" >&2
   for f in ${FAILURES[@]+"${FAILURES[@]}"}; do
     echo "  - ${f}" >&2
   done

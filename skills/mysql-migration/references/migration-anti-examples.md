@@ -1,6 +1,6 @@
 # Extended Migration Anti-Examples
 
-Supplementary to the inline anti-examples in §6 of the SKILL.md.
+Supplementary to the inline anti-examples in SKILL.md §7.
 Load this reference when reviewing migration files that exhibit suspicious patterns.
 
 ---
@@ -402,6 +402,6 @@ Only a table rebuild resets `TOTAL_ROW_VERSIONS` to 0. Treat the counter as a co
 with a monitoring threshold, not as an unbounded feature — and read the ceiling off the server you
 are targeting, not off this page.
 
-**This is also the reason 9.x is `assumed` rather than `verified` in §1.** The 9.x online-DDL matrix
+**This is also the reason 9.x is `assumed` rather than `verified` in SKILL.md §1.** The 9.x online-DDL matrix
 is byte-identical to 8.4, yet this limit changed in 9.1 without touching that matrix. "The table is
 the same" is a narrower claim than "the rules are the same".

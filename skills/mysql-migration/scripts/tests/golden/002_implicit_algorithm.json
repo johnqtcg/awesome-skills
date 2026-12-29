@@ -9,7 +9,7 @@
     "table_rows": "80000000",
     "replication": "source-2-replica"
   },
-  "expected_feedback": "Critical: ALTER TABLE without explicit ALGORITHM specification. On an 80M-row table, if the server silently chooses COPY, it will lock the table for hours. Specify ALGORITHM=INSTANT (supported for ADD COLUMN on 8.0.12+) and add session guards.",
+  "expected_feedback": "Critical: ALTER TABLE without explicit ALGORITHM specification. On an 80M-row table, if the server silently chooses COPY, writes to it are blocked for hours. Specify ALGORITHM=INSTANT (supported for ADD COLUMN on 8.0.12+) and add session guards.",
   "violated_rule": "Algorithm explicitly specified",
   "coverage_rules": [
     "algorithm",

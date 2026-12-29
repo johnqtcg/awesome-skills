@@ -170,10 +170,107 @@ class TestSessionGuardOrdering:
             "ALTER TABLE t ADD INDEX i2 (b), ALGORITHM=INPLACE, LOCK=NONE;", "8.0.32"), \
             "the first DDL ran unguarded regardless of what follows"
 
-    def test_ptosc_set_vars_counts_as_a_guard(self):
-        assert "MM015" not in run(
-            "pt-online-schema-change --alter='ADD COLUMN c INT'"
-            " --set-vars='lock_wait_timeout=3' --execute D=d,t=t", "8.0.32", "run.sh")
+    PT_OSC = ("pt-online-schema-change --alter='ADD COLUMN c INT'"
+              " --set-vars='lock_wait_timeout=3' --execute D=d,t=t")
+
+    def test_ptosc_command_file_needs_no_set_statement(self):
+        assert "MM015" not in run(self.PT_OSC, "8.0.32", "run.sh")
+
+    def test_ptosc_set_vars_does_not_guard_native_ddl(self):
+        """The flag reaches the session of that tool; the ALTER runs in another one."""
+        runbook = (f"```bash\n{self.PT_OSC}\n```\n\n"
+                   "```sql\nALTER TABLE other ADD COLUMN c INT, ALGORITHM=INSTANT;\n```\n")
+        assert "MM015" in run(runbook, "8.0.32", "runbook.md")
+
+    @pytest.mark.parametrize("guard", [
+        "SET lock_wait_timeout = 3;",
+        "SET LOCAL lock_wait_timeout = 3;",
+        "SET @@SESSION.lock_wait_timeout := 3;",
+        "SET SESSION innodb_lock_wait_timeout = 3, lock_wait_timeout = 3;",
+    ])
+    def test_every_session_spelling_is_a_guard(self, guard):
+        assert "MM015" not in run(guard + "\nDROP TABLE t;", "8.0.32")
+
+    @pytest.mark.parametrize("not_a_guard", [
+        "SET GLOBAL lock_wait_timeout = 3;",
+        "SET SESSION innodb_lock_wait_timeout = 3;",
+        "SELECT @@lock_wait_timeout = 3;",
+    ])
+    def test_what_does_not_reach_this_session_is_no_guard(self, not_a_guard):
+        assert "MM015" in run(not_a_guard + "\nDROP TABLE t;", "8.0.32")
+
+
+class TestSessionGuardCoversEveryLockingStatement:
+    """MM015 knew only ALTER TABLE, CREATE INDEX and DROP INDEX at the start of a line."""
+
+    @pytest.mark.parametrize("ddl", [
+        "ALTER TABLE t ADD COLUMN c INT, ALGORITHM=INSTANT;",
+        "ALTER\n  TABLE t ADD COLUMN c INT, ALGORITHM=INSTANT;",
+        "CREATE INDEX i ON t (a);",
+        "CREATE UNIQUE INDEX i ON t (a);",
+        "CREATE FULLTEXT INDEX i ON t (a);",
+        "CREATE SPATIAL INDEX i ON t (a);",
+        "DROP INDEX i ON t;",
+        "RENAME TABLE t TO t_old, t_new TO t;",
+        "DROP TABLE t;",
+        "DROP TABLE IF EXISTS t, u;",
+        "TRUNCATE TABLE t;",
+        "TRUNCATE t;",
+        "OPTIMIZE TABLE t;",
+        "OPTIMIZE NO_WRITE_TO_BINLOG TABLE t;",
+        "UPDATE t SET a = 1 WHERE id = 1; DROP TABLE t;",
+    ])
+    def test_statement_is_reported_without_and_clean_with_the_guard(self, ddl):
+        assert "MM015" in run(ddl, "8.0.32")
+        assert "MM015" not in run("SET SESSION lock_wait_timeout = 3;\n" + ddl, "8.0.32")
+
+    @pytest.mark.parametrize("sql", [
+        "-- DROP TABLE t;\nSELECT 1;",
+        "/*\nDROP TABLE t;\n*/",
+        "INSERT INTO log (msg) VALUES ('\nDROP TABLE t;\n');",
+        "SELECT\n  TRUNCATE(price, 2),\n  TRUNCATE (price, 1)\nFROM t;",
+        "CREATE TABLE t (id INT PRIMARY KEY);",
+        "DROP TEMPORARY TABLE tmp;",
+    ])
+    def test_text_that_locks_no_shared_table_is_clean(self, sql):
+        assert "MM015" not in run(sql, "8.0.32")
+
+    @pytest.mark.parametrize("sql", [
+        "CREATE TABLE t (id INT);\nCREATE UNIQUE INDEX i ON t (id);",
+        "CREATE TABLE `t` (id INT);\nALTER TABLE t\n  DROP INDEX i,\n  ADD INDEX j (a);",
+        "CREATE TABLE p (id INT);\nCREATE TABLE c (id INT);\n"
+        "ALTER TABLE c ADD FOREIGN KEY (id) REFERENCES p (id);",
+        "USE a;\nCREATE TABLE t (id INT);\nCREATE INDEX i ON t (id);\n"
+        "USE b;\nCREATE TABLE t (id INT);\nCREATE INDEX i ON t (id);",
+        "CREATE TEMPORARY TABLE tmp (id INT);\nTRUNCATE tmp;\nDROP TABLE IF EXISTS tmp;",
+        "CREATE TEMPORARY TABLE IF NOT EXISTS a (id INT);\nCREATE TEMPORARY TABLE b (id INT);\n"
+        "DROP TABLE a, `b`;",
+    ])
+    def test_table_created_above_is_not_in_use_yet(self, sql):
+        assert "MM015" not in run(sql, "8.0.32")
+
+    @pytest.mark.parametrize("guard,holds", [
+        ("SET sql_mode = '', lock_wait_timeout = 3;", True),
+        ("SET GLOBAL max_connections = 9, SESSION lock_wait_timeout = 3;", True),
+        ("SET @@GLOBAL.max_connections = 9, lock_wait_timeout = 3;", True),
+        ("SET GLOBAL max_connections = 9, lock_wait_timeout = 3;", False),
+        ("SET PERSIST max_connections = 9, lock_wait_timeout = 3;", False),
+    ])
+    def test_a_scope_keyword_holds_for_the_assignments_after_it(self, guard, holds):
+        assert ("MM015" not in run(guard + "\nDROP TABLE t;", "8.0.32")) is holds
+
+    @pytest.mark.parametrize("sql", [
+        "CREATE TEMPORARY TABLE tmp (id INT);\nDROP TABLE tmp, live;",
+        "DROP TABLE tmp;\nCREATE TEMPORARY TABLE tmp (id INT);",
+        "CREATE TABLE t (id INT);\nCREATE INDEX i ON other (id);",
+        "CREATE TABLE IF NOT EXISTS t (id INT);\nCREATE INDEX i ON t (id);",
+        "ALTER TABLE t RENAME TO t_old;\nCREATE TABLE t (id INT);",
+        "CREATE TABLE c (id INT);\nALTER TABLE c ADD FOREIGN KEY (id) REFERENCES live (id);",
+        "CREATE TABLE t_new LIKE t;\nRENAME TABLE t TO t_old, t_new TO t;",
+        "-- +goose Up\nCREATE TABLE t (id INT);\n-- +goose Down\nDROP TABLE t;",
+    ])
+    def test_a_create_table_does_not_excuse_a_table_that_may_be_in_use(self, sql):
+        assert "MM015" in run(sql, "8.0.32")
 
 
 class TestVarcharBandNeedsCurrentDefinition:

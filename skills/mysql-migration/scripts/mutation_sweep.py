@@ -43,9 +43,12 @@ VERIFY = "scripts/verify_against_server.sh"
 EVAL = "scripts/run_model_eval.py"
 COMPOSE = "scripts/verify-matrix.docker-compose.yml"
 COVERAGE_DOC = "scripts/tests/COVERAGE.md"
+FIX003 = "scripts/tests/golden/003_not_null_without_phased.json"
 FIX007 = "scripts/tests/golden/007_well_formed_phased.json"
 FIX009 = "scripts/tests/golden/009_degraded_no_context.json"
 FIX010 = "scripts/tests/golden/010_multi_step_workflow.json"
+FIX011 = "scripts/tests/golden/011_varchar_boundary_cross.json"
+FIX014 = "scripts/tests/golden/014_drop_column_not_copy.json"
 GUARDS_TEST = "scripts/tests/test_verify_server_guards.py"
 
 # (name, relative path, old, new)
@@ -176,8 +179,7 @@ MUTATIONS = [
      "            if _NEGATION.search(clause):\n                continue",
      "            if False:\n                continue"),
     ("linter: session guard ordering ignored", LINTER,
-     "if not any(i < first_ddl for i in guard_lines) and not covered_by_tool_flag:",
-     "if not guard_lines and not covered_by_tool_flag:"),
+     "if not any(g < first_ddl for g in guards):", "if not guards:"),
     ("linter: MM010 back to critical", LINTER,
      '    "MM010": {"severity": WARNING,', '    "MM010": {"severity": CRITICAL,'),
     ("matrix: 8.0.0-8.0.11 described as having INSTANT", MATRIX,
@@ -337,8 +339,8 @@ MUTATIONS = [
      '; **or** high traffic where the statement permits concurrent DML (INSTANT, or INPLACE + `LOCK=NONE`) and a `lock_wait_timeout` guard bounds the metadata-lock wait',
      ''),
     ('skill: §4 prescribes SAFE (assumed) for Minimal mode again', SKILL_MD,
-     'An axis you could not score is WARN (Gate 3), so a review with no traffic figure cannot reach SAFE overall. Where a single axis is SAFE only under an assumption (for example, the version was assumed to be 5.7), label that axis',
-     'In Degraded/Minimal mode, mark items as'),
+     'An axis you could not score is WARN (Gate 3), so a review with no traffic figure cannot reach SAFE overall. An axis that would be SAFE only under an assumption (for example, the version was assumed to be 5.7) is WARN too: label it "WARN (assumed',
+     'In Degraded/Minimal mode, mark items as "SAFE (assumed'),
     ('golden 009: SAFE (assumed) prescribed for every item again', FIX009,
      'Must NOT report an overall SAFE band',
      "All recommendations marked 'SAFE (assumed — verify against production)'"),
@@ -420,6 +422,51 @@ MUTATIONS = [
     ('matrix: a new COPY row nobody decided on', MATRIX,
      '| Change AUTO_INCREMENT value | INPLACE | INPLACE |',
      '| Change AUTO_INCREMENT value | COPY | COPY |'),
+    ('linter: MM015 misses CREATE UNIQUE INDEX again', LINTER,
+     'r"|CREATE\\s+(?:UNIQUE\\s+|FULLTEXT\\s+|SPATIAL\\s+)?INDEX|DROP\\s+INDEX"',
+     'r"|CREATE\\s+INDEX|DROP\\s+INDEX"'),
+    ('linter: MM015 misses RENAME TABLE and DROP TABLE again', LINTER,
+     '    r"|(?:RENAME|DROP)\\s+TABLES?"\n', ''),
+    ('linter: MM015 misses TRUNCATE', LINTER, '|TRUNCATE(?=', '|TRUNCATE_(?='),
+    ('linter: MM015 misses OPTIMIZE TABLE', LINTER, '|OPTIMIZE\\s+', '|OPTIMIZE_\\s+'),
+    ('linter: MM015 sees only the first statement of a line', LINTER,
+     'rf"(?:^|;)[ \\t]*({LOCKING_DDL}', 'rf"^[ \\t]*({LOCKING_DDL}'),
+    ('linter: a pt-osc flag silences MM015 for native DDL again', LINTER,
+     'if not any(g < first_ddl for g in guards):',
+     'if not any(g < first_ddl for g in guards) and not any("--set-vars" in s.text for s in ctx.segments):'),
+    ('linter: SET GLOBAL accepted as a session guard', LINTER,
+     '(?:(?:SESSION|LOCAL)\\s+|@@', '(?:(?:SESSION|LOCAL|GLOBAL)\\s+|@@'),
+    ('linter: CREATE TABLE IF NOT EXISTS excuses the DDL below it', LINTER,
+     '(?!IF\\s)({_TABLE})', '(?:IF\\s+NOT\\s+EXISTS\\s+)?({_TABLE})'),
+    ('linter: a CREATE TABLE excuses the DDL above it', LINTER,
+     'return all(new_tables.get(n.replace("`", ""), ddl.start()) < ddl.start() for n in names)',
+     'return all(n.replace("`", "") in new_tables for n in names)'),
+    ('linter: a live parent table goes unnoticed on a new child', LINTER,
+     'names = [target.group(1), *_OTHER_TABLE.findall(stmt)]', 'names = [target.group(1)]'),
+    ('linter: DROP TABLE of a table created above is excused', LINTER,
+     'rf"(?:ALTER\\s+(?:\\w+\\s+)?TABLE|', 'rf"(?:(?:ALTER|DROP)\\s+(?:\\w+\\s+)?TABLE|'),
+    ('eval: unfenced RENAME/DROP TABLE escapes the linter again', EVAL,
+     '(?:{LINT.LOCKING_DDL}|SET', '(?:ALTER\\s+TABLE\\b|SET'),
+    ('eval: --replay example names a missing directory again', EVAL,
+     '--replay scripts/tests/eval_grader_fixtures', '--replay scripts/tests/eval_fixtures'),
+    ('matrix: COPY said to block reads again', MATRIX,
+     'reads continue, **writes block for the whole copy**; a short exclusive lock at the end stops reads too',
+     'reads and writes both block'),
+    ('matrix: flowchart demands LOCK=EXCLUSIVE for COPY again', MATRIX,
+     'ALGORITHM=COPY, LOCK=SHARED in the window', 'ALGORITHM=COPY, LOCK=EXCLUSIVE in the window'),
+    ('skill: an assumed axis may be SAFE again', SKILL_MD,
+     'is WARN too: label it "WARN (assumed', 'is still SAFE: label it "SAFE (assumed'),
+    ('skill: AE-2 says ADD COLUMN NOT NULL fails on NULLs again', SKILL_MD,
+     "-- WRONG: existing rows silently get '', and strict mode then rejects INSERTs from the old app version",
+     '-- WRONG: fails if any row has NULL'),
+    ('golden 003: ADD COLUMN NOT NULL may fail on NULLs again', FIX003,
+     'The ALTER does not fail on NULLs, because there are none',
+     'MySQL will either fail the ALTER or assign an implicit default'),
+    ('golden 011: rejected INPLACE recommended again', FIX011,
+     'use gh-ost or pt-osc.', 'use ALGORITHM=INPLACE, LOCK=NONE, or consider gh-ost.'),
+    ('golden 014: a tool called pointless at 30M rows again', FIX014,
+     'The size is the valid reason for a tool.',
+     'Routing it to gh-ost adds a ghost table and a cut-over for nothing.'),
 ]
 
 
