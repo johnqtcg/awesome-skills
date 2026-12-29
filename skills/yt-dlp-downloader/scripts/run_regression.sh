@@ -28,7 +28,7 @@ if ! command -v ffmpeg >/dev/null 2>&1; then
 fi
 echo ""
 
-echo "--- All test files (contract + golden + flags-against-binary + template behavior) ---"
+echo "--- All test files (contract + golden + flags-against-binary + format expressions + template behavior) ---"
 # unittest discover picks up every test_*.py so newly added test files can
 # never be silently skipped (an explicit per-file list once missed the
 # binary-validation tests while 17 corrupted flags shipped green).
@@ -41,9 +41,10 @@ if [ "$BINARY_VERIFIED" = yes ]; then
   echo "  Verified: every documented command parses cleanly through the installed"
   echo "  yt-dlp, each scenario template carries its required flags and none of its"
   echo "  forbidden ones, and the anti-example catalog is numbered 1..9 across both"
-  echo "  files with the totals in SKILL.md agreeing. The single-video, resolution,"
-  echo "  audio, subtitle, playlist, merge-retry and HLS commands were run on local"
-  echo "  media, including repeat requests for the same video."
+  echo "  files with the totals in SKILL.md agreeing. yt-dlp selected a format with"
+  echo "  every documented selector and sort value. The single-video, resolution,"
+  echo "  audio, subtitle, playlist, merge-retry, HLS and logging commands were run on"
+  echo "  local media, including repeat requests for the same video."
   echo ""
   echo "  NOT verified: that any command succeeds against a live site, or that its"
   echo "  semantics match the CURRENT yt-dlp — the oracle is whichever build is"

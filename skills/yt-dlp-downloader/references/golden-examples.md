@@ -83,7 +83,7 @@ These examples show the expected answer shape. Keep the final response compact.
 - **Final command** (after confirming zh-Hans available):
   ```bash
   yt-dlp --yes-playlist -f "bv*+ba/b" --merge-output-format mp4 \
-    --write-subs --sub-langs "zh-Hans" --sub-format vtt --embed-subs \
+    --embed-subs --sub-langs "zh-Hans" --sub-format vtt \
     --download-archive "<dir>/.yt-dlp-archive.txt" \
     --continue --no-overwrites --retries 10 --fragment-retries 10 \
     -o "<dir>/%(playlist_title).120B/%(playlist_index)05d - %(title).180B [%(id)s].%(ext)s" \

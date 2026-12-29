@@ -84,8 +84,8 @@ developing ejs itself):
 |---------|----------|------|
 | deno | `>=2.3` | recommended |
 | node | `>=22` | |
+| quickjs | see the ejs README | |
 | bun | `>=1.2.11, <=1.3.14` | **deprecated** |
-| quickjs | see the ejs README | supported, lowest priority |
 
 Each yt-dlp release needs a matching `yt-dlp-ejs`, so install the two together
 instead of adding `yt-dlp-ejs` on its own. With pip, `"yt-dlp[default]"` pins the
@@ -149,9 +149,15 @@ Auto-select mode based on environment:
 
 | Signal | → Mode |
 |--------|--------|
-| Shell access available, yt-dlp installed | **Full** |
-| Shell available but yt-dlp missing | **Blocked** (install first) |
+| Shell access, yt-dlp installed, and ffmpeg too if the command needs it (Dependency Gate) | **Full** |
+| Shell access, but yt-dlp missing | **Blocked** (install first) |
+| Shell access, but ffmpeg missing and the command needs it | **Blocked** (install first) |
 | No shell access / sandbox environment | **Degraded** |
+
+The default command merges two streams, so it needs ffmpeg: without it, yt-dlp exits 0
+but leaves the video and the audio as separate files. Probes work without ffmpeg, and so
+does a format that already contains both (`-f b`). Offer that as the user's choice: it is
+often of lower quality, and some videos have none.
 
 ### 7) Execution Integrity Gate
 
@@ -193,19 +199,30 @@ Apply these unless the user requests otherwise:
 - **`B` in `.180B` counts bytes.** `.200s` counts characters, and 200 Chinese
   characters are 600 bytes, over the usual 255-byte file name limit on Linux.
 
-When logging is useful (batch, troubleshooting, unstable network), tee the output —
-but set `pipefail` first, or the shell reports **tee's** exit status and a failed
-download looks like a success, which contradicts the Execution Integrity Gate:
+When logging is useful (batch, troubleshooting, unstable network), tee the output, but
+create `<dir>` and set `pipefail` first. Without the directory, `tee` cannot open the log
+and a good download is reported as failed. Without `pipefail`, the shell reports **tee's**
+exit status and a failed download looks like a success. Both contradict the Execution
+Integrity Gate:
 
 ```bash
+mkdir -p "<dir>"
 set -o pipefail
 yt-dlp ... 2>&1 | tee "<dir>/yt-dlp.log"
 ```
 
-If `pipefail` is unavailable (plain `sh`, some CI runners), use yt-dlp's own
-sink instead of a pipe: `--print-to-file "%(filepath)s" "<dir>/yt-dlp.log"` for
-paths, or simply redirect with `> "<dir>/yt-dlp.log" 2>&1`, which preserves the
-exit status.
+If `pipefail` is unavailable (plain `sh`, some CI runners), redirect instead, which
+preserves the exit status:
+
+```sh
+mkdir -p "<dir>"
+yt-dlp ... > "<dir>/yt-dlp.log" 2>&1
+```
+
+To record only the final paths, use yt-dlp's own sink:
+`--print-to-file "after_move:%(filepath)s" "<dir>/yt-dlp.log"`. Without `after_move:`
+it writes `NA`, because the path is not known before the download. The list also
+contains files that yt-dlp kept instead of downloading.
 
 ## Anti-Examples (Core Mistakes)
 
@@ -231,11 +248,12 @@ For the full set of 9 anti-examples, read `references/anti-examples.md`. The fou
 
 | Level | Condition | Action |
 |-------|-----------|--------|
-| **Full** | yt-dlp + ffmpeg available, shell access, command executed | Complete execution report with all 7 output fields |
+| **Full** | yt-dlp available, and ffmpeg too if the command needs it, shell access, command executed | Complete execution report with all 7 output fields |
 | **Degraded** | No shell access or sandbox environment | Provide recommended command + state assumptions + suggest probe command if confidence is low |
-| **Blocked** | yt-dlp not installed, or request involves DRM/unauthorized access | State the blocker + provide install command or explain why the request cannot proceed |
+| **Blocked** | yt-dlp not installed, ffmpeg not installed but needed by the command, or request involves DRM/unauthorized access | State the blocker + provide install command or explain why the request cannot proceed |
 
-Never report download success, file size, or format availability in Degraded or Blocked mode.
+Never report download success or file size in Degraded or Blocked mode, and report format
+availability there only from a probe that actually ran.
 
 ## Safety Rules
 
@@ -246,7 +264,7 @@ Never report download success, file size, or format availability in Degraded or 
 5. Never hardcode format IDs without probing the specific video
 6. Always include `--no-playlist` for single-video watch URLs with playlist parameters
 7. Always verify ffmpeg before merge/extract/embed operations
-8. Always pair `--embed-subs` with `--write-subs` (or `--write-auto-subs`) — `--embed-subs` alone does not download subtitles
+8. Always add `--write-auto-subs` when a requested language has only automatic captions — `--embed-subs` alone downloads and embeds human-made subtitles, ignores automatic ones, and still exits 0. If another requested language has human-made subtitles, add `--write-subs` too: with `--write-auto-subs` alone, yt-dlp takes automatic captions for every language. `--write-subs` also keeps the subtitle files
 
 ## Output Contract
 
@@ -298,4 +316,5 @@ When reviewing or self-checking a generated command for common mistakes:
 - Contract tests: `scripts/tests/test_skill_contract.py`
 - Golden scenario tests: `scripts/tests/test_golden_scenarios.py`
 - Behavior tests that run the documented commands on local media: `scripts/tests/test_template_behavior.py`
+- Parser tests for every format selector and sort value in the docs: `scripts/tests/test_format_expressions.py`
 - Regression runner: `scripts/run_regression.sh`

@@ -16,14 +16,16 @@ This evaluation reviews the yt-dlp-downloader skill along two axes: **actual tas
 
 | Dimension | With Skill | Without Skill | Delta |
 |-----------|-----------|--------------|-------|
-| **Assertion pass rate** | **40/40 (100%)** | 18/40 (45.0%) | **+55.0 pp** |
+| **Assertion pass rate** | **39/39 (100%)** | 18/39 (46.2%) | **+53.8 pp** |
 | **Output Contract structured report** | 3/3 correct | 0/3 | Skill-only |
 | **Probe decision compliance** | 3/3 correct | 0/3 | Skill-only |
 | **Safety guard (--no-playlist)** | 3/3 (including correct --yes-playlist in playlist scenario) | 0/2 (missing in single-video scenarios) | Largest safety delta |
 | **Safe defaults (archive/retries/truncation)** | 3/3 correct | 0/3 | Skill-only |
 | **Skill Token cost (SKILL.md only)** | ~2,370 tokens | 0 | — |
 | **Skill Token cost (with references)** | ~5,100–6,260 tokens | 0 | — |
-| **Token cost per 1% pass-rate gain** | ~43 tokens (SKILL.md only) / ~103 tokens (full) | — | — |
+| **Token cost per 1% pass-rate gain** | ~44 tokens (SKILL.md only) / ~105 tokens (full) | — | — |
+
+> Correction (2026-12-29): assertion C14 is no longer counted. It treated `--embed-subs` without `--write-subs` as a mistake. In fact, `--embed-subs` alone downloads the subtitles and embeds them; `--write-subs` only keeps the subtitle file as well (checked with yt-dlp 2026.12.12 on local files). The totals were 40/40 and 18/40 (45.0%), a gain of 55.0 pp. The figures in §3, §4.2 and §5 have been recalculated from the tables in §3.2, and the statements that rested on C14 in §3.3, §3.4, §4.4, §5.4 and §6.2 have been corrected or removed. No scenario was run again, and the scores in §7 were not changed.
 
 ---
 
@@ -54,8 +56,10 @@ This evaluation reviews the yt-dlp-downloader skill along two axes: **actual tas
 |----------|-----------|-----------|--------------|-------|
 | Eval 1: Single video download | 12 | **12/12 (100%)** | 5/12 (41.7%) | +58.3% |
 | Eval 2: Audio extraction + subtitles | 13 | **13/13 (100%)** | 7/13 (53.8%) | +46.2% |
-| Eval 3: Playlist + 720p + SponsorBlock + subtitles | 15 | **15/15 (100%)** | 6/15 (40.0%) | +60.0% |
-| **Total** | **40** | **40/40 (100%)** | **18/40 (45.0%)** | **+55.0%** |
+| Eval 3: Playlist + 720p + SponsorBlock + subtitles | 14 | **14/14 (100%)** | 6/14 (42.9%) | +57.1% |
+| **Total** | **39** | **39/39 (100%)** | **18/39 (46.2%)** | **+53.8%** |
+
+> Correction (2026-12-29): C14 is not counted (see §1). With it, Eval 3 was 15/15 against 6/15 (40.0%), +60.0%.
 
 ### 3.2 Per-Assertion Details
 
@@ -111,10 +115,10 @@ This evaluation reviews the yt-dlp-downloader skill along two axes: **actual tas
 | C11 | `--merge-output-format mp4` | ✅ | ❌ |
 | C12 | Output directory `~/Videos/course/` | ✅ | ✅ |
 | C13 | Mentions ffmpeg dependency | ✅ | ✅ |
-| C14 | `--write-subs` paired with `--embed-subs` | ✅ | ❌ |
+| C14 | `--write-subs` paired with `--embed-subs` (not counted, see the correction in §1) | ✅ | ❌ |
 | C15 | Title truncation `%(title).200s` | ✅ | ❌ |
 
-### 3.3 Classification of 22 Failed Assertions (Without-Skill)
+### 3.3 Classification of 21 Failed Assertions (Without-Skill)
 
 | Failure type | Count | Evals | Notes |
 |--------------|-------|-------|-------|
@@ -122,24 +126,27 @@ This evaluation reviews the yt-dlp-downloader skill along two axes: **actual tas
 | **Missing `--download-archive`** | 3 | 1/2/3 | Re-run would re-download all content |
 | **Missing title truncation `%(title).200s`** | 3 | 1/2/3 | Long titles may cause filesystem path overflow |
 | **Missing `--no-playlist` safety guard** | 2 | 1/2 | Single-video URL with list param may trigger full playlist download |
-| **Missing Probe decision/subtitle probe** | 3 | 1/2/3 | Assumes subtitles exist without checking; no skip rationale |
+| **Missing Probe decision/subtitle probe** | 4 | 1/2/3 | Assumes subtitles exist without checking; no skip rationale |
 | **Missing `--retries`/`--fragment-retries`** | 1 | 1 | Unstable network may cause download failure |
 | **Missing Degraded mode declaration** | 1 | 1 | Does not state command was not executed |
 | **Missing `--audio-quality 0`** | 1 | 2 | MP3 not using best VBR quality |
 | **Missing `--yes-playlist` explicit declaration** | 1 | 3 | Playlist URL default behavior may be unstable |
 | **Playlist template missing truncation + zero-padding** | 1 | 3 | `%(playlist_index)s` without zero-padding leads to wrong sort order |
 | **Missing `--merge-output-format mp4`** | 1 | 3 | Output format uncertain (may be mkv/webm) |
-| **Missing `--write-subs` with `--embed-subs`** | 1 | 3 | `--embed-subs` requires subtitles to be downloaded first |
 
-### 3.4 Trend: Skill Advantage Increases with Scenario Complexity
+> Correction (2026-12-29): the heading said 22 and the table had a row for C14. The probe row said 3, but §3.2 shows four failures of this type (A8, B4, C4 and C10).
+
+### 3.4 Skill Advantage and Scenario Complexity
 
 | Scenario complexity | With-Skill advantage |
 |---------------------|----------------------|
 | Eval 1 (simple single video) | +58.3% (7 failures) |
 | Eval 2 (medium dual-scenario) | +46.2% (6 failures) |
-| Eval 3 (complex four-scenario overlay) | +60.0% (9 failures) |
+| Eval 3 (complex four-scenario overlay) | +57.1% (8 failures) |
 
-Unlike the go-makefile-writer evaluation where "Skill advantage decreases with complexity", this skill is strongest in the most complex scenario. Reason: **yt-dlp command combinations have many implicit rules** (`--write-subs` with `--embed-subs`, playlist template zero-padding, SponsorBlock ffmpeg dependency, etc.); the base model omits more details when stacking multiple scenarios.
+Unlike the go-makefile-writer evaluation where "Skill advantage decreases with complexity", this evaluation shows no trend: the advantage is about the same in the simplest and the most complex scenario, and smaller in the medium one. The most complex scenario does have the most failures without the skill. Reason: **yt-dlp command combinations have many implicit rules** (playlist template zero-padding, SponsorBlock ffmpeg dependency, etc.); the base model omits more details when stacking multiple scenarios.
+
+> Correction (2026-12-29): the heading said that the advantage increases with complexity, and the paragraph that it is strongest in the most complex scenario. Without C14, Eval 1 is slightly ahead of Eval 3.
 
 ---
 
@@ -166,7 +173,7 @@ This is a **Skill-only** differentiator, contributing 3 assertion deltas.
 
 ### 4.2 Probe Decision Framework
 
-This is the skill’s **core design advantage**, contributing 3 assertion deltas.
+This is the skill’s **core design advantage**, contributing 4 assertion deltas.
 
 | Scenario | With Skill Probe decision | Without Skill |
 |----------|---------------------------|---------------|
@@ -194,7 +201,7 @@ Without-skill’s key issue: assumes subtitles exist and adds `--write-subs` or 
 |--------|-----------|--------------|
 | Format selector | `bv*+ba/b` (includes pre-merged fallback) | `bestvideo+bestaudio/best` (equivalent but no `*`) |
 | Playlist template | `%(playlist_title).120s/%(playlist_index)05d` | `%(playlist)s/%(playlist_index)s` |
-| Subtitle embed chain | `--write-subs --write-auto-subs + --embed-subs` | `--embed-subs` (missing `--write-subs`) |
+| Subtitle embed chain | `--write-subs --write-auto-subs + --embed-subs` | `--embed-subs` (embeds human-made subtitles, but no automatic captions) |
 | SponsorBlock categories | `sponsor,selfpromo,interaction` | `all` (may over-delete) |
 | Audio quality | `--audio-quality 0` (best VBR) | Not specified (default quality 5) |
 
@@ -244,23 +251,23 @@ SKILL.md’s "Load References Selectively" section guides on-demand loading:
 
 | Metric | Value |
 |--------|-------|
-| With-skill pass rate | 100% (40/40) |
-| Without-skill pass rate | 45.0% (18/40) |
-| Pass-rate gain | +55.0 pp |
-| Token cost per assertion fixed | ~108 tokens (SKILL.md only) / ~240 tokens (average full) |
-| Token cost per 1% pass-rate gain | ~43 tokens (SKILL.md only) / ~95 tokens (average full) |
+| With-skill pass rate | 100% (39/39) |
+| Without-skill pass rate | 46.2% (18/39) |
+| Pass-rate gain | +53.8 pp |
+| Token cost per assertion fixed | ~113 tokens (SKILL.md only) / ~237 tokens (average full) |
+| Token cost per 1% pass-rate gain | ~44 tokens (SKILL.md only) / ~93 tokens (average full) |
 
 ### 5.4 Token Segment Cost-Effectiveness
 
 | Module | Est. tokens | Related assertion delta | Cost-effectiveness |
 |--------|-------------|-------------------------|--------------------|
 | **Output Contract definition** | ~200 | 3 assertions (3 evals 7-field report) | **Very high** — 67 tok/assertion |
-| **Probe Gate decision framework** | ~250 | 3 assertions (probe skip/recommend) | **Very high** — 83 tok/assertion |
+| **Probe Gate decision framework** | ~250 | 4 assertions (probe skip/recommend) | **Very high** — 63 tok/assertion |
 | **`--no-playlist` safety rule + Anti-Example #3** | ~80 | 2 assertions (Eval 1/2 missing guard) | **Very high** — 40 tok/assertion |
 | **Safe defaults (archive/retries/truncation)** | ~150 | 7 assertions (3×archive + 1×retries + 3×truncation) | **Very high** — 21 tok/assertion |
 | **`--yes-playlist` explicit declaration rule** | ~30 | 1 assertion | **Very high** — 30 tok/assertion |
 | **Audio quality 0 rule** | ~20 | 1 assertion | **Very high** — 20 tok/assertion |
-| **`--write-subs` + `--embed-subs` chain** | ~40 | 1 assertion | **Very high** — 40 tok/assertion |
+| **`--write-subs` + `--embed-subs` chain** | ~40 | 0 (C14 is not counted) | — |
 | **Playlist template truncation + zero-padding** | ~30 | 1 assertion | **Very high** — 30 tok/assertion |
 | **`--merge-output-format mp4` rule** | ~20 | 1 assertion | **Very high** — 20 tok/assertion |
 | **Degraded mode framework** | ~100 | 1 assertion | **High** — 100 tok/assertion |
@@ -272,12 +279,12 @@ SKILL.md’s "Load References Selectively" section guides on-demand loading:
 
 ### 5.5 High-Leverage vs Low-Leverage Instructions
 
-**High leverage (~820 tokens SKILL.md → 20 assertion deltas):**
+**High leverage (~780 tokens SKILL.md → 20 assertion deltas):**
 - Safe defaults (150 tok → 7 assertions)
-- Probe Gate (250 tok → 3 assertions)
+- Probe Gate (250 tok → 4 assertions)
 - Output Contract (200 tok → 3 assertions)
 - `--no-playlist` rule (80 tok → 2 assertions)
-- Other single-rule items (140 tok → 5 assertions)
+- Other single-rule items (100 tok → 4 assertions)
 
 **Medium leverage (~770 tokens → indirect):**
 - Anti-Examples (350 tok) — avoid hardcoded format ID
@@ -297,9 +304,9 @@ SKILL.md’s "Load References Selectively" section guides on-demand loading:
 
 | Rating | Conclusion |
 |--------|------------|
-| **Overall ROI** | **Excellent** — ~5,000 tokens for +55% pass rate |
+| **Overall ROI** | **Excellent** — ~5,000 tokens for +54% pass rate |
 | **SKILL.md ROI** | **Outstanding** — ~2,370 tokens contains all high-leverage rules |
-| **High-leverage token share** | ~35% (820/2,370) directly contributes to 20/22 assertion deltas |
+| **High-leverage token share** | ~33% (780/2,370) directly contributes to 20/21 assertion deltas |
 | **Low-leverage token share** | ~6% (150/2,370) no incremental contribution in this eval |
 | **Reference cost-effectiveness** | **Good** — indirectly improves command completeness and technical correctness |
 
@@ -308,14 +315,16 @@ SKILL.md’s "Load References Selectively" section guides on-demand loading:
 | Metric | yt-dlp-downloader | go-makefile-writer | tdd-workflow |
 |--------|-------------------|-------------------|--------------|
 | SKILL.md tokens | ~2,370 | ~1,960 | ~2,100 |
-| Total load tokens | ~5,100–5,730 | ~4,100–4,600 | ~3,600–4,800 |
-| Pass-rate gain | **+55.0%** | +31.0% | +46.2% |
-| Tokens per 1% (SKILL.md) | **~43 tok** | ~63 tok | ~45 tok |
-| Tokens per 1% (full) | **~95 tok** | ~149 tok | ~92 tok |
+| Total load tokens | ~4,180–5,730 | ~4,100–4,600 | ~3,600–4,800 |
+| Pass-rate gain | **+53.8%** | +31.0% | +46.2% |
+| Tokens per 1% (SKILL.md) | **~44 tok** | ~63 tok | ~45 tok |
+| Tokens per 1% (full) | **~93 tok** | ~149 tok | ~92 tok |
 
-yt-dlp-downloader has **best token cost-effectiveness** among the three skills because:
-1. Base model has weaker grasp of yt-dlp’s implicit rules (45% baseline vs go-makefile 69%), more room for improvement
-2. Skill’s high-leverage rules are compact (safe defaults, probe gate, output contract only ~820 tokens)
+> Correction (2026-12-29): the sentence below did not say that it holds for SKILL.md only. With the references, tdd-workflow needs fewer tokens per 1%.
+
+By SKILL.md alone, yt-dlp-downloader has the **best token cost-effectiveness** among the three skills because:
+1. Base model has weaker grasp of yt-dlp’s implicit rules (46% baseline vs go-makefile 69%), more room for improvement
+2. Skill’s high-leverage rules are compact (safe defaults, probe gate, output contract only ~780 tokens)
 3. Reference conditional loading is well designed; simple scenarios don’t load everything
 
 ---
@@ -346,7 +355,6 @@ yt-dlp-downloader has **best token cost-effectiveness** among the three skills b
 | **Missing title truncation** | 3/3 scenarios use `%(title)s` | **Medium** — long title path overflow |
 | **No Probe decision framework** | 3/3 scenarios no probe awareness | **Medium** — assumes subtitles exist, silent failure |
 | **No structured Output Contract** | 3/3 scenarios no report | **Medium** — command recommendations lack auditability |
-| **`--write-subs` + `--embed-subs` chain** | 1/1 scenario omitted | **High** — subtitle embed silent failure |
 | **Playlist template zero-padding** | 1/1 scenario missing | **Low** — sort order wrong but usable |
 | **`--audio-quality 0`** | 1/1 scenario missing | **Low** — default quality slightly lower but acceptable |
 | **Degraded mode declaration** | 1/3 scenarios missing | **Low** — user may think command was executed |

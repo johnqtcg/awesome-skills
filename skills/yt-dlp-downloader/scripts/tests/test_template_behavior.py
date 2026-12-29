@@ -55,6 +55,7 @@ def stream(fid, w, h, vcodec, acodec, name, ext, protocol="file"):
 
 
 VP9_1080 = stream("vp9", 1920, 1080, "vp9", "none", "vp9.webm", "webm")
+AVC_1080 = stream("avc1080", 1920, 1080, "avc1.640028", "none", "avc.mp4", "mp4")
 AVC_720 = stream("avc", 1280, 720, "avc1.4d401f", "none", "avc.mp4", "mp4")
 OPUS = stream("opus", None, None, "none", "opus", "opus.webm", "webm")
 AAC = stream("aac", None, None, "none", "mp4a.40.2", "aac.m4a", "m4a")
@@ -92,7 +93,7 @@ class BehaviorCase(unittest.TestCase):
         self.out = Path(tmp.name) / "out"
         self.info_dir = Path(tmp.name)
 
-    def info(self, *formats, title="T", vid="abc", subtitles=False) -> Path:
+    def info(self, *formats, title="T", vid="abc", subtitles=False, captions=False) -> Path:
         data = {"id": vid, "title": title, "_type": "video", "extractor": "demo",
                 "extractor_key": "Demo", "webpage_url": f"http://example.invalid/{vid}",
                 "formats": []}
@@ -100,8 +101,11 @@ class BehaviorCase(unittest.TestCase):
             fmt = dict(fmt)
             fmt["url"] = (self.media / fmt.pop("file")).as_uri()
             data["formats"].append(fmt)
+        english = {"en": [{"url": (self.media / "en.vtt").as_uri(), "ext": "vtt"}]}
         if subtitles:
-            data["subtitles"] = {"en": [{"url": (self.media / "en.vtt").as_uri(), "ext": "vtt"}]}
+            data["subtitles"] = english
+        if captions:
+            data["automatic_captions"] = english
         path = self.info_dir / f"{vid}.json"
         path.write_text(json.dumps(data), encoding="utf-8")
         return path
@@ -131,6 +135,11 @@ class BehaviorCase(unittest.TestCase):
     def files(self) -> set:
         return {p.name for p in self.out.rglob("*") if p.is_file()}
 
+    def streams(self, name: str) -> str:
+        """What ffmpeg says about a finished file."""
+        return subprocess.run(["ffmpeg", "-i", str(self.out / name)],
+                              capture_output=True, text=True, timeout=30).stderr
+
 
 class RepeatRequestTests(BehaviorCase):
     """A second request for the same video must produce what was asked for."""
@@ -153,6 +162,13 @@ class RepeatRequestTests(BehaviorCase):
         self.download(template("1b) "), self.video)
         self.assertEqual({"T [abc].mp4", "T [abc] h264.mp4"}, self.files())
 
+    def test_h264_within_the_cap_after_the_plain_capped_request(self):
+        video = self.info(VP9_1080, AVC_1080, OPUS, AAC)
+        self.download(template("2) ", "height<=1080"), video)
+        self.download(template("2) ", "vcodec:h264"), video)
+        self.assertEqual({"T [abc].mp4", "T [abc] 1080p.mp4", "T [abc] 1080p h264.mp4"}, self.files())
+        self.assertIn("Video: h264", self.streams("T [abc] 1080p h264.mp4"))
+
     def test_lower_resolution_after_the_best_one(self):
         self.download(template("2) ", "height<=1080").replace("1080", "720"), self.video)
         self.assertEqual({"T [abc].mp4", "T [abc] 720p.mp4"}, self.files())
@@ -169,9 +185,122 @@ class RepeatRequestTests(BehaviorCase):
     def test_subtitles_are_added_to_the_existing_video(self):
         self.download(template("5) ", "--embed-subs"),
                       self.info(VP9_1080, OPUS, subtitles=True))
-        probe = subprocess.run(["ffmpeg", "-i", str(self.out / "T [abc].mp4")],
-                               capture_output=True, text=True, timeout=30)
-        self.assertIn("Subtitle:", probe.stderr)
+        self.assertIn("Subtitle:", self.streams("T [abc].mp4"))
+
+
+class EmbeddedSubtitleTests(BehaviorCase):
+    """SKILL.md safety rule 8 used to say that `--embed-subs` alone downloads nothing."""
+
+    def test_the_template_leaves_one_file_with_the_subtitles_inside(self):
+        self.download(template("5) ", "--embed-subs"),
+                      self.info(VP9_1080, OPUS, subtitles=True))
+        self.assertEqual({"T [abc].mp4"}, self.files())
+        self.assertIn("Subtitle:", self.streams("T [abc].mp4"))
+
+    def test_automatic_captions_need_their_own_flag(self):
+        info = self.info(VP9_1080, OPUS, captions=True)
+        command = template("5) ", "--embed-subs")
+        self.assertIn("There are no subtitles for the requested languages",
+                      self.download(command, info))
+        self.assertNotIn("Subtitle:", self.streams("T [abc].mp4"))
+        code, text = self.run_doc(command, info, "--write-auto-subs")
+        self.assertEqual(0, code, text)
+        self.assertIn("Subtitle:", self.streams("T [abc].mp4"))
+
+    def embedded(self, languages: str, *extra: str) -> list:
+        """The text of each subtitle track after a request on a video that has human-made
+        subtitles in en and zh-Hans and automatic captions in en and fr."""
+        info = self.info(VP9_1080, OPUS)
+        data = json.loads(info.read_text(encoding="utf-8"))
+        for kind, langs in (("subtitles", ("en", "zh-Hans")), ("automatic_captions", ("en", "fr"))):
+            data[kind] = {}
+            for lang in langs:
+                vtt = self.media / f"{kind}.{lang}.vtt"
+                vtt.write_text(f"WEBVTT\n\n00:00.000 --> 00:01.000\n{kind} {lang}\n", encoding="utf-8")
+                data[kind][lang] = [{"url": vtt.as_uri(), "ext": "vtt"}]
+        info.write_text(json.dumps(data), encoding="utf-8")
+        command = template("5) ", "--embed-subs").replace("en,zh-Hans", languages)
+        code, text = self.run_doc(command, info, *extra)
+        self.assertEqual(0, code, text)
+        found = []
+        for index in range(self.streams("T [abc].mp4").count("Subtitle:")):
+            srt = subprocess.run(["ffmpeg", "-v", "error", "-i", str(self.out / "T [abc].mp4"),
+                                  "-map", f"0:s:{index}", "-f", "srt", "-"],
+                                 capture_output=True, text=True, timeout=30).stdout
+            found.append(srt.split("\n")[2])
+        return sorted(found)
+
+    def test_human_made_subtitles_need_both_flags_beside_automatic_ones(self):
+        self.assertEqual(["automatic_captions en", "automatic_captions fr"],
+                         self.embedded("en,fr", "--write-auto-subs"))
+        self.assertEqual(["automatic_captions fr", "subtitles en"],
+                         self.embedded("en,fr", "--write-auto-subs", "--write-subs"))
+        for text in ((SKILL_ROOT / "SKILL.md").read_text(encoding="utf-8"),
+                     (REFERENCES / "scenario-templates.md").read_text(encoding="utf-8")):
+            self.assertRegex(text, r"yt-dlp takes automatic captions for (?:every|all)")
+
+    def test_a_later_request_replaces_the_embedded_languages(self):
+        self.assertEqual(["subtitles en"], self.embedded("en"))
+        self.assertEqual(["subtitles zh-Hans"], self.embedded("zh-Hans"))
+        self.assertEqual(["subtitles en", "subtitles zh-Hans"], self.embedded("en,zh-Hans"))
+
+
+class MissingFfmpegTests(BehaviorCase):
+    """Why SKILL.md § Execution Mode Gate says Blocked: the exit code shows nothing."""
+
+    def without_ffmpeg(self, command: str, info: Path) -> None:
+        code, text = self.run_doc(command, info, "--ffmpeg-location", str(self.out / "missing"))
+        self.assertIn("Continuing without ffmpeg", text)
+        self.assertEqual(0, code, text)
+
+    def test_the_default_command_exits_0_with_two_separate_files(self):
+        self.without_ffmpeg(template("1) "), self.info(VP9_1080, OPUS))
+        self.assertEqual(2, len(self.files()), self.files())
+        self.assertNotIn("T [abc].mp4", self.files())
+
+    def test_a_format_with_video_and_audio_needs_no_ffmpeg(self):
+        command = template("1) ").replace("bv*+ba/b", "b")
+        self.without_ffmpeg(command, self.info(VP9_1080, OPUS, muxed("only", 640, 360)))
+        self.assertEqual({"T [abc].mp4"}, self.files())
+
+
+class LoggingTests(BehaviorCase):
+    """The logging commands in SKILL.md § Defaults, run while `<dir>` does not exist yet."""
+
+    def setUp(self):
+        super().setUp()
+        text = (SKILL_ROOT / "SKILL.md").read_text(encoding="utf-8")
+        self.defaults = text.split("\n## Defaults\n", 1)[1].split("\n## ", 1)[0]
+
+    def run_recipe(self, recipe: str, info: Path):
+        """Run a whole code block; the default template stands in for `yt-dlp ...`."""
+        command = template("1) ").replace(
+            '"<url>"', f'--ignore-config --enable-file-urls --load-info-json "{info}"')
+        script = recipe.replace("yt-dlp ...", command).replace("<dir>", str(self.out))
+        shell = "bash" if "pipefail" in recipe else "sh"
+        return subprocess.run([shell, "-c", script], capture_output=True, text=True, timeout=60)
+
+    def test_every_recipe_writes_the_log_and_keeps_the_exit_code(self):
+        recipes = [b for b in ec.iter_command_blocks(self.defaults) if "yt-dlp.log" in b]
+        self.assertTrue(recipes, "no logging recipe in § Defaults")
+        for recipe in recipes:
+            with self.subTest(recipe=recipe):
+                shutil.rmtree(self.out, ignore_errors=True)
+                proc = self.run_recipe(recipe, self.info(VP9_1080, OPUS))
+                self.assertEqual(0, proc.returncode, proc.stdout + proc.stderr)
+                self.assertEqual({"T [abc].mp4", "yt-dlp.log"}, self.files())
+                log = self.out / "yt-dlp.log"
+                self.assertIn("[Merger]", log.read_text(encoding="utf-8"))
+                failing = self.info(VP8, OPUS, vid="other")  # MP4 cannot hold VP8
+                self.assertNotEqual(0, self.run_recipe(recipe, failing).returncode)
+                self.assertIn("ERROR:", log.read_text(encoding="utf-8"))
+
+    def test_the_recorded_path_is_the_finished_file(self):
+        [sink] = re.findall(r'--print-to-file "[^"]+" "<dir>/[^"]+"', self.defaults)
+        self.download(template("1) ").replace('"<url>"', f'{sink} "<url>"'),
+                      self.info(VP9_1080, OPUS))
+        recorded = (self.out / "yt-dlp.log").read_text(encoding="utf-8").splitlines()
+        self.assertEqual([str(self.out / "T [abc].mp4")], recorded)
 
 
 class MuxedOnlySiteTests(BehaviorCase):

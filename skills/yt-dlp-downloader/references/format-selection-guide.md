@@ -101,7 +101,7 @@ The `-S` flag provides a more intuitive alternative to complex `-f` expressions:
 # WRONG — `-S res:1080` is not a cap; a 1440p-only video downloads at 1440p
 -f "bv*+ba/b" -S "res:1080,vcodec:h264"
 
-# RIGHT — the cap lives in -f; -S only orders what survives it
+# RIGHT — the cap lives in `-f`; `-S` only orders what survives it
 -f "bv*[height<=1080]+ba/b[height<=1080]" -S "vcodec:h264"
 ```
 

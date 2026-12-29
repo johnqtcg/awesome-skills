@@ -1,10 +1,11 @@
 {
   "template_section": "5) Download With Embedded Subtitles",
   "required_flags": [
-    "--write-subs",
     "--embed-subs",
     "--sub-langs"
   ],
-  "forbidden_flags": [],
+  "forbidden_flags": [
+    "--write-subs"
+  ],
   "scenario": "Downloading with embedded subtitles"
 }

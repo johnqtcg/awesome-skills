@@ -5,7 +5,8 @@
     "-S",
     "--merge-output-format",
     "[%(id)s] %(height)sp.",
-    "[%(id)s] %(width)sp."
+    "[%(id)s] %(width)sp.",
+    "[%(id)s] %(height)sp h264."
   ],
   "forbidden_flags": [
     "--yes-playlist"

@@ -13,7 +13,7 @@ and checks three things about the command found there:
    argument, argument value and `-f` expression is validated by the binary),
 2. it contains the flags the scenario requires,
 3. it contains none of the flags the scenario forbids, and it satisfies the
-   skill's pairing invariants (`--embed-subs` needs `--write-subs`, …).
+   skill's pairing invariants (`--embed-subs` needs `--sub-langs`, …).
 """
 
 from __future__ import annotations
@@ -21,6 +21,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shlex
 import shutil
 import sys
 import tempfile
@@ -105,14 +106,18 @@ class TestScenarioCommands(unittest.TestCase):
                 self.assertRegex(joined, pattern, f"[{name}] format selector mismatch")
 
     def test_pairing_invariants(self):
-        """Skill safety rule 8: `--embed-subs` alone downloads nothing."""
+        """`--embed-subs` downloads the subtitles itself, but it needs the language.
+
+        Without `--sub-langs`, yt-dlp embeds English or, if there is none, whichever
+        language comes first. test_template_behavior.py runs the download itself.
+        """
         for name, fixture in self.fixtures.items():
             with self.subTest(fixture=name):
                 joined = "\n".join(self.scenario_commands(fixture))
                 if "--embed-subs" in joined:
-                    self.assertTrue(
-                        "--write-subs" in joined or "--write-auto-subs" in joined,
-                        f"[{name}] --embed-subs without --write-subs downloads no subtitles",
+                    self.assertIn(
+                        "--sub-langs", joined,
+                        f"[{name}] --embed-subs without --sub-langs leaves the language to chance",
                     )
                 if "--merge-output-format" in joined:
                     self.assertRegex(
@@ -135,6 +140,79 @@ class TestArchiveIsForPlaylistsOnly(unittest.TestCase):
         for source, command in downloads:
             with self.subTest(source=source, command=command):
                 self.assertEqual("--yes-playlist" in command, "--download-archive" in command)
+
+
+class TestEveryDownloadCommandFollowsTheDefaults(unittest.TestCase):
+    """SKILL.md § Defaults holds for every command that a reader can copy.
+
+    One template lacked all four default flags, one lacked the version in its file
+    name, and the short recovery commands had neither a file name nor
+    `--no-playlist`. A command that is not complete has to show it with `...`.
+    """
+
+    PROBES = {"-F", "--list-subs", "--simulate", "--flat-playlist",
+              "--version", "-v", "-U", "--update-to"}
+
+    # Selectors that fetch the default best quality. Any other one, and any `-S`,
+    # makes another version of the file.
+    SAME_VERSION = {"bv*+ba/b", "bv[protocol^=m3u8]+ba[protocol^=m3u8]/b[protocol^=m3u8]"}
+    VERSION_LABELS = (
+        (r"\[height<=", "%(height)sp"),
+        (r"\[width<=", "%(width)sp"),
+        (r"vcodec(\^=avc1|:h264)", "h264"),
+        (r" -x | --preset-alias mp3 ", "audio"),
+        (r" --sponsorblock-remove ", "no-sponsors"),
+    )
+
+    def downloads(self):
+        found = []
+        for source, command in ec.extract_commands():
+            tokens = shlex.split(command)
+            if "..." not in tokens and not self.PROBES & set(tokens):
+                found.append((source, command, tokens))
+        self.assertGreater(len(found), 15, "most download commands are no longer checked")
+        return found
+
+    def test_every_default_flag_is_present(self):
+        text = (SKILL_ROOT / "SKILL.md").read_text(encoding="utf-8")
+        block = next(ec.iter_command_blocks(text.split("\n## Defaults\n", 1)[1]))
+        defaults = [token for token in shlex.split(block) if token.startswith("-")]
+        self.assertGreaterEqual(len(defaults), 5, "the list in § Defaults was not found")
+        for source, command, tokens in self.downloads():
+            with self.subTest(source=source, command=command):
+                self.assertEqual([], [flag for flag in defaults if flag not in tokens])
+                self.assertTrue({"--no-playlist", "--yes-playlist"} & set(tokens))
+
+    def test_the_file_name_says_which_version_it_is(self):
+        for source, command, tokens in self.downloads():
+            if "-o" not in tokens:
+                continue  # reported by the test above
+            with self.subTest(source=source, command=command):
+                wanted = " ".join(label for pattern, label in self.VERSION_LABELS
+                                  if re.search(pattern, command))
+                name = tokens[tokens.index("-o") + 1]
+                self.assertTrue(name.endswith(f"[%(id)s] {wanted}".rstrip() + ".%(ext)s"),
+                                f"expected {wanted or 'no label'!r} after the ID: {name}")
+                selector = tokens[tokens.index("-f") + 1] if "-f" in tokens else "bv*+ba/b"
+                if selector not in self.SAME_VERSION or "-S" in tokens:
+                    self.assertTrue(wanted, "another version without a label for it in VERSION_LABELS")
+
+
+class TestGeoRestrictionsAreNotWorkedAround(unittest.TestCase):
+    """SKILL.md § Auth Safety Gate forbids it without exception.
+
+    The recovery guide used to offer a proxy to users with "legal access".
+    """
+
+    def test_no_command_changes_the_apparent_location(self):
+        for source, command in ec.extract_commands():
+            with self.subTest(source=source, command=command):
+                self.assertNotRegex(command, r"--(proxy|geo-verification-proxy|xff)\b")
+
+    def test_the_recovery_section_offers_no_command(self):
+        text = (SKILL_ROOT / "references" / "safety-and-recovery.md").read_text(encoding="utf-8")
+        [body] = re.findall(r"(?ms)^### Geo-restricted content.*?\n(.*?)(?=^##)", text)
+        self.assertEqual([], list(ec.iter_command_blocks(body)))
 
 
 @unittest.skipUnless(shutil.which("yt-dlp"), "yt-dlp not installed")

@@ -222,6 +222,17 @@ class PresetAliasTests(unittest.TestCase):
                     self.fail(f"{name}: reinstated equivalence claim: {line.strip()}")
 
 
+@unittest.skipUnless(shutil.which("yt-dlp"), "yt-dlp not installed")
+class JsRuntimeOrderTests(unittest.TestCase):
+    def test_documented_order_matches_the_binary(self) -> None:
+        listed = re.search(r"from highest to lowest\): ([\w, ]+)", " ".join(yt_dlp_help().split()))
+        if not listed:
+            self.skipTest("this yt-dlp build does not list its JavaScript runtimes")
+        text = (SKILL_DIR / "SKILL.md").read_text(encoding="utf-8")
+        documented = re.search(r"\*\*(deno[\w\s>]+)\*\*", text).group(1)
+        self.assertEqual(listed.group(1).split(", "), re.split(r"\s*>\s*", documented))
+
+
 class CorruptionGuardTests(unittest.TestCase):
     def test_global_replace_artifact_absent(self) -> None:
         """Lock the output→outputexample sed accident out of this skill."""

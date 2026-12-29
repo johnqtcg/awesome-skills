@@ -179,6 +179,11 @@ class TestVolatileFactsAreSourced(unittest.TestCase):
         self.assertRegex(text, r"deno\s*>\s*node\s*>\s*quickjs\s*>\s*bun")
         self.assertIn("--no-js-runtimes", text)
 
+    def test_runtime_table_follows_the_priority_order(self):
+        """The table gave quickjs the lowest priority, against the sentence above it."""
+        rows = re.findall(r"(?m)^\|\s*(deno|node|quickjs|bun)\s*\|", _read(SKILL_MD))
+        self.assertEqual(["deno", "node", "quickjs", "bun"], rows)
+
 
 class TestInstallAndUpdateAdvice(unittest.TestCase):
     """`yt-dlp -U` is refused by pip and Homebrew installs, and a separately
@@ -244,6 +249,16 @@ class TestFormatSortIsNotAFilter(unittest.TestCase):
                     self.assertNotRegex(line, r"\bfor hard filter \+ soft sort")
                     if re.search(r"(?i)\bmax(imum)? \d+p|res:\d+.*\b(max|cap|limit|up to)\b", line):
                         self.assertRegex(line, r"(?i)\bnot\b|cannot")
+
+    def test_every_passage_with_a_sorted_resolution_says_it_is_no_limit(self):
+        """The check above knows only a few wrong phrases. In any other words, too,
+        a reader takes `-S "res:1080"` for a cap unless the passage says otherwise."""
+        for path in [SKILL_MD, *sorted((SKILL_DIR / "references").glob("*.md"))]:
+            for passage in re.split(r"\n\s*\n|\n(?=\|)", _read(path)):
+                if re.search(r"\b(res|height|width):\d", passage):
+                    with self.subTest(file=path.name, passage=passage):
+                        self.assertRegex(
+                            passage, r"(?i)\bnot a (limit|cap)\b|\bpreference\b|\bstill downloads\b")
 
     def test_sort_is_described_as_preference_only(self):
         self.assertRegex(self.text, r"never a filter|only a preference|preference\*\*, never")
@@ -335,6 +350,17 @@ class TestHonestDegradation(unittest.TestCase):
     def test_three_levels(self):
         for level in ["Full", "Degraded", "Blocked"]:
             self.assertIn(f"**{level}**", self.text)
+
+    def test_both_mode_tables_say_what_a_missing_tool_means(self):
+        """The gate asked only for yt-dlp and this section for ffmpeg as well, and
+        neither gave a mode for a missing ffmpeg."""
+        for heading in ("### 6) Execution Mode Gate", "## Honest Degradation"):
+            section = self.text.split(heading, 1)[1].split("\n#", 1)[0]
+            for mode in ("Full", "Blocked"):
+                rows = [r for r in section.splitlines() if r.startswith("|") and f"**{mode}**" in r]
+                for tool in ("yt-dlp", "ffmpeg"):
+                    with self.subTest(section=heading, mode=mode, tool=tool):
+                        self.assertIn(tool, " ".join(rows))
 
 
 class TestSafetyRules(unittest.TestCase):

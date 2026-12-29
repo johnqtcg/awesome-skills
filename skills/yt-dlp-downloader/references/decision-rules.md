@@ -64,11 +64,15 @@ Use `--list-subs` before finalizing subtitle flags when availability is unknown.
 - the user wants a single self-contained media file
 - the container supports it (mp4, mkv)
 
+`--embed-subs` downloads the subtitles itself and leaves no separate file.
+
 **Keep subtitles separate** (`--write-subs` without `--embed-subs`) when:
 - editing or external subtitle workflows are likely
 - the container or player compatibility is uncertain
 
-**Auto-generated subtitles**: Use `--write-auto-subs` when the user wants YouTube's auto-generated captions. Note these are lower quality than human-created subtitles.
+Use both flags when the user wants the subtitles in the video and as files.
+
+**Auto-generated subtitles**: Use `--write-auto-subs` when the user wants YouTube's auto-generated captions. Note these are lower quality than human-created subtitles. Without this flag, `--embed-subs` ignores them. With it, yt-dlp takes only automatic captions, even where human-made subtitles exist; add `--write-subs` as well to prefer the human-made ones and use automatic captions only for the languages that lack them.
 
 ## 6) Audio Extraction
 

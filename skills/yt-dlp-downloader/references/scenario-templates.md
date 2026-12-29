@@ -93,9 +93,13 @@ yt-dlp --no-playlist \
   --merge-output-format mp4 \
   --continue --no-overwrites \
   --retries 10 --fragment-retries 10 \
-  -o "<dir>/%(title).180B [%(id)s] %(height)sp.%(ext)s" \
+  -o "<dir>/%(title).180B [%(id)s] %(height)sp h264.%(ext)s" \
   "<url>"
 ```
+
+Use this only when the probe lists H.264 (`avc1`) within the cap, at a height the user
+accepts: the codec ranks above the resolution. With no H.264 at all, yt-dlp picks another
+codec and `h264` in the file name would be wrong.
 
 ## 3) Playlist Download
 
@@ -152,17 +156,27 @@ and the metadata/thumbnail flags are not part of it and must still be appended.
 
 Probe subtitle availability first with `yt-dlp --list-subs "<url>"`. The plain file
 name is intentional: if the video is already there, yt-dlp keeps it and embeds the
-subtitles into it.
+subtitles into it. They replace the subtitles that were inside, so when the user later
+asks for one more language, list all the languages they want.
 
 ```bash
 yt-dlp --no-playlist \
   -f "bv*+ba/b" --merge-output-format mp4 \
-  --write-subs --sub-langs "en,zh-Hans" --sub-format "vtt" --embed-subs \
+  --embed-subs --sub-langs "en,zh-Hans" --sub-format "vtt" \
   --continue --no-overwrites \
   --retries 10 --fragment-retries 10 \
   -o "<dir>/%(title).180B [%(id)s].%(ext)s" \
   "<url>"
 ```
+
+The result is one file with the subtitles inside. Then compare the probe with the request
+(`decision-rules.md § 5`):
+
+- Every requested language has only automatic captions: add `--write-auto-subs`.
+- Some have human-made subtitles, others only automatic captions: add `--write-auto-subs`
+  and `--write-subs`. Without `--write-subs`, yt-dlp takes automatic captions for all of
+  them.
+- The user also wants the subtitle files: add `--write-subs`.
 
 ## 6) Authenticated Download
 
@@ -182,8 +196,12 @@ Or use a cookie file the user already has:
 
 ```bash
 yt-dlp --cookies "/path/to/cookies.txt" \
-  --no-playlist -f "bv*+ba/b" --merge-output-format mp4 \
-  -o "<dir>/%(title).180B [%(id)s].%(ext)s" "<url>"
+  --no-playlist \
+  -f "bv*+ba/b" --merge-output-format mp4 \
+  --continue --no-overwrites \
+  --retries 10 --fragment-retries 10 \
+  -o "<dir>/%(title).180B [%(id)s].%(ext)s" \
+  "<url>"
 ```
 
 ## 7) Live Stream Download
@@ -254,7 +272,7 @@ yt-dlp --flat-playlist --print "%(playlist_index)s %(title)s" "<url>"
 --mtime                           # Set file modification time from the server's Last-modified header
 --sleep-requests 1                # Delay between requests (rate limit avoidance)
 --limit-rate 2M                   # Bandwidth cap
---proxy "http://host:port"        # HTTP/HTTPS/SOCKS proxy
+--proxy "http://host:port"        # HTTP/HTTPS/SOCKS proxy the user's network requires (not for geo-restrictions)
 --impersonate chrome              # Browser TLS fingerprint impersonation
 --split-chapters                  # Split video by chapters into separate files
 --embed-chapters                  # Embed chapter markers in the container

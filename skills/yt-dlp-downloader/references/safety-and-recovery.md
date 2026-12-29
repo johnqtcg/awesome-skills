@@ -25,8 +25,8 @@ Use this file for auth handling, output-path safety, error recovery, and version
 Add shell logging when troubleshooting or running batches:
 
 ```bash
-2>&1 | tee "<dir>/yt-dlp.log"   # requires `set -o pipefail` first, or the
-                                #  shell reports tee's status, not yt-dlp's
+2>&1 | tee "<dir>/yt-dlp.log"   # requires `mkdir -p "<dir>"` and `set -o pipefail`
+                                #  first; SKILL.md, Defaults, says why
 ```
 
 Use logs when:
@@ -37,6 +37,9 @@ Use logs when:
 
 ## 4) Recovery Patterns
 
+In the short commands below, `...` stands for the rest of the command that failed. Keep its
+`-f`, `-o`, `--no-playlist` and defaults: without them yt-dlp starts a different download.
+
 ### `HTTP Error 403` — Forbidden
 
 **On YouTube, check the warnings above the 403 first.** If the output contains
@@ -45,23 +48,24 @@ Use logs when:
 challenge, not auth. Cookies and rate limits will not help; go to
 "YouTube JavaScript challenge failures" below.
 
-Otherwise the likely causes are auth, geo-restriction, or bot detection:
+Otherwise the likely causes are geo-restriction (see "Geo-restricted content" below), auth,
+or bot detection. For the last two:
 
 ```bash
 # Try with cookies
-yt-dlp --cookies-from-browser chrome "<url>"
+yt-dlp ... --cookies-from-browser chrome "<url>"
 
 # Try with browser impersonation (requires curl_cffi)
-yt-dlp --impersonate chrome "<url>"
+yt-dlp ... --impersonate chrome "<url>"
 
 # Try with rate limiting
-yt-dlp --sleep-requests 1 --limit-rate 2M "<url>"
+yt-dlp ... --sleep-requests 1 --limit-rate 2M "<url>"
 ```
 
 ### `HTTP Error 429` — Rate Limited
 
 ```bash
-yt-dlp --sleep-requests 2 --limit-rate 1M --retries 20 "<url>"
+yt-dlp ... --sleep-requests 2 --limit-rate 1M --retries 20 "<url>"
 ```
 
 ### `Requested format is not available`
@@ -139,7 +143,10 @@ session: use `--cookies-from-browser` for content the user is allowed to access.
 ### Frequent timeout / connection reset
 
 ```bash
-yt-dlp --retries 20 --fragment-retries 20 --concurrent-fragments 1 "<url>"
+yt-dlp ... --retries 20 --fragment-retries 20 --concurrent-fragments 1 "<url>"
+
+# If the site has problems with IPv6
+yt-dlp ... --force-ipv4 "<url>"
 ```
 
 ### YouTube throttling mid-download (stalls or repeated connection resets near end of large video)
@@ -172,15 +179,16 @@ Key flags:
 
 **Verified**: resolved a 2.89 GiB YouTube video stalled at 96% (format f401 + f251).
 
-### Geo-restricted content (user has legal access)
+### Geo-restricted content
 
-```bash
-# Use a proxy
-yt-dlp --proxy "socks5://host:port" "<url>"
+**Symptom**: the error says that the video is not available from your location or country, and
+yt-dlp adds the advice to use a VPN or `--proxy`. **Do not pass that advice on**, even if the
+user has access to the content elsewhere: this skill never helps to get around a geographic
+restriction (`SKILL.md`, Auth Safety Gate).
 
-# Force IPv4 (some sites have IPv6 issues)
-yt-dlp --force-ipv4 "<url>"
-```
+Report the restriction, with the countries if the message names them, and stop. As the next
+step, offer to look for a source that is officially available where the user is, such as the
+publisher's own site or a local streaming service.
 
 ### Large playlist interrupted
 
