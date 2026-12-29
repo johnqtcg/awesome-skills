@@ -19,10 +19,11 @@ SKILL_DIR = Path(__file__).resolve().parents[2]
 SCRIPT = SKILL_DIR / "scripts" / "discover_e2e_needs.sh"
 
 
-def run_script(root: Path) -> subprocess.CompletedProcess:
-    # Scrub inherited E2E_* so a developer's own shell cannot flip a verdict and
-    # make these tests pass or fail for reasons unrelated to the fixture.
-    env = {k: v for k, v in os.environ.items() if not k.startswith("E2E_")}
+def run_script(root: Path, **extra_env: str) -> subprocess.CompletedProcess:
+    # Scrub inherited E2E_* and CYPRESS_* so a developer's own shell cannot flip a verdict
+    # and make these tests pass or fail for reasons unrelated to the fixture.
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("E2E_", "CYPRESS_"))}
+    env.update(extra_env)
     return subprocess.run(
         ["bash", str(SCRIPT), str(root)],
         capture_output=True,
@@ -51,8 +52,8 @@ class DiscoverScriptTestCase(unittest.TestCase):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(content)
 
-    def report(self) -> dict:
-        proc = run_script(self.tmp)
+    def report(self, root: str = ".", **extra_env: str) -> dict:
+        proc = run_script(self.tmp / root, **extra_env)
         self.assertEqual(
             0, proc.returncode, f"scan aborted (rc={proc.returncode}): {proc.stderr}"
         )
@@ -404,6 +405,153 @@ class TestEnvStateDrivesVerdict(DiscoverScriptTestCase):
         fields = self.report()
         self.assertEqual("ready", fields["readiness"])
         self.assertEqual("none", fields["unknowns"])
+
+
+class TestBaseUrlOfOtherRunners(DiscoverScriptTestCase):
+    """Only Playwright's config was searched for a base URL, so a Cypress repository
+    with `baseUrl` in its own config was reported `blocked: no_base_url`."""
+
+    PKG = '{"devDependencies":{"cypress":"13.0.0"}}'
+    JS_CONFIG = "export default {{ e2e: {{ {setting} }} }}\n"
+
+    def test_base_url_in_any_cypress_config_is_an_unknown_to_confirm(self) -> None:
+        js = self.JS_CONFIG.format(setting="baseUrl: 'http://localhost:4200'")
+        for name, content in {
+            "cypress.config.ts": js,
+            "cypress.config.js": js,
+            "cypress.config.mjs": js,
+            "cypress.config.cjs": js,
+            "cypress.config.mts": js,
+            "cypress.config.cts": js,
+            "cypress.json": '{ "baseUrl": "http://localhost:4200" }\n',
+        }.items():
+            with self.subTest(config=name):
+                self.write(f"{name}.repo/package.json", self.PKG)
+                self.write(f"{name}.repo/{name}", content)
+                fields = self.report(f"{name}.repo")
+                self.assertEqual("none", fields["blockers"])
+                self.assertIn("base_url_resolved_from_config", fields["unknowns"])
+                self.assertEqual("needs_confirmation", fields["readiness"])
+
+    def test_only_the_config_of_the_suggested_runner_counts(self) -> None:
+        """In a move from Cypress to Playwright the old config still sets `baseUrl`, but
+        Playwright never opens it. Cypress opens no Playwright config either."""
+        cy = self.JS_CONFIG.format(setting="baseUrl: 'http://localhost:4200'")
+        pw = ("export default defineConfig({ use: { baseURL: 'http://localhost:4200' }, "
+              "webServer: { command: 'npm start' } });\n")
+        both = '{"devDependencies":{"cypress":"13.0.0","@playwright/test":"1.62.0"}}'
+        for case, pkg, name, content, runner, blocked in [
+            ("moving", both, "cypress.config.ts", cy, "playwright", True),
+            ("moved", both, "playwright.config.ts", pw, "playwright", False),
+            ("stays", self.PKG, "cypress.config.ts", cy, "cypress", False),
+            ("tried", self.PKG, "playwright.config.ts", pw, "cypress", True),
+        ]:
+            with self.subTest(case=case):
+                self.write(f"{case}/package.json", pkg)
+                self.write(f"{case}/{name}", content)
+                fields = self.report(case)
+                self.assertEqual(runner, fields["suggested_runner"])
+                self.assertEqual(blocked, "no_base_url" in fields["blockers"])
+                self.assertEqual(not blocked, "resolved_from_config" in fields["unknowns"])
+
+    def test_cypress_config_that_sets_no_base_url_is_still_blocked(self) -> None:
+        self.write("package.json", self.PKG)
+        for setting in ["video: false", "baseUrl: null", "baseUrl: ''",
+                        "\n// baseUrl: 'http://localhost:4200',\n",
+                        "\n/*\nbaseUrl: 'http://localhost:4200',\n*/\n"]:
+            with self.subTest(setting=setting):
+                self.write("cypress.config.ts", self.JS_CONFIG.format(setting=setting))
+                fields = self.report()
+                self.assertIn("no_base_url", fields["blockers"])
+                self.assertEqual("blocked", fields["readiness"])
+
+    def test_slashes_inside_a_string_do_not_start_a_comment(self) -> None:
+        """A glob holds `/*` and a URL holds `//`; neither may hide the setting."""
+        self.write("package.json", self.PKG)
+        self.write("cypress.config.ts", self.JS_CONFIG.format(
+            setting="specPattern: 'cypress/**/*.cy.ts', docs: 'http://x.test', "
+                    "baseUrl: 'http://localhost:4200' // dev"))
+        self.assertEqual("none", self.report()["blockers"])
+
+    def test_cypress_reads_both_spellings_of_its_variable(self) -> None:
+        self.write("package.json", self.PKG)
+        for name in ["CYPRESS_BASE_URL", "CYPRESS_baseUrl"]:
+            with self.subTest(name=name, source="process"):
+                fields = self.report(**{name: "http://localhost:4200"})
+                self.assertEqual("available", fields["CYPRESS_BASE_URL"])
+                self.assertEqual("none", fields["blockers"])
+                self.assertNotIn("base_url", fields["unknowns"])
+            with self.subTest(name=name, source=".env"):
+                self.write(".env", f"{name}=http://localhost:4200\n")
+                self.assertEqual("available", self.report()["CYPRESS_BASE_URL"])
+                self.write(".env", f"{name}=\n")
+                self.assertEqual("declared", self.report()["CYPRESS_BASE_URL"])
+
+    def test_template_or_cypress_env_json_is_only_declared(self) -> None:
+        """`cypress.env.json` fills Cypress.env(), not the `baseUrl` option."""
+        for name, content in {
+            ".env.example": "CYPRESS_BASE_URL=http://localhost:4200\n",
+            "cypress.env.json": '{ "BASE_URL": "http://localhost:4200" }\n',
+        }.items():
+            with self.subTest(source=name):
+                self.write(f"{name}.repo/package.json", self.PKG)
+                self.write(f"{name}.repo/{name}", content)
+                fields = self.report(f"{name}.repo")
+                self.assertEqual("declared", fields["CYPRESS_BASE_URL"])
+                self.assertEqual("none", fields["blockers"])
+                self.assertIn("base_url_declared_but_unset", fields["unknowns"])
+
+    def test_cypress_variable_does_not_make_a_playwright_suite_ready(self) -> None:
+        """Playwright never reads CYPRESS_BASE_URL."""
+        self.write("package.json", '{"devDependencies":{"@playwright/test":"1.55.0"}}')
+        fields = self.report(CYPRESS_BASE_URL="http://localhost:4200")
+        self.assertEqual("playwright", fields["suggested_runner"])
+        self.assertIn("base_url_declared_but_unset", fields["unknowns"])
+
+    def test_config_that_is_not_read_is_an_unknown_not_a_blocker(self) -> None:
+        """wdio.conf.ts may well set the address; the script has not looked."""
+        self.write("package.json", '{"devDependencies":{"webdriverio":"9.0.0"}}')
+        self.write("wdio.conf.ts", "export const config = { baseUrl: 'http://localhost:8080' }\n")
+        fields = self.report()
+        self.assertEqual("none", fields["blockers"])
+        self.assertIn("base_url_not_looked_up_in_webdriverio_config", fields["unknowns"])
+
+    def test_no_value_is_printed(self) -> None:
+        self.write("package.json", self.PKG)
+        self.write("cypress.config.ts",
+                   self.JS_CONFIG.format(setting="baseUrl: 'http://from-config.internal'"))
+        self.write("cypress.env.json", '{ "baseUrl": "http://from-env-json.internal" }\n')
+        self.write(".env", "CYPRESS_BASE_URL=http://from-dotenv.internal\n")
+        proc = run_script(self.tmp, CYPRESS_BASE_URL="http://from-process.internal")
+        self.assertEqual("true", parse_report(proc.stdout)["base_url_in_cypress_config"])
+        self.assertNotIn(".internal", proc.stdout + proc.stderr)
+
+
+class TestCommentedOutPlaywrightSettings(DiscoverScriptTestCase):
+    """`npm init playwright` writes both settings commented out. Finding the words was
+    enough to clear the blocker and to report a port nobody had configured."""
+
+    def test_scaffolded_config_sets_neither_url_nor_server(self) -> None:
+        self.write("package.json", '{"devDependencies":{"@playwright/test":"1.55.0"}}')
+        self.write(
+            "playwright.config.ts",
+            "export default defineConfig({\n"
+            "  use: {\n"
+            "    /* Base URL to use in actions like `await page.goto('')`. */\n"
+            "    // baseURL: 'http://localhost:3000',\n"
+            "    trace: 'on-first-retry',\n"
+            "  },\n"
+            "  // webServer: {\n"
+            "  //   command: 'npm run start',\n"
+            "  //   url: 'http://localhost:3000',\n"
+            "  // },\n"
+            "});\n",
+        )
+        fields = self.report()
+        self.assertEqual("false", fields["base_url_in_playwright_config"])
+        self.assertEqual("false", fields["web_server_in_config"])
+        self.assertEqual("unknown", fields["detected_port"])
+        self.assertIn("no_base_url", fields["blockers"])
 
 
 class TestExistingTestDiscovery(DiscoverScriptTestCase):

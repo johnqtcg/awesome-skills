@@ -11,7 +11,7 @@ Coverage is partial, and the exact subset matters — do not read a clean report
     Implemented   C1 (fixed sleeps — waitForTimeout, a setTimeout promise — and networkidle)
                   C2 (shared mutable test identity)
                   C3 (hardcoded URL, credential literal)
-                  C4 (per-variable env guard)
+                  C4 (env guard per variable, placed where it can stop the test)
                   S1 (fragile CSS chain, XPath, no accessible locators)
                   S3 (UI-driving test with no assertion)
                   S5 (serial mode with no stated justification)
@@ -384,13 +384,23 @@ _SCOPE_RE = re.compile(
 #   guard in beforeEach                    -> skipped, no body ran
 #   guard in describe-scoped beforeAll     -> only that group skipped; sibling ran
 #   guard in beforeAll, false condition    -> test ran (negative control)
+#   guard last in a describe callback      -> group skipped all the same
+#   guard below a use, in body or hook     -> THE USE RAN, then skipped
 #   guard in afterAll / afterEach          -> BODY RAN, then reported "skipped"
+#   the same, and the body fails           -> BODY RAN, reported "failed"
 #
-# The last row is why after-hooks must not count: the read happens anyway, and
-# the run is then relabelled skipped — so a suite that would have failed on an
-# unset variable reports as skipped instead. Re-run the verifier when bumping the
-# Playwright version this skill targets.
+# The last two rows are why after-hooks must not count: the read happens anyway. A
+# failure it causes is still reported, but a run that passed is relabelled skipped.
+# Re-run the verifier when bumping the Playwright version this skill targets.
 _BEFORE_HOOK_RE = re.compile(r"\btest\.(?:beforeEach|beforeAll)\b")
+_AFTER_HOOK_RE = re.compile(r"\btest\.(?:afterEach|afterAll)\s*\(")
+
+# A relative goto needs the base URL without naming the variable that holds it. Only
+# names for the address of the pages count: API_BASE_URL is the address of something else.
+_RELATIVE_GOTO = re.compile(r"\.goto\s*\(\s*['\"`]/(?!/)")
+_BASE_URL_ENV = re.compile(r"(?:(?:E2E|PLAYWRIGHT|PW|TEST|APP|SITE|WEB)_)*(?:BASE_?)?URL")
+# `!X` in a condition asks whether X is missing; `!!X` and `X.includes(…)` do not.
+_NEGATED_NAME = re.compile(r"(?<!!)!\s*((?:process\.env\.)?\w+)")
 
 
 def _scopes(code: str) -> list[tuple[int, int, bool]]:
@@ -407,8 +417,8 @@ def _scopes(code: str) -> list[tuple[int, int, bool]]:
     return out
 
 
-def _guard_coverage(code: str) -> list[tuple[str, int, int]]:
-    """Each guard as (condition_text, coverage_start, coverage_end).
+def _guard_coverage(code: str) -> list[tuple[str, int, int, int, int]]:
+    """Each guard as (condition_text, coverage_start, coverage_end, body_start, guard_pos).
 
     A guard covers only the scope that encloses it — this is the fix for the
     cross-test false negative. `test.skip` inside test A says nothing about
@@ -423,7 +433,11 @@ def _guard_coverage(code: str) -> list[tuple[str, int, int]]:
 
     An `afterEach` / `afterAll` guard is **not** promoted: it executes after the
     body has already read the variable, so it protects nothing. Treating all four
-    hooks alike made this a false negative.
+    hooks alike made this a false negative. It covers the rest of its own hook.
+
+    `body_start` to `guard_pos` is the part of the guard's own test body or before
+    hook that has already run when the guard is evaluated. It is empty at file scope
+    and in a `test.describe` callback: Playwright evaluates those before any test.
     """
     scopes = _scopes(code)
     coverage = []
@@ -433,7 +447,7 @@ def _guard_coverage(code: str) -> list[tuple[str, int, int]]:
 
         enclosing = [s for s in scopes if s[0] < pos < s[1]]
         if not enclosing:
-            coverage.append((condition, 0, len(code)))
+            coverage.append((condition, 0, len(code), pos, pos))
             continue
         # Innermost enclosing scope = the one starting last.
         innermost = max(enclosing, key=lambda s: s[0])
@@ -441,11 +455,15 @@ def _guard_coverage(code: str) -> list[tuple[str, int, int]]:
             outer = [s for s in enclosing if s is not innermost and s[0] < innermost[0]]
             if outer:
                 promoted = max(outer, key=lambda s: s[0])
-                coverage.append((condition, promoted[0], promoted[1]))
+                coverage.append((condition, promoted[0], promoted[1], innermost[0], pos))
             else:
-                coverage.append((condition, 0, len(code)))
-            continue
-        coverage.append((condition, innermost[0], innermost[1]))
+                coverage.append((condition, 0, len(code), innermost[0], pos))
+        elif _AFTER_HOOK_RE.match(code, innermost[0]):
+            coverage.append((condition, pos, innermost[1], pos, pos))
+        elif code.startswith("test.describe", innermost[0]):
+            coverage.append((condition, innermost[0], innermost[1], pos, pos))
+        else:
+            coverage.append((condition, innermost[0], innermost[1], innermost[0], pos))
     return coverage
 
 
@@ -487,27 +505,34 @@ def check_c4(code: str, raw: str) -> list[Finding]:
                                                                   // was reported clean
 
     So coverage is positional: a guard protects the scope that encloses it and
-    nothing outside it.
+    nothing outside it, and in a test body or a hook only what stands below it.
     """
     findings: list[Finding] = []
     aliases = _env_aliases(code)
-    coverage = _guard_coverage(code)
 
-    # Which env vars each guard names, resolved through the alias map so a guard
-    # on `U` covers `E2E_USER` and vice versa.
-    resolved: list[tuple[set[str], int, int]] = []
-    for condition, start, end in coverage:
-        names = set(re.findall(r"process\.env\.(\w+)", condition))
-        for token in re.findall(r"\b\w+\b", condition):
-            if token in aliases:
-                names.add(aliases[token])
-        resolved.append((names, start, end))
+    def env_names(text: str) -> set[str]:
+        """Env vars named in `text`, resolved through the alias map so a guard on `U`
+        covers `E2E_USER` and vice versa."""
+        names = set(re.findall(r"process\.env\.(\w+)", text))
+        return names | {aliases[t] for t in re.findall(r"\b\w+\b", text) if t in aliases}
+
+    guards = _guard_coverage(code)
+    resolved = [(env_names(g[0]), *g[1:]) for g in guards]
+
+    def is_awaited(pos: int) -> bool:
+        return bool(re.search(r"\bawait\b", code[code.rfind("\n", 0, pos) + 1 : pos]))
 
     def is_guarded_at(env_name: str, pos: int) -> bool:
-        """Guard coverage is positional: a guard protects only its own scope."""
+        """Guard coverage is positional: a guard protects only its own scope.
+
+        Above the guard, in its own body, an awaited use has already acted. A plain
+        `const url = ...` there is harmless until something uses it.
+        """
         return any(
-            env_name in names and start <= pos <= end
-            for names, start, end in resolved
+            env_name in names
+            and start <= pos <= end
+            and not (body_start <= pos < guard_pos and is_awaited(pos))
+            for names, start, end, body_start, guard_pos in resolved
         )
 
     # Reads inside a guard's own condition are not uses to be reported.
@@ -533,7 +558,7 @@ def check_c4(code: str, raw: str) -> list[Finding]:
 
     unguarded_msg = (
         "no guard covers it at this point. A test.skip on a different variable, "
-        "or inside a different test, does not protect this use."
+        "inside a different test, or further down does not protect this use."
     )
 
     # Spans of alias declarations. Binding a name to process.env is harmless on
@@ -578,6 +603,46 @@ def check_c4(code: str, raw: str) -> list[Finding]:
                 env_name,
                 m.start(),
                 f"{alias} (= process.env.{env_name}) is used but {unguarded_msg}",
+            )
+
+    # `page.goto('/')` above a guard that stops when the base URL is missing. Only there: a
+    # relative goto with no such guard in the same body is fine, because the config may
+    # supply the URL.
+    for condition, _, _, body_start, guard_pos in guards:
+        names = env_names(" ".join(_NEGATED_NAME.findall(condition)))
+        for m in _RELATIVE_GOTO.finditer(code, body_start, guard_pos):
+            for name in sorted(filter(_BASE_URL_ENV.fullmatch, names)):
+                if not is_guarded_at(name, m.start()):
+                    report(name, m.start(), f"goto('/...') needs {name}, but {unguarded_msg}")
+
+    # In an after hook the guard is itself the defect, whatever the tests use: they have
+    # run by then. The hook has to be the innermost block around the guard: a bracket in a
+    # string or a regex can stretch a hook over the tests below it. Names are collected from
+    # the start of the hook, so that `if (!process.env.X) test.skip()` is caught as well.
+    scopes = _scopes(code)
+    for start, end in condition_spans:
+        innermost = max((s[0] for s in scopes if s[0] < start < s[1]), default=None)
+        hook = None if innermost is None else _AFTER_HOOK_RE.match(code, innermost)
+        if not hook:
+            continue
+        names = {
+            n
+            for n in env_names(code[hook.end() : end])
+            if not _CONFIG_FLAG_ENV.match(n) and not is_guarded_at(n, hook.start())
+        }
+        if names:
+            line_no = code.count("\n", 0, start) + 1
+            findings.append(
+                Finding(
+                    "C4",
+                    CRITICAL,
+                    line_no,
+                    f"This guard ({', '.join(sorted(names))}) stands in an after hook "
+                    "and stops nothing: the tests have already run, and one that "
+                    "passed is then reported as skipped. Put it at file or describe "
+                    "level, first in the test body, or in a beforeEach / beforeAll hook.",
+                    _source_line(raw, line_no),
+                )
             )
 
     return findings

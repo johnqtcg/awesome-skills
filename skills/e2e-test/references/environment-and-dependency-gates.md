@@ -1,6 +1,6 @@
 # Environment And Dependency Gates
 
-Use this file before claiming a test is runnable. Load it whenever environment readiness is uncertain.
+Use this file on every task, before claiming that a test is runnable.
 
 ## Table of Contents
 
@@ -24,9 +24,9 @@ Check:
 ### Verification Commands
 
 ```bash
-# check if dev server starts
+# check if dev server starts; without the retries curl runs before the server listens
 npm run dev -- --port 3000 &
-curl -s -o /dev/null -w "%{http_code}" http://localhost:3000
+curl -s -o /dev/null -w "%{http_code}" --retry 30 --retry-delay 1 --retry-connrefused http://localhost:3000
 # expect 200 or 302
 ```
 
@@ -52,7 +52,7 @@ the middle one is the trap:
 
 | Evidence | State |
 |----------|-------|
-| non-empty value in the process env, or in `.env` / `.env.local` / `.env.test` | `available` |
+| non-empty value in the process env, or in `.env` / `.env.local` / `.env.test` / `.env.e2e` | `available` |
 | name present in `.env.example`, **or** `E2E_PASS=` with nothing after the `=` | `declared` |
 | name absent everywhere | `missing` |
 
@@ -64,6 +64,14 @@ reporting it blocked, because the failure then surfaces mid-run.
 `scripts/discover_e2e_needs.sh` reports these three states per variable and keeps
 `declared` out of the blocker list: CI may inject the value at run time, so it is
 a question to confirm, not a verdict.
+
+A base URL can also come from the runner's config. The script looks for `baseURL` and
+`webServer` in the Playwright config and for `baseUrl` in `cypress.config.*` or
+`cypress.json`, and ignores a setting that is commented out. Only the config of the
+suggested runner counts. What it finds is again a question: does the URL point at the
+environment you mean? For Cypress it also checks `CYPRESS_BASE_URL` (or
+`CYPRESS_baseUrl`); a URL in `cypress.env.json` is only `declared`, because it does not
+set `baseUrl`. It does not read the config of any other runner and says so in `unknowns`.
 
 ```bash
 # WRONG — prints the password into the log
@@ -139,17 +147,31 @@ Check:
 - Secret injection method (`${{ secrets.* }}` in GitHub Actions, env vars in other CI).
 - Artifact paths (HTML report, traces, screenshots).
 - Browser install command (`npx playwright install --with-deps`).
-- Whether base URL is local (via `webServer`), preview, or staging.
+- Whether base URL is local (the job starts the app), preview, or staging.
 - Shard/parallel settings.
 
 ### CI Environment Template
 
+The config baseline in `playwright-patterns.md` reads `E2E_BASE_URL` as "the app already
+runs there" and starts no server. A job that tests its own checkout therefore starts the
+app and waits for it; take the command and the port from the discovery report
+(`start_command`, `detected_port`). For preview or staging, set that URL and leave the
+start step out.
+
 ```yaml
-env:
-  E2E_BASE_URL: http://localhost:3000     # or staging URL
-  E2E_USER: ${{ secrets.E2E_USER }}
-  E2E_PASS: ${{ secrets.E2E_PASS }}
-  CI: true
+# steps that follow checkout, npm ci, the browser install and the build
+- name: Start the app and wait for it
+  run: |
+    npm run start > app.log 2>&1 &
+    curl --fail --silent --show-error --output /dev/null \
+      --retry 60 --retry-delay 1 --retry-connrefused \
+      http://localhost:3000 || { cat app.log; exit 1; }
+- run: npx playwright test
+  env:
+    E2E_BASE_URL: http://localhost:3000
+    E2E_USER: ${{ secrets.E2E_USER }}
+    E2E_PASS: ${{ secrets.E2E_PASS }}
+    CI: true
 ```
 
 ### CI-Specific Considerations

@@ -190,23 +190,27 @@ Same ordering rule for `waitForRequest`, `waitForEvent`, and
 ## Skip guard in an `after` hook
 
 An `after` hook runs once the body has finished, so a guard there cannot stop the
-read it was written to prevent. Worse, Playwright still honours the skip: the run
-is **relabelled skipped after the body already ran**, so a suite that should have
-failed on unset config reports as skipped and nobody investigates.
+read it was written to prevent. Worse, Playwright still honours the skip: a run that
+passed is **relabelled skipped after the body already ran**, so its result is lost.
+
+The linter reports the guard itself, so a test that only calls `page.goto('/')` and
+never names the variable is caught too. A guard below the first use, in a test body
+or a hook, is the same mistake: what stands above it has already run.
 
 Measured on Playwright 1.62.0 — `scripts/verify_hook_semantics.sh` asserts this:
 
 | Guard location | Body runs? | Reported as |
 |----------------|-----------|-------------|
-| file scope / test body / `beforeEach` / `beforeAll` | no | skipped |
-| `afterEach` / `afterAll` | **yes** | skipped |
+| file or describe level / first in the test body / `beforeEach` / `beforeAll` | no | skipped |
+| test body, below the first use | **up to the guard** | skipped |
+| `afterEach` / `afterAll` | **yes** | skipped if the body passed, failed if it failed |
 
 BAD:
 ```ts
 const PASS = process.env.E2E_PASS;
 
 test.afterEach(async () => {
-  test.skip(!PASS, 'password missing');   // too late — body already used PASS
+  test.skip(!PASS, 'password missing');   // too late: the body has already run
 });
 
 test('user signs in', async ({ page }) => {

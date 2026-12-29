@@ -47,8 +47,10 @@
 | **Quality Scorecard** | 1/1（Eval 1）| 0/1 | Skill 独有 |
 | **环境适应（Go ← Playwright 降级）** | 正确降级 + 详细理由 | 自然选择 Go（无 skill 指引） | Skill 提供了决策记录 |
 | **Skill Token 开销（SKILL.md 单文件）** | ~2,800 tokens | 0 | — |
-| **Skill Token 开销（典型加载）** | ~9,400 tokens | 0 | — |
-| **每 1% 通过率提升的 Token 成本** | ~57 tokens（SKILL.md only）/ ~193 tokens（typical） | — | — |
+| **Skill Token 开销（典型加载）** | ~8,580 tokens | 0 | — |
+| **每 1% 通过率提升的 Token 成本** | ~57 tokens（SKILL.md only）/ ~176 tokens（typical） | — | — |
+
+> 更正（2026-12-29）：典型加载的两个数字原来写的是 ~9,400 和 ~193。5.2 里三个场景的平均值是 ~8,580 tokens，除以提升的百分点得到 ~176，与 5.3 一致。5.4 原来说 6 个参考文件共 ~11,710 tokens，这个数把脚本和 description 也算了进去，只算文件是 ~10,550。
 
 ---
 
@@ -120,7 +122,7 @@ issue2md 的特征使其成为一个**边界测试场景**：
 
 | # | Assertion | With | Without | 说明 |
 |---|-----------|------|---------|------|
-| B1 | 遵循分诊序列（reproduce, classify, fix/quarantine） | ✅ | ✅ | |
+| B1 | 遵循分诊序列（reproduce, classify, fix/quarantine） | ✅ | ❌ | Without 没有标准的分诊序列 |
 | B2 | 根因分类标注 | ✅ | ✅ | |
 | B3 | 提供复现命令（含 -count） | ✅ | ❌ | Without 无 -count 复现命令 |
 | B4 | Configuration gate | ✅ | ❌ | Without 无配置门禁分析 |
@@ -132,6 +134,8 @@ issue2md 的特征使其成为一个**边界测试场景**：
 | B10 | Artifact 策略 | ✅ | ❌ | Without 未讨论 artifact |
 | B11 | Stability gate（单次通过不等于稳定） | ✅ | ❌ | Without 未提及 -count=20 稳定性验证 |
 | B12 | Side-effect gate | ✅ | ❌ | Without 无副作用分析 |
+
+> 更正（2026-12-29）：这张表原来把不用 skill 时的 B1 标为通过。但 3.4、4.4 和 6.2 描述的这次运行没有标准的分诊序列，汇总里写的也是 4/12，所以 B1 改为未通过。3.3 原来漏掉了 B1，却给 Eval 2 算了一次缺少 JSON 摘要，而 Eval 2 没有一条断言检查 JSON；现在改为计入 B1。各项通过率都不变。
 
 #### Eval 3: CI Gate 设计 (12 assertions)
 
@@ -156,7 +160,8 @@ issue2md 的特征使其成为一个**边界测试场景**：
 |---------|------|----------|------|
 | **5 Mandatory Gates 缺失** | 9 | 全部 | Configuration Gate 3次、Environment Gate 2次、Execution Integrity 2次、Stability Gate 1次、Side-Effect Gate 1次 |
 | **Output Contract 缺失** | 3 | 全部 | 无 task type/runner/env gate/execution status 结构化表格 |
-| **Machine-Readable JSON 缺失** | 3 | 全部 | 无 CI/tooling 可消费的 JSON 摘要 |
+| **Machine-Readable JSON 缺失** | 2 | Eval 1、3 | 无 CI/tooling 可消费的 JSON 摘要 |
+| **分诊序列缺失** | 1 | Eval 2 | 没有标准的 reproduce → classify → fix/quarantine 序列 |
 | **Data Isolation 未文档化** | 1 | Eval 1 | 未显式声明数据隔离策略 |
 | **Reproduction 命令不完整** | 1 | Eval 2 | 未提供 `-count` 复现命令 |
 | **Next Actions 缺失** | 1 | Eval 1 | 无下一步行动列表 |
@@ -297,15 +302,15 @@ Without-skill 产出的报告质量不低（尤其 Eval 3 的 CI 策略非常全
 |------|------|------|------|------|------|
 | SKILL.md Token | ~2,800 | ~680 | ~1,800 | ~1,960 | ~1,120 |
 | 典型加载 Token | ~8,580 | ~2,050 | ~2,850 | ~4,600 | ~1,120 |
-| 通过率提升 | **+48.7%** | +33.3% | +36.8% | +31.0% | +22.7% |
-| 每 1% Token（SKILL.md） | ~57 tok | **~20 tok** | ~49 tok | ~63 tok | ~51 tok |
-| 每 1% Token（typical） | ~176 tok | **~62 tok** | ~77 tok | ~149 tok | ~51 tok |
+| 通过率提升 | **+48.7%** | +33.3% | +44.7% | +31.0% | +22.7% |
+| 每 1% Token（SKILL.md） | ~57 tok | **~20 tok** | ~40 tok | ~63 tok | ~51 tok |
+| 每 1% Token（typical） | ~176 tok | **~62 tok** | ~64 tok | ~149 tok | ~51 tok |
 
 **分析**:
 
 - **绝对提升最高** (+48.7%) — e2e-test 的 assertion 差值（19 条）是全系列最大的
-- **SKILL.md 效费比良好** (~57 tok/1%) — 与 git-commit (~51 tok) 和 api-integration-test (~49 tok) 相近
-- **典型加载效费比偏高** (~176 tok/1%) — 参考资料体量大（6 文件 ~11,710 tokens），但大部分是 Playwright 专用内容
+- **SKILL.md 效费比良好** (~57 tok/1%) — 与 git-commit (~51 tok) 相近，高于 api-integration-test (~40 tok)
+- **典型加载效费比偏高** (~176 tok/1%) — 参考资料体量大（6 文件 ~10,550 tokens），但大部分是 Playwright 专用内容
 
 ### 5.5 Token 分段效费比
 
@@ -313,8 +318,8 @@ Without-skill 产出的报告质量不低（尤其 Eval 3 的 CI 策略非常全
 |------|-----------|-------------------|--------|
 | **Mandatory Gates (5 gates × ~80 tok each)** | ~400 | 9 条（A1-A3, B4,B6,B11,B12, C1,C2） | **极高** — 44 tok/assertion |
 | **Output Contract 定义** | ~200 | 3 条（A12, B9, C7） | **极高** — 67 tok/assertion |
-| **Machine-Readable JSON 模板** | ~150 | 3 条（A13, B8_partial, C8） | **极高** — 50 tok/assertion |
-| **Flaky Test Policy** | ~120 | 2 条（B3, B11） | **极高** — 60 tok/assertion |
+| **Machine-Readable JSON 模板** | ~150 | 2 条（A13, C8） | **极高** — 75 tok/assertion |
+| **Flaky Test Policy** | ~120 | 3 条（B1, B3, B11） | **极高** — 40 tok/assertion |
 | **Quality Scorecard** | ~400 | 间接贡献（Eval 1 scorecard 输出） | **中** |
 | **Anti-Examples (7 examples)** | ~500 | 间接贡献（A10 no-sleep） | **低** — anti-examples 大多对 Go 项目不适用 |
 | **Version/Platform Gate** | ~250 | 0 条 | **低** — Go 项目不适用 |
@@ -325,13 +330,15 @@ Without-skill 产出的报告质量不低（尤其 Eval 3 的 CI 策略非常全
 | **references/checklists.md** | ~1,200 | 间接贡献（分诊模板） | **高** |
 | **references/environment-and-dependency-gates.md** | ~1,350 | 间接贡献（环境评估框架） | **高** |
 
+> 更正（2026-12-29）：JSON 这一行原来列了第三条断言“B8_partial”，但 3.2 的明细里没有这一条；Flaky Test Policy 这一行原来漏掉了 B1。5.6 原来写的是 17/19，把 B11 算了两次。
+
 ### 5.6 Token 效率评级
 
 | 评级 | 结论 |
 |------|------|
 | **整体 ROI** | **良好** — ~8,580 tokens（典型）换取 +48.7% 通过率，绝对提升全系列最高 |
 | **SKILL.md 本身 ROI** | **良好** — ~2,800 tokens 的效费比 (~57 tok/1%) 与同系列持平 |
-| **高杠杆 Token 比例** | ~31%（870/2,800）直接贡献 17/19 条 assertion 差值 |
+| **高杠杆 Token 比例** | ~31%（870/2,800）直接贡献 16/19 条 assertion 差值 |
 | **低杠杆 Token 比例** | ~30%（850/2,800）在 Go 项目评估中无贡献（Playwright 专用内容） |
 | **参考资料效费比** | **分化严重** — checklists + env-gates 高价值；playwright-patterns + deep-patterns 对 Go 项目无价值 |
 

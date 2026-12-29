@@ -4,8 +4,10 @@ set -uo pipefail
 # Verify — against a real Playwright run — which hook a `test.skip` guard can
 # actually protect. The linter's C4 rule promotes a guard found in
 # `beforeAll`/`beforeEach` to the enclosing scope and refuses to promote one in
-# `afterAll`/`afterEach`. That is a claim about another project's runtime
-# semantics, so it is measured here rather than assumed.
+# `afterAll`/`afterEach`. In a test body or a hook it counts only for what stands
+# below the guard; at file or describe level the order does not matter. Those are
+# claims about another project's runtime semantics, so they are measured here rather
+# than assumed.
 #
 # Opt-in: needs network (npm) and is far slower than the unit tests, so it is not
 # part of run_regression.sh. Re-run it when bumping the Playwright version the
@@ -93,6 +95,40 @@ test.beforeAll(async () => { test.skip(false, 'not skipped'); });
 test('a', async () => { console.log('BODY_RAN'); expect(1).toBe(1); });
 SPEC
 
+for hook in afterAll afterEach; do
+  cat > "tests/${hook}_fails.spec.ts" <<SPEC
+import { test } from '@playwright/test';
+test.${hook}(async () => { test.skip(true, 'guard'); });
+test('a', async () => { console.log('BODY_RAN'); throw new Error('boom'); });
+SPEC
+done
+
+cat > tests/below_use_in_body.spec.ts <<'SPEC'
+import { test } from '@playwright/test';
+test('a', async () => { console.log('USE_RAN'); test.skip(true, 'guard'); console.log('REST_RAN'); });
+SPEC
+
+cat > tests/below_use_in_hook.spec.ts <<'SPEC'
+import { test } from '@playwright/test';
+test.beforeEach(async () => { console.log('USE_RAN'); test.skip(true, 'guard'); });
+test('a', async () => { console.log('REST_RAN'); });
+SPEC
+
+cat > tests/last_in_group.spec.ts <<'SPEC'
+import { test } from '@playwright/test';
+test.describe('guarded', () => {
+  test('inside', async () => { console.log('INSIDE_RAN'); });
+  test.skip(true, 'guard');
+});
+test('outside', async () => { console.log('OUTSIDE_RAN'); });
+SPEC
+
+cat > tests/last_in_file.spec.ts <<'SPEC'
+import { test } from '@playwright/test';
+test('a', async () => { console.log('BODY_RAN'); });
+test.skip(true, 'guard');
+SPEC
+
 FAILURES=0
 
 # check <label> <spec> <extra-args> <want-exit> <must-contain> <must-not-contain>
@@ -156,11 +192,22 @@ check "beforeAll, retries=2"      tests/before_all.spec.ts  "--retries=2" 0 "2 s
 check "beforeEach"                tests/before_each.spec.ts ""            0 "1 skipped" "BODY_RAN"
 
 echo ""
-echo "=== a guard in an AFTER hook cannot: the body runs, then the result is"
-echo "    relabelled skipped — which hides the failure it should have prevented ==="
+echo "=== a guard in an AFTER hook cannot: the body runs. A pass is then relabelled"
+echo "    skipped, and only a failure is still reported ==="
 # BODY_RAN is a *required* marker here: the whole point is that the body executed.
 check "afterAll: body runs, then skipped"  tests/after_all.spec.ts  "" 0 "BODY_RAN;1 skipped" ""
 check "afterEach: body runs, then skipped" tests/after_each.spec.ts "" 0 "BODY_RAN;1 skipped" ""
+check "afterAll: a failing body still fails"  tests/afterAll_fails.spec.ts  "" 1 "BODY_RAN;1 failed" "1 skipped"
+check "afterEach: a failing body still fails" tests/afterEach_fails.spec.ts "" 1 "BODY_RAN;1 failed" "1 skipped"
+
+echo ""
+echo "=== in a body or a hook a guard stops only what follows; at file or describe"
+echo "    level it works wherever it is written ==="
+check "test body: what stands above has run"  tests/below_use_in_body.spec.ts "" 0 "USE_RAN;1 skipped" "REST_RAN"
+check "beforeEach: what stands above has run" tests/below_use_in_hook.spec.ts "" 0 "USE_RAN;1 skipped" "REST_RAN"
+check "describe level, written last"          tests/last_in_group.spec.ts "" 0 \
+  "OUTSIDE_RAN;1 passed;1 skipped" "INSIDE_RAN"
+check "file level, written last"              tests/last_in_file.spec.ts "" 0 "1 skipped" "BODY_RAN"
 
 echo ""
 echo "=== scope containment and negative control ==="

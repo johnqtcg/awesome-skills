@@ -28,6 +28,36 @@ has_dep() {
   grep -Eq "\"$2\"[[:space:]]*:" "$1" 2>/dev/null
 }
 
+# strip_js_comments <file>
+# A commented-out setting is not a setting: `npm init playwright` scaffolds both
+# `// baseURL: 'http://localhost:3000'` and a commented-out webServer block.
+# Strings are copied as they are, so the `//` of a URL and the `/*` of a glob stay.
+strip_js_comments() {
+  LC_ALL=C awk '
+    {
+      out = ""; n = length($0)
+      for (i = 1; i <= n; i++) {
+        c = substr($0, i, 1); two = substr($0, i, 2)
+        if (block)            { if (two == "*/") { block = 0; i++ } }
+        else if (c == "\\")   { out = out two; i++ }
+        else if (quote != "") { out = out c; if (c == quote) quote = "" }
+        else if (two == "//") { break }
+        else if (two == "/*") { block = 1; i++ }
+        else                  { out = out c; if (c == "\"" || c == "\047" || c == "`") quote = c }
+      }
+      if (quote != "`") quote = ""   # only a template literal continues on the next line
+      print out
+    }' "$1" 2>/dev/null
+}
+
+# config_sets <file> <setting>
+# True when the setting is written outside comments with something other than an
+# explicit "nothing". Not `grep -q`: under pipefail its early exit can fail the pipe.
+config_sets() {
+  strip_js_comments "$1" | grep "$2" \
+    | grep -Ev "$2[\"']?[[:space:]]*:[[:space:]]*(null|undefined|''|\"\")" >/dev/null
+}
+
 echo "=== E2E Readiness Report ==="
 echo "scan_root	${ROOT}"
 echo "scan_time	$(date -u +%Y-%m-%dT%H:%M:%SZ)"
@@ -43,6 +73,7 @@ PW_VERSION="not_installed"
 PW_VERSION_SOURCE="none"
 PW_DECLARED="none"
 PW_CONFIG="none"
+CY_CONFIG="none"
 OTHER_RUNNER="none"
 
 # The version that decides which APIs exist is the one that RUNS, not the one the
@@ -71,6 +102,15 @@ for cfg in playwright.config.ts playwright.config.js playwright.config.mjs \
            playwright.config.cjs playwright.config.mts; do
   if [ -f "${ROOT}/${cfg}" ]; then
     PW_CONFIG="${cfg}"
+    break
+  fi
+done
+
+# cypress.json is the config file of Cypress 9 and older.
+for cfg in cypress.config.ts cypress.config.js cypress.config.mjs cypress.config.cjs \
+           cypress.config.mts cypress.config.cts cypress.json; do
+  if [ -f "${ROOT}/${cfg}" ]; then
+    CY_CONFIG="${cfg}"
     break
   fi
 done
@@ -117,6 +157,7 @@ echo "playwright_version	${PW_VERSION}"
 echo "playwright_version_source	${PW_VERSION_SOURCE}"
 echo "playwright_declared	${PW_DECLARED}"
 echo "playwright_config	${PW_CONFIG}"
+echo "cypress_config	${CY_CONFIG}"
 echo "other_e2e_runner	${OTHER_RUNNER}"
 
 # --- 2) Node.js version ---
@@ -292,12 +333,12 @@ echo ""
 echo "--- environment ---"
 
 ENV_FILES=""
-for ef in .env .env.local .env.test .env.e2e .env.example; do
+for ef in .env .env.local .env.test .env.e2e .env.example cypress.env.json; do
   [ -f "${ROOT}/${ef}" ] && ENV_FILES="${ENV_FILES}${ef} "
 done
 echo "env_files	${ENV_FILES:-none}"
 
-# Four states, because "the name appears somewhere" and "a value exists" are
+# Three states, because "the name appears somewhere" and "a value exists" are
 # different facts and conflating them produces a false `ready`:
 #
 #   available  a non-empty value exists (live process env, or a real .env file)
@@ -312,6 +353,7 @@ echo "env_files	${ENV_FILES:-none}"
 HAS_E2E_BASE_URL="missing"
 HAS_E2E_USER="missing"
 HAS_E2E_PASS="missing"
+HAS_CYPRESS_BASE_URL="missing"   # Cypress reads either spelling as its `baseUrl`
 
 # env_state_in_file <file> <var> -> available | declared | missing
 env_state_in_file() {
@@ -370,30 +412,45 @@ for ef in .env .env.local .env.test .env.e2e; do
   HAS_E2E_BASE_URL=$(promote "${HAS_E2E_BASE_URL}" "$(env_state_in_file "${ROOT}/${ef}" E2E_BASE_URL)")
   HAS_E2E_USER=$(promote "${HAS_E2E_USER}" "$(env_state_in_file "${ROOT}/${ef}" E2E_USER)")
   HAS_E2E_PASS=$(promote "${HAS_E2E_PASS}" "$(env_state_in_file "${ROOT}/${ef}" E2E_PASS)")
+  for var in CYPRESS_BASE_URL CYPRESS_baseUrl; do
+    HAS_CYPRESS_BASE_URL=$(promote "${HAS_CYPRESS_BASE_URL}" "$(env_state_in_file "${ROOT}/${ef}" "${var}")")
+  done
 done
 
 # .env.example is a template. Even a filled-in value there is documentation, not
 # configuration, so it can never raise a variable above `declared`.
 if [ -f "${ROOT}/.env.example" ]; then
-  for var in E2E_BASE_URL E2E_USER E2E_PASS; do
+  for var in E2E_BASE_URL E2E_USER E2E_PASS CYPRESS_BASE_URL CYPRESS_baseUrl; do
     if grep -q "${var}" "${ROOT}/.env.example" 2>/dev/null; then
       case "${var}" in
         E2E_BASE_URL) HAS_E2E_BASE_URL=$(promote "${HAS_E2E_BASE_URL}" declared) ;;
         E2E_USER) HAS_E2E_USER=$(promote "${HAS_E2E_USER}" declared) ;;
         E2E_PASS) HAS_E2E_PASS=$(promote "${HAS_E2E_PASS}" declared) ;;
+        CYPRESS_*) HAS_CYPRESS_BASE_URL=$(promote "${HAS_CYPRESS_BASE_URL}" declared) ;;
       esac
     fi
   done
+fi
+
+# cypress.env.json fills Cypress.env(), not the `baseUrl` option: a spec has to read
+# the key itself. A URL there is a lead to confirm, so it also stops at `declared`.
+if grep -Eqi '"[a-z0-9_]*base_?url"[[:space:]]*:' "${ROOT}/cypress.env.json" 2>/dev/null; then
+  HAS_CYPRESS_BASE_URL=$(promote "${HAS_CYPRESS_BASE_URL}" declared)
 fi
 
 # The live process environment is the strongest evidence: a value is present now.
 [ -n "${E2E_BASE_URL:-}" ] && HAS_E2E_BASE_URL="available"
 [ -n "${E2E_USER:-}" ] && HAS_E2E_USER="available"
 [ -n "${E2E_PASS:-}" ] && HAS_E2E_PASS="available"
+[ -n "${CYPRESS_BASE_URL:-}${CYPRESS_baseUrl:-}" ] && HAS_CYPRESS_BASE_URL="available"
 
 BASE_URL_IN_CONFIG="false"
-if [ "${PW_CONFIG}" != "none" ] && [ -f "${ROOT}/${PW_CONFIG}" ]; then
-  grep -q 'baseURL' "${ROOT}/${PW_CONFIG}" 2>/dev/null && BASE_URL_IN_CONFIG="true"
+if [ "${PW_CONFIG}" != "none" ] && config_sets "${ROOT}/${PW_CONFIG}" baseURL; then
+  BASE_URL_IN_CONFIG="true"
+fi
+BASE_URL_IN_CY_CONFIG="false"
+if [ "${CY_CONFIG}" != "none" ] && config_sets "${ROOT}/${CY_CONFIG}" baseUrl; then
+  BASE_URL_IN_CY_CONFIG="true"
 fi
 
 # Projects commonly use their own names. Report what was found rather than
@@ -408,7 +465,9 @@ fi
 echo "E2E_BASE_URL	${HAS_E2E_BASE_URL}"
 echo "E2E_USER	${HAS_E2E_USER}"
 echo "E2E_PASS	${HAS_E2E_PASS}"
+echo "CYPRESS_BASE_URL	${HAS_CYPRESS_BASE_URL}"
 echo "base_url_in_playwright_config	${BASE_URL_IN_CONFIG}"
+echo "base_url_in_cypress_config	${BASE_URL_IN_CY_CONFIG}"
 echo "candidate_url_env_vars	${CUSTOM_URL_VARS}"
 echo "env_state_legend	available=value present | declared=name known, no value | missing=no evidence"
 
@@ -429,10 +488,10 @@ if [ "${HAS_PKG}" = "true" ]; then
   [ -z "${START_CMD}" ] && START_CMD="unknown"
 fi
 
-if [ "${PW_CONFIG}" != "none" ] && [ -f "${ROOT}/${PW_CONFIG}" ]; then
-  grep -q 'webServer' "${ROOT}/${PW_CONFIG}" 2>/dev/null && WEB_SERVER_IN_CONFIG="true"
-  port=$(grep -oE 'localhost:[0-9]+|127\.0\.0\.1:[0-9]+' "${ROOT}/${PW_CONFIG}" 2>/dev/null \
-    | head -1 | grep -oE '[0-9]+$')
+if [ "${PW_CONFIG}" != "none" ]; then
+  config_sets "${ROOT}/${PW_CONFIG}" webServer && WEB_SERVER_IN_CONFIG="true"
+  port=$(strip_js_comments "${ROOT}/${PW_CONFIG}" \
+    | grep -oE 'localhost:[0-9]+|127\.0\.0\.1:[0-9]+' | head -1 | grep -oE '[0-9]+$')
   [ -n "${port}" ] && DEV_PORT="${port}"
 fi
 
@@ -535,13 +594,30 @@ elif [ "${HAS_PKG}" = "true" ]; then
   #                           value here. Not fatal: CI may inject it at run time
   #                           and the generated test carries a skip guard. Must be
   #                           confirmed, so it is an unknown.
+  #   config not read here -> a runner other than Playwright or Cypress. "Not looked
+  #                           at" is not "missing": an unknown as well.
   #   missing              -> nothing indicates where the URL comes from. Fatal.
+  # A variable or a config settles it only for the runner that reads it: Playwright
+  # never opens cypress.config.*, and Cypress knows neither baseURL nor webServer.
+  URL_FROM_CONFIG="false"
+  case "${SUGGESTED_RUNNER}" in
+    playwright)
+      if [ "${BASE_URL_IN_CONFIG}" = "true" ] || [ "${WEB_SERVER_IN_CONFIG}" = "true" ]; then
+        URL_FROM_CONFIG="true"
+      fi
+      ;;
+    cypress) URL_FROM_CONFIG="${BASE_URL_IN_CY_CONFIG}" ;;
+  esac
   if [ "${HAS_E2E_BASE_URL}" = "available" ]; then
     :
-  elif [ "${BASE_URL_IN_CONFIG}" = "true" ] || [ "${WEB_SERVER_IN_CONFIG}" = "true" ]; then
+  elif [ "${SUGGESTED_RUNNER}" = "cypress" ] && [ "${HAS_CYPRESS_BASE_URL}" = "available" ]; then
+    :
+  elif [ "${URL_FROM_CONFIG}" = "true" ]; then
     UNKNOWNS="${UNKNOWNS}base_url_resolved_from_config_verify_it_targets_the_intended_env "
-  elif [ "${HAS_E2E_BASE_URL}" = "declared" ]; then
+  elif [ "${HAS_E2E_BASE_URL}" = "declared" ] || [ "${HAS_CYPRESS_BASE_URL}" != "missing" ]; then
     UNKNOWNS="${UNKNOWNS}base_url_declared_but_unset_confirm_runtime_source "
+  elif [ "${SUGGESTED_RUNNER}" != "playwright" ] && [ "${SUGGESTED_RUNNER}" != "cypress" ]; then
+    UNKNOWNS="${UNKNOWNS}base_url_not_looked_up_in_${SUGGESTED_RUNNER}_config_check_it_there "
   else
     BLOCKERS="${BLOCKERS}no_base_url "
   fi

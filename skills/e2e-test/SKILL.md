@@ -40,7 +40,7 @@ is conditional; open it when the trigger in the first column actually applies.
 
 | When | Load / run | Contents |
 |------|-----------|----------|
-| Every task, before coverage or gate decisions | `references/checklists.md` | 5 checklists: pre-run readiness, journey coverage, flaky triage, quarantine, result reporting |
+| Every task, before coverage or gate decisions | `references/checklists.md` | Checklists: pre-run, critical journey, Playwright code review, flaky triage, quarantine, CI gate, Agent Browser session |
 | Every task, before claiming runnable | `references/environment-and-dependency-gates.md` | Readiness gates per context (local / preview / staging / CI), `available` vs `declared` vs `missing`, dependency matrix |
 | Before gate decisions | `bash ${CLAUDE_SKILL_DIR}/scripts/discover_e2e_needs.sh` | Detects runner, Node, framework, existing tests, env-var states, CI platform. Report facts, not guesses |
 | Writing Playwright code (JS only) | `references/playwright-patterns.md` | Selector order (`getByRole` first), wait patterns, assertion contracts, config baseline, API-introduction + Node tables |
@@ -108,8 +108,8 @@ Before generating or updating runnable tests:
 
 - scan repository config, scripts, env files, docs, and existing tests
 - list required variables, accounts, feature flags, and service dependencies
-- mark each with one of these four states — the same vocabulary
-  `scripts/discover_e2e_needs.sh` emits:
+- mark each with one of these four states. `scripts/discover_e2e_needs.sh` prints the
+  first three, for the base URL and credential variables; any other starts as `unknown`:
 
 | State | Means | Consequence |
 |-------|-------|-------------|
@@ -137,12 +137,12 @@ surfaces as a login failure rather than "you forgot to set PASS".
 
 Place the guard where it can still prevent the read: file scope, inside the test,
 or in a `beforeEach` / `beforeAll` hook. A guard in one test says nothing about
-another test.
+another test. Inside a test or a hook, put it first: what stands above it has run.
 
 A `test.skip` in `afterEach` / `afterAll` is worse than useless. Measured on
-Playwright 1.62.0 (`scripts/verify_hook_semantics.sh`): the test body **runs**,
-reads the unset value, and the run is then reported as **skipped** — so a suite
-that should have failed loudly reports as skipped instead. Never put a guard in an
+Playwright 1.62.0 (`scripts/verify_hook_semantics.sh`): the test body **runs** and
+reads the unset value. A failure there is still reported, but a run that passed is
+reported as **skipped**, so its result is lost. Never put a guard in an
 `after` hook.
 
 In every result include:
@@ -161,7 +161,7 @@ Before claiming a test is runnable, determine:
 - whether third-party dependencies can be stubbed or must be live
 - whether test accounts and permissions are available
 
-Read `references/environment-and-dependency-gates.md` whenever environment readiness is uncertain.
+Read `references/environment-and-dependency-gates.md` before claiming that a test is runnable.
 
 ### 3) Execution Integrity Gate
 
@@ -260,9 +260,9 @@ sandbox mode before running anything.
 
 ## Playwright-First Engineering Rules
 
-Use `references/playwright-deep-patterns.md` whenever generating or refactoring Playwright code.
+Open a section of `references/playwright-deep-patterns.md` only when the task needs that topic.
 
-At minimum:
+At minimum, in any Playwright code:
 
 - prefer reusable fixtures and domain helpers over copy-pasted flows
 - use stable auth setup such as `storageState` when appropriate
@@ -445,8 +445,8 @@ For non-Playwright runners (Go HTTP, Python requests, etc.), mark Playwright-spe
 List every item including the N/A ones. Dropping a row and dividing by a smaller
 denominator inflates the score.
 
-The Standard and Hygiene bars are **ratios of applicable items**, rounded up — a
-fixed `≥ 4/6` is unreachable for a Go HTTP suite, where S1 and S4 never apply.
+The Standard and Hygiene bars are **ratios of applicable items**, rounded up. A fixed
+`≥ 4/6` would allow a Go HTTP suite, where S1 and S4 never apply, no failed item at all.
 Read the required count off this table:
 
 | Applicable items | 6 | 5 | 4 | 3 | 2 | 1 | 0 |

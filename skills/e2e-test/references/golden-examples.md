@@ -238,8 +238,8 @@ npx playwright test tests/e2e/checkout.spec.ts --repeat-each=20
 
 - **Task type**: CI gate design
 - **Runner choice**: Playwright in GitHub Actions
-- **Environment gate**: CI with `webServer` config, secrets from GitHub Secrets
-- **Config/dependency status**: all env vars injected via `${{ secrets.* }}`
+- **Environment gate**: CI; the job builds this checkout, starts it on port 3000 and waits until it answers
+- **Config/dependency status**: `E2E_BASE_URL` set in the job, `E2E_USER`/`E2E_PASS` injected via `${{ secrets.* }}`; `build` and `start` exist in `package.json`
 
 ### CI Configuration
 
@@ -258,11 +258,19 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 24
           cache: npm
       - run: npm ci
       - run: npx playwright install --with-deps chromium
-      - run: npx playwright test --project=chromium
+      - run: npm run build
+      # With E2E_BASE_URL set, playwright.config.ts starts no server. The job does.
+      - name: Start the app and wait for it
+        run: |
+          npm run start > app.log 2>&1 &
+          curl --fail --silent --show-error --output /dev/null \
+            --retry 60 --retry-delay 1 --retry-connrefused \
+            http://localhost:3000 || { cat app.log; exit 1; }
+      - run: npx playwright test
         env:
           E2E_BASE_URL: http://localhost:3000
           E2E_USER: ${{ secrets.E2E_USER }}
@@ -338,12 +346,13 @@ test('user can add product to cart and view cart', async ({ page }) => {
 - **Executed commands**: Not run in this environment
 - **Execution status**: Not run — `ISSUE2MD_E2E=1` gate not set in generation context
 - **Artifacts**: N/A (not executed)
-- **Next actions**: copy files to `tests/e2e/web/`, run with `ISSUE2MD_E2E=1 go test ./tests/e2e/web -v`
+- **Next actions**: copy files to `tests/e2e/web/`, run with `ISSUE2MD_E2E=1 go test -tags e2e -count=1 ./tests/e2e/web -v`
 
 ### Generated Code
 
-This file compiles as written (verified with `go vet` and `go build -tags e2e`).
-Real assertions, not `// assert …` placeholders — a scorecard cannot honestly
+This file compiles as written (verified with `go vet -tags e2e`). Without the tag Go
+leaves the file out, and `go test` on this package fails with "build constraints exclude
+all Go files". Real assertions, not `// assert …` placeholders — a scorecard cannot honestly
 claim S3 PASS for a body of comments.
 
 ```go

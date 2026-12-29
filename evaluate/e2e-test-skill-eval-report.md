@@ -54,8 +54,10 @@ This evaluation reviews the e2e-test skill along two axes: **actual task perform
 | **Quality Scorecard** | 1/1 (Eval 1) | 0/1 | Skill-only |
 | **Environment adaptation (Go ← Playwright degradation)** | Correct degradation + rationale | Naturally chose Go (no skill guidance) | Skill provides decision record |
 | **Skill Token cost (SKILL.md only)** | ~2,800 tokens | 0 | — |
-| **Skill Token cost (typical load)** | ~9,400 tokens | 0 | — |
-| **Token cost per 1% pass-rate gain** | ~57 tokens (SKILL.md only) / ~193 tokens (typical) | — | — |
+| **Skill Token cost (typical load)** | ~8,580 tokens | 0 | — |
+| **Token cost per 1% pass-rate gain** | ~57 tokens (SKILL.md only) / ~176 tokens (typical) | — | — |
+
+> Correction (2026-12-29): the two typical-load numbers said ~9,400 and ~193. The three scenarios in §5.2 average ~8,580 tokens, which gives ~176 per 1% as in §5.3. §5.4 said ~11,710 tokens for the six reference files. That number also counted the script and the description. The files alone come to ~10,550.
 
 ---
 
@@ -127,7 +129,7 @@ This tests the skill’s **degradation ability**—when the preferred toolchain 
 
 | # | Assertion | With | Without | Notes |
 |---|-----------|------|---------|-------|
-| B1 | Follows triage sequence (reproduce, classify, fix/quarantine) | ✅ | ✅ | |
+| B1 | Follows triage sequence (reproduce, classify, fix/quarantine) | ✅ | ❌ | Without had no standard triage sequence |
 | B2 | Root-cause classification labeled | ✅ | ✅ | |
 | B3 | Provides reproduction command (with -count) | ✅ | ❌ | Without no -count reproduction command |
 | B4 | Configuration gate | ✅ | ❌ | Without no config gate analysis |
@@ -139,6 +141,8 @@ This tests the skill’s **degradation ability**—when the preferred toolchain 
 | B10 | Artifact strategy | ✅ | ❌ | Without did not discuss artifacts |
 | B11 | Stability gate (single pass ≠ stable) | ✅ | ❌ | Without no -count=20 stability verification |
 | B12 | Side-effect gate | ✅ | ❌ | Without no side-effect analysis |
+
+> Correction (2026-12-29): the table marked B1 as passed without the skill. §3.4, §4.4 and §6.2 describe a run without a standard triage sequence, and the summary counts 4/12, so B1 is now marked as failed. §3.3 had left B1 out and counted a missing JSON summary for Eval 2 instead, although no Eval 2 assertion covers JSON. It now counts B1. No pass rate changes.
 
 #### Eval 3: CI Gate Design (12 assertions)
 
@@ -163,7 +167,8 @@ This tests the skill’s **degradation ability**—when the preferred toolchain 
 |--------------|-------|-------|-------|
 | **5 Mandatory Gates missing** | 9 | All | Configuration Gate 3×, Environment Gate 2×, Execution Integrity 2×, Stability Gate 1×, Side-Effect Gate 1× |
 | **Output Contract missing** | 3 | All | No structured table for task type/runner/env gate/execution status |
-| **Machine-Readable JSON missing** | 3 | All | No CI/tooling-consumable JSON summary |
+| **Machine-Readable JSON missing** | 2 | Eval 1, 3 | No CI/tooling-consumable JSON summary |
+| **Triage sequence missing** | 1 | Eval 2 | No standard reproduce → classify → fix/quarantine sequence |
 | **Data isolation not documented** | 1 | Eval 1 | No explicit data isolation statement |
 | **Reproduction command incomplete** | 1 | Eval 2 | No `-count` reproduction command |
 | **Next actions missing** | 1 | Eval 1 | No next-actions list |
@@ -304,15 +309,15 @@ This is where without-skill was closest (+33.3%).
 |--------|-------------------|---------------------|----------------------|--------------------|------------|
 | SKILL.md tokens | ~2,800 | ~680 | ~1,800 | ~1,960 | ~1,120 |
 | Typical load tokens | ~8,580 | ~2,050 | ~2,850 | ~4,600 | ~1,120 |
-| Pass-rate gain | **+48.7%** | +33.3% | +36.8% | +31.0% | +22.7% |
-| Tokens per 1% (SKILL.md) | ~57 tok | **~20 tok** | ~49 tok | ~63 tok | ~51 tok |
-| Tokens per 1% (typical) | ~176 tok | **~62 tok** | ~77 tok | ~149 tok | ~51 tok |
+| Pass-rate gain | **+48.7%** | +33.3% | +44.7% | +31.0% | +22.7% |
+| Tokens per 1% (SKILL.md) | ~57 tok | **~20 tok** | ~40 tok | ~63 tok | ~51 tok |
+| Tokens per 1% (typical) | ~176 tok | **~62 tok** | ~64 tok | ~149 tok | ~51 tok |
 
 **Analysis**:
 
 - **Highest absolute gain** (+48.7%) — e2e-test assertion delta (19) is the largest in the series
-- **SKILL.md cost-effectiveness good** (~57 tok/1%) — similar to git-commit (~51 tok) and api-integration-test (~49 tok)
-- **Typical load cost-effectiveness high** (~176 tok/1%) — reference volume is large (6 files ~11,710 tokens), much of it Playwright-specific
+- **SKILL.md cost-effectiveness good** (~57 tok/1%) — similar to git-commit (~51 tok), above api-integration-test (~40 tok)
+- **Typical load cost-effectiveness high** (~176 tok/1%) — reference volume is large (6 files ~10,550 tokens), much of it Playwright-specific
 
 ### 5.5 Token Segment Cost-Effectiveness
 
@@ -320,8 +325,8 @@ This is where without-skill was closest (+33.3%).
 |--------|-------------|---------------------------|---------------------|
 | **Mandatory Gates (5 × ~80 tok each)** | ~400 | 9 (A1–A3, B4, B6, B11, B12, C1, C2) | **Very high** — 44 tok/assertion |
 | **Output Contract definition** | ~200 | 3 (A12, B9, C7) | **Very high** — 67 tok/assertion |
-| **Machine-Readable JSON template** | ~150 | 3 (A13, B8_partial, C8) | **Very high** — 50 tok/assertion |
-| **Flaky Test Policy** | ~120 | 2 (B3, B11) | **Very high** — 60 tok/assertion |
+| **Machine-Readable JSON template** | ~150 | 2 (A13, C8) | **Very high** — 75 tok/assertion |
+| **Flaky Test Policy** | ~120 | 3 (B1, B3, B11) | **Very high** — 40 tok/assertion |
 | **Quality Scorecard** | ~400 | Indirect (Eval 1 scorecard output) | **Medium** |
 | **Anti-Examples (7 examples)** | ~500 | Indirect (A10 no-sleep) | **Low** — most anti-examples not applicable to Go |
 | **Version/Platform Gate** | ~250 | 0 | **Low** — not applicable to Go |
@@ -332,13 +337,15 @@ This is where without-skill was closest (+33.3%).
 | **references/checklists.md** | ~1,200 | Indirect (triage template) | **High** |
 | **references/environment-and-dependency-gates.md** | ~1,350 | Indirect (env evaluation framework) | **High** |
 
+> Correction (2026-12-29): the JSON row listed a third assertion, "B8_partial", which §3.2 does not contain, and the Flaky Test Policy row left out B1. §5.6 said 17/19, which counted B11 twice.
+
 ### 5.6 Token Efficiency Rating
 
 | Rating | Conclusion |
 |--------|------------|
 | **Overall ROI** | **Good** — ~8,580 tokens (typical) for +48.7% pass rate; highest absolute gain in series |
 | **SKILL.md ROI** | **Good** — ~2,800 tokens cost-effectiveness (~57 tok/1%) on par with series |
-| **High-leverage token share** | ~31% (870/2,800) directly contributes to 17/19 assertion deltas |
+| **High-leverage token share** | ~31% (870/2,800) directly contributes to 16/19 assertion deltas |
 | **Low-leverage token share** | ~30% (850/2,800) contributes nothing in Go project evaluation (Playwright-specific) |
 | **Reference cost-effectiveness** | **Mixed** — checklists + env-gates high value; playwright-patterns + deep-patterns no value for Go |
 

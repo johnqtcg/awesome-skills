@@ -131,7 +131,7 @@ When setting up or reviewing CI E2E configuration:
 
 1. [ ] Browser install step present (`npx playwright install --with-deps`).
 2. [ ] Secrets injected via CI secret mechanism, not committed to repo.
-3. [ ] `webServer` or equivalent startup configured with timeout.
+3. [ ] The app is started and waited for with a timeout: by `webServer`, or by a job step if the config starts no server when `E2E_BASE_URL` is set.
 4. [ ] Artifact upload on failure (HTML report, traces, screenshots).
 5. [ ] Retry count set (typically 2 for CI, 0 for local).
 6. [ ] Critical suite runtime < 5 minutes for PR gate.

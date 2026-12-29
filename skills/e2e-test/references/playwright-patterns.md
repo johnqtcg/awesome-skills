@@ -222,6 +222,7 @@ export default defineConfig({
 
   // Only start a server when testing locally. Pointing at a deployed
   // environment while also booting a local server tests the wrong target.
+  // A CI job that tests its own checkout starts the app in a step of the job.
   webServer: process.env.E2E_BASE_URL
     ? undefined
     : {
@@ -253,7 +254,7 @@ npx playwright test tests/e2e/<file>.spec.ts --retries=2 --trace on
 # headed mode for visual debugging
 npx playwright test tests/e2e/<file>.spec.ts --headed
 
-# specific project/browser
+# one browser; the name must exist under `projects` in the config
 npx playwright test --project=chromium
 
 # generate report

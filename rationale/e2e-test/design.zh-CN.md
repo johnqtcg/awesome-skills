@@ -2,13 +2,13 @@
 title: e2e-test skill 设计解析
 owner: awesome-skills maintainers
 status: active
-last_updated: 2026-10-09
+last_updated: 2026-12-29
 applicable_versions: current repository version
 ---
 
 # e2e-test skill 解析
 
-`e2e-test` 是一套围绕关键用户旅程设计的端到端测试执行框架。它的核心设计思想是：**E2E 任务首先要判断应该覆盖哪条旅程、当前环境是否真的可跑、应该选哪个 runner、结果能否证明稳定，以及最终产物是否足够让团队复用、分诊和接入 CI。** 因此它把任务分类、仓库事实发现、环境门禁、runner 选择、稳定性校验、副作用控制和结构化输出收束成一条明确流程。
+`e2e-test` 是一套围绕关键用户旅程设计的端到端测试执行框架。它的核心设计思想是：**E2E 任务首先要判断应该覆盖哪条旅程、当前环境是否真的可跑、应该选哪个 runner、结果能否证明稳定，以及最终产物是否足够让团队复用、分诊和接入 CI。** 因此它把任务分类、仓库事实发现、环境门禁、runner 选择、稳定性校验、副作用控制和结构化输出收束成一条明确流程。生成的 Playwright 代码在写进报告之前，还要先用 skill 自带的脚本检查一遍。
 
 ## 1. 定义
 
@@ -40,18 +40,20 @@ applicable_versions: current repository version
 - 环境与依赖并不完备，却仍被写成“可运行”
 - 单次通过被误当成稳定，探索结果也没有被沉淀成长期可维护资产
 
-如果没有明确框架，常见失真通常集中在 8 类：
+如果没有明确框架，常见失真通常集中在 10 类：
 
 | 问题 | 典型后果 |
 |------|----------|
 | 把所有浏览器任务都当成 Playwright 代码生成 | 在没有 Node.js / Playwright 的项目里硬套错误工具链 |
 | 没先查环境、账号、依赖 | URL、账号、功能开关、sandbox 条件全靠猜 |
-| 没有执行完整性约束 | 没跑过却写得像跑过，团队误判当前状态 |
+| 没有执行真实性约束 | 没跑过却写得像跑过，团队误判当前状态 |
 | 单次通过就宣告稳定 | flaky bug 被误判为已修复 |
 | 缺少副作用约束 | 测试误打真实支付、真实通知或生产数据 |
 | 探索步骤和代码生成脱节 | Agent Browser 里的发现无法沉淀为长期收益 |
 | 结构化交付缺失 | 测试、分诊报告和 CI 方案难以横向比较和复盘 |
 | 过度依赖 Playwright 细则 | 在非 JS 项目里引入大量无效上下文，增加判断噪音 |
+| 没有核对版本和平台 | 生成的代码调用了已安装的 Playwright 里没有的 API，或者去测 Playwright 驱动不了的应用 |
+| 测试跑完了，却没有测到它声称要测的内容 | CI 只跑了一个带 `.only` 的测试就显示通过；或者测试已经读了没设置的变量，结果却报告为跳过 |
 
 `e2e-test` 的设计逻辑，就是先回答“值不值得做、能不能安全做、该用什么方式做”，再决定写什么代码或给出什么分诊/治理结果。
 
@@ -63,8 +65,8 @@ applicable_versions: current repository version
 |------|------------------|----------------------|--------------------------|
 | 旅程价值选择 | 强 | 弱 | 弱 |
 | 环境 / 配置门禁 | 强 | 弱 | 弱 |
-| runner 选择与降级 | 强 | 弱 | 弱 |
-| 执行完整性 | 强 | 弱 | 弱 |
+| runner 选择与降级 | 强 | 中 | 弱 |
+| 执行真实性 | 强 | 弱 | 弱 |
 | 稳定性证明 | 强 | 弱 | 弱 |
 | 副作用控制 | 强 | 弱 | 弱 |
 | 探索到代码的桥接 | 强 | 中 | 弱 |
@@ -77,7 +79,7 @@ applicable_versions: current repository version
 
 ### 4.1 先做任务分类 vs 直接写代码
 
-`e2e-test` 的 Operating 模式l 第一步就是先判断任务属于哪一类：
+`e2e-test` 的 Operating Model 第一步就是先判断任务属于哪一类：
 
 - 新旅程覆盖
 - flaky 分诊
@@ -98,10 +100,12 @@ applicable_versions: current repository version
 
 这个 skill 要求在做 gate 决策前，在目标仓库根目录以 `bash ${CLAUDE_SKILL_DIR}/scripts/discover_e2e_needs.sh` 运行发现脚本。脚本随 skill 分发，不在被测仓库里；从目标仓库写裸的 `scripts/…` 路径，指向的是那个仓库自己的目录。发现脚本用来识别：
 
-- 是否安装了 Playwright
+- 是否安装了 Playwright，版本是多少
+- 是否已经在用 Cypress 等其他 E2E runner
 - Node.js 与框架信息
-- 是否存在 Go Web 服务与既有 E2E 测试
-- 环境变量、dev server、CI 平台和可用工具
+- 是否存在 Go、Python 或 Rust 的 Web 服务，以及既有 E2E 测试
+- `E2E_BASE_URL`、`E2E_USER` 和 `E2E_PASS` 是已经有值、只声明了名字，还是完全没有；Playwright 或 Cypress 的配置里有没有设置 base URL
+- 环境文件、dev server 命令、CI 平台和可用工具
 
 这层设计非常重要，因为 E2E 任务里最常见的错误之一，就是对仓库现状做想当然判断。脚本化发现的意义在于：
 
@@ -110,6 +114,11 @@ applicable_versions: current repository version
 - 避免因为错误假设而走错整条实现路径
 
 这也是它和普通提示词的关键差别之一：不只是建议“先看看项目”，而是要求用固定脚本把这件事做出来。
+
+脚本的报告有两处设计，专门用来避免得出错误结论：
+
+- **版本号以实际运行的为准。** 脚本先读已安装的 `@playwright/test`，其次读 lockfile，两者都没有时，才取 `package.json` 里版本范围的下限，并注明版本号来自哪一处。声明为 `^1.25.0` 的项目，实际安装的可能是新得多的版本。如果按声明的范围来判断，项目明明可以用 `getByRole`，skill 却不会用它。
+- **`blockers` 和 `unknowns` 分开列出。** blocker 表示无法产出可运行的测试，例如完全看不出 base URL 从哪里来。unknown 只是需要先确认的事项。例如，base URL 写在 Playwright 或 Cypress 的配置里，只算 unknown，因为还要确认它指向的是不是要测的环境；没有测试账号也只算 unknown，因为公开站点本来就不需要登录。如果把 unknown 也算作 blocker，公开页面和非 JS 项目就会被误判为 `blocked`。被注释掉的设置不能当作依据。`npm init playwright` 生成的配置里，`baseURL` 只写在注释里，这样的项目仍然没有 base URL。
 
 ### 4.3 Agent Browser 和 Playwright 要做成双 runner 模型
 
@@ -127,9 +136,11 @@ applicable_versions: current repository version
 
 ### 4.4 支持项目原生 runner vs 把 Playwright 硬套到所有仓库
 
-`e2e-test` 虽然以 Playwright 为首选代码路径，但它同时明确规定：**非 JS 项目要使用项目原生测试框架，不要为了套 skill 而强行安装 Playwright。**
+`e2e-test` 虽然以 Playwright 为首选代码路径，但它同时明确规定：**非 JS 项目要使用项目原生测试框架，不要为了套 skill 而强行安装 Playwright。** 无论选择哪个 runner，五道强制门禁都同样适用。
 
-这层设计在评估里非常重要。`e2e-test` 面对纯 Go Web 项目时，正确地走了 Go HTTP client 路径，而不是强写 Playwright。
+2026 年 3 月的评估用一个纯 Go Web 项目检验了这一点，当时测的是 skill 较早的版本。评估有三个场景，每个场景在使用和不使用 skill 时各跑一次。使用 skill 时，模型走了 Go HTTP client 路径，没有强写 Playwright。不使用 skill 时，模型在三个场景里也都做了同样的选择，所以这个选择本身不是 skill 带来的。skill 带来的是把选择的理由写进了报告，评审的人可以据此核对。
+
+如果 JavaScript 仓库已经在用 Cypress 这类 E2E runner，处理思路也一样：发现脚本会建议沿用现有的 runner，因为在已有框架旁边再加一个，通常并不合适。
 
 这说明 skill 的目标不是推广某个工具，而是产出“当前环境真正支持的最强交付物”。这也是它比很多“Playwright 风格提示词”更工程化的地方。
 
@@ -146,9 +157,25 @@ applicable_versions: current repository version
 - 环境存在，不代表依赖和账号已经就绪
 - 缺一不可，任何一层模糊都会让后面的“可运行测试”变成伪命题
 
-skill 的要求很明确：如果所需值缺失，就不要猜；要么给出带 `test.skip` 和 TODO 的 honest scaffold，要么直接停下来说明 blockers。
+skill 的要求很明确：如果所需值缺失，就不要猜；要么给出带 `test.skip` 和 TODO 的测试骨架，并如实标明缺什么；要么直接停下来，说明阻塞的原因。
 
-### 4.6 执行真实性 是 E2E 场景里的硬要求
+配置门禁还会区分“知道变量名”和“变量有值”。每个变量、账号、功能开关和依赖，都要标上四种状态之一：
+
+| 状态 | 含义 | 处理方式 |
+|------|------|----------|
+| `available` | 现在就有非空的值 | 可以使用 |
+| `declared` | 知道变量名，但这里没有提供值 | 确认运行时从哪里取值之前，不能使用 |
+| `missing` | 没有证据表明项目用到它 | 只给脚手架，或者停下来 |
+| `unknown` | 还没有检查 | 检查之后再判断 |
+
+其中 `declared` 最容易被误当成 `available`。`.env.example` 里有某个变量，只能说明项目需要它，不能说明它有值。如果把两者混为一谈，跑不起来的测试就会被报告成已经就绪。
+
+这道门禁还有两条规则：
+
+- skip 条件必须覆盖测试用到的每一个变量。如果只检查用户名，没设置的密码仍然会传到页面上，看起来像是登录失败，而不是缺少配置。
+- skill 只报告变量的状态，从不打印变量的值，因为 CI 日志、录屏和 agent 的会话记录都会留下标准输出的内容。
+
+### 4.6 执行真实性是 E2E 场景里的硬要求
 
 `e2e-test` 明确要求：没有实际运行，就必须写 `Not run in this environment`，并说明原因和下一步命令；如果运行了，就要交代：
 
@@ -157,13 +184,15 @@ skill 的要求很明确：如果所需值缺失，就不要猜；要么给出�
 - pass/fail 状态
 - artifact 位置
 
-这层设计特别重要，因为 E2E 任务比普通代码生成更容易让读者误以为“已经验证过”。一旦执行完整性含糊，团队就会混淆三种完全不同的状态：
+这层设计特别重要，因为 E2E 任务比普通代码生成更容易让读者误以为“已经验证过”。一旦没有说清楚测试到底有没有执行，团队就会混淆三种完全不同的状态：
 
 - 代码已经生成
 - 测试已经执行
 - 测试已经验证稳定
 
 把这三者拆开，是这个 skill 非常核心的设计价值。
+
+skill 自带的示例也遵守同一条规则。`golden-examples.md` 里的通过数、耗时和 trace 路径都是虚构的，只用来展示报告的格式。文件在第一个示例之前就写明了这一点，因为把其中任何一个抄进真实报告，都等于伪造证据。
 
 ### 4.7 稳定性门禁要明确反对“单次通过 = 稳定”
 
@@ -173,14 +202,20 @@ skill 的要求很明确：如果所需值缺失，就不要猜；要么给出�
 - 测试是否真的稳定
 - 失败是不是纯 infra 问题
 
-这层设计在 flaky triage 场景里尤其关键。评估报告也表明，`e2e-test` 的最大增量价值出现在 flaky 分诊，因为 skill 不只是找根因，还强制要求：
+这层设计在 flaky triage 场景里尤其关键，skill 要求按完整的顺序处理：
 
-- reproduce
-- classify
-- fix
-- 带 owner、tracking issue 和 removal deadline 的 quarantine
+- 复现
+- 归类
+- 修复
+- 确有必要时才隔离，并且必须指定负责人、关联 issue、写明解除期限
+
+隔离只是临时措施。被隔离的测试仍然在 CI 里运行，只是不作为门禁；连续稳定运行至少 20 次之后才能解除隔离；到了期限还没有修好，就要上报，不能悄悄延期。
+
+在 2026 年 3 月的评估里，flaky 分诊是使用和不使用 skill 差距最大的场景。差距不在于找根因，两边的根因分析质量相当。不使用 skill 的那次运行，遗漏了 skill 要求的多项内容，包括重复运行的复现命令、多次通过才算稳定的规定、artifact 方案、隔离规则，以及对配置、执行状态和副作用的检查。
 
 也就是说，它提供的是一整套分诊方法论，而不是只提供几条修复建议。
+
+CI 策略对重试也是同样的要求：只有遇到已知的基础设施问题，才能增加重试次数，不能用重试来掩盖产品缺陷。CI 策略还把两类运行分开：PR 门禁只针对关键旅程，不通过就阻塞合并；夜间任务则覆盖更多浏览器，并运行无障碍检查和视觉回归。
 
 ### 4.8 副作用门禁必须单独保留
 
@@ -193,9 +228,11 @@ E2E 测试天然容易碰到真实副作用，例如：
 
 因此 `e2e-test` 把副作用门禁单独列出，要求默认采用安全行为，对破坏性操作需要显式批准或隔离环境。
 
-这一层的重要性在于，E2E 工作和单元测试不同，它常常真的会碰到完整业务路径。如果不把副作用控制做成门禁，测试就可能直接越过“验证”边界，进入“真实操作”边界。
+这一层的重要性在于，E2E 工作和单元测试不同，它常常真的会碰到完整业务路径。如果不把副作用控制做成门禁，测试就可能直接越过“验证”边界，进入“真实操作”边界。例如，支付表单嵌在 iframe 里时，必须先确认处于 sandbox 模式，才能运行任何操作。
 
 门禁本身是文字规则，而 `allowed-tools` 只负责自动放行，从不禁止。所以工具权限要按门禁来收窄，不能与门禁相矛盾。Agent Browser 只自动放行观察类命令（`snapshot`、`screenshot`、`wait`）。`open`、`click`、`fill`、`select`、`evaluate` 会作用于浏览器当前打开的环境，因此每一步都要经过权限确认，让用户看到这一步和它的目标环境。`npm ci` / `npm install` 会执行仓库依赖的安装脚本，同样需要确认。之前的 `agent-browser*` 授权让所有改变状态的浏览器操作都静默执行，而这恰恰是这道门禁要控制的范围。
+
+Playwright 命令也按同样的思路收窄：只自动放行 `test`、`show-report`、`show-trace` 和 `--version`。`npx playwright install` 需要确认，因为它会下载浏览器，带上 `--with-deps` 时还会安装操作系统的软件包。如果放行更宽的 `npx playwright*`，这条安装命令就会一起放行，`npx playwright-<any npm package>` 也会放行，而 `npx` 会下载并运行这个包。`curl` 没有自动放行，`npm run` 只自动放行名字以 `test:e2e` 或 `e2e` 开头的脚本。放行 `curl`，就等于允许向任意主机发 POST 请求；放行所有 `npm run`，就等于允许运行目标仓库 `package.json` 里的任何脚本。权限测试除了用禁用清单核对这些模式，还会拿具体的命令去匹配，因为只看模式的文字，看不出它实际放行了什么。
 
 ### 4.9 把探索到代码的桥接做成显式规则
 
@@ -214,9 +251,12 @@ E2E 测试天然容易碰到真实副作用，例如：
 `e2e-test` 的 references 结构很典型：
 
 - `checklists.md` 和 `environment-and-dependency-gates.md` 始终加载
-- Playwright-only 资料只在 JS / Playwright 项目中加载
+- Playwright-only 资料只在 JS / Playwright 项目中加载，其中篇幅很大的 `playwright-deep-patterns.md` 只打开需要的那一节
 - Agent Browser workflow 只在使用浏览器探索时加载
-- `golden-examples.md` 只在组织输出结构或处理 flaky triage 时加载
+- `anti-examples.md` 只在遇到 `SKILL.md` 核心反例之外的错误时加载
+- `golden-examples.md` 只在组织最终报告时加载
+
+核心反例留在 `SKILL.md` 里，扩展文件不再重复，因为以前两份文件都加载时，同样的案例要读两遍。
 
 这种设计非常合理，因为这个 skill 的覆盖面很广。如果每次都把 Playwright 深度细节、Agent Browser 流程和 golden examples 全部塞进上下文，就会出现两个问题：
 
@@ -225,9 +265,9 @@ E2E 测试天然容易碰到真实副作用，例如：
 
 选择性加载的意义，就是让 skill 既能覆盖复杂场景，又不至于在简单场景里造成上下文浪费。
 
-### 4.11 质量评分卡 不是装饰，而是治理接口
+### 4.11 质量评分卡不是装饰，而是治理接口
 
-`e2e-test` 的 质量评分卡 明确分成 `Critical / Standard / Hygiene`，并且允许非 Playwright runner 把 Playwright 专属项标记为 `N/A`。
+`e2e-test` 的质量评分卡明确分成 `Critical / Standard / Hygiene`，并且允许非 Playwright runner 把 Playwright 专属项标记为 `N/A`。各项按档位编号：C1–C4、S1–S6、H1–H4。Critical 只要有一项不通过，整张评分卡就算不通过。
 
 这个设计很成熟，原因有三点：
 
@@ -237,9 +277,19 @@ E2E 测试天然容易碰到真实副作用，例如：
 
 也正因为如此，这个 skill 的输出不仅适合生成测试，也适合做测试治理。
 
-Standard 和 Hygiene 两档的通过线按适用项的比例计算并向上取整（⌈⅔ n⌉、⌈¾ n⌉），并以查表形式给出，让模型直接读数而不是自己算。旧的固定“6 项中至少 4 项”与紧挨着的 N/A 规则相矛盾：Go HTTP 套件的 S1、S4 永远不适用，Standard 最多只有 4 个适用项，永远过不了线，而 skill 自带的 Go 示例却在 3 个适用项上报了 PASS。所有项都适用时，按比例算出的通过线与旧值一致（4/6、3/4），完整的 Playwright 套件要求没有放松。
+Standard 和 Hygiene 两档的通过线按适用项的比例计算并向上取整（⌈⅔ n⌉、⌈¾ n⌉），并以查表形式给出，让模型直接读数而不是自己算。旧的固定门槛 `≥ 4/6` 与紧挨着的 N/A 规则相矛盾。Go HTTP 套件的 S1（可访问性选择器）和 S4（trace、截图、视频设置）永远不适用，Standard 最多只有 4 个适用项，必须全部通过才能过线；只要再有一项不适用，就怎么都过不了线。skill 自带的 Go 示例只有 3 个适用项，却仍然报了 PASS。所有项都适用时，按比例算出的通过线与旧值一致（4/6、3/4），完整的 Playwright 套件要求没有放松。
 
-### 4.12 同时服务人类阅读和工具消费的输出合同
+评分卡有一部分由脚本检查。对 Playwright 代码，skill 要求在报告之前先对测试文件运行 `scripts/lint_e2e_spec.py`。脚本会查找固定等待（C1）、多个测试共用的数据（C2）、写死的 URL 和凭据（C3）、没有 skip 条件保护、或者 skip 条件执行得太晚的环境变量（C4 只检查这一点）、脆弱的选择器（S1）、没有断言的 UI 测试（S3）、没有说明理由的串行模式（S5）和含糊的测试名（H2）。认证策略（S2）、artifact 设置（S4）、mock 边界（S6）、公共辅助代码（H1）、CI 策略（H3）和重复运行（H4）需要仓库和 CI 的上下文，脚本看不到，仍然由模型来判断。脚本还会做三项不属于评分卡的检查：
+
+| 检查 | 发现的问题 | 结果 |
+|------|------------|------|
+| W1 | 网络等待写在触发响应的操作之后，响应一快就会错过 | 记为 `STANDARD` 问题 |
+| L1 | 文件加载时就调用了 `test.info()`，整个文件一个测试都不会运行 | 整体 FAIL |
+| F1 | 遗留了 `.only`，只有被它标记的测试会运行 | 整体 FAIL |
+
+这些规则宁可漏报也不误报，所以没有发现问题的报告，可信程度不如列出了问题的报告。脚本和 `SKILL.md` 都写明了这个局限，因为夸大检查范围的 linter 还不如没有：它没有报问题，就会被当成已经通过。
+
+### 4.12 同时服务人类阅读和工具消费的输出契约
 
 `e2e-test` 的输出契约固定要求返回 9 项关键信息；当输出将被 CI 或下游工具消费时，必须追加机器可读 JSON；如果本次生成了代码，还要补充创建或更新的文件，以及脚手架场景下的 skip 条件或 TODO 标记。
 
@@ -252,32 +302,54 @@ Standard 和 Hygiene 两档的通过线按适用项的比例计算并向上取�
 
 ### 4.13 附带的示例要靠真正执行来验证，而不只是读
 
-会生成代码的 skill 主要靠示例教学：模型照抄 GOOD 代码块的可靠程度远高于它执行一条规则。所以每个 GOOD TypeScript 示例都要过三道检查，各自回答不同的问题：
+附带示例的 skill 不只用规则教模型，也在用示例教。示例如果违反了规则，模型学到的就正好相反。所以 GOOD TypeScript 示例要经过下面的前两道检查，第三道检查则评判模型读过 skill 之后写出的内容。三道检查各自回答不同的问题：
 
 | 检查 | 回答的问题 | 局限 |
 |------|-----------|------|
-| 对每个 GOOD 示例跑 `lint_e2e_spec.py` | 有没有违反 linter 能判定的评分项？ | 启发式，看不穿辅助函数 |
-| `verify_examples_load.py`（按需运行，真实 Playwright） | 这个文件到底能不能加载？ | 不做类型检查，不启动浏览器 |
+| 对每个 GOOD 示例跑 `lint_e2e_spec.py` | 有没有违反 linter 判为 `CRITICAL` 的规则？ | 启发式，看不穿辅助函数 |
+| `verify_examples_load.py`（按需运行，真实 Playwright） | 这个文件到底能不能加载？ | 不做类型检查，不启动浏览器；依赖同级文件的示例会跳过 |
 | 真实模型输出评测（按需运行） | 模型照这个 skill 做，答案能否通过？ | 每个用例只跑 1 次，还没有“不用 skill”的对照组 |
+
+后两道检查需要 npm 和网络，或者需要调用模型，所以默认不运行。回归脚本会在最后逐一列出没有运行的部分，因为如果只显示通过，跳过的检查就会被当成已经覆盖。CI 示例在回归测试里另有一项检查：用模拟的 `npm` 和 `curl`，把测试命令之前的步骤真正执行一遍，并要求测试开始之前应用已经能够响应。
 
 第二道检查之所以存在，是因为第一道不够。反例 3 的 GOOD 写法曾把 `test.info()` 放在文件顶层。这在收集测试时就会抛错，整个文件一个测试都不跑，而 linter 判它通过。代码在加载时到底会做什么，光靠读是判断不了的。linter 现在有专门针对这种写法的 L1 检查，但真正能在没人预先知道这种写法时就抓住它的，是加载检查。
 
-哪些代码块算 GOOD，由**标签**决定（代码块上方一行的 `BAD:` / `GOOD:`，代码块内部的 `// WRONG` / `// CORRECT` 分段），而不是在附近的说明文字里搜关键词。旧的筛选逻辑只要在代码块前 200 个字符内看到 BAD 字样就跳过。这个范围总会包含与 GOOD 写法配对的那个 BAD 代码块，所以 SKILL.md 里 7 个反例的 GOOD 写法一次都没被检查过，崩溃的示例就是这样漏掉的。现在由一个函数统一负责 GOOD/BAD 划分，linter 自检和加载检查都用它。
+哪些代码块算 GOOD，由**标签**决定（代码块上方一行的 `BAD:` / `GOOD:`，代码块内部的 `// WRONG` / `// CORRECT` 分段），而不是在附近的说明文字里搜关键词。没有标签的代码块也按 GOOD 处理。旧的筛选逻辑只要在代码块前 200 个字符内看到 BAD 字样就跳过。这个范围总会包含与 GOOD 写法配对的那个 BAD 代码块，所以 SKILL.md 里 7 个反例的 GOOD 写法一次都没被检查过，崩溃的示例就是这样漏掉的。现在由一个函数统一负责 GOOD/BAD 划分，linter 自检和加载检查都用它。
 
-真实模型评测第一次运行时，连续三次测到的都是评测框架本身，而不是 skill。原因依次是：缺少隔离参数；用户级插件钩子把发起评测的会话上下文注入了子进程；提示词没有说明本次运行没有任何工具。因此隔离方式本身就是评测结果的一部分，已经用离线测试固定下来。
+真实模型评测的前两次尝试，测到的都是评测框架本身，而不是 skill。需要修复的问题有三处：缺少隔离参数；用户级插件钩子把发起评测的会话上下文注入了子进程；提示词没有说明本次运行没有任何工具。因此隔离方式本身就是评测内容的一部分，已经用离线测试固定下来。修复之后，三个用例在 2026 年 10 月的运行中全部通过。这说明模型照着 skill 做，能给出合格的答案；但不能说明同一个模型不用 skill 就做不到，因为这项对比还没有做过。
+
+### 4.14 生成的代码必须符合项目的版本和平台
+
+除了五道强制门禁，skill 还有一道版本与平台门禁，在推荐任何 Playwright 代码或配置之前执行。它要弄清两个问题。
+
+**项目里有哪些 API。** 测试如果调用了已安装的 Playwright 里没有的 API，运行时就会报错。所以 skill 列出了常用 API 从哪个版本开始提供，例如 `getByRole` 是 1.27，`expect(...).toPass()` 是 1.29，并说明在更低的版本上用什么代替。已安装的版本来自发现脚本（见 4.2）。如果无法确定版本，skill 就按项目可能使用的最低版本来写，并在输出契约里说明。Node.js 还需要多一层区分，因为满足 Playwright 安装要求的版本，也可能不在官方支持的列表里。遇到这样的项目，skill 会报告“可以运行，但不受官方支持”。
+
+**平台适不适合用 Playwright。** 原生 iOS 和 Android 应用没有浏览器可以驱动，所以改用 Detox、Maestro 或 Appium。Tauri 应用的界面由操作系统的 webview 渲染，Playwright 连接不上，所以改用 WebdriverIO 加 `@wdio/tauri-service`。Electron 和 React Native Web 仍然使用 Playwright。如果 Playwright 不适合，skill 会直接说明，给出合适的工具，然后停下来，因为给 Tauri 应用写一套看起来像样的 Playwright 测试，比不给答案更糟。
+
+### 4.15 测试跑完了，不等于测到了该测的内容
+
+执行真实性门禁管的是报告怎么写，稳定性门禁管的是测试通过了多少次。但测试即使真的跑过，甚至通过了，也可能没有测到它看上去在测的内容。skill 针对三种已知情况做了防范：
+
+- **遗留的 `.only`。** 只有被它标记的测试会运行，CI 却照样通过。linter 会在提交之前报告 F1，配置模板里的 `forbidOnly: !!process.env.CI` 会让 CI 运行失败。之所以设两道检查，是因为其中任何一道都可能缺失。
+- **执行得太晚的 skip 条件。** 写在 `afterEach` 或 `afterAll` 里的 skip 条件什么也拦不住，因为测试体已经读过没设置的值。测试失败时仍然会报告失败，但通过的测试会被改标为跳过，结果就丢失了。写在测试体或 hook 里的 skip 条件，也只能拦住它下面的代码。所以 skip 条件要写在文件或 describe 的顶层，或者写在测试体、`beforeEach`、`beforeAll` 的最前面。执行得太晚的 skip 条件，linter 会报出来。
+- **CI 里悄悄退回 localhost。** 如果没有设置 `E2E_BASE_URL`，测试就会启动本地服务，在没有人打算测的环境上显示通过。配置模板会直接抛错，不会退回。设置了这个变量时，模板认为应用已经在那个地址上运行，不会再启动服务。所以 CI 任务如果要测当前检出的代码，就要自己启动应用，并等到它能够响应。
+
+skip 条件的位置规则说的是 Playwright 运行时的行为，所以经过了实测，而不是靠假设。`scripts/verify_hook_semantics.sh` 会安装 Playwright，并针对 skip 条件可能出现的每个位置运行真实的测试。它需要网络，所以不包含在回归测试里；目标 Playwright 版本变化时，需要重新运行。
 
 ## 5. 这个设计解决了哪些具体问题
 
-结合当前 `SKILL.md`、references 和评估报告，可以把它解决的问题归纳为：
+结合当前 `SKILL.md`、references、脚本和评估报告，可以把它解决的问题归纳为：
 
 | 问题类型 | skill 中的对应设计 | 实际效果 |
 |----------|-------------------|----------|
 | E2E 任务类型混淆 | 任务分类 | 根据目标切换覆盖、分诊、CI 设计或探索复现路径 |
 | 错误选择 runner | discovery 脚本 + runner 选择指引 | 按仓库事实选择 Playwright、Agent Browser 或项目原生 runner |
-| 缺失配置却伪装成可运行 | 配置门禁 | 诚实输出 runnable test、guarded scaffold 或 blockers |
+| 生成的代码不符合项目的版本或平台 | 版本与平台门禁 | 只使用已安装的 Playwright 里有的 API，把 Tauri 和原生移动应用交给其他工具 |
+| 缺失配置却伪装成可运行 | 配置门禁 | 如实给出可运行的测试、带 skip 条件的骨架，或者说明缺什么 |
 | 环境就绪度判断模糊 | 环境门禁 | 明确 local / preview / staging / CI 的差异与停止条件 |
-| 没运行却像运行过 | 执行真实性门禁 | 清楚区分 generated、executed、validated |
+| 没运行却像运行过 | 执行真实性门禁 | 清楚区分已生成、已执行、已验证 |
 | 单次通过即宣告稳定 | 稳定性门禁 + flaky 测试策略 | 引入重复运行、trace 和隔离纪律 |
+| 测试跑完了，却没有测到它声称要测的内容 | linter + skip 条件的位置规则 + 配置模板 | 遗留的 `.only`、执行得太晚的 skip 条件，以及 CI 里没有设置 base URL，都会报错 |
 | 真实副作用风险被忽略 | 副作用门禁 | 限制破坏性流程和真实业务副作用 |
 | 探索成果无法沉淀 | Agent Browser 桥接规则 | 把探索结果转化为可维护代码 |
 | 报告难以比较和自动化接入 | 输出契约 + 可选 JSON | 同时服务团队协作与 CI/tooling |
@@ -294,7 +366,7 @@ Standard 和 Hygiene 两档的通过线按适用项的比例计算并向上取�
 
 ### 6.3 在 flaky 分诊场景里特别强
 
-评估里它最大的优势就来自 flaky triage，因为 skill 不只是帮忙分析，还要求遵循 reproduce、classify、fix、quarantine 的标准流程，并给出稳定性验证要求。
+在 2026 年 3 月的评估里，它最大的优势来自 flaky triage。优势不在于找到根因，这一点基础模型也做到了；而在于 skill 要求给出证据：用重复运行来复现，多次通过之后才算稳定，并且只有指定了负责人和期限才能隔离。
 
 ### 6.4 同时兼顾探索速度和长期可维护性
 
@@ -313,17 +385,18 @@ Task type、Runner choice、Environment gate、Config status、Executed commands
 | 场景 | 是否适合 | 原因 |
 |------|----------|------|
 | 关键用户旅程自动化覆盖 | 适合 | 这是它的核心场景 |
-| flaky test 分诊 | 适合 | 这是它增量价值最明显的场景 |
+| flaky test 分诊 | 适合 | 在 2026 年 3 月的评估里，这个场景的差距最大 |
 | 设计 E2E CI gate | 适合 | 结构化输出、artifact 和分层策略很有用 |
 | 先探索再转成稳定自动化代码 | 适合 | Agent Browser 桥接规则正是为此设计 |
 | 非 JS Web 项目的 E2E | 适合 | 它支持原生 runner 和诚实降级 |
+| 原生移动应用或 Tauri 桌面应用 | 不适合 | Playwright 驱动不了，skill 会给出合适的工具，然后停下来 |
 | 纯视觉审美检查 | 不适合 | 这不属于自动化旅程价值 |
 | 负载 / 压测 | 不适合 | 这不是 E2E 技能的目标 |
 | 需要猜测私有账号、密钥或 endpoint | 不适合 | skill 明确禁止这种做法 |
 
 ## 8. 结论
 
-`e2e-test` 的真正亮点，不是它偏好 Playwright 或会用 Agent Browser，而是它把端到端测试里最容易失真的部分系统化了：先识别任务类型，再用 discovery 脚本拿到仓库事实，随后通过配置、环境、执行完整性、稳定性和副作用几道门禁，选择合适的 runner，最后把结果以结构化方式交付给人和系统。
+`e2e-test` 的真正亮点，不是它偏好 Playwright 或会用 Agent Browser，而是它把端到端测试里最容易失真的部分系统化了：先识别任务类型，再用 discovery 脚本拿到仓库事实，随后通过配置、环境、执行真实性、稳定性和副作用几道门禁，选择合适的 runner，用脚本检查生成的测试代码，最后把结果以结构化方式交付给人和系统。
 
 从设计上看，这个 skill 非常清楚地体现了一条原则：**E2E 的价值不只是“覆盖到了”，而是“覆盖得真实、判断得诚实、结果能复用、故障能治理”。** 这也是它特别适合关键旅程、flaky 分诊和 CI gate 设计的原因。
 
@@ -331,13 +404,13 @@ Task type、Runner choice、Environment gate、Config status、Executed commands
 
 当以下内容发生变化时，这份文档应该同步更新：
 
-- `skills/e2e-test/SKILL.md` 中的 runner 策略、强制门禁、输出契约、质量评分卡 或 CI Strategy 发生变化。
-- `skills/e2e-test/references/checklists.md`、`environment-and-dependency-gates.md`、`agent-browser-workflows.md`、`golden-examples.md` 或 Playwright references 中的关键规则发生变化。
+- `skills/e2e-test/SKILL.md` 中的 runner 策略、强制门禁、版本与平台门禁、输出契约、质量评分卡或 CI Strategy 发生变化。
+- `skills/e2e-test/references/checklists.md`、`environment-and-dependency-gates.md`、`agent-browser-workflows.md`、`golden-examples.md`、`anti-examples.md` 或 Playwright references 中的关键规则发生变化。
 - `skills/e2e-test/scripts/discover_e2e_needs.sh` 的检测字段、判定逻辑或 verdict 结构发生变化。
-- `skills/e2e-test/scripts/lint_e2e_spec.py` 的检查项、`scripts/verify_examples_load.py` 的 GOOD/BAD 划分或加载规则、`scripts/tests/test_llm_skill_eval.py` 的真实评测隔离方式发生变化。
+- `skills/e2e-test/scripts/lint_e2e_spec.py` 的检查项、`scripts/verify_examples_load.py` 的 GOOD/BAD 划分或加载规则、`scripts/verify_hook_semantics.sh` 测得的 hook 行为、`scripts/tests/test_llm_skill_eval.py` 的真实评测隔离方式发生变化。
 - `allowed-tools` 的权限范围发生变化。
 - `evaluate/e2e-test-skill-eval-report.zh-CN.md` 中支撑本文结论的关键结果发生变化。
-- skill 在 runner 适配或输出合同方面有明显重构。
+- skill 在 runner 适配或输出契约方面有明显重构。
 
 建议按季度复查一次；如果 `e2e-test` 的 gate、runner 策略或 discovery 脚本有明显重构，则应立即复查。
 
@@ -350,8 +423,10 @@ Task type、Runner choice、Environment gate、Config status、Executed commands
 - `skills/e2e-test/references/agent-browser-workflows.md`
 - `skills/e2e-test/references/playwright-patterns.md`
 - `skills/e2e-test/references/playwright-deep-patterns.md`
+- `skills/e2e-test/references/anti-examples.md`
 - `skills/e2e-test/scripts/discover_e2e_needs.sh`
 - `skills/e2e-test/scripts/lint_e2e_spec.py`
 - `skills/e2e-test/scripts/verify_examples_load.py`
+- `skills/e2e-test/scripts/verify_hook_semantics.sh`
 - `skills/e2e-test/scripts/tests/COVERAGE.md`
 - `evaluate/e2e-test-skill-eval-report.zh-CN.md`

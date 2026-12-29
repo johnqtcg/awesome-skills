@@ -1,6 +1,9 @@
 import fnmatch
 import math
 import re
+import shutil
+import subprocess
+import tempfile
 import unittest
 from fractions import Fraction
 from pathlib import Path
@@ -639,6 +642,18 @@ class TestVersionFactsAreCorrect(unittest.TestCase):
         skill = SKILL_MD.read_text()
         self.assertIn("engines.node", skill)
         self.assertIn("22.x", skill)
+
+    def test_ci_examples_pin_a_supported_node(self) -> None:
+        listed = re.search(r"^> Node\.js: latest (.+)\.$", self.patterns, re.M)
+        supported = re.findall(r"(\d+)\.x", listed.group(1))
+        pins = [
+            (path.name, major)
+            for path in sorted(REFS_DIR.glob("*.md"))
+            for major in re.findall(r"node-version:\s*['\"]?(\d+)", path.read_text())
+        ]
+        self.assertTrue(pins, "no CI example pins a Node version any more")
+        for name, major in pins:
+            self.assertIn(major, supported, f"{name} pins Node {major}")
 
 
 class TestNoDiscouragedApis(unittest.TestCase):
@@ -1741,8 +1756,8 @@ test('user signs in with the seeded account', async ({ page }) => {
         self.assertIn("BODY RAN", src)
 
     def test_after_hook_hazard_documented_with_evidence(self) -> None:
-        """The dangerous part is not just "it does not help" — the body runs and
-        the run is then relabelled skipped, hiding a failure."""
+        """The dangerous part is not just "it does not help" — the body runs, and a
+        run that passed is then relabelled skipped, so its result is lost."""
         skill = SKILL_MD.read_text()
         self.assertIn("verify_hook_semantics.sh", skill)
         self.assertIn("reported as **skipped**", skill)
@@ -1805,6 +1820,123 @@ test('t1', async ({ page }) => {
         self.assertFalse(
             any(f.severity == "CRITICAL" for f in self.lint.lint_source(hygiene_only))
         )
+
+
+class TestGuardPosition(unittest.TestCase):
+    """Where a `test.skip` guard stands decides whether it stops anything.
+
+    A guard in `afterEach` used to pass with no finding when the test only called
+    `page.goto('/')`: C4 looked at reads of the variable, and there was none. The
+    verdicts below are the behaviour that scripts/verify_hook_semantics.sh measures:
+    at file or describe level a guard works wherever it is written, in a test body or
+    a before hook it stops only what follows, and in an after hook it stops nothing.
+    """
+
+    GUARD = "test.skip(!process.env.E2E_BASE_URL, 'E2E_BASE_URL not set');"
+    READ = "await page.goto(process.env.E2E_BASE_URL!);"
+    RELATIVE = "await page.goto('/');"
+    TEST = "test('home page lists the products', async ({ page }) => {\n  USE\n});\n"
+    HOOK = "test.%s(async ({ page }) => {\n  %s\n});\n"
+    GROUP = "test.describe('shop', () => {\n%s});\n"
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.lint = load_linter("lint_e2e_spec_guard_position")
+
+    def c4(self, source: str) -> list:
+        return [f for f in self.lint.lint_source(source) if f.rule == "C4"]
+
+    def test_a_guard_that_runs_first_is_accepted(self) -> None:
+        for place, source in {
+            "file scope": self.GUARD + "\n" + self.TEST,
+            "file scope, below the test": self.TEST + self.GUARD + "\n",
+            "describe level": self.GROUP % (self.GUARD + "\n" + self.TEST),
+            "describe level, below the test": self.GROUP % (self.TEST + self.GUARD + "\n"),
+            "beforeEach": self.HOOK % ("beforeEach", self.GUARD) + self.TEST,
+            "beforeAll": self.HOOK % ("beforeAll", self.GUARD) + self.TEST,
+            "top of the test body": self.TEST.replace("USE", self.GUARD + "\n  USE"),
+        }.items():
+            for use in [self.READ, self.RELATIVE]:
+                with self.subTest(place=place, use=use):
+                    self.assertEqual([], self.c4(source.replace("USE", use)))
+
+    def test_a_guard_that_runs_too_late_is_reported(self) -> None:
+        for place, source in {
+            "afterEach": self.HOOK % ("afterEach", self.GUARD) + self.TEST,
+            "afterAll": self.HOOK % ("afterAll", self.GUARD) + self.TEST,
+            "afterEach in a group": self.GROUP % (
+                self.HOOK % ("afterEach", self.GUARD) + self.TEST),
+            "below the use in the test body": self.TEST.replace("USE", "USE\n  " + self.GUARD),
+            "below the use in beforeEach": self.HOOK % ("beforeEach", "USE\n  " + self.GUARD),
+            "the same in a group": self.GROUP % (
+                self.HOOK % ("beforeEach", "USE\n  " + self.GUARD)),
+        }.items():
+            for use in [self.READ, self.RELATIVE]:
+                with self.subTest(place=place, use=use):
+                    findings = self.c4(source.replace("USE", use))
+                    self.assertTrue(findings)
+                    self.assertTrue(all("E2E_BASE_URL" in f.message for f in findings))
+
+    def test_a_guard_does_not_reach_outside_its_group(self) -> None:
+        for place, guard in {
+            "describe level": self.GUARD + "\n",
+            "beforeEach": self.HOOK % ("beforeEach", self.GUARD),
+            "beforeAll": self.HOOK % ("beforeAll", self.GUARD),
+        }.items():
+            with self.subTest(place=place):
+                inside = self.TEST.replace("USE", self.READ)
+                self.assertEqual([], self.c4(self.GROUP % (guard + inside)))
+                self.assertTrue(self.c4(self.GROUP % guard + inside))
+
+    def test_every_spelling_of_an_after_hook_guard_is_reported_where_it_stands(self) -> None:
+        for body in [
+            "() => test.skip(!process.env.E2E_BASE_URL, 'not set')",
+            "async () => { test.fixme(!URL, 'not set'); }",
+            "async () => { if (!process.env.E2E_BASE_URL) test.skip(); }",
+            "async () => { if (!URL) { console.log('not set'); test.skip(true, 'not set'); } }",
+        ]:
+            with self.subTest(body=body):
+                findings = self.c4(
+                    "const URL = process.env.E2E_BASE_URL;\n"
+                    + self.TEST.replace("USE", self.RELATIVE)
+                    + f"test.afterEach({body});\n")
+                self.assertEqual([5], [f.line for f in findings if "after hook" in f.message])
+
+    def test_after_hooks_that_hide_no_missing_variable_are_clean(self) -> None:
+        for hook_body, file_guard in [
+            ("await page.context().clearCookies();", ""),
+            ("if (!process.env.E2E_BASE_URL) return;", ""),
+            ("test.skip(!!process.env.CI, 'no cleanup on CI');", ""),
+            (self.GUARD, self.GUARD),   # never reached: the file-level guard skips first
+        ]:
+            with self.subTest(hook_body=hook_body):
+                source = self.HOOK % ("afterEach", hook_body) + self.TEST + file_guard
+                self.assertEqual([], self.c4(source.replace("USE", self.RELATIVE)))
+
+    def test_a_bracket_in_text_does_not_stretch_the_after_hook(self) -> None:
+        """The guard below stands in the test, whatever the hook above it contains."""
+        test = self.TEST.replace("USE", self.GUARD + "\n  " + self.READ)
+        for line in [
+            r"await expect(page).toHaveURL(/\/login\//);",
+            "await expect(page.getByText('Cart (')).toBeHidden();",
+            "console.log('cleanup (' + process.env.CI);",
+        ]:
+            with self.subTest(line=line):
+                self.assertEqual([], self.c4(self.HOOK % ("afterEach", line) + test))
+
+    def test_harmless_lines_above_a_guard_are_clean(self) -> None:
+        for body in [
+            "await page.goto('/orders');\n  test.skip(process.env.E2E_BASE_URL?.includes('www.')"
+            " ?? false, 'never delete on production');",
+            "const url = `${process.env.E2E_BASE_URL}/cart`;\n  %s\n  await page.goto(url);"
+            % self.GUARD,
+            "await page.goto('/login');\n  test.skip(!process.env.E2E_USER, 'not set');\n"
+            "  await page.getByLabel('Email').fill(process.env.E2E_USER!);",
+            "await page.goto('/orders');\n  test.skip(!process.env.API_BASE_URL, 'not set');\n"
+            "  await request.get(`${process.env.API_BASE_URL}/orders`);",
+        ]:
+            with self.subTest(body=body):
+                self.assertEqual([], self.c4(self.TEST.replace("USE", body)))
 
 
 class TestSkillOwnExamplesPassTheGrader(unittest.TestCase):
@@ -2011,6 +2143,127 @@ class TestConfigBaselineDoesNotGuessEnvironment(unittest.TestCase):
 
     def test_documents_the_confusing_failure_mode(self) -> None:
         self.assertIn("Timed out waiting for the web server", self.patterns)
+
+
+class TestCiExamplesWorkWithTheConfigBaseline(unittest.TestCase):
+    """A job copied from the skill must have an app to test.
+
+    `E2E_BASE_URL` tells the config baseline that the app already runs, so it starts
+    none. Both CI examples set it to localhost and started nothing either: every test
+    of the copied job got a refused connection. The steps in front of the test run are
+    executed here, with stand-ins for npm, npx and curl.
+    """
+
+    NPM = """#!/bin/sh
+[ "$*" = "run start" ] || exit 0
+echo "log of the app"
+[ "$APP" = broken ] && { : > gone; exit 1; }
+sleep 0.3    # a real app does not listen at once either
+: > up
+"""
+    # Like curl, a refused connection ends the call unless --retry-connrefused makes it
+    # one of the errors that --retry repeats.
+    CURL = """#!/bin/sh
+tries=1 refused=no
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --retry) tries=$(($2 + 1)); shift ;;
+    --retry-connrefused) refused=yes ;;
+  esac
+  shift
+done
+[ $refused = yes ] || tries=1
+while [ $tries -gt 0 ]; do
+  [ -e up ] && exit 0
+  [ -e gone ] && tries=1    # it will not answer any more: skip the other attempts
+  tries=$((tries - 1))
+  sleep 0.05
+done
+exit 7
+"""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.jobs = [
+            (path.name, cls.run_steps(block))
+            for path in sorted(REFS_DIR.glob("*.md"))
+            for block in re.findall(r"^```yaml\n(.*?)^```$", path.read_text(), re.M | re.S)
+            if re.search(r"E2E_BASE_URL:\s*http://localhost", block)
+        ]
+
+    @staticmethod
+    def run_steps(block: str) -> list:
+        """The shell text of every `run:` step, in order."""
+        lines, steps = block.splitlines(), []
+        for i, line in enumerate(lines):
+            key = re.match(r"( *(?:- )?)run: (.*)", line)
+            if not key:
+                continue
+            text = key.group(2)
+            if text == "|":
+                inside = " " * (len(key.group(1)) + 1)
+                rest = lines[i + 1:]
+                end = next((n for n, ln in enumerate(rest) if not ln.startswith(inside)), len(rest))
+                text = "\n".join(rest[:end])
+            steps.append(text)
+        return steps
+
+    def run_up_to_the_tests(self, steps: list, app: str) -> tuple:
+        """(exit code of the last step that ran, whether the app answers, output)"""
+        root = Path(tempfile.mkdtemp(prefix="e2e-ci-"))
+        self.addCleanup(shutil.rmtree, root, ignore_errors=True)
+        (root / "bin").mkdir()
+        for name, text in (("npm", self.NPM), ("npx", "#!/bin/sh\n"), ("curl", self.CURL)):
+            (root / "bin" / name).write_text(text)
+            (root / "bin" / name).chmod(0o755)
+        code, output = 0, ""
+        for step in steps:
+            if code or "playwright test" in step:
+                break
+            done = subprocess.run(
+                ["bash", "-e", "-c", step], cwd=root, timeout=60, text=True,
+                env={"PATH": f"{root}/bin:/usr/bin:/bin", "APP": app},
+                stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+            code, output = done.returncode, output + done.stdout
+        return code, (root / "up").exists(), output
+
+    def test_the_app_answers_before_the_first_test(self) -> None:
+        self.assertGreaterEqual(len(self.jobs), 2, "a CI example is gone or not recognised")
+        for source, steps in self.jobs:
+            with self.subTest(source=source):
+                code, app_is_up, output = self.run_up_to_the_tests(steps, app="ok")
+                self.assertEqual(0, code, output)
+                self.assertTrue(app_is_up, "the tests would start without an app to test")
+
+    def test_an_app_that_does_not_start_stops_the_job_and_shows_why(self) -> None:
+        for source, steps in self.jobs:
+            with self.subTest(source=source):
+                code, _, output = self.run_up_to_the_tests(steps, app="broken")
+                self.assertNotEqual(0, code)
+                self.assertIn("log of the app", output)
+
+    def test_the_test_command_names_only_projects_of_the_baseline(self) -> None:
+        # Playwright 1.62.0 otherwise stops with `Project(s) "chromium" not found`.
+        patterns = (REFS_DIR / "playwright-patterns.md").read_text()
+        baseline = patterns[patterns.index("export default defineConfig({"):]
+        baseline = baseline[: baseline.index("\n});")]
+        for source, steps in self.jobs:
+            for project in re.findall(r"--project[= ](\S+)", "\n".join(steps)):
+                self.assertIn(f"name: '{project}'", baseline, source)
+
+
+class TestGoExampleCommandsPassTheBuildTag(unittest.TestCase):
+    """The Go example starts with a build constraint. Without that tag `go test` on its
+    package runs nothing and fails with "build constraints exclude all Go files"."""
+
+    def test_every_go_test_command_passes_the_tag(self) -> None:
+        text = (REFS_DIR / "golden-examples.md").read_text()
+        section = text[text.index("## 6) Go HTTP E2E"):]
+        tag = re.search(r"^//go:build (\w+)$", section, re.M).group(1)
+        commands = re.findall(r"\bgo test [^`\"\n]*\./[^`\"\n]*", section)
+        self.assertGreaterEqual(len(commands), 2, "the run commands are gone or not recognised")
+        for command in commands:
+            self.assertIn(f"-tags {tag} ", command)
 
 
 class TestWaitOrderingDocumented(unittest.TestCase):

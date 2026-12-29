@@ -1,6 +1,6 @@
 # Playwright Deep Patterns
 
-Use this file when writing or refactoring Playwright code that should live in the repository.
+Open only the section that the task needs. The rules for every Playwright test are in `playwright-patterns.md`.
 
 ## Table of Contents
 

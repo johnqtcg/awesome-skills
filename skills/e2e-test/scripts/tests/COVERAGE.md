@@ -12,12 +12,12 @@ Regenerate with `bash scripts/run_regression.sh`.
 
 | Suite | Tests |
 |-------|------:|
-| `test_skill_contract.py` | 219 |
+| `test_skill_contract.py` | 231 |
 | `test_golden_scenarios.py` | 54 |
-| `test_discover_script.py` | 51 |
+| `test_discover_script.py` | 61 |
 | `test_llm_skill_eval.py` | 17 |
 | `test_verify_examples_load.py` | 21 |
-| **Total** | **362** |
+| **Total** | **384** |
 
 One of the 17 in `test_llm_skill_eval.py` is the live-model evaluation, which skips
 unless `E2E_LLM_EVAL=1`. Plus two **opt-in** verifiers not counted above, both of
@@ -25,7 +25,7 @@ which install real Playwright from npm:
 
 - `scripts/verify_examples_load.py` — every GOOD TypeScript example loads
   (`E2E_VERIFY_EXAMPLES=1 bash scripts/run_regression.sh`, or run it directly)
-- `scripts/verify_hook_semantics.sh` — 8 hook-semantics checks
+- `scripts/verify_hook_semantics.sh` — what a skip guard stops, by where it stands
 
 `run_regression.sh` ends in **PASS WITH SKIPS** and names every layer it did not
 run, rather than printing "all tests passed" over a skipped one.
@@ -63,7 +63,7 @@ about the skill's *internal consistency*, which no single-file test could catch.
 
 | Class | Guards against |
 |-------|----------------|
-| TestVersionFactsAreCorrect | Playwright API-introduction versions drifting from upstream release notes. Pins getByRole 1.27, toPass 1.29, hasNot 1.33, toBeAttached 1.33, frameLocator 1.17, contentFrame 1.43, webServer 1.14, plus the Node `engines` table |
+| TestVersionFactsAreCorrect | Playwright API-introduction versions drifting from upstream release notes. Pins getByRole 1.27, toPass 1.29, hasNot 1.33, toBeAttached 1.33, frameLocator 1.17, contentFrame 1.43, webServer 1.14, plus the Node `engines` table; and a CI example that pins a Node version outside Playwright's supported list |
 | TestNoDiscouragedApis | `networkidle` reappearing outside a prohibition context (two instances were live inside GOOD examples) |
 | TestTauriRoutedAwayFromPlaywright | "Playwright WebView debugging / Connect to WebView port" returning. Playwright cannot attach to WKWebView / WebView2 / WebKitGTK |
 | TestSelectorPriorityConsistent | SKILL.md claiming "data-testid priority" while the reference ranks `getByRole` first |
@@ -127,12 +127,17 @@ suite (no browser needed — none of its specs use the `page` fixture). Observed
 | `beforeAll` guard, condition `false` | yes | 1 passed |
 | `afterAll` guard | **yes** | 1 skipped |
 | `afterEach` guard | **yes** | 1 skipped |
+| `afterAll` / `afterEach` guard, body throws | **yes** | 1 failed, exit 1 |
+| guard below a use, in a test body or `beforeEach` | **up to the guard** | 1 skipped |
+| guard written last at file level | no | 1 skipped |
+| guard written last in a `test.describe` callback | no (inside) | group skipped, **sibling outside ran** |
 
-Two conclusions. The `beforeAll` promotion is correct, including the scope
-containment the linter depends on. And the `after`-hook case is worse than "does
-not help": the body runs, reads the unset value, and the run is then **relabelled
-skipped** — a suite that should have failed loudly reports as skipped instead.
-That is now taught in SKILL.md and as an anti-example, with the evidence table.
+Three conclusions. The `beforeAll` promotion is correct, including the scope
+containment the linter depends on. The `after`-hook case is worse than "does
+not help": the body runs and reads the unset value, and a run that passed is then
+**relabelled skipped**, so its result is lost; only a failure is still reported.
+And order matters inside a test body and a hook, but not at file or describe level.
+That is taught in SKILL.md and as an anti-example, with the evidence table.
 
 | Class / test | Guards against |
 |--------------|----------------|
@@ -148,7 +153,7 @@ known to work:
 |----------|-------------|
 | remove the guard from the describe-scoped spec (inside test leaks) | `FAIL missing['1 passed'] missing['1 skipped'] unexpected['INSIDE_RAN']`, exit 1 |
 | flip one case's expected exit code | `FAIL exit=0(want 1)`, exit 1 |
-| unmutated | all 8 PASS, exit 0 |
+| unmutated | every case PASS, exit 0 |
 
 The first mutation is the one the original `check()` would have passed.
 
@@ -166,6 +171,7 @@ PW_VERSION=1.55.0 bash scripts/verify_hook_semantics.sh
 | Class | What it actually checks |
 |-------|------------------------|
 | TestSpecLinter | Drives `lint_e2e_spec.py` over real spec source in both directions (no case count here — the previous "30" was 12 short of the class by 2026-12-11). Detects: waitForTimeout, a sleep spelled with `setTimeout` (three spellings), networkidle, a credential in the two-argument `page.fill('#password', …)` (SKILL.md Anti-Example 4's own BAD line, missed until 2026-12-11), a left-in `.only` (F1, five spellings), hardcoded URL, credential literal, env guard missing per variable **and per scope**, shared identity, fragile CSS, unjustified serial, vague name, network wait armed after its trigger. Must NOT fire on: localhost URLs, negative-test passwords (one- and two-argument `fill`), mocked latency inside a `page.route` handler, teaching comments, CI-flag ternaries, guarded scaffolds, per-test identities, justified serial, guards naming every variable, guards by env name covering an alias, per-test guards in every test, describe-scoped and `beforeEach` guards, aliases declared with a `??` fallback, `await Promise.all([waiter, action])` |
+| TestGuardPosition | A guard accepted where it stops the test (file level, `test.describe`, `beforeEach`, `beforeAll`, top of the body) and reported where it does not (`afterEach` / `afterAll`, below the first use, another group) — each with a test that reads the variable and one that only calls `page.goto('/')`. Must NOT fire on: an `after` hook without an env guard, one whose variable a real guard already covers, a guard in the test below a hook whose text holds an unpaired bracket, a `const url = …` above the guard, or a guard that tests the URL's value and not whether it is set |
 | TestSkillOwnExamplesPassTheGrader | Runs the grader over every GOOD example — selected by `verify_examples_load.good_examples()`, the same function the real-Playwright load check uses — and fails on any CRITICAL finding |
 
 `TestSkillOwnExamplesPassTheGrader` found four real defects on its first run:
@@ -204,6 +210,8 @@ chaining) was being read as a ternary.
 | `test_bar_table_equals_ceil_of_ratio`, `test_full_applicability_reproduces_the_original_bars` | a scorecard bar that is not ⌈ratio × applicable⌉, or moving to ratios loosening a fully applicable suite below 4/6 and 3/4 |
 | TestAllowedToolsCoversDocumentedCommands (rewritten) | a documented `${CLAUDE_SKILL_DIR}` invocation that no allowed-tools pattern matches (fnmatch, placeholder substituted on both sides); any cwd-relative `scripts/` path in the body or the frontmatter; an agent-browser pre-approval beyond `snapshot` / `screenshot` / `wait` |
 | TestToolSurfaceIsNotOverbroad (extended) | `agent-browser*`, `npm ci*`, `npm install*` returning to the auto-approval surface. Since 2026-12-11 also by behaviour: 16 forbidden commands run through the matcher with `${CLAUDE_SKILL_DIR}` substituted (the string ban list never saw that `npx playwright*` approved `npx playwright-<any package>` and `install --with-deps`), and 12 documented commands must stay approved |
+| TestCiExamplesWorkWithTheConfigBaseline | a CI example that points `E2E_BASE_URL` at localhost but does not start the app and wait for it, although the config baseline then starts none either; a failed start that does not stop the job or hides the app's log; a `--project` that the baseline does not define. The steps are executed, with stand-ins for `npm`, `npx` and `curl` |
+| TestGoExampleCommandsPassTheBuildTag | a documented `go test` for the `//go:build e2e` example without `-tags e2e`, which runs nothing and fails |
 
 ## Golden Scenario Tests (`test_golden_scenarios.py`)
 
@@ -246,6 +254,8 @@ Real integration tests: each builds a throwaway repository and runs
 | TestProjectClassification | Go with/without entrypoint, root main.go, Python, Rust, Tauri, existing Cypress, exact-vs-substring dep matching, Next.js App Router, monorepo |
 | TestSecretHandling | report never contains a secret value; `.env.example` yields `declared`, a filled template still only `declared`, empty value in a real `.env` is `declared`, real value is `available`, quoted and `export`-prefixed values parsed, absent variable is `missing`, legend emitted |
 | TestEnvStateDrivesVerdict | `declared`-only → `needs_confirmation` (not `ready`, not `blocked`); no evidence → `blocked`; baseURL from config → verify-target unknown; user without password flagged; fully available → `ready` |
+| TestBaseUrlOfOtherRunners | `baseUrl` in any Cypress config file is an unknown to confirm, not `no_base_url`; only the config of the suggested runner counts, so a leftover Cypress config does not clear the blocker for Playwright; an absent, commented-out, `null` or empty one is still a blocker; `//` and `/*` inside strings; both spellings of `CYPRESS_BASE_URL`; `.env.example` and `cypress.env.json` stop at `declared`; a runner whose config is not read is an unknown; no value is printed |
+| TestCommentedOutPlaywrightSettings | the config that `npm init playwright` writes, with `baseURL` and `webServer` commented out, sets neither and has no port |
 | TestExistingTestDiscovery | spec counting, Go E2E counting, visual-regression detection, CI lane detection |
 | TestPlaywrightVersionIsTheOneThatRuns | the installed `@playwright/test` beats the declared range (`^1.25.0` with 1.58.2 installed was reported as 1.25.0); npm / pnpm / yarn lockfiles; a bare range reported as its floor with `playwright_version_source=declared_range`; `"latest"` is `unknown`, not `not_installed`; the automation library alone is not a test runner |
 
@@ -253,8 +263,8 @@ Real integration tests: each builds a throwaway repository and runs
 `grep` exits 1 when no target matches, which under `set -e` killed the script
 mid-report — output that reads as "found nothing else" rather than "scan died".
 
-Tests scrub inherited `E2E_*` variables so a developer's shell cannot flip a
-verdict.
+Tests scrub inherited `E2E_*` and `CYPRESS_*` variables so a developer's shell cannot
+flip a verdict.
 
 ## Example Load Check (`verify_examples_load.py`, `test_verify_examples_load.py`)
 
@@ -361,7 +371,7 @@ Stated plainly rather than rounded up to "100%".
    catches anything that throws while a file loads; a wrong type, an undefined
    helper inside a test body, or a selector that matches nothing still passes.
    Two examples are skipped because they depend on a sibling example file. The Go
-   golden example remains compile-verified (`go vet`, `go build -tags e2e`, `gofmt`).
+   golden example remains compile-verified (`go vet -tags e2e`, `gofmt`).
 4. **Version facts are pinned, not polled.** `TestVersionFactsAreCorrect` locks
    in values verified against upstream on 2026-07-29, and the hook matrix was
    measured on Playwright 1.62.0. Both detect local edits, not new Playwright
