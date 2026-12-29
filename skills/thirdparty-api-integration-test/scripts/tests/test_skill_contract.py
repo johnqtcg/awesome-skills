@@ -864,13 +864,13 @@ class NormativeRuleGuards(unittest.TestCase):
             "proxy variables are refused in the file.",
         ],
         ("common-integration-gate.md", "Degradation Levels"): [
-            "| **Full** | All env vars documented, sandbox host + test account known, gate var defined | "
+            "| **Full** | All env vars documented, sandbox host + test account known, scope clear | "
             "Generate complete, runnable tests |",
             "| **Scaffold** | Some env vars identified, some missing",
             "Generate a test with `t.Skip(...)` + `// TODO:` markers for each missing value; state what is "
             "missing. **Scaffold skips are authoring-time-incomplete and MUST be excluded from the official "
             "CI gate** so they never false-green.",
-            "| **Blocked** | Gate var unknown, base URL/sandbox host undetermined, or scope unclear | Do "
+            "| **Blocked** | Base URL/sandbox host undetermined, or scope unclear | Do "
             "NOT generate runnable code. Output only: required-variable checklist",
         ],
         ("common-integration-gate.md", "Skip / Fatal Message Quality"): [

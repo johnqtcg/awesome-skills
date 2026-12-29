@@ -261,11 +261,15 @@ Without-skill 直接生成了高质量的 webapp 测试（25 个测试函数，�
 
 | 指标 | thirdparty-api-integration-test | api-integration-test | go-makefile-writer | git-commit |
 |------|------|------|------|------|
-| SKILL.md Token | ~680 | ~1,800 | ~1,960 | ~1,120 |
-| 总加载 Token | ~2,050 | ~2,850 | ~4,600 | ~1,120 |
+| SKILL.md Token | ~680 | ~1,800 | ~1,960 | ~1,150 |
+| 总加载 Token | ~2,050 | ~2,850 | ~4,600 | ~1,150 |
 | 通过率提升 | +33.3% | +44.7% | +31.0% | +22.7% |
 | 每 1% 的 Token（SKILL.md） | **~20 tok** | ~40 tok | ~63 tok | ~51 tok |
 | 每 1% 的 Token（full） | **~62 tok** | ~64 tok | ~149 tok | ~51 tok |
+
+> 更正（2026-12-29）：`git-commit` 一列的 token 数原来写的是 ~1,120，与每 1% 约 51 对不上。这一列的通过率提升和 ~51 都出自 2026-03-11 的 `git-commit` 报告，那份报告写的是 ~1,150 tokens（1,150 / 22.7 ≈ 51）。
+
+> 说明（2026-12-29）：`api-integration-test` 一列写的是 ~1,800 和 ~2,850 tokens，而那个 skill 自己的报告写的是 ~2,100 和 ~6,000。两个 SKILL.md 的数字对应同一文件的不同版本：那份报告列出的是 336 行，2026-03-13 提交的版本是 290 行，也就是下文提到的行数。本报告没有写明 ~2,850 tokens 包括哪些文件，所以无法判断对同一个版本来说，加载量应该是 ~2,850 还是 ~6,000。
 
 **分析**: thirdparty-api-integration-test 的 SKILL.md **Token 效费比为全系列最优**，仅 ~680 tokens 的 SKILL.md 就实现了 +33.3% 的通过率提升。这得益于：
 1. SKILL.md 极度精简（80 行 vs api-integration-test 的 290 行）

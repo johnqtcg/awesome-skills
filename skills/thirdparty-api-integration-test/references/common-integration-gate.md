@@ -40,9 +40,9 @@ bar, plus vendor-specific rules) — edits here do not propagate there.
 
 | Level | Condition | Action |
 |-------|-----------|--------|
-| **Full** | All env vars documented, sandbox host + test account known, gate var defined | Generate complete, runnable tests |
+| **Full** | All env vars documented, sandbox host + test account known, scope clear | Generate complete, runnable tests |
 | **Scaffold** | Some env vars identified, some missing (e.g. unknown target ID) | Generate a test with `t.Skip(...)` + `// TODO:` markers for each missing value; state what is missing. **Scaffold skips are authoring-time-incomplete and MUST be excluded from the official CI gate** so they never false-green. |
-| **Blocked** | Gate var unknown, base URL/sandbox host undetermined, or scope unclear | Do NOT generate runnable code. Output only: required-variable checklist, example command, setup instructions, and the reason for blocking. |
+| **Blocked** | Base URL/sandbox host undetermined, or scope unclear | Do NOT generate runnable code. Output only: required-variable checklist, example command, setup instructions, and the reason for blocking. |
 
 ## Skip / Fatal Message Quality
 

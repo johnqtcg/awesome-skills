@@ -262,11 +262,15 @@ Without-skill directly produced high-quality webapp tests (25 test functions cov
 
 | Metric | thirdparty-api-integration-test | api-integration-test | go-makefile-writer | git-commit |
 |--------|--------------------------------|----------------------|--------------------|------------|
-| SKILL.md tokens | ~680 | ~1,800 | ~1,960 | ~1,120 |
-| Total load tokens | ~2,050 | ~2,850 | ~4,600 | ~1,120 |
+| SKILL.md tokens | ~680 | ~1,800 | ~1,960 | ~1,150 |
+| Total load tokens | ~2,050 | ~2,850 | ~4,600 | ~1,150 |
 | Pass-rate gain | +33.3% | +44.7% | +31.0% | +22.7% |
 | Tokens per 1% (SKILL.md) | **~20 tok** | ~40 tok | ~63 tok | ~51 tok |
 | Tokens per 1% (full) | **~62 tok** | ~64 tok | ~149 tok | ~51 tok |
+
+> Correction (2026-12-29): the `git-commit` column gave ~1,120 tokens, which does not fit ~51 tokens per 1%. The pass-rate gain and the ~51 come from the `git-commit` report of 2026-03-11, which gives ~1,150 tokens (1,150 / 22.7 ≈ 51).
+
+> Note (2026-12-29): the `api-integration-test` column gives ~1,800 and ~2,850 tokens, while the report of that skill gives ~2,100 and ~6,000. The two SKILL.md numbers describe different versions of the file: the other report lists 336 lines, and the version committed on 2026-03-13 has 290, the count named below. This report does not say which files the ~2,850 tokens cover, so it cannot be decided whether ~2,850 or ~6,000 is the right load for the same version.
 
 **Analysis**: thirdparty-api-integration-test’s SKILL.md has **best token cost-effectiveness in the series** — only ~680 tokens achieves +33.3% pass-rate gain. This is due to:
 1. Extremely lean SKILL.md (80 lines vs api-integration-test’s 290)

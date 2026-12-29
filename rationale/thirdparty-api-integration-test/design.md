@@ -455,9 +455,9 @@ Before test code is generated or updated, the skill applies the gate in `referen
 
 | Level | Condition | What is produced |
 |-------|-----------|------------------|
-| `Full` | All variables are documented, the sandbox host and the test account are known, and the gate variable is defined | Complete, runnable tests |
+| `Full` | All variables are documented, the sandbox host and the test account are known, and the scope is clear | Complete, runnable tests |
 | `Scaffold` | Some variables are known and some are missing, for example a target ID | A test with `t.Skip(...)` and a `// TODO:` marker for each missing value, plus a statement of what is missing |
-| `Blocked` | The gate variable is unknown, the base URL or sandbox host cannot be determined, or the scope is unclear | No runnable code, only the list of required variables, an example command, setup instructions and the reason |
+| `Blocked` | The base URL or sandbox host cannot be determined, or the scope is unclear | No runnable code, only the list of required variables, an example command, setup instructions and the reason |
 
 The gate also forbids guessing endpoints, credentials or identifiers to make a test look runnable. A missing value is reported as missing, and the report names the level that was applied (§4.11).
 
