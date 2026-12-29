@@ -36,7 +36,7 @@
     "inline fallback",
     "scaffold",
     "recommend",
-    "make ci",
+    "add root `make ci`",
     "go-version-file: go.mod",
     "permissions"
   ],

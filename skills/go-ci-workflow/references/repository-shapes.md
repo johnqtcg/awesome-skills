@@ -60,6 +60,9 @@ steps:
       cache-dependency-path: |
         ${{ matrix.module }}/go.mod
         ${{ matrix.module }}/go.sum
+  - name: Install tools
+    working-directory: ${{ matrix.module }}
+    run: make install-tools
   - name: Test
     working-directory: ${{ matrix.module }}
     run: make ci
@@ -163,6 +166,12 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Install tools
+        run: make install-tools
       - name: Test API
         run: make ci-api
 
@@ -177,6 +186,12 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Install tools
+        run: make install-tools
       - name: Test Worker
         run: make ci-worker
 ```
@@ -190,9 +205,9 @@ Path filters only when the repo already uses them safely. Do not introduce path 
 Path filtering and branch-protection *required checks* interact badly, and this is the most common way a "clever" filter bricks the merge button:
 
 - **Whole-workflow `paths:`/`paths-ignore` (Approach A):** when a PR touches nothing in the filter, the workflow never starts, so a required check named after one of its jobs is reported as *Expected — waiting for status* and **never resolves**. The PR is blocked forever with no way to make it pass.
-- **Per-job `if:` (Approach B):** a skipped job reports `skipped`. Whether that counts as "passing" for a required check is subtle and has changed over time — do not rely on it.
+- **Per-job `if:` (Approach B):** the workflow does start, and GitHub reports a job that its own `if:` skipped as *Success*, so a required check on it does not block the PR. The same rule hides a failure: when a job listed in `needs:` fails, the jobs behind it are skipped too, and their required checks pass although nothing ran.
 
-**This fixes Approach B only.** Approach A cannot be repaired from inside the workflow: if the whole workflow is filtered out it never starts, so an aggregation job inside it never runs either. For Approach A the required check must be satisfied by a *second* workflow with the same job name and the inverse `paths-ignore`, or you must drop whole-workflow `paths:` and move the filter down to per-job `if:`.
+**An aggregation job fixes Approach B only.** Approach A cannot be repaired from inside the workflow: if the whole workflow is filtered out it never starts, so an aggregation job inside it never runs either. For Approach A the required check must be satisfied by a *second* workflow with the same job name and the inverse `paths-ignore`, or you must drop whole-workflow `paths:` and move the filter down to per-job `if:`.
 
 For Approach B, make **one always-running aggregation job the single required check**, and never mark the conditional jobs required:
 

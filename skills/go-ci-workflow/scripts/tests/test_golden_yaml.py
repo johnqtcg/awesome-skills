@@ -694,6 +694,9 @@ def step_lists(doc: object) -> list[tuple[str, list, bool]]:
     if isinstance(doc, list) and all(isinstance(s, dict) for s in doc) and doc:
         out.append(("steps", doc, False))
     if isinstance(doc, dict):
+        # The body of one job shown without its name: `strategy:` + `steps:`.
+        if isinstance(doc.get("steps"), list):
+            out.append(("job.steps", doc["steps"], False))
         if is_composite_action(doc):
             out.append(("runs.steps", doc["runs"].get("steps") or [], True))
         for job_id, job in jobs_in_doc(doc).items():
@@ -751,6 +754,133 @@ def _workspace_need(step: dict) -> str | None:
     if WORKSPACE_RUN_RE.search(str(step.get("run", ""))):
         return "run"
     return None
+
+
+# ---------------------------------------------------------------------------
+# What a fresh runner does not have.
+#
+# Jobs do not share a runner. A step that calls golangci-lint, directly or
+# through `make ci`, works only after an earlier step of the SAME job installed
+# it. TARGET_NEEDS says what each target that an example calls needs ("go" is
+# the toolchain of go.mod, from setup-go). A target that is missing here fails
+# the test, so a new example cannot leave the question open.
+# ---------------------------------------------------------------------------
+
+TARGET_NEEDS = {
+    "ci": {"go", "golangci-lint"},
+    "ci-api": {"go", "golangci-lint"},
+    "ci-worker": {"go", "golangci-lint"},
+    "lint": {"go", "golangci-lint"},
+    "vuln": {"go", "govulncheck"},
+    "coverage-upload": {"coverage uploader"},
+    "install-tools": {"go"},
+    "test-api-integration": {"go"},
+    "ci-e2e": {"go"},
+    "fuzz": {"go"},
+    "docker-build": set(),
+}
+RUNNERS = ("make", "task", "mage")
+
+
+def pinned_tools() -> set[str]:
+    """Tool names from the §11 table of workflow-quality-guide.md."""
+    guide = (REF_DIR / "workflow-quality-guide.md").read_text()
+    return set(re.findall(r"^\| ([\w-]+) \| `[\w./-]+` \| `v[\d.]+` \|", guide, re.M))
+
+
+def shell_commands(run: str) -> list[list[str]]:
+    """The words of every simple command of a `run:` script, in order."""
+    run = re.sub(r"\$\{\{.*?\}\}", "EXPR", run).replace("\\\n", " ")
+    out = []
+    for command in re.split(r"\n|;|&&|\|\|?", run.replace("$(go env GOPATH)/bin/", "")):
+        words = command.split()
+        while words and re.match(r"\w+=", words[0]):
+            words.pop(0)
+        if words and not words[0].startswith("#"):
+            out.append(words)
+    return out
+
+
+def entrypoint_calls(words: list[str]) -> list[tuple[str, str]]:
+    """[(runner, target)] of one command: `make lint`, `task ci`, `./scripts/ci.sh`."""
+    if words[0] in RUNNERS:
+        return [(words[0], {"installTools": "install-tools"}.get(w, w))
+                for w in words[1:] if not w.startswith("-") and "=" not in w]
+    script = re.match(r"\./scripts/([\w-]+)\.sh$", words[0])
+    return [("./scripts", script.group(1))] if script else []
+
+
+def local_action_steps(uses: str) -> list:
+    """The steps of a local composite action, from the block that shows its action.yml."""
+    for _name, text, doc in parsed_blocks():
+        if (isinstance(doc, dict) and is_composite_action(doc)
+                and f"{uses[2:]}/action.yml" in text.splitlines()[0]):
+            return doc["runs"]["steps"]
+    raise AssertionError(f"no reference block shows the local action {uses}")
+
+
+def missing_tools(steps: list, have: set | None = None) -> tuple[list, set]:
+    """([(step index, call, what is missing)], what the steps have installed at the end)."""
+    have, missing = set(have or ()), []
+    direct = pinned_tools() - set(RUNNERS)
+
+    def need(index: int, call: str, tools: set) -> None:
+        if tools - have:
+            missing.append((index, call, sorted(tools - have)))
+
+    for i, step in enumerate(steps):
+        uses = str(step.get("uses", ""))
+        if uses.startswith("actions/setup-go@"):
+            have.add("go")
+        elif uses.startswith("./"):
+            have |= missing_tools(local_action_steps(uses))[1]
+        for words in shell_commands(str(step.get("run", ""))):
+            for runner, target in entrypoint_calls(words):
+                assert target in TARGET_NEEDS, f"add `{target}` to TARGET_NEEDS: what does it call?"
+                tools = TARGET_NEEDS[target]
+                if f"tools of {runner}" in have:
+                    tools = tools & {"go"}
+                need(i, f"{runner} {target}", tools | ({runner} & pinned_tools()))
+                if target == "install-tools":
+                    have.add(f"tools of {runner}")
+            if words[0] in direct and not any(h.startswith("tools of ") for h in have):
+                need(i, " ".join(words[:2]), {words[0]})
+            elif words[0] == "go":
+                need(i, " ".join(words[:2]), {"go"})
+                if words[1:2] == ["install"]:
+                    have |= {w.split("@")[0].rsplit("/", 1)[-1] for w in words[2:] if "@" in w}
+            elif "golangci-lint-install.sh" in " ".join(words) and "-b" in words:
+                have.add("golangci-lint")
+    return missing, have
+
+
+def golden_makefiles() -> list[Path]:
+    """go-makefile-writer's golden Makefiles. Empty when that skill is not installed next
+    to this one, so a comparison with them never stands alone in a test."""
+    return sorted((SKILL_DIR.parent / "go-makefile-writer" / "references" / "golden").glob("*.mk"))
+
+
+def makefile_rules(text: str) -> dict[str, tuple[list[str], str]]:
+    """{target: (prerequisites, recipe)}"""
+    rules: dict[str, tuple[list[str], str]] = {}
+    target = None
+    for line in text.splitlines():
+        head = re.match(r"([A-Za-z][\w-]*):(?!=)([^#=]*)", line)
+        if head:
+            target = head.group(1)
+            rules[target] = (head.group(2).split(), "")
+        elif target and line.startswith("\t"):
+            rules[target] = (rules[target][0], rules[target][1] + line + "\n")
+    return rules
+
+
+def tools_behind(target: str, rules: dict) -> set[str]:
+    """Tools that a target checks with `command -v`, itself or through a target it runs."""
+    prerequisites, recipe = rules.get(target, ([], ""))
+    found = set(re.findall(r"command -v ([\w-]+)", recipe))
+    for other in prerequisites + re.findall(r"\$\(MAKE\) ([a-z][\w-]*)", recipe):
+        found |= tools_behind(other, rules)
+    return found
 
 
 @unittest.skipUnless(yaml is not None, "PyYAML not installed (pip install -r requirements.txt)")
@@ -860,6 +990,106 @@ class CopyableYamlSemanticsTests(unittest.TestCase):
         for step, want in cases:
             with self.subTest(step=step):
                 self.assertEqual(want, _workspace_need(step))
+
+    def test_every_job_installs_the_tools_it_calls(self) -> None:
+        """`make ci` stops with "golangci-lint not found" on a fresh runner. Seven example
+        jobs called it, or a target like it, with no `make install-tools` before it; in the
+        monorepo example only the `lint` job installed the tools, which does not help the
+        `test` jobs on their own runners.
+
+        A bare step list is pasted into a job, so Go and a tool that it calls by name are
+        taken as installed there. An entrypoint is judged in every list."""
+        by_name = pinned_tools() - set(RUNNERS)
+        self.assertIn("golangci-lint", by_name, "the §11 table did not parse")
+        installed: list[str] = []
+        for name, _text, doc in parsed_blocks():
+            for label, steps, _composite in step_lists(doc):
+                bare = label == "steps"
+                missing, have = missing_tools(steps, {"go"} if bare else None)
+                installed += [h for h in have if h.startswith("tools of ")]
+                for i, call, tools in missing:
+                    if bare and call.split()[0] in by_name:
+                        continue
+                    with self.subTest(step=f"{name}:{label}[{i}]"):
+                        self.fail(f"`{call}` needs {tools}; no earlier step of this job installs it")
+        self.assertGreaterEqual(installed.count("tools of make"), 10, "Make-driven examples disappeared")
+        for runner in ("task", "mage", "./scripts"):
+            self.assertIn(f"tools of {runner}", installed, f"no {runner} example is left")
+
+    def test_missing_tools_classifier(self) -> None:
+        """The instrument for the test above, checked on known answers, and its table
+        checked against the Makefiles that go-makefile-writer generates."""
+        go = {"uses": "actions/setup-go@v7"}
+        install, ci = {"run": "make install-tools"}, {"run": "make ci COVER_MIN=80"}
+        inline = {"run": 'sh "$RUNNER_TEMP/golangci-lint-install.sh" -b "$(go env GOPATH)/bin" v2.15.0'}
+        cases = [
+            ([go, install, ci], []),
+            ([go, ci, install], [(1, "make ci", ["golangci-lint"])]),
+            ([install, go, ci], [(0, "make install-tools", ["go"])]),
+            ([install, ci], [(0, "make install-tools", ["go"]), (1, "make ci", ["go"])]),
+            ([go, {"run": "make install-tools && make lint vuln"}], []),
+            ([go, {"run": "make lint || true; make vuln"}],
+             [(1, "make lint", ["golangci-lint"]), (1, "make vuln", ["govulncheck"])]),
+            ([go, {"run": "# make install-tools\nmake ci"}], [(1, "make ci", ["golangci-lint"])]),
+            ([{"run": "make docker-build APP=${{ matrix.app }}"}], []),
+            ([{"uses": "./.github/actions/setup-go-env"}, ci], []),
+            ([go, inline, {"run": "golangci-lint run ./..."}], []),
+            ([go, {"run": "golangci-lint run ./..."}, inline],
+             [(1, "golangci-lint run", ["golangci-lint"])]),
+            ([go, {"run": "go install example.com/cmd/fieldalignment@v0.53.0"},
+              {"run": "$(go env GOPATH)/bin/fieldalignment ./..."}], []),
+            ([go, {"run": "$(go env GOPATH)/bin/fieldalignment ./..."}],
+             [(1, "fieldalignment ./...", ["fieldalignment"])]),
+            ([{"run": "go test ./..."}], [(0, "go test", ["go"])]),
+            ([go, {"run": "task install-tools\ntask ci"}],
+             [(1, "task install-tools", ["task"]), (1, "task ci", ["task"])]),
+            ([go, {"run": "go install example.com/cmd/task@v3.55.0"}, {"run": "task install-tools"},
+              {"run": "task ci"}, {"run": "./scripts/ci.sh"}],
+             [(4, "./scripts ci", ["golangci-lint"])]),
+        ]
+        for steps, want in cases:
+            with self.subTest(steps=steps):
+                self.assertEqual(want, missing_tools(steps)[0])
+        with self.assertRaisesRegex(AssertionError, "TARGET_NEEDS"):
+            missing_tools([go, install, {"run": "make deploy"}])
+
+        for makefile in golden_makefiles():
+            rules = makefile_rules(makefile.read_text())
+            for target in sorted(set(TARGET_NEEDS) & set(rules) - {"install-tools"}):
+                with self.subTest(makefile=makefile.name, target=target):
+                    declared, found = TARGET_NEEDS[target] - {"go"}, tools_behind(target, rules)
+                    self.assertLessEqual(declared, found)
+                    self.assertEqual(bool(declared), bool(found), f"the recipe calls {sorted(found)}")
+
+    def test_schedules_run_nightly_as_the_text_says(self) -> None:
+        """The main golden example ran on Mondays only, while its own text, the guide and
+        the golden fixtures describe a nightly run."""
+        lines = [(path.name, *m.groups()) for path in ref_files()
+                 for m in re.finditer(r"- cron: '([^']+)'(.*)", path.read_text())]
+        self.assertGreaterEqual(len(lines), 2, "schedule examples disappeared")
+        for name, cron, comment in lines:
+            with self.subTest(file=name, cron=cron):
+                self.assertRegex(cron, r"^\d+ \d+ \* \* \*$", "not once every night")
+                self.assertIn("nightly", comment.lower())
+
+    def test_assumptions_name_every_make_target_the_example_calls(self) -> None:
+        """A reader compares the `Assumptions` line with the Makefile at hand. The main
+        example did not mention `vuln`, which its govulncheck job calls."""
+        checked = 0
+        for section in re.split(r"^## ", (REF_DIR / "golden-examples.md").read_text(), flags=re.M):
+            line = re.search(r"^- \*\*Assumptions\*\*: (.+)$", section, re.M)
+            if line is None:
+                continue
+            checked += 1
+            called = {target for block in YAML_BLOCK_RE.findall(section)
+                      for _label, steps, _composite in step_lists(yaml.safe_load(block))
+                      for step in steps for words in shell_commands(str(step.get("run", "")))
+                      for _runner, target in entrypoint_calls(words)}
+            named = set(re.findall(r"`([a-z][a-z-]*)`", line.group(1)))
+            with self.subTest(example=section.splitlines()[0]):
+                self.assertTrue(called, "no make target found in the example")
+                self.assertEqual(set(), called - named, "called, but not among the assumptions")
+        self.assertGreaterEqual(checked, 2, "no Assumptions line found")
 
     def test_composite_action_does_not_check_out_its_own_repo(self) -> None:
         """A local composite cannot be the step that checks out the repository it
@@ -1068,6 +1298,15 @@ class SupplyChainTests(unittest.TestCase):
         lint = re.search(r"golangci-lint run --build-tags=(\S+)", runs)
         self.assertTrue(vet and lint, runs)
         self.assertEqual(vet.group(1), lint.group(1), "vet and lint compile different tag sets")
+        # The Makefile side of the same rule: one variable, passed by both targets.
+        variable = re.search(r"`([A-Z]+_TAGS)`", section)
+        self.assertIsNotNone(variable, "the section names no Makefile variable for the tags")
+        for makefile in golden_makefiles():
+            rules = makefile_rules(makefile.read_text())
+            if any("-tags" in recipe for _prerequisites, recipe in rules.values()):
+                for target, flag in (("vet", "-tags"), ("lint", "--build-tags")):
+                    self.assertIn(f" {flag}=$({variable.group(1)})", rules[target][1],
+                                  f"{makefile.name}: `{target}` passes the tags in another way")
 
 
 class CrossSkillLaneTests(unittest.TestCase):
@@ -1083,6 +1322,34 @@ class CrossSkillLaneTests(unittest.TestCase):
     @staticmethod
     def _jobs(job_id: str) -> list:
         return [(block, job) for block, jid, job in job_definitions() if jid == job_id]
+
+    # What go-makefile-writer's `ci` consists of, and the word SKILL.md uses for each part.
+    CI_CHECKS = {"fmt-check": "formatting", "vet": "vet", "lint": "lint", "cover-check": "coverage"}
+
+    def test_core_gate_is_what_make_ci_runs(self):
+        """SKILL.md listed `build` in the default core gate, and the inline fallback ran
+        `go build` and no vet. `make ci` vets and builds nothing."""
+        rule = re.search(r"^- Default core gate.*\n((?:  - .+\n)+)",
+                         (SKILL_DIR / "SKILL.md").read_text(), re.M)
+        self.assertIsNotNone(rule, "SKILL.md lost its core-gate list")
+        for word in (*self.CI_CHECKS.values(), "tests"):  # cover-check runs the suite
+            self.assertIn(word, rule.group(1))
+        self.assertNotRegex(rule.group(1), r"(?i)\bbuild")
+
+        fallbacks = [(name, job) for name, text, doc in complete_workflows()
+                     if "# INLINE FALLBACK" in text for job in doc["jobs"].values()]
+        self.assertTrue(fallbacks, "no inline-fallback workflow left")
+        for name, job in fallbacks:
+            commands = [words[:2] for run in self._runs(job) for words in shell_commands(run)]
+            with self.subTest(block=name):
+                self.assertTrue(any("gofmt" in run for run in self._runs(job)), "no formatting check")
+                for command in (["go", "vet"], ["golangci-lint", "run"], ["go", "test"]):
+                    self.assertIn(command, commands)
+                self.assertNotIn(["go", "build"], commands)
+
+        for makefile in golden_makefiles():
+            prerequisites, _recipe = makefile_rules(makefile.read_text())["ci"]
+            self.assertEqual(set(self.CI_CHECKS), set(prerequisites) - {"generate-check"}, makefile.name)
 
     def test_integration_jobs_call_test_api_integration(self):
         jobs = self._jobs("api-integration")

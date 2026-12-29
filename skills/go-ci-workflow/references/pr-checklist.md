@@ -43,7 +43,8 @@ Use this checklist for quick and reliable review of GitHub Actions CI workflow P
   pin in the workflow.
 - golangci-lint comes from its binary installer (downloaded to a file, then
   run), not `go install`.
-- Tools are installed only in the jobs that need them.
+- Every job whose target calls a tool (`make ci`, `make lint`, `make vuln`) installs the
+  tools first, in the same job: jobs do not share a runner. Other jobs install none.
 
 ## 6) Job Architecture
 - Core gate job is fast and comprehensive: `make ci` (fmt-check + vet + lint + cover-check); `vuln` and fuzzing run in their own push/schedule jobs.

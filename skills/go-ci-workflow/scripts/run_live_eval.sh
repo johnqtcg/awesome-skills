@@ -126,10 +126,9 @@ for arg in "$@"; do
   case "${arg}" in
     --dry-run) DRY_RUN=1 ;;
     -h|--help)
-      # Only the leading comment block. `grep -E '^#'` also printed every
-      # column-0 comment inside the embedded python, turning --help into 164
-      # lines of grader internals. No interval expressions: BSD awk on stock
-      # macOS does not support them.
+      # Only the leading comment block, not the other column-0 comments of this
+      # script. No interval expressions: BSD awk on stock macOS does not support
+      # them.
       awk 'NR==1 && /^#!/ {next} /^#/ {sub(/^# ?/, ""); print; next} {exit}' \
         "${BASH_SOURCE[0]}"
       exit 0
@@ -188,13 +187,9 @@ if [[ "${DRY_RUN}" -eq 0 ]]; then
   esac
 fi
 
-# The grader and the scenario builder live in one embedded program: the runner
-# and the grader must never drift apart, and the skill ships one new executable
-# rather than three.
-# The grader is a real file, not a heredoc: a 960-line Python program living
-# inside a bash string cannot be linted or imported, and the tests had to
-# extract it to a temp file before they could exercise it. It is copied into
-# the work dir so the run is hermetic and the rest of this script is unchanged.
+# The grader and the scenario builder are one Python file next to this script, so
+# it can be linted, imported and tested directly. It is copied into the work dir
+# so that an edit during a long live run cannot change the grading halfway.
 cp "${SCRIPT_DIR}/live_eval_grader.py" "${HARNESS}"
 
 h() { python3 "${HARNESS}" --skill-md "${SKILL_MD}" "$@"; }

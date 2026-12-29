@@ -74,6 +74,10 @@ jobs:
             ${{ matrix.module }}/go.mod
             ${{ matrix.module }}/go.sum
 
+      # `make ci` lints too, and this job does not share the `lint` job's runner.
+      - name: Install tools
+        run: make install-tools
+
       - name: Run tests
         working-directory: ${{ matrix.module }}
         run: make ci

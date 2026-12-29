@@ -9,11 +9,11 @@ change and update the table.
 | File | Tests | What it validates |
 |------|------:|-------------------|
 | `test_skill_contract.py` | 94 | Frontmatter **and its auto-approval surface as a reviewed allow-list** (writes and execution such as `make`, `yq eval -i`, `docker build -o`, `actionlint -shellcheck=` must prompt), the build-tag rule, SKILL.md structure, per-gate body content, all reference-file contracts, action/tool/Go-version currency (incl. the golangci-lint **installer** pin), cross-document timeout consistency, cross-reference integrity, run-regression fail-closed **and success-path** behaviour, discovery-script surface, the no-login `latest_tag` re-verify recipe **executed** against canned `git ls-remote` output; the shared-target contract with go-makefile-writer (`make ci` content, retired `ci-api-integration`) |
-| `test_golden_yaml.py` | 36 | Supply chain: every checkout sets `persist-credentials: false`, the golangci installer comes from the binary's own tag, Make-driven jobs never pin a tool a second time, tagged vet/lint use one tag set. Structural + semantic validation of **every** YAML block in **every** reference; fork guards **evaluated** per event and per actor (fork PRs and Dependabot-triggered `pull_request`/`push` runs must be skipped); every step that reads the repository (local action, `make`/`go`, setup-go's cache) must follow a checkout in its job; the fallback format gate **executed** (+ actionlint when installed); every integration / vulnerability / fuzz job parsed and checked to call `make test-api-integration` / `make vuln` / `make fuzz` (fuzz: schedule only, crashers uploaded; govulncheck: push and schedule only, evaluated) |
+| `test_golden_yaml.py` | 41 | Supply chain: every checkout sets `persist-credentials: false`, the golangci installer comes from the binary's own tag, Make-driven jobs never pin a tool a second time, tagged vet/lint use one tag set. Structural + semantic validation of **every** YAML block in **every** reference; fork guards **evaluated** per event and per actor (fork PRs and Dependabot-triggered `pull_request`/`push` runs must be skipped); every step that reads the repository (local action, `make`/`go`, setup-go's cache) must follow a checkout in its job; every job installs, before it calls them, Go and the tools that its targets need; the inline fallback and SKILL.md's core gate contain what `make ci` runs; schedules are nightly; an example's assumptions name every `make` target it calls; the fallback format gate **executed** (+ actionlint when installed); every integration / vulnerability / fuzz job parsed and checked to call `make test-api-integration` / `make vuln` / `make fuzz` (fuzz: schedule only, crashers uploaded; govulncheck: push and schedule only, evaluated) |
 | `test_discover_script.py` | 27 | `discover_ci_needs.sh` behaviour against real fixture repos, including the silent-corruption paths: apostrophes, unreadable directories, `.git` leakage, bad roots, GNUmakefile; **every** explicit Make target (it used to report only CI lane names, so `install-tools`/`test`/`lint`/`build` were invisible) with assignments, special, pattern and computed targets excluded; custom `//go:build` / `// +build` tags in `*_test.go` headers, with platform/toolchain tags, **negated tags** (`!integration`, `!(a || b)`), body comments, non-test files and vendor dropped; `X ::= y` is not a target; `install-risk` rows for Makefile installers fetched from a moving ref (`HEAD`/`master`/`main`, `releases/latest`, `@latest`) |
 | `test_golden_scenarios.py` | 12 | 12 golden fixtures, each bound to the SKILL.md section and the scenario-scoped references that must honour it |
 | `test_live_eval_harness.py` | 27 | The live A/B harness and its grader — offline: scenario derivation, treatment assertion, good-vs-bad discrimination, control axes |
-| **Total** | **196** | Two tests are environment-gated, and `run_regression.sh` derives the allowed skip count from what it found: `test_actionlint_when_available` (no `actionlint`) and `test_format_gate_decides_correctly_on_every_shell` (no `go`) |
+| **Total** | **201** | Two tests are environment-gated, and `run_regression.sh` derives the allowed skip count from what it found: `test_actionlint_when_available` (no `actionlint`) and `test_format_gate_decides_correctly_on_every_shell` (no `go`) |
 
 ## Discriminating Power — Measured, Not Claimed
 
@@ -116,10 +116,11 @@ which is a separate, human-run layer — see *Live evaluation* below.
   collapsed discovery fails, unaccounted skips fail, and a skip-flavoured
   environment variable has no effect. Until these, only the abort path had
   ever run, so a backdoor around the test step was undetectable.
-- `TestDiscoveryScript` — 8 categories; pruning, `go-workspace`, `toolchain`,
-  app-vs-library signals present in the script source.
+- `TestDiscoveryScript` — the categories listed in the script's header are the ones it
+  prints; pruning, `go-workspace`, `toolchain`, app-vs-library signals present in the
+  script source.
 
-### `test_golden_yaml.py` (36)
+### `test_golden_yaml.py` (41)
 
 Extracts every ```yaml``` block from **every** `references/*.md` and classifies
 it before applying rules (complete workflow = `jobs:` **and** a trigger;
@@ -145,6 +146,9 @@ them, because each was about what a copied block *does*:
 |---|---|
 | `test_fork_guards_admit_trusted_events_and_reject_forks` | §12 recommended the same-repo check **alone** — false on push/schedule, so the job silently stopped running on main (a skipped job passes a required check); advanced §2 listed `push` and forgot `schedule`. A small GitHub-expression evaluator judges every guard — YAML `if:` **and** inline prose `` `if: …` `` — against push, schedule, workflow_dispatch, a same-repo PR and a fork PR. `test_expression_evaluator_matches_github_semantics` checks the evaluator first. |
 | `test_workspace_steps_come_after_a_checkout` (+ `test_workspace_need_classifier`) / `test_composite_action_does_not_check_out_its_own_repo` | the composite-action usage ran `uses: ./…` with no checkout before it, and the composite checked out its own repo. 2026-12-08: the test covered `uses: ./` only, while the fork-guard job in advanced §2 ran `make` as its only step and the §13 matrix job set up Go (cache on) with no checkout — widened to every step that reads the repository; red on the old §2 |
+| `test_every_job_installs_the_tools_it_calls` (+ `test_missing_tools_classifier`) | seven example jobs ran `make ci`, or a target like it, with no `make install-tools` before it, two of them without setup-go; a fresh runner has no golangci-lint. `TARGET_NEEDS` says what each target needs and is compared with go-makefile-writer's golden Makefiles when that skill sits alongside |
+| `test_schedules_run_nightly_as_the_text_says` | the main golden example ran on Mondays only, while its text said nightly |
+| `test_assumptions_name_every_make_target_the_example_calls` | the main golden example called `make vuln` without naming the target among its assumptions |
 | `test_setup_go_cache_path_always_resolves` | the reusable workflow and composite set a non-root `go-version-file` with no `cache-dependency-path` (fails by §3's own claim); and `…/go.sum`-only lists fail for a dependency-free module, which has no go.sum. The old test matched only `${{ matrix.` — narrower than the rule. |
 | `test_concurrency_group_is_unique_per_pull_request` | `github.head_ref` (a bare branch name) in 7 groups: two fork PRs from `patch-1` cancelled each other |
 | `test_no_step_level_go_cache_override` | §10 set `GOCACHE` on a step — setup-go saves only the dirs `go env` reported during its own step |
@@ -164,7 +168,8 @@ synthetic input so a compliant corpus cannot mask a revert.
 Executes the probe against real temp repos: Makefile without ci targets, no
 `scripts/` dir, go.mod-only, empty, bad root, vendored modules, dependency
 trees across **all** probes, monorepo Dockerfiles below depth 2, `go.work`,
-`toolchain`, app/library heuristic, rich repo firing every category, TSV shape.
+`toolchain`, app/library heuristic, rich repo firing every category that the script's
+header declares, TSV shape.
 
 ### `test_golden_scenarios.py` (12)
 
@@ -211,10 +216,8 @@ Three properties make the result trustworthy rather than decorative:
   The untreated recording must trigger the abort. A grader that cannot fail is
   worthless, and a treatment guard that is never exercised is not a guard.
 
-`scripts/live_eval_grader.py` is a real file, not a heredoc. It began as a
-960-line Python block embedded in the bash script, which could not be linted or
-imported and which the tests had to carve out of the shell source before they
-could exercise it.
+`scripts/live_eval_grader.py` is a file of its own, so it can be linted, imported and
+tested directly. `run_live_eval.sh` copies it into its work directory and runs the copy.
 
 ## Coverage Summary
 
@@ -230,7 +233,6 @@ could exercise it.
 | Golden fixtures (scenario-scoped) | 12 | 12 | 100% |
 | Reference files with YAML validated | 6 | 6 | 100% |
 | YAML blocks parsed | 46 | 46 | 100% |
-| Discover-script categories | 9 | 9 | 100% |
 
 ## Known Gaps
 

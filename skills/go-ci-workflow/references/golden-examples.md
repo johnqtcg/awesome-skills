@@ -22,9 +22,9 @@ Additional examples (load only when needed):
   - `ci` via `make ci COVER_MIN=80`
   - `docker-build` via `make docker-build`
   - `govulncheck` via `make install-tools` + `make vuln`
-- **Trigger config**: PR core gate, push broad gate, nightly vuln scan
+- **Trigger config**: PRs run `ci` and `docker-build`; pushes to main and the nightly schedule run all three jobs
 - **Local parity**: full
-- **Assumptions**: Makefile has `ci`, `docker-build` and `install-tools` targets. CI installs tools through `make install-tools`, so the golangci-lint pin lives only in the Makefile — a second copy in the workflow is how the two drift apart
+- **Assumptions**: Makefile has `ci`, `docker-build`, `vuln` and `install-tools` targets. CI installs tools through `make install-tools`, so the golangci-lint pin lives only in the Makefile — a second copy in the workflow is how the two drift apart
 
 ### Complete Workflow
 
@@ -36,7 +36,7 @@ on:
     branches: [main]
   pull_request:
   schedule:
-    - cron: '0 3 * * 1'  # Weekly Monday 03:00 UTC
+    - cron: '0 3 * * *'  # Nightly at 03:00 UTC
 
 concurrency:
   # per-PR group (by number: head_ref is a bare branch name, so two forks'
@@ -113,7 +113,7 @@ jobs:
 | ci execution path | `make target` → `make ci COVER_MIN=80` |
 | docker-build execution path | `make target` → `make docker-build` |
 | govulncheck execution path | `make target` → `make install-tools` + `make vuln` |
-| Trigger | PR: ci + docker-build; push: all; schedule: govulncheck |
+| Trigger | PR: ci + docker-build; push to main and nightly schedule: all jobs |
 | Permissions | `contents: read` |
 | Tool versions | golangci-lint and govulncheck: pinned once, by the Makefile's `install-tools` |
 | Missing targets | none |
@@ -151,7 +151,7 @@ permissions:
 
 jobs:
   ci:
-    name: Format · Test · Lint · Build
+    name: Format · Vet · Lint · Test
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -191,16 +191,16 @@ jobs:
           if [ -n "$out" ]; then echo "gofmt needed on the files above"; exit 1; fi
 
       # INLINE FALLBACK
-      - name: Run tests
-        run: go test -race -coverprofile=coverage.out ./...
+      - name: Vet
+        run: go vet ./...
 
       # INLINE FALLBACK
       - name: Lint
         run: golangci-lint run ./...
 
       # INLINE FALLBACK
-      - name: Build
-        run: go build ./...
+      - name: Run tests
+        run: go test -race -coverprofile=coverage.out ./...
 ```
 
 ### Output Summary
@@ -224,7 +224,7 @@ jobs:
 - **Trigger**: `pull_request` only
 - **Permissions**: `contents: read` (minimum required; no escalation)
 - **Local parity**: full for core gate; partial for fork and Dependabot PRs (secret steps skipped by the guard)
-- **Assumptions**: `make ci` runs full gate without secrets; `CODECOV_TOKEN` needed only for coverage upload
+- **Assumptions**: Makefile has `ci`, `coverage-upload` and `install-tools` targets; `make ci` runs the full gate without secrets; `CODECOV_TOKEN` is needed only for the coverage upload
 
 ### Complete Workflow
 
@@ -258,6 +258,9 @@ jobs:
         with:
           go-version-file: go.mod
           cache: true
+
+      - name: Install tools
+        run: make install-tools
 
       - name: Run CI
         run: make ci COVER_MIN=80

@@ -71,6 +71,8 @@ This evaluation reviews the go-ci-workflow skill along two dimensions: **actual 
 | A15 | Tool versions aligned with Makefile | PASS | PASS |
 | | **Total** | **15/15 (100%)** | **12/15 (80%)** |
 
+> Note (2026-12-29): the table gives the Without-Skill run a PASS for A2, but §4, §5.1 and §6.5 say that this run called `make ci` without `COVER_MIN`, and because the report does not contain the outputs of the runs, it cannot be decided here which is right (with a FAIL, the Without-Skill result would be 11/15 in this scenario and 22.5/35 overall).
+
 ### 3.2 Scenario 2: Refactor Poor CI (12 items)
 
 | ID | Assertion | With-Skill | Without-Skill |

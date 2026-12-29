@@ -174,6 +174,8 @@ jobs:
           cache-dependency-path: |
             ${{ inputs.module-dir }}/go.mod
             ${{ inputs.module-dir }}/go.sum
+      - run: make install-tools
+        working-directory: ${{ inputs.module-dir }}
       - run: make ci
         working-directory: ${{ inputs.module-dir }}
 ```

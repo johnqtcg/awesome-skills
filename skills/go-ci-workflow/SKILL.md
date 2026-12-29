@@ -143,11 +143,12 @@ Use `references/fallback-and-scaffolding.md`.
 ## Job Architecture Rules
 
 - Keep a fast core gate separate from slow or environment-sensitive jobs.
-- Default core gate:
-  - formatting or lint gate
+- Default core gate — what `make ci` runs in a Makefile from `$go-makefile-writer`:
+  - formatting check, vet and lint
   - tests
-  - build
   - coverage threshold when the repository uses one
+- The core gate has no build step: vet already fails on a package that does not compile.
+  Release binaries and images get their own jobs.
 - Split optional jobs when present:
   - Docker build verification
   - integration tests
@@ -181,7 +182,7 @@ Do not force all expensive jobs onto every PR unless the repository risk profile
   live in `references/workflow-quality-guide.md` §11 — that table is the single
   source of truth, and like §16 for actions it must be re-verified at generation
   time rather than trusted.
-- When the repo has `make install-tools`, CI calls it rather than pinning tools a second time — two copies of a pin drift; that includes govulncheck. Install golangci-lint with its binary installer fetched from the same tag as the binary, never `HEAD` and never `go install` (upstream does not support source builds). See §11.
+- When the repo has `make install-tools`, CI calls it rather than pinning tools a second time — two copies of a pin drift; that includes govulncheck. Every job whose target calls a tool (`make ci`, `make lint`, `make vuln`) runs it first, because jobs do not share a runner. Install golangci-lint with its binary installer fetched from the same tag as the binary, never `HEAD` and never `go install` (upstream does not support source builds). See §11.
 - That rule holds inside the Makefile too: CI runs whatever `install-tools` downloads. Every `install-risk` row from the probe (a `HEAD`/`master`/`main` installer URL, `releases/latest`, `@latest`) is a finding — fix it in the Makefile with `$go-makefile-writer` and report it, rather than adding a second, pinned install step to the workflow.
 - Pin third-party actions and **re-verify the latest major at generation time** — do not trust an embedded version number. Standard repos pin the major tag (`actions/checkout@v7`); high-security repos pin a full commit SHA with a `# vX.Y.Z` comment and let Dependabot/Renovate bump it. See `references/workflow-quality-guide.md` §16.
 - When `go.mod` is not at the repo root (sub-directory module, matrix over modules, `go.work` workspace), set `cache-dependency-path` on `setup-go` — with `cache: true` and no such path the step **fails**, because it looks for `go.mod` in the repository root only and does not honour `working-directory`. See `references/workflow-quality-guide.md` §3. Treat a `go.work` repo as one workspace, not as independent modules.

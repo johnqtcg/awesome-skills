@@ -2,9 +2,8 @@
 """go-ci-workflow live-eval harness core: scenario derivation, repository
 materialisation, structural grading, treatment assertion and aggregation.
 
-This file is EMBEDDED in scripts/run_live_eval.sh and written to a temp file at
-run time. It is kept in one place on purpose: the grader and the runner must
-never drift apart, and the skill ships one new executable, not three.
+scripts/run_live_eval.sh copies this file into its work directory and runs the
+copy. It is the only copy in the skill; the tests run this file as well.
 
 Nothing here judges prose. Every axis is extracted as DATA:
 

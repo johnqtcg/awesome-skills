@@ -140,7 +140,7 @@ ci:
 
 Key principles:
 - Install tools through the repository's own `make install-tools` when it has one: the Makefile then holds the only copy of every pin, and CI cannot drift from it. Pin tools in the workflow only when there is no such entrypoint (§11).
-- Install only the tools this job needs.
+- Every job starts on a fresh runner. A job whose target calls a tool (`make ci`, `make lint`, `make vuln`) installs the tools first, in the same job; a job that needs no tool installs none.
 - Delegate to `make ci` — fmt-check + vet + lint + cover-check (+ generate-check with codegen), go-makefile-writer's `ci` target. It runs the `-race` suite once, inside cover-check; it does not run `vuln` (network) or build release binaries — give those their own jobs.
 - Pass configuration overrides (like `COVER_MIN`) as Make variables.
 - If the repository does not have `make ci`, either use another committed task entrypoint or mark the job as fallback.
@@ -159,23 +159,33 @@ exact-version rule as §11:
     # Taskfile.yml — go-task/task
     - name: Install task
       run: go install github.com/go-task/task/v3/cmd/task@v3.55.0
+    - name: Install the tools that the gate calls
+      run: task install-tools
     - name: Run CI gate
       run: task ci
 
     # magefile.go — magefile/mage
     - name: Install mage
       run: go install github.com/magefile/mage@v1.17.2
+    - name: Install the tools that the gate calls
+      run: mage installTools
     - name: Run CI gate
       run: mage ci
 
     # committed shell entrypoint
+    - name: Install the tools that the gate calls
+      run: ./scripts/install-tools.sh
     - name: Run CI gate
       run: ./scripts/ci.sh
 ```
 
+The middle step stands for the repository's own install task, whatever its name.
+Without one, install golangci-lint and the other tools inline (§11) and list the
+missing entrypoint in the output.
+
 Re-verify these tool versions at generation time exactly as §16 requires for
-actions — they rot the same way. A committed `scripts/ci.sh` needs no install
-step, which makes it the cheapest parity entrypoint for a repo that has neither
+actions — they rot the same way. A committed `scripts/ci.sh` needs no runner
+binary, which makes it the cheapest parity entrypoint for a repo that has neither
 Make nor a task runner.
 
 Only after none of these exist does the job become an `inline fallback` — see
@@ -247,7 +257,10 @@ build constraint (`//go:build integration`). The probe reports each custom tag a
 
 1. **A job runs the tagged tests** — the Make target that does, or inline
    `go test -tags=integration ./...` in the lane that owns that environment.
-2. **The core gate compiles them**, even though it does not run them:
+2. **The core gate compiles them**, even though it does not run them. In a Make-driven
+   repo the `vet` and `lint` targets do it: `$go-makefile-writer` lists the tags once, in
+   `TEST_TAGS`, and passes them in both. An inline-fallback job passes them itself, after
+   the step that installs golangci-lint:
 
    ```yaml
    - name: Vet tagged test files
@@ -257,8 +270,8 @@ build constraint (`//go:build integration`). The probe reports each custom tag a
    ```
 
    Without this, nothing compiles a tagged test until its lane runs — often nightly — so
-   a refactor that breaks it is merged green. In a Make-driven repo the `vet`/`lint`
-   targets should pass the tags; when they do not, list it as a missing local entrypoint
+   a refactor that breaks it is merged green. When the `vet` and `lint` targets of an
+   existing Makefile do not pass the tags, list that as a missing local entrypoint
    (`$go-makefile-writer`) rather than adding a second, inline copy to the workflow.
 
 Report the tags and which job compiles and runs each one in the output.
@@ -428,6 +441,7 @@ jobs:
         with:
           go-version-file: go.mod
           cache: true
+      - run: make install-tools
       - run: make ci
 ```
 

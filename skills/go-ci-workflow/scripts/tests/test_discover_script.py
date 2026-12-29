@@ -7,6 +7,7 @@ directory — emitting truncated TSV that a caller could mistake for a
 complete discovery. Every scenario asserts exit code 0 AND output content.
 """
 
+import re
 import subprocess
 import tempfile
 import unittest
@@ -26,6 +27,12 @@ def run_discovery(repo: Path) -> subprocess.CompletedProcess:
 
 def tsv_rows(proc: subprocess.CompletedProcess) -> list[tuple[str, ...]]:
     return [tuple(line.split("\t")) for line in proc.stdout.splitlines() if line]
+
+
+def declared_categories() -> set[str]:
+    """The category list in the script's header, the only place that spells it out."""
+    header = re.search(r"^# Categories: (.+?)\n#\n", SCRIPT.read_text(), re.M | re.S)
+    return set(re.findall(r"[a-z][a-z-]*", header.group(1)))
 
 
 class DiscoverScriptTests(unittest.TestCase):
@@ -413,6 +420,7 @@ class DiscoverScriptTests(unittest.TestCase):
         (self.repo / "svc" / "api").mkdir(parents=True)
         (self.repo / "Makefile").write_text(
             "ci:\n\techo ok\nci-e2e:\n\techo e\ndocker-build:\n\techo d\nlint:\n\tgolangci-lint run\n"
+            "install-tools:\n\tgo install golang.org/x/vuln/cmd/govulncheck@latest\n"
         )
         (self.repo / "go.mod").write_text("module rich\n\ngo 1.22\n")
         (self.repo / "svc" / "api" / "go.mod").write_text("module rich/api\n\ngo 1.23\n")
@@ -424,12 +432,7 @@ class DiscoverScriptTests(unittest.TestCase):
         proc = run_discovery(self.repo)
         self.assertEqual(0, proc.returncode, proc.stderr)
         rows = tsv_rows(proc)
-        categories = {r[0] for r in rows}
-        self.assertEqual(
-            {"makefile-target", "repo-task", "container", "test-type", "config",
-             "shape", "workflow", "tool", "meta"},
-            categories,
-        )
+        self.assertEqual(declared_categories(), {r[0] for r in rows})
         self.assertIn(("makefile-target", "ci-e2e", "Makefile"), rows)
         self.assertIn(("repo-task", "script", "scripts/sec.sh"), rows)
         self.assertIn(("test-type", "e2e", "tests/e2e"), rows)

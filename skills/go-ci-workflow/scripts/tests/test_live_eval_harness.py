@@ -12,7 +12,7 @@ worthless are all in the harness rather than in the model:
 * a prompt built from a fixture that states the expected answer;
 * a truncated run that reads as a finished one.
 
-Every assertion below runs the SHIPPED script or the python it actually embeds
+Every assertion below runs the SHIPPED script or the grader file that it copies
 — never a re-implementation of its logic in this file.
 """
 
@@ -61,14 +61,12 @@ def bash_code(text: str) -> str:
                      if not l.lstrip().startswith("#"))
 
 
-def embedded_harness() -> str:
+def grader_source() -> str:
     """The grader the script installs at run time.
 
     Read from the shipped file rather than copied into this test: a second copy
     would be a second thing to keep in sync, and the copy would pass while the
-    shipped one rotted. It used to be a 960-line heredoc inside the bash script,
-    which the tests had to carve out before they could run it — not lintable,
-    not importable, and a second parser to keep correct."""
+    shipped one rotted."""
     assert GRADER.exists(), f"grader missing: {GRADER}"
     return GRADER.read_text(encoding="utf-8")
 
@@ -160,7 +158,7 @@ class RecordingCorpusTests(unittest.TestCase):
         self.assertGreaterEqual(len(self.recordings), 3, self.recordings)
 
     def test_every_recording_declares_fixture_arm_and_expectation(self):
-        harness = embedded_harness()
+        harness = grader_source()
         with tempfile.TemporaryDirectory() as tmp:
             hp = Path(tmp) / "harness.py"
             hp.write_text(harness, encoding="utf-8")
@@ -178,7 +176,7 @@ class RecordingCorpusTests(unittest.TestCase):
     def test_corpus_covers_pass_fail_and_untreated(self):
         """A grader that cannot fail is worthless, and a treatment assertion
         that is never exercised is not a guard."""
-        harness = embedded_harness()
+        harness = grader_source()
         arms = set()
         with tempfile.TemporaryDirectory() as tmp:
             hp = Path(tmp) / "harness.py"
@@ -308,7 +306,7 @@ class SetupFailureTests(unittest.TestCase):
         self.assertNotIn(MARKER, proc.stdout + proc.stderr)
 
 
-class EmbeddedTripwireTests(unittest.TestCase):
+class GraderTripwireTests(unittest.TestCase):
     """The harness refuses to run rather than measure something meaningless.
     Each tripwire is exercised by breaking the input it guards."""
 
@@ -316,7 +314,7 @@ class EmbeddedTripwireTests(unittest.TestCase):
     def setUpClass(cls):
         cls.tmp = tempfile.mkdtemp(prefix="gociw-live-eval-")
         cls.harness = Path(cls.tmp) / "harness.py"
-        cls.harness.write_text(embedded_harness(), encoding="utf-8")
+        cls.harness.write_text(grader_source(), encoding="utf-8")
 
     @classmethod
     def tearDownClass(cls):

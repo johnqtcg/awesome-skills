@@ -49,7 +49,7 @@ GO_VERSION_RE = re.compile(r"1\.\d+")
 # Bump this floor deliberately when the §13 policy row moves, exactly as
 # TestActionVersionCurrency.test_no_known_stale_majors_remain is bumped.
 KNOWN_EOL_GO_MINORS = frozenset(range(11, 26))
-# §8 recommended-timeout table rows: | Core gate (fmt + test + lint + build) | 15 min |
+# §8 recommended-timeout table rows: | Docker build | 10 min |
 TIMEOUT_ROW_RE = re.compile(
     r"^\|\s*(?P<job>[A-Za-z][^|]*?)\s*\|\s*(?P<minutes>\d+)\s*min\s*\|",
     re.MULTILINE,
@@ -800,9 +800,12 @@ class TestDiscoveryScript(unittest.TestCase):
         cls.content = DISCOVER_SCRIPT.read_text()
 
     def test_discover_script_declares_its_categories(self) -> None:
-        for category in ("makefile-target", "install-risk", "repo-task", "container",
-                         "test-type", "config", "shape", "workflow", "tool"):
-            self.assertIn(category, self.content, f"missing category: {category}")
+        """The header is the only list of the categories; it must name every category that
+        a print statement writes, and no other. `error` rows go to stderr."""
+        header = re.search(r"^# Categories: (.+?)\n#\n", self.content, re.M | re.S)
+        declared = set(re.findall(r"[a-z][a-z-]*", header.group(1)))
+        printed = set(re.findall(r"""printf ["']([a-z][a-z-]*)\\t""", self.content))
+        self.assertEqual(declared, printed - {"error"})
 
     def test_discover_script_handles_shapes(self) -> None:
         self.assertIn("find . -type f -name go.mod", self.content)
