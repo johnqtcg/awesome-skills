@@ -447,7 +447,7 @@ Cross-referencing `SKILL.md` and the evaluation report, the skill mainly address
 | A draft could not undo the damage | `blocks_publish`, checked before `git push` | Nothing is pushed and no PR is created |
 | A PR is published without anyone deciding to | Started only by the user, publishing commands not pre-approved | Each publishing command asks the user first |
 
-The March 2026 evaluation supports this clearly: `create-pr` passed all 34 assertions across 3 scenarios, while without-skill strict pass rate was only `29%`; even on the 12 substantive checks that do not depend on flow-structure assertions, with-skill was `100%` and without-skill only `58%`. So the value is not just "better organization." It is **a major increase in completeness and reliability at the PR creation stage.** In that evaluation the agents followed the written steps and did not use the bundled script. The split between publication blockers and draft-only gaps, the grading of quality per dimension, and the scan of the whole pushed range were added later and have not been evaluated.
+The March 2026 evaluation supports this clearly: `create-pr` passed all 34 assertions across 3 scenarios, while without-skill strict pass rate was only `24%`; even on the 12 substantive checks that do not depend on flow-structure assertions, with-skill was `100%` and without-skill only `58%`. So the value is not just "better organization." It is **a major increase in completeness and reliability at the PR creation stage.** In that evaluation the agents followed the written steps and did not use the bundled script. The split between publication blockers and draft-only gaps, the grading of quality per dimension, and the scan of the whole pushed range were added later and have not been evaluated.
 
 ## 6. Key Highlights
 
@@ -477,7 +477,7 @@ The structure puts those answers in predictable places.
 
 ### 6.5 It Adds the Most Value Where the Baseline Is Weakest
 
-The March 2026 report compares three skills, and `create-pr` has the largest pass-rate delta of the three (`+71 pp`). That is a strong signal that PR creation is not a naturally strong area for the baseline model and benefits heavily from a dedicated structured workflow.
+The March 2026 report compares three skills, and `create-pr` has the largest pass-rate delta of the three (`+76 pp`). That is a strong signal that PR creation is not a naturally strong area for the baseline model and benefits heavily from a dedicated structured workflow.
 
 ## 7. When to Use It — and When Not To
 

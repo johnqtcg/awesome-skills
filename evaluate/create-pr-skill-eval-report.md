@@ -95,17 +95,19 @@
 | Config | Pass | Partial | Fail | Pass rate |
 |--------|------|---------|------|-----------|
 | **With Skill** | 34 | 0 | 0 | **100%** |
-| **Without Skill** | 10 | 5 | 19 | **29%** (with PARTIAL = 0.5: 37%) |
+| **Without Skill** | 8 | 6 | 20 | **24%** (with PARTIAL = 0.5: 32%) |
 
-**Pass-rate gain: +71 pp** (with PARTIAL: +63 pp)
+**Pass-rate gain: +76 pp** (with PARTIAL: +68 pp)
 
 ### 3.2 Pass Rate by Scenario
 
 | Scenario | With-Skill | Without-Skill | Delta |
 |----------|:----------:|:-------------:|:-----:|
 | 1. Clean feature | 13/13 (100%) | 2/13 (15%) | +85 pp |
-| 2. Poor commit hygiene | 10/10 (100%) | 3.5/10 (35%) | +65 pp |
-| 3. Security-sensitive change | 11/11 (100%) | 4.5/11 (41%) | +59 pp |
+| 2. Poor commit hygiene | 10/10 (100%) | 4/10 (40%) | +60 pp |
+| 3. Security-sensitive change | 11/11 (100%) | 5/11 (45%) | +55 pp |
+
+> Correction (2026-12-29): §3.1 gave 10 PASS, 5 PARTIAL and 19 FAIL without the skill (29%, or 37% with PARTIAL), a gain of +71 pp (+63 pp with PARTIAL). The rows in §2.2 are 8 PASS, 6 PARTIAL and 20 FAIL. This table counts PARTIAL as 0.5; it gave 3.5/10 for Scenario 2 and 4.5/11 for Scenario 3. The gain and the tokens per 1% (~48 before) are recalculated here and in §5.2, §5.3, §6.2, §6.3 and §7. §6.3 also said that 5 of 6 dimensions had a full score; §6.2 shows four. The scores in §6 were given with the old numbers and are unchanged.
 
 ### 3.3 Substantive Dimensions (Core Capabilities Independent of Flow Structure)
 
@@ -189,10 +191,10 @@ Note: `scripts/create_pr.py` (1449 lines, ~10,000 tokens) is only loaded in scri
 
 | Metric | Value |
 |--------|------|
-| Overall pass-rate gain | +71 pp (strict) / +63 pp (with PARTIAL) |
+| Overall pass-rate gain | +76 pp (strict) / +68 pp (with PARTIAL) |
 | Substantive pass-rate gain | +42 pp |
 | Skill context cost | ~3,400 tokens |
-| **Token cost per 1% pass-rate gain (overall)** | **~48 tokens/1%** |
+| **Token cost per 1% pass-rate gain (overall)** | **~44 tokens/1%** |
 | **Token cost per 1% pass-rate gain (substantive)** | **~81 tokens/1%** |
 
 ### 5.3 Comparison with Other Skills
@@ -201,9 +203,9 @@ Note: `scripts/create_pr.py` (1449 lines, ~10,000 tokens) is only loaded in scri
 |-------|-----------|----------------|-----------|
 | `git-commit` | ~1,150 | +22 pp | ~51 |
 | `go-makefile-writer` | ~1,960 (SKILL.md) / ~4,300 (full) | +31 pp | ~63–139 |
-| **`create-pr`** | **~3,400** | **+71 pp** | **~48** |
+| **`create-pr`** | **~3,400** | **+76 pp** | **~44** |
 
-`create-pr` has the best tokens/1% among these skills, mainly because its **pass-rate delta is very large** (+71 pp)—the baseline is weak in structured PR creation, so the skill’s marginal value is high.
+`create-pr` has the best tokens/1% among these skills, mainly because its **pass-rate delta is very large** (+76 pp)—the baseline is weak in structured PR creation, so the skill’s marginal value is high.
 
 ### 5.4 Token Return Curve
 
@@ -254,11 +256,11 @@ SKILL.md alone provides ~90% of the value; reference files add the remaining 10%
 
 | Dimension | Weight | Score | Rationale | Weighted |
 |-----------|--------|-------|-----------|----------|
-| Assertion pass rate (delta) | 25% | 10.0/10 | +71 pp (overall) / +42 pp (substantive), largest delta among skills | 2.50 |
+| Assertion pass rate (delta) | 25% | 10.0/10 | +76 pp (overall) / +42 pp (substantive), largest delta among skills | 2.50 |
 | Gate execution completeness | 20% | 10.0/10 | 3/3 scenarios ran all 7 Gates systematically + command evidence | 2.00 |
 | PR Body structure quality | 15% | 10.0/10 | 3/3 scenarios full 8 sections + evidence tables | 1.50 |
 | Security scan capability | 15% | 9.5/10 | Strong triple-tool validation; room for more regex patterns | 1.43 |
-| Token cost-effectiveness | 15% | 7.5/10 | ~48 tok/1% best, but ~30% content unused (script, Monorepo, merge strategy) | 1.13 |
+| Token cost-effectiveness | 15% | 7.5/10 | ~44 tok/1% best, but ~30% content unused (script, Monorepo, merge strategy) | 1.13 |
 | Confidence/Draft decision accuracy | 10% | 10.0/10 | 3/3 correct decisions, clear formal reasoning | 1.00 |
 | **Weighted total** | **100%** | | | **9.55/10** |
 
@@ -266,15 +268,15 @@ SKILL.md alone provides ~90% of the value; reference files add the remaining 10%
 
 | Skill | Weighted total | Pass-rate delta | Tokens/1% | Strongest dimension |
 |-------|----------------|----------------|-----------|---------------------|
-| **create-pr** | **9.55/10** | +71 pp | ~48 | Gate flow (+3.5), Output Contract (+4.0) |
+| **create-pr** | **9.55/10** | +76 pp | ~44 | Gate flow (+3.5), Output Contract (+4.0) |
 | go-makefile-writer | 9.16/10 | +31 pp | ~63 | CI reproducibility (+3.0), Output Contract (+4.0) |
 | git-commit | — | +22 pp | ~51 | — |
 
 `create-pr` has the **highest overall score** among these skills because:
 
-1. **Very large pass-rate delta** (+71 pp): PR creation is a weak area for the baseline model
-2. **No weak dimensions**: 5 of 6 dimensions at full score; only Token cost-effectiveness below full due to ~30% content redundancy
-3. **Best token cost-effectiveness** (~48 tok/1%): Despite higher absolute token count (~3,400), the large pass-rate delta makes unit cost lowest
+1. **Very large pass-rate delta** (+76 pp): PR creation is a weak area for the baseline model
+2. **No weak dimensions**: 4 of 6 dimensions at full score; security scan capability has 9.5/10, and token cost-effectiveness has 7.5/10 because of ~30% content redundancy
+3. **Best token cost-effectiveness** (~44 tok/1%): Despite higher absolute token count (~3,400), the large pass-rate delta makes unit cost lowest
 
 **Deductions**: Token cost-effectiveness (7.5/10) is the only clearly below-full dimension, mainly because:
 - Bundled Script section (~500 tokens) is 14% of SKILL.md but unused by agents
@@ -285,7 +287,7 @@ SKILL.md alone provides ~90% of the value; reference files add the remaining 10%
 
 ## 7. Conclusion
 
-The `create-pr` skill has the **largest pass-rate delta** in this evaluation (+71 pp) and the best tokens/1% (~48 tokens/1%). This indicates that PR creation is an area where the baseline model **lacks structured capability**, so the skill’s marginal value is very high.
+The `create-pr` skill has the **largest pass-rate delta** in this evaluation (+76 pp) and the best tokens/1% (~44 tokens/1%). This indicates that PR creation is an area where the baseline model **lacks structured capability**, so the skill’s marginal value is very high.
 
 **Core value**:
 1. **8-Gate mandatory flow**: Ensures security scan, lint, auth, etc. are not skipped

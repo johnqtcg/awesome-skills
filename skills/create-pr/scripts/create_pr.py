@@ -1428,7 +1428,9 @@ def gate_c_change_risk(ctx: Context, settings: Settings) -> GateResult:
             blocks_publish=True,
         )
 
-    r2 = run_cmd(["git", "diff", "--stat", f"origin/{ctx.base}...HEAD"], ctx.repo, settings.timeout)
+    # The totals alone. --stat prints them below one line per file, and a file name may
+    # contain any words, "file" and "changed" included.
+    r2 = run_cmd(["git", "diff", "--shortstat", f"origin/{ctx.base}...HEAD"], ctx.repo, settings.timeout)
     details.append(f"{r2.cmd}: rc={r2.rc} ({short_output(r2, limit=280)})")
 
     # -z prints `status, path`, or `status, old path, new path` for a rename or a copy. A
@@ -1444,24 +1446,20 @@ def gate_c_change_risk(ctx: Context, settings: Settings) -> GateResult:
     ctx.changed_files = changed
     ctx.high_risk_areas = detect_high_risk_areas(changed)
 
-    # Parse total changed lines from git diff --stat summary line
     # e.g. "3 files changed, 120 insertions(+), 45 deletions(-)"
     size_warning: Optional[str] = None
     if r2.rc == 0:
-        for line in r2.stdout.splitlines():
-            if "file" in line and "changed" in line:
-                total = sum(int(x) for x in re.findall(r"(\d+) (?:insertion|deletion)", line))
-                if total > SIZE_THRESHOLD_STRONG:
-                    size_warning = (
-                        f"PR is very large ({total} lines changed, >{SIZE_THRESHOLD_STRONG}). "
-                        "Strongly recommend splitting unless change is inherently atomic."
-                    )
-                elif total > SIZE_THRESHOLD_WARN:
-                    size_warning = (
-                        f"PR is large ({total} lines changed, >{SIZE_THRESHOLD_WARN}). "
-                        "Review quality may suffer; consider splitting."
-                    )
-                break
+        total = sum(int(x) for x in re.findall(r"(\d+) (?:insertion|deletion)", r2.stdout))
+        if total > SIZE_THRESHOLD_STRONG:
+            size_warning = (
+                f"PR is very large ({total} lines changed, >{SIZE_THRESHOLD_STRONG}). "
+                "Strongly recommend splitting unless change is inherently atomic."
+            )
+        elif total > SIZE_THRESHOLD_WARN:
+            size_warning = (
+                f"PR is large ({total} lines changed, >{SIZE_THRESHOLD_WARN}). "
+                "Review quality may suffer; consider splitting."
+            )
     if ctx.high_risk_areas:
         evidence = "high-risk areas touched: " + ", ".join(ctx.high_risk_areas)
     else:

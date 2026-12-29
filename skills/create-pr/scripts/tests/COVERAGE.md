@@ -7,10 +7,10 @@ number that drifts from reality fails the suite instead of quietly misreporting.
 | Module | Tests |
 | --- | ---: |
 | `scripts/tests/test_create_pr.py` | 107 |
-| `scripts/tests/test_integration_repo.py` | 83 |
+| `scripts/tests/test_integration_repo.py` | 84 |
 | `scripts/tests/test_skill_contract.py` | 75 |
 | `scripts/tests/test_golden_scenarios.py` | 17 |
-| **Total** | **282** |
+| **Total** | **283** |
 
 ## Script Unit Tests (`test_create_pr.py`)
 
@@ -44,7 +44,7 @@ number that drifts from reality fails the suite instead of quietly misreporting.
 
 Real local Git repositories with a bare `origin`:
 
-- clean, requested-head mismatch, oversized, and conflict-marker branches;
+- clean, requested-head mismatch, oversized, and conflict-marker branches; the size warning counts the same lines whatever words the file names contain (`a/file changed.go`);
 - **a branch behind main** fails Gate B as a ready blocker only (`can_publish` true, mode draft), unless a publication blocker such as a dirty tree is also present;
 - **conflict markers in `.rs`, `.c`, `Dockerfile`, `.kt`, and `.txt` files**, each missed by the former extension list; by default a marker in a file the branch does not change is not reported, `scan_changed_files_only: false` reports it, and `exclude_paths` still drops `vendor/`;
 - **real test runners that exit 0 without running a test**, on a suite whose only test fails: `go test -run '^$'`, `go test -skip .`, `go test -run '^$' -bench XXX`, `go test -exec true`, `GOFLAGS='-run=^$ -bench=XXX' go test`, and `go test -run '^$' ./... > /dev/null` leave test uncovered while `go test ./...` fails; a `make test` wrapper whose output shows `[no tests to run]` is not credited; a real pytest run whose selection is all skipped is not credited, and the full run fails;

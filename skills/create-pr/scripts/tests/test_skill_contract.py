@@ -1293,7 +1293,7 @@ class ProseScriptConsistencyTests(unittest.TestCase):
         patterns = self._allowed_bash_patterns()
         self.assertTrue(patterns, "allowed-tools declares no Bash commands")
         # A sample of the read-only evidence the gates actually run.
-        for cmd in ("git diff --stat origin/main...HEAD", "gh repo view", "go test ./...",
+        for cmd in ("git diff --shortstat origin/main...HEAD", "gh repo view", "go test ./...",
                     "make test", "make lint", "make build"):
             self.assertTrue(
                 any(fnmatch.fnmatch(cmd, pat) for pat in patterns),

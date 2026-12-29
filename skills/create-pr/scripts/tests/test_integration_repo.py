@@ -832,6 +832,26 @@ build:
         # Details are not printed; the report and the PR body show the evidence line.
         self.assertIn("very large", c.evidence)
 
+    def test_file_names_do_not_change_the_size_warning(self) -> None:
+        """The totals were once taken from the first line with "file" and "changed" in it."""
+        for name, lines, warning in [
+            ("a/file changed.go", 900, "very large (901 lines changed"),
+            ("a/changed_files.md", 500, "is large (501 lines changed"),
+            ("a/1 file changed, 900 insertions(+).md", 3, None),
+        ]:
+            with self.subTest(name=name):
+                self.setUp()
+                self.commit_on_feature("feature/names", name, "x\n" * lines, "feat: add names")
+                (self.repo / "z.md").write_text("z\n")
+                git(self.repo, "add", "-A")
+                git(self.repo, "commit", "-m", "docs: add z")
+                ctx, settings = gate_env(self.repo, "feature/names")
+                evidence = create_pr.gate_c_change_risk(ctx, settings).evidence
+                if warning:
+                    self.assertIn(warning, evidence)
+                else:
+                    self.assertNotIn("lines changed", evidence)
+
     # --- conflict markers committed to the branch → Gate B blocker ---
 
     def test_conflict_marker_blocks(self) -> None:

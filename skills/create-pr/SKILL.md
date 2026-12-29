@@ -151,7 +151,7 @@ Summarize changed files and flag high-risk areas:
 - auth/authz, payment, migration, concurrency, public API, infra config, secrets.
 - If high-risk areas are touched, require explicit risk and rollback notes in PR body.
 
-**Change-size check**: compute total added+removed lines from `git diff --stat origin/main...HEAD`.
+**Change-size check**: compute total added+removed lines from `git diff --shortstat origin/main...HEAD`.
 - **≤ 400 lines**: normal.
 - **401–800 lines**: warn the user that review quality may suffer; suggest splitting if feasible.
 - **> 800 lines**: strong warning; recommend splitting into smaller PRs unless the change is inherently atomic (e.g. auto-generated code, large migration).
@@ -160,7 +160,7 @@ Summarize changed files and flag high-risk areas:
 Use:
 
 - `git diff --name-status -z origin/main...HEAD | tr '\0' '\n'` — without `-z`, git escapes a non-ASCII path (`"svc/\351\205\215.go"`), and walking up from the escaped form finds the wrong `go.mod`
-- `git diff --stat origin/main...HEAD`
+- `git diff --shortstat origin/main...HEAD`
 
 > **Monorepo**: If multiple `go.mod` exist, scope gates D/E to changed modules only (walk up from each changed file, and from both paths of a renamed one, to find its nearest `go.mod`). Leave out a module that holds no Go file, where nothing is there to check and the tools fail, and a `go.mod` below `testdata`, which is a fixture. Do not decide from a `go.mod` at the repository root whether the Go checks apply: a repository may have them only in subdirectories.
 
