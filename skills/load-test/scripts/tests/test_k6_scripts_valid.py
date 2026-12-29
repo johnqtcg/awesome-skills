@@ -375,9 +375,6 @@ class RealK6RunTests(unittest.TestCase):
             self.assertEqual(2, metrics["http_reqs"]["count"])
 
 
-if __name__ == "__main__":
-    unittest.main()
-
 # ------------------------------------------------------------------
 # Options-only blocks: the 17-of-23 blind spot
 # ------------------------------------------------------------------
@@ -642,3 +639,7 @@ class RemoteImportReachabilityTests(unittest.TestCase):
             [], dead,
             "k6 resolves remote imports at startup, so these are hard "
             "failures before the test begins:\n  " + "\n  ".join(dead))
+
+
+if __name__ == "__main__":
+    unittest.main()

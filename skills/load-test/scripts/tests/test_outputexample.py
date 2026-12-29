@@ -352,6 +352,17 @@ class CrossFileConsistencyTests(unittest.TestCase):
         self.assertIn("discardResponseBodies", self.analysis)
         self.assertIn("r.json", self.analysis)
 
+    def test_the_summary_file_holds_every_reported_percentile(self) -> None:
+        """k6 leaves p(99) and p(99.9) out of results.json unless the script asks for them,
+        so the report showed values that the published script could not have written."""
+        reported = re.findall(r"^\| (p[\d.]+|max) \|", self.analysis, re.M)
+        self.assertEqual(["p50", "p95", "p99", "p99.9", "max"], reported)
+        option = re.search(r"^  summaryTrendStats: \[([^\]]*)\]", self.script, re.M)
+        self.assertIsNotNone(option, "the script does not set summaryTrendStats")
+        names = {"p50": "med", "max": "max"}
+        self.assertEqual(set(), {names.get(p, f"p({p[1:]})") for p in reported}
+                         - set(re.findall(r"'([^']+)'", option.group(1))))
+
     def test_percentile_verdicts_match_their_thresholds(self) -> None:
         rows = re.findall(
             r"\|\s*(p[\d.]+|max)\s*\|\s*([\d.]+)(ms|s)\s*\|\s*(<[\d.]+ms|—)\s*\|\s*"

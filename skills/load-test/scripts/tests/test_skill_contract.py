@@ -59,8 +59,7 @@ class TestFrontmatter:
         def approved(command):
             return any(fnmatch.fnmatchcase(command, grant) for grant in grants)
 
-        for command in ("k6 version", "vegeta -version", "wrk -v", "k6 inspect script.js",
-                        "k6 inspect --execution-requirements script.js"):
+        for command in ("k6 version", "vegeta -version", "wrk -v"):
             assert approved(command), f"`{command}` would ask for permission"
         for command in ("wrk -v http://127.0.0.1:8080/",
                         "wrk -v -t12 -c400 -d30s http://api.example.com/",
@@ -70,6 +69,19 @@ class TestFrontmatter:
                         "k6 version --log-output=file=notes.txt",
                         "k6 run script.js"):
             assert not approved(command), f"`{command}` would run without asking"
+
+    def test_no_k6_command_that_writes_a_file_is_pre_approved(self):
+        """`k6 inspect` only reads the script, but every k6 command takes
+        `--log-output=file=<path>`, which creates the file or appends to it (k6
+        v1.3.0). A wildcard for the script name covers that flag as well."""
+        tools = re.search(r"^allowed-tools:\s+(.+)$", self.front, re.MULTILINE).group(1)
+        grants = re.findall(r"Bash\(([^)]*)\)", tools)
+        for command in ("k6 inspect --log-output=file=notes.txt script.js",
+                        "k6 inspect script.js --log-output=file=notes.txt",
+                        "k6 inspect script.js --log-output file=notes.txt",
+                        "k6 --log-output=file=notes.txt inspect script.js"):
+            assert not any(fnmatch.fnmatchcase(command, grant) for grant in grants), \
+                f"`{command}` would run without asking"
 
 
 # ──────────────────────────────────────────────────────────────────────
@@ -294,6 +306,8 @@ class TestAntiExamples:
             ("AE-4", "same ID every request", "SharedArray"),
             ("AE-5", "load test passed", "duration matches"),
             ("AE-6", "average latency is 45ms", "percentile-based"),
+            ("AE-7", "maxVUs:          8000", "maxVUs:          1600"),
+            ("AE-8", "--out csv=results.csv", "handleSummary()"),
         ]
         for ae, wrong_token, right_token in signatures:
             start = SKILL_MD.index(f"### {ae}:")

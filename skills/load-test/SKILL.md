@@ -9,7 +9,7 @@ description: >
   function profiling) with macro-level end-to-end service testing. Use proactively
   for any pre-release performance validation, capacity planning, or production
   incident investigation involving latency/throughput.
-allowed-tools: Read, Write, Grep, Glob, Bash(k6 version), Bash(k6 inspect*), Bash(vegeta -version), Bash(wrk -v), Bash(cat *), Bash(jq *)
+allowed-tools: Read, Write, Grep, Glob, Bash(k6 version), Bash(vegeta -version), Bash(wrk -v), Bash(cat *), Bash(jq *)
 ---
 
 ## Quick Reference
@@ -390,8 +390,8 @@ Sizing: `references/k6-patterns.md §2`; full memory model (VU floor + samples +
 
 ```
 # WRONG: k6 run --out csv=results.csv ... level1-4k-tps.js
-# RIGHT: handleSummary() for a final verdict, or a remote real-time output
-#        (Prometheus/OTel) when you actually need time-series — see below
+# RIGHT: handleSummary() + summaryTrendStats (k6 leaves out p(99) without it, k6-patterns §6)
+#        for a final verdict, or a remote output (Prometheus/OTel) for time-series — see below
 ```
 
 `--out csv=`/`--out json=` buffer every per-request row, which backs up under slow

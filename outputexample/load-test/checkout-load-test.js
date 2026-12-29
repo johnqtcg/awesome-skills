@@ -73,6 +73,8 @@ export const options = {
       tags: { phase: 'cooldown' },
     },
   },
+  // k6 leaves p(99) and p(99.9) out of the summary unless they are named here.
+  summaryTrendStats: ['med', 'p(95)', 'p(99)', 'p(99.9)', 'max'],
   thresholds: {
     'http_req_duration{phase:test}': ['p(99)<200', 'p(50)<50'],
     'http_req_failed{phase:test}': ['rate<0.001'],

@@ -28,10 +28,29 @@ seconds; a vegeta flag that does not exist; AE-1's WRONG and RIGHT blocks
 swapped; each of the four Mandatory Gates emptied or semantically inverted; any
 §9 output-contract section reduced to a bare heading.
 
+### Second measurement: rules turned into their opposite (2026-12-29)
+
+The 20 mutations above mostly change numbers and structure. A wider set inverts 106
+rules in SKILL.md and the three references, one at a time ("never on the same machine"
+becomes "or on the same machine"). Before this round 98 of them left the suite green,
+because the tests looked for words that both versions contain. Now 22 do.
+
+The new tests were written with this list at hand, so 84 of 106 says that these rules
+are guarded, not that any other rule is. Caught are the rules whose opposite gives a
+wrong verdict, invented numbers or a crashed load generator. Still green, and left so
+because the opposite only makes the test plan weaker or less convenient: the triggers
+for Standard and Deep depth, the choice between k6, vegeta and wrk, checklist items 2,
+12, 14, 16 and 19, scorecard items 4, 5, 8 and 13, the comments in AE-5, the wording of
+§9.5 and §9.7, "per-VU token only for large user sets", "narrow distribution = healthy",
+the soak load level, and "report each step on its own" (its code is tested in
+`VegetaRampTests`).
+
 Deliberately **not** caught: renaming a section heading without changing its
 meaning (`## 2 Mandatory Gates` → `## 2 Required Gates`). The old suite failed
 on exactly that while missing everything above it — brittle and blind at once.
-Headings are now matched by name.
+Headings are now matched by name. The opposite choice was made for the statements in
+`RuleStatements`: a rewording fails there even if it is harmless, because no cheaper check
+tells it from an inversion.
 
 **One class remains unexercised in a sandbox**: a runtime error inside
 `default()`. The real-`k6 run` layer that catches it cannot bind a loopback
@@ -90,13 +109,13 @@ skill is installed standalone, and the runner says so.
 
 | Test Class | Tests | Validates |
 |------------|:-----:|-----------|
-| `TestFrontmatter` | 4 | name=load-test; description trigger keywords (k6, vegeta, wrk, SLO, bottleneck, latency, throughput); allowed-tools present, and no grant covers a command that sends load (`wrk -v <url>` runs a test after printing the version) |
+| `TestFrontmatter` | 5 | name=load-test; description trigger keywords (k6, vegeta, wrk, SLO, bottleneck, latency, throughput); allowed-tools present, and no grant covers a command that sends load (`wrk -v <url>` runs a test after printing the version) or that writes a file (`k6 inspect --log-output=file=<path>`) |
 | `TestMandatoryGates` | 7 | §2 section exists; Gate 1-4 content; STOP semantics (>= 3 occurrences); Write/Review/Analyze modes |
 | `TestDepthSelection` | 5 | Lite/Standard/Deep headings; Standard is default; Force Standard/Deep conditions; reference loading mentions all 3 files |
 | `TestDegradationModes` | 5 | 5 modes (Full/Script/Partial/Analysis/Planning); Can Deliver/Cannot Claim columns; fabrication prohibition; degraded marker |
 | `TestLoadTestChecklist` | 6 | 4 subsections (5.1-5.4); SLO/script/analysis/environment items; >= 18 numbered checklist items (19 present) |
 | `TestScenarioAndToolSelection` | 4 | k6/vegeta/wrk table; default to k6; 6 scenario types (Smoke/Load/Stress/Breakpoint/Soak/Spike); goal mapping |
-| `TestAntiExamples` | 9 | AE-1 through AE-6 verified by title (8 AEs total in §7); >= 6 WRONG/RIGHT pairs |
+| `TestAntiExamples` | 9 | AE-1 through AE-6 verified by title (8 AEs total in §7); >= 6 WRONG/RIGHT pairs; in all 8, neither block has the content of the other |
 | `TestScorecard` | 6 | §8 exists; Critical tier (3 items); Standard tier (5 items); Hygiene tier (5 items); passing criteria; verdict format |
 | `TestOutputContract` | 12 | §9.1-9.9 exist; each section has expected content; volume rules; scorecard appended; uncovered risks mandatory |
 | `TestReferenceFiles` | 9 | 3 files exist; SKILL.md references them; k6 executor types; thresholds; vegeta attack/report/pipeline; analysis percentile/saturation/bottleneck; SLO verdicts |
@@ -133,7 +152,7 @@ Need a live k6 binary, a port or the network, and skip without it: `K6InspectTes
 | `ShortenedScriptTests` | 1 | every edit that shortens the published script for `RealRunTests` still matches it, so no full-rate number is left — runs without k6 and without a port |
 | `RealRunTests` | 1 | real `k6 run` of the published script (rate/VU numbers shrunk, thresholds stripped) against a local stub, proving `default()`/`handleSummary()` execute without a runtime error and `results.json` is written — skipped when k6 is not installed, or when the sandbox denies binding a local listen socket. Does not validate SLO/threshold pass-fail at scale — a local stub can't sustain 2000 req/s, so thresholds are deliberately removed for this run; see the test's docstring |
 | `K6ExecutionRequirementsTests` | 2 | `k6 inspect --execution-requirements` (the ground truth for peak VU count and total wall-clock time, since scenarios reuse VU capacity across non-overlapping windows rather than summing) matches the analysis doc's stated `maxVUs` and total run duration — skipped without k6 |
-| `CrossFileConsistencyTests` | 8 | error-rate threshold matches the declared <0.1% SLO; script's arrival-rate target matches the analysis doc's stated RPS; no `ramping-vus` executor (regression guard — a closed model can't guarantee an exact-RPS SLO); `dropped_iterations` threshold present; all four scenarios (warmup/ramp/load_test/cooldown) present; the Scorecard line's tier scores sum to its stated total; every percentile-table row's verdict (PASS/FAIL) matches what its value vs. SLO threshold actually implies; Hygiene score is capped at 3/5 whenever `discardResponseBodies` is absent from the script (regression guard against an unearned Hygiene #13) |
+| `CrossFileConsistencyTests` | 9 | error-rate threshold matches the declared <0.1% SLO; script's arrival-rate target matches the analysis doc's stated RPS; no `ramping-vus` executor (regression guard — a closed model can't guarantee an exact-RPS SLO); `dropped_iterations` threshold present; all four scenarios (warmup/ramp/load_test/cooldown) present; the Scorecard line's tier scores sum to its stated total; every percentile-table row's verdict (PASS/FAIL) matches what its value vs. SLO threshold actually implies; the script's `summaryTrendStats` names every percentile that the table reports; Hygiene score is capped at 3/5 whenever `discardResponseBodies` is absent from the script (regression guard against an unearned Hygiene #13) |
 
 All of them skip with an explicit reason when the skill is installed without the repository. `ScriptSyntaxTests` needs node; `K6InspectTests`, `K6ExecutionRequirementsTests` and `RealRunTests` need k6; `RealRunTests` also needs a listening port.
 
@@ -203,6 +222,7 @@ and contradicted the skill itself; each is now checked for what it *does*.
 | `DroppedIterationsTests::test_k6_drops_for_a_low_vu_limit_and_for_a_slow_service` | 1 | **k6 fact**: at the same rate, a too-low `maxVUs` drops iterations although they stay fast, and slow iterations drop although `maxVUs` covers the healthy case. In-sandbox: the iterations only sleep |
 | `VegetaRampTests::test_ramp_loops_report_each_step` | 1 | the stepped vegeta ramp piped every step into ONE report, hiding the knee; loops are found by an attack *inside* the body (a loop that only writes a targets file is not a ramp) |
 | `VegetaRampTests::test_the_breakpoint_script_stops_at_the_first_missed_slo` | 1 | the breakpoint script judged by p99 alone and ran on to the last step while the service answered fast 503s. Runs with a stand-in for vegeta (healthy, too slow, fails fast); needs jq |
+| `SummaryStatisticsTests` | 3 | the recommended `results.json` had no `p(99)`: k6 leaves it out unless `summaryTrendStats` names it, also when a `p(99)` threshold is set. Every example that writes a summary must ask for the statistics of SKILL.md §9.6 (read from that line). **k6 fact**: both documented ways are run and the file is read; without the option `p(99)` and `p(99.9)` are missing. In-sandbox: an unresolvable host still emits samples |
 | `UsageReportTests` | 1 | the CI example sets `K6_NO_USAGE_REPORT=true` |
 
 **Harness defect fixed alongside:** `test_k6_scripts_valid.js_blocks()` used
@@ -249,6 +269,9 @@ fails in either case.
 | `ScorecardInternalConsistency` | 7 | three tiers parse; each heading's `of N` matches its item count; items numbered 1..N; tier sizes sum to §9's `X/13`; §8 verdict thresholds match the tier headings; a run declared exploratory can pass — §8 and §9 leave out exactly the item marked N/A, and only a declaration made before the run counts |
 | `DurationsAreOnTheRightScale` | 2 | steady-state floors are in minutes (§8 vs AE-5); soak is tens of minutes |
 | `VegetaCliSurface` | 2 | only real vegeta subcommands and flags appear (vegeta is not installed; an allowlist binds them to a real CLI surface rather than to nothing) |
+| `RuleStatements` | 1 | rules that must not be inverted, each pinned as a full statement inside its own section of SKILL.md or a reference |
+| `DecisionTables` | 7 | the tables that decide something, read as rows and compared with values written by hand: degradation modes (§4), mode and deliverable (Gate 3), question and scenario (§6.2), open and closed model, need and output (k6-patterns §2, §10, §11.2), result and verdict, regression thresholds (analysis-guide §6, §7) |
+| `WorkedNumbersHold` | 4 | numbers calculated in the text are calculated again: the VU sizing table, the memory budget, the p99/p50 ratios, and the verdict template's own rows |
 | `OutputContractSections` | 4 | all nine §9 sections present with expected titles AND a substantive body; §9.6 still demands percentiles; §9.9 still says "never empty" |
 
 ## Known Coverage Gaps

@@ -463,10 +463,20 @@ export function teardown(data) {
 
 No remote dependency, writes `results.json` only — fully runnable as shown,
 no jslib needed. When a script defines `handleSummary()`, `k6 run script.js`
-alone is enough; no `--out`/`--summary-export` flag required:
+alone is enough; no `--out`/`--summary-export` flag required.
+
+**Set `summaryTrendStats` in every script that writes a summary.** The file holds only
+the statistics named there, and k6's default list (`avg`, `min`, `med`, `max`, `p(90)`,
+`p(95)`) has no `p(99)`. A `p(99)` threshold does not add it: the file then says that the
+threshold passed, but not the value (measured on k6 v1.3.0). The list below is what the
+percentile table in SKILL.md §9.6 needs:
 
 ```javascript
 import http from 'k6/http';
+
+export const options = {
+  summaryTrendStats: ['med', 'p(95)', 'p(99)', 'p(99.9)', 'max'],
+};
 
 export default function () {
   http.get('http://api.example.com/endpoint');
@@ -485,6 +495,10 @@ remote dependency the version above avoids:
 
 ```javascript
 import { textSummary } from 'https://jslib.k6.io/k6-summary/0.0.4/index.js';
+
+export const options = {
+  summaryTrendStats: ['med', 'p(95)', 'p(99)', 'p(99.9)', 'max'],  // see above
+};
 
 export function handleSummary(data) {
   return {
@@ -716,8 +730,9 @@ over what gets written and where.
 # run it plain — no flag needed, near-zero memory, no remote dependency:
 k6 run test.js
 
-# --summary-export still works if the script has no handleSummary():
-k6 run --summary-export=results.json test.js
+# --summary-export still works if the script has no handleSummary(). It needs the
+# list of statistics as well (§6), here as a flag:
+k6 run --summary-export=results.json --summary-trend-stats='med,p(95),p(99),p(99.9),max' test.js
 
 # With environment variables
 k6 run -e BASE_URL=https://staging.api.com -e API_KEY=xxx test.js
@@ -917,7 +932,7 @@ Saves 200-500 MB at 4k TPS / 2k unique URL paths.
 ### 11.6 `summaryTrendStats` does NOT save sample storage
 
 ```javascript
-summaryTrendStats: ['avg', 'min', 'med', 'max', 'p(95)', 'p(99)']
+summaryTrendStats: ['med', 'p(95)', 'p(99)', 'p(99.9)', 'max']
 ```
 
 This only controls which stats are **reported** in the summary. The Trend

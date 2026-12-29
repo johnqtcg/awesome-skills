@@ -422,6 +422,76 @@ class VegetaRampTests(unittest.TestCase):
                         proc.stdout + proc.stderr)
 
 
+# ---------------------------------------------------------------------------
+# A summary file holds the percentiles that the report needs
+# ---------------------------------------------------------------------------
+
+SUMMARY_FLAG_RE = re.compile(r"--summary-trend-stats=(\S+)")
+SUMMARY_OPTION_RE = re.compile(r"\bsummaryTrendStats\s*:\s*\[([^\]]*)\]")
+
+
+def reported_statistics() -> set:
+    """What §9.6 asks for, in the names k6 uses: p50 is `med`, p99.9 is `p(99.9)`."""
+    row = re.search(r"Percentile table \(([^)]*)\)", SKILL_MD.read_text(encoding="utf-8")).group(1)
+    return {"med" if n == "p50" else re.sub(r"^p([\d.]+)$", r"p(\1)", n) for n in row.split("/")}
+
+
+def summary_examples() -> list[tuple[str, str, set]]:
+    """(where, source, statistics it asks k6 for) for each example that writes a summary."""
+    text = K6_PATTERNS.read_text(encoding="utf-8")
+    out = []
+    for i, block in enumerate(fenced_blocks(text, {"javascript", "js"})):
+        if "handleSummary(data)" in block:
+            m = SUMMARY_OPTION_RE.search(block)
+            out.append((f"js block {i}", block, set(re.findall(r"'([^']+)'", m.group(1))) if m else set()))
+    for block in fenced_blocks(text, {"bash"}):
+        for line in block.splitlines():
+            if line.startswith("k6 run") and "--summary-export" in line:
+                m = SUMMARY_FLAG_RE.search(line)
+                out.append((line, line, set(m.group(1).strip("'").split(",")) if m else set()))
+    return out
+
+
+class SummaryStatisticsTests(unittest.TestCase):
+    """k6 leaves p(99) out of a summary unless `summaryTrendStats` names it, so the
+    recommended results.json could not fill the percentile table of SKILL.md §9.6."""
+
+    def test_the_report_needs_these_statistics(self) -> None:
+        self.assertEqual({"med", "p(95)", "p(99)", "p(99.9)", "max"}, reported_statistics())
+
+    def test_every_example_that_writes_a_summary_asks_for_them(self) -> None:
+        examples = summary_examples()
+        self.assertGreaterEqual(len(examples), 3, "summary examples disappeared — rule inert")
+        for where, _, statistics in examples:
+            with self.subTest(where):
+                self.assertEqual(set(), reported_statistics() - statistics)
+
+    @unittest.skipUnless(K6, "k6 not installed")
+    def test_the_written_file_holds_them(self) -> None:
+        """Runs both documented ways without a server: a request to an unresolvable
+        host is a sample too. The last case pins the k6 behaviour behind the rule."""
+        script_source = next(src for _, src, _ in summary_examples()
+                             if "handleSummary" in src and "https://" not in src)
+        plain = ("import http from 'k6/http';\n"
+                 "export default function () { http.get('http://api.example.com/endpoint'); }\n")
+        flag = next(SUMMARY_FLAG_RE.search(src).group(0).replace("'", "")
+                    for _, src, _ in summary_examples() if src.startswith("k6 run"))
+        for where, source, options, complete in (
+            ("handleSummary()", script_source, [], True),
+            ("--summary-export", plain, ["--summary-export=results.json", flag], True),
+            ("k6 default", plain, ["--summary-export=results.json"], False),
+        ):
+            with self.subTest(where), tempfile.TemporaryDirectory() as tmp:
+                (Path(tmp) / "s.js").write_text(
+                    source.replace("api.example.com", "loadtest-fixture.invalid"), encoding="utf-8")
+                proc = subprocess.run(["k6", "run", "--quiet", "--iterations=2", *options, "s.js"],
+                                      cwd=tmp, capture_output=True, text=True, env=_k6_env(), timeout=60)
+                self.assertEqual(0, proc.returncode, proc.stderr)
+                metric = json.loads((Path(tmp) / "results.json").read_text())["metrics"]["http_req_duration"]
+                missing = reported_statistics() - set(metric.get("values", metric))
+                self.assertEqual(set() if complete else {"p(99)", "p(99.9)"}, missing)
+
+
 class UsageReportTests(unittest.TestCase):
     def test_ci_example_disables_the_usage_report(self) -> None:
         """k6 sends a usage report to stats.grafana.org on every run unless

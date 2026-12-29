@@ -144,6 +144,8 @@ Error Set:
 ### JSON report (machine-readable)
 ```bash
 vegeta attack ... | vegeta report -type=json > report.json
+# has p50, p90, p95, p99 and max, but not the p99.9 of SKILL.md §9.6 —
+# read that one from the HDR histogram below
 ```
 
 ### HDR histogram

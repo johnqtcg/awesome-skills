@@ -200,7 +200,7 @@ Gate 3 sorts every request into one of four modes. The mode decides which inputs
 
 Advise is for questions such as "k6 or vegeta?" or "how many VUs?", where there is no script or result to work on. It skips the output contract in §9, and it must not make up a script, results, or a verdict. The other three modes must deliver every section of the contract that applies to them. If one is missing, Gate 4 stops the delivery until the gap is filled.
 
-Write mode delivers a script and a run command, not a finished run: `allowed-tools` pre-approves commands such as version checks and `k6 inspect`, but nothing that sends load. The version checks are granted as exact commands. A trailing wildcard would also approve `wrk -v <url>`, which prints the version and then starts a real load test.
+Write mode delivers a script and a run command, not a finished run: the only load-testing commands that `allowed-tools` pre-approves are the version checks, and nothing that sends load. The version checks are granted as exact commands. A trailing wildcard would also approve `wrk -v <url>`, which prints the version and then starts a real load test. `k6 inspect <script>` sends no load, but it asks for permission too: the script name differs every time, so only a wildcard could cover it, and that would also approve `k6 inspect --log-output=file=<path> <script>`, which creates the file or appends to it.
 
 ### 4.15 A threshold that passes must have judged the right samples
 

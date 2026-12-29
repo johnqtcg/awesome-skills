@@ -324,10 +324,6 @@ class VegetaCliSurface(unittest.TestCase):
             "this guard is now inert")
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 # ----------------------------------------------------------------------
 # §9 output contract: nine sections, each with an actual body
 # ----------------------------------------------------------------------
@@ -386,3 +382,273 @@ class OutputContractSections(unittest.TestCase):
         _, body = self.sections[9]
         self.assertIn("Mandatory", body)
         self.assertIn("never empty", body.lower())
+
+
+# ----------------------------------------------------------------------
+# Rules: the whole statement, not the words it is made of
+# ----------------------------------------------------------------------
+
+def flat(text: str) -> str:
+    """One line, without the `//` of a wrapped code comment."""
+    return " ".join(w for w in text.split() if w != "//")
+
+
+DOCS = {"SKILL.md": SKILL_MD, "k6-patterns.md": K6,
+        "vegeta-patterns.md": VEGETA, "analysis-guide.md": ANALYSIS}
+
+
+class RuleStatements(unittest.TestCase):
+    """Turning 106 rules of this skill into their opposite left the suite green 98
+    times: "never on the same machine" became "or on the same machine", and every
+    word the tests looked for was still there. These are the rules whose opposite
+    gives a wrong verdict, invented numbers or a crashed load generator. Each one is
+    pinned as a full statement inside its own section.
+
+    The price is that a harmless rewording fails too. If the meaning is unchanged,
+    change the statement here as well.
+    """
+
+    RULES = [  # (document, section from, section to, statements)
+        ("SKILL.md", "## 2 Mandatory Gates", "### Gate 1", [
+            "Failure at any gate stops all subsequent work."]),
+        ("SKILL.md", "### Gate 1", "### Gate 2", [
+            "STOP only when info is genuinely unobtainable — otherwise degrade to §4 Planning."]),
+        ("SKILL.md", "### Gate 2", "### Gate 3", [
+            "they just cannot carry a PASS/FAIL verdict",
+            "STOP only when the user wants a pass/fail decision and has no SLO — define SLOs first."]),
+        ("SKILL.md", "### Gate 4", "## 3 Depth Selection", [
+            "verify all §9 sections are present before delivering — STOP and fill gaps."]),
+        ("SKILL.md", "## 4 Degradation Modes", "## 5 Load Test Checklist", [
+            "Mark degraded outputs: `# DEGRADED: [reason] — [what's missing]`",
+            "Never fabricate performance numbers. Never claim SLO compliance without data."]),
+        ("SKILL.md", "### 5.1", "### 5.2", [
+            "**Latency targets are percentile-based** — p50 and p99 minimum",
+            "**Error budget is explicit** — \"< 0.1% 5xx\" not \"low error rate\"."]),
+        ("SKILL.md", "### 5.2", "### 5.3", [
+            "Measurement starts AFTER warmup completes.",
+            "minimum 1 minute for smoke, 3-5 minutes for standard, 15+ minutes for soak.",
+            "closed models add it, arrival-rate models skip it",
+            "**Test data is representative** — not the same ID every request",
+            "pre-generate tokens outside the measurement loop. "
+            "Token refresh latency must not contaminate results."]),
+        ("SKILL.md", "### 5.3", "### 5.4", [
+            "An average is meaningless as a latency SLO or verdict",
+            "just never as the latency verdict.",
+            "the RPS where p99 exceeds SLO. This is the service's true capacity, not peak throughput."]),
+        ("SKILL.md", "### 5.4", "## 6 Scenario", [
+            "**Load generator runs separately from target** — never on the same machine, "
+            "same pod, or same network bottleneck.",
+            "+ body + tag overhead` BEFORE running.",
+            "If peak > 80% of generator RAM, tighten `maxVUs`"]),
+        ("SKILL.md", "### 6.2", "## 7 Anti-Examples", [
+            "**A latency verdict needs an open model**: `*-vus`/`--vus` wait for each response",
+            "Load/stress/breakpoint drive an arrival rate; a closed-model p(N) is a lower bound"]),
+        ("SKILL.md", "### AE-1", "### AE-2", [
+            "A filtered threshold whose sub-metric gets **no samples passes**"]),
+        ("SKILL.md", "### AE-7", "### AE-8", [
+            "needed VUs = rate × iteration_duration (ALL requests + sleep in one iteration, "
+            "not one request's time)."]),
+        ("SKILL.md", "### AE-8", "## 8 Load Test Scorecard", [
+            "has no timestamps — it cannot answer \"did stage 2 differ from stage 1\""]),
+        ("SKILL.md", "## 8 Load Test Scorecard", "## 9 Output Contract", [
+            "### Critical (must all pass — any failure = redo test)",
+            "**SLO defined before test** — thresholds exist, not post-hoc;",
+            "**Warmup period excluded** — measurement starts after warmup",
+            "**Percentile latency reported** — p50/p95/p99 minimum, not just average",
+            "**Load generator not co-located** — separate from target",
+            "It rates the test, not the service."]),
+        ("SKILL.md", "## 9 Output Contract", "### 9.1", [
+            "Every such response MUST include these sections.",
+            "FAIL items fully detailed; WARN items up to 10; PASS items summary only.",
+            "no fabricated script, results, or verdict."]),
+        ("SKILL.md", "### 9.9", "## 10 Reference", [
+            "What this test did NOT cover. Mandatory — never empty."]),
+        ("k6-patterns.md", "## 2 Scenario Executors", "## 3 Thresholds", [
+            "A closed-model percentile is therefore a **lower bound**.",
+            "`rate` is **iterations per `timeUnit`, not requests per `timeUnit`**.",
+            "needed VUs = rate × iteration_duration_at_healthy_target",
+            "**Don't add `sleep()` think-time to an arrival-rate script.**",
+            "Only this case means the *service* cannot sustain the target rate.",
+            "Never read `dropped_iterations` alone as"]),
+        ("k6-patterns.md", "## 3 Thresholds", "## 4 Data", [
+            "this is TOTAL RPS, not successful RPS.",
+            "**A filtered threshold that matches nothing passes.**",
+            "`avg` — average (never for a latency SLO/verdict; fine for capacity math)",
+            "There is no `K6_THRESHOLD_ABORT_ON_FAIL`.",
+            "k6 already exits non-zero when any threshold fails"]),
+        ("k6-patterns.md", "## 6 Lifecycle", "## 7 Custom", [
+            "A `p(99)` threshold does not add it"]),
+        ("k6-patterns.md", "## 7 Custom", "## 8 Checks", [
+            "**Do not feed a custom `Gauge` with `__VU`.**"]),
+        ("k6-patterns.md", "## 10 CI/CD", "## 11 Memory", [
+            "it is NOT a value-free substitute for time-series"]),
+        ("k6-patterns.md", "### 11.3", "### 11.4", [
+            "keeps every sample in memory until summary"]),
+        ("k6-patterns.md", "### 11.4", "### 11.5", [
+            "this is a global setting that affects setup() too."]),
+        ("k6-patterns.md", "### 11.6", "### 11.7", [
+            "The Trend metric stores all samples regardless."]),
+        ("analysis-guide.md", "## 2 Identifying", "## 3 Bottleneck", [
+            "the RPS where p99 latency exceeds the SLO threshold AND continues to increase"]),
+        ("analysis-guide.md", "### Pattern 5", "## 6 SLO", [
+            "This run shows the service at 3,200 RPS; it proves nothing about 5,000 RPS."]),
+        ("analysis-guide.md", "### Significance", "### What to report", [
+            "Require at least 3 runs to establish statistical confidence. "
+            "Single-run comparisons are suggestive, not conclusive."]),
+        ("vegeta-patterns.md", "## 1 Core", "## 2 Attack", [
+            "slow responses don't reduce throughput"]),
+        ("vegeta-patterns.md", "### With warmup separation", "## 3 Target", [
+            "vegeta attack -rate=50/s -duration=15s > /dev/null"]),
+        ("vegeta-patterns.md", "// Assert SLOs", "fmt.Printf", [
+            "p99 > 200*time.Millisecond { t.Errorf(",
+            "metrics.Success < 0.999 { t.Errorf("]),
+    ]
+
+    def test_every_rule_is_stated_in_full_in_its_section(self) -> None:
+        for name, start, stop, statements in self.RULES:
+            body = flat(section(DOCS[name], start, stop))
+            for statement in statements:
+                with self.subTest(f"{name} {start}", statement=statement):
+                    self.assertIn(statement, body)
+
+
+# ----------------------------------------------------------------------
+# Tables that decide something, read as data
+# ----------------------------------------------------------------------
+
+def table(text: str, first_header: str) -> list:
+    """The table whose first column is `first_header`, as one dict per row."""
+    lines = [[c.strip() for c in line.strip().strip("|").split("|")]
+             if line.startswith("|") else None for line in text.splitlines()]
+    starts = [i for i, cells in enumerate(lines) if cells and cells[0] == first_header]
+    if len(starts) != 1:
+        raise AssertionError(f"{len(starts)} tables start with {first_header!r}, expected 1")
+    rows = []
+    for cells in lines[starts[0] + 2:]:
+        if cells is None:
+            break
+        rows.append(dict(zip(lines[starts[0]], cells)))
+    return rows
+
+
+class DecisionTables(unittest.TestCase):
+    """Expected values are written by hand, not read from the documents."""
+
+    def test_a_degraded_mode_does_not_deliver_what_it_cannot_claim(self) -> None:
+        rows = {r["Mode"]: r for r in table(SKILL_MD, "Available Data")}
+        expected = {
+            "Full": ("analysis plan", "Actual performance numbers"),
+            "Script": ("Script review", "SLO pass/fail verdict"),
+            "Partial": ("Statistical summary", "Pass/fail"),
+            "Analysis": ("Full SLO verdict", "Script improvements"),
+            "Planning": ("Generic scenario template", "Anything specific"),
+        }
+        self.assertEqual(set(expected), set(rows))
+        for mode, (can, cannot) in expected.items():
+            with self.subTest(mode):
+                self.assertIn(can, rows[mode]["Can Deliver"])
+                self.assertIn(cannot, rows[mode]["Cannot Claim"])
+
+    def test_each_mode_has_its_deliverable(self) -> None:
+        rows = {r["Mode"].strip("*"): r["Deliverable"] for r in table(SKILL_MD, "Mode")}
+        expected = {"Write": "Executable test script", "Review": "Findings on script",
+                    "Analyze": "SLO verdict", "Advise": "skips §9"}
+        self.assertEqual(set(expected), set(rows))
+        for mode, deliverable in expected.items():
+            self.assertIn(deliverable, rows[mode], mode)
+
+    def test_each_question_has_its_scenario(self) -> None:
+        rows = table(SKILL_MD, "Goal")
+        self.assertEqual({
+            "Does it work under load?": "Smoke",
+            "Can it handle target RPS?": "Load",
+            "Where does it break?": "Stress",
+            "What's the ceiling?": "Breakpoint",
+            "Memory leaks? Pool drain?": "Soak",
+            "Can it handle a flash sale?": "Spike",
+        }, {r["Goal"].strip('"'): r["Scenario"].strip("*") for r in rows})
+        for r in rows:
+            if r["Scenario"].strip("*") in ("Load", "Stress", "Breakpoint"):
+                self.assertIn("arrival rate", r["Pattern"], r["Scenario"])
+
+    def test_only_the_open_model_carries_a_verdict(self) -> None:
+        rows = {r["Model"].strip("*"): r for r in table(K6, "Model")}
+        self.assertEqual({"Closed", "Open"}, set(rows))
+        for model, executors in (("Closed", ["constant-vus", "ramping-vus"]),
+                                 ("Open", ["constant-arrival-rate", "ramping-arrival-rate"])):
+            self.assertEqual(executors, re.findall(r"`([a-z]+-[a-z-]+)`", rows[model]["Executors"]))
+        self.assertIn("every scenario whose p(N) is a verdict", rows["Open"]["Use for"])
+        self.assertNotIn("verdict", rows["Closed"]["Use for"])
+
+    def test_each_need_has_its_output(self) -> None:
+        rows = [(r["Need"], r["Use"]) for r in table(K6, "Need")]
+        self.assertEqual(3, len(rows))
+        for (need, use), (need_has, use_has) in zip(rows, [
+                ("Final SLO/CI pass-fail", "handleSummary()"),
+                ("trend over the run", "Remote real-time output"),
+                ("Short local run", "--out csv=")]):
+            self.assertIn(need_has, need)
+            self.assertIn(use_has, use)
+        csv = next(r for r in table(K6, "Output flag") if "--out csv" in r["Output flag"])
+        self.assertIn("Sustained tests: avoid", csv["Use case"])
+
+    def test_each_result_has_its_verdict(self) -> None:
+        rows = {r["Result"]: r["Verdict"].strip("*") for r in table(ANALYSIS, "Result")}
+        for result, verdict in {
+            "All SLOs pass, no anomalies": "PASS",
+            "All SLOs pass, anomalies found": "WARN",
+            "Any SLO fails": "FAIL",
+            "Insufficient data": "INCONCLUSIVE",
+        }.items():
+            self.assertEqual(verdict, rows.get(result), result)
+
+    def test_regression_thresholds(self) -> None:
+        self.assertEqual({
+            "p50 delta": ("< 10%", "10-20%", "> 20%"),
+            "p99 delta": ("< 15%", "15-30%", "> 30%"),
+            "Throughput delta": ("< 5%", "5-15%", "> 15%"),
+            "Error rate delta": ("< 2x", "2-5x", "> 5x"),
+        }, {r["Metric"]: (r["Acceptable"], r["Warning"], r["Regression"])
+            for r in table(ANALYSIS, "Metric")})
+
+
+class WorkedNumbersHold(unittest.TestCase):
+    """A number that is calculated in the text is calculated again here."""
+
+    def test_vu_sizing_table_follows_littles_law(self) -> None:
+        rows = table(K6, "Rate (TPS)")
+        self.assertGreaterEqual(len(rows), 4)
+        for r in rows:
+            rate, p95_ms, needed, limit = (int(re.sub(r"\D", "", cell)) for cell in r.values())
+            with self.subTest(rate=rate):
+                self.assertEqual(rate * p95_ms // 1000, needed)
+                self.assertEqual(2 * needed, limit)
+
+    def test_memory_budget_examples(self) -> None:
+        sums = re.findall(r"VU floor: ([\d,]+) × (\d+) MB = \*\*([\d.]+) GB\*\*", K6)
+        self.assertGreaterEqual(len(sums), 2)
+        for vus, mb, gb in sums:
+            self.assertAlmostEqual(int(vus.replace(",", "")) * int(mb) / 1000, float(gb))
+
+    def test_distribution_ratios(self) -> None:
+        lines = re.findall(r"p50=(\d+)ms.* p99=(\d+)ms.*ratio p99/p50 = ([\d.]+)x", ANALYSIS)
+        self.assertEqual(2, len(lines))
+        for p50, p99, ratio in lines:
+            self.assertAlmostEqual(int(p99) / int(p50), float(ratio), delta=0.5)
+
+    def test_verdict_template_judges_its_own_numbers(self) -> None:
+        def number(cell):
+            value = float(re.search(r"[\d.]+", cell.replace(",", "")).group())
+            return value * 1000 if re.search(r"\ds\b", cell) else value   # seconds to ms
+
+        rows = table(ANALYSIS, "SLO")
+        self.assertGreaterEqual(len(rows), 5)
+        for r in rows:
+            target, actual = number(r["Target"]), number(r["Actual"])
+            met = actual < target if r["Target"].startswith("<") else actual > target
+            with self.subTest(r["SLO"]):
+                self.assertEqual(met, r["Status"] in ("PASS", "WARN"))
+
+
+if __name__ == "__main__":
+    unittest.main()
