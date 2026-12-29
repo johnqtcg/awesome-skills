@@ -258,11 +258,13 @@ SKILL.md content split by functional module:
 
 | Metric | go-makefile-writer | git-commit |
 |--------|-------------------|------------|
-| SKILL.md Tokens | ~1,960 | ~1,120 |
-| Total load Tokens | ~4,100–4,600 | ~1,120 |
+| SKILL.md Tokens | ~1,960 | ~1,150 |
+| Total load Tokens | ~4,100–4,600 | ~1,150 |
 | Pass-rate gain | +31.0% | +22.7% |
 | Tokens per 1% (SKILL.md) | ~63 tok | ~51 tok |
 | Tokens per 1% (full) | ~149 tok | ~51 tok |
+
+> Correction (2026-12-29): the `git-commit` column gave ~1,120 tokens, which does not fit ~51 tokens per 1%. The pass-rate gain and the ~51 come from the `git-commit` report of 2026-03-11, which gives ~1,150 tokens (1,150 / 22.7 ≈ 51).
 
 go-makefile-writer’s SKILL.md cost-effectiveness is close to git-commit, but references add significant token overhead. Reference value mainly shows in **Makefile structure consistency** and **avoiding anti-patterns**—quality dimensions that are hard to quantify with assertions.
 

@@ -109,7 +109,7 @@ Assertion 聚焦于 **调试过程纪律**（process discipline），而非最�
 | Phase 3: Hypothesis and Testing | ✅ 3/3 显式假设 | ❌ 0/3 完全缺失 |
 | Phase 4: Implementation | ✅ 3/3 RED→GREEN→Verify | ⚠️ 2/3 有修复和测试但无验证流程 |
 
-> 说明（2026-12-29）：Phase 4 这一行写的是有两个场景没有验证流程，而 §3.2 和 §6.2 只记录了一个场景（Eval 3）缺少修复验证。报告里没有保存各次运行的输出，所以在这里无法判断哪个说法正确。
+> 说明（2026-12-29）：Phase 4 这一行写的是有两个场景没有验证流程，而 §3.2 和 §6.2 只记录了一个场景（Eval 3）缺少修复验证。报告里没有保存各次运行的输出，所以在这里无法判断哪个说法正确。§3.1 的通过率是按一个场景计算的。
 
 **分析**: 基础模型的默认调试范式是 **Root Cause → Fix → Test**，跳过了 Pattern Analysis 和 Hypothesis 两个关键中间步骤。Skill 的四阶段框架强制了额外的分析周期，这在 Eval 2 中尤为明显——with-skill 的 Phase 2 明确对比了 REST 和 GraphQL 的工作/破损路径，而 without-skill 虽然也做了类似对比，但是嵌入在根因分析中而非独立环节。
 

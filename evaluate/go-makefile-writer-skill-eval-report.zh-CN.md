@@ -258,11 +258,13 @@ go-makefile-writer 是一个**多文件 skill**，包含 SKILL.md + 参考资料
 
 | 指标 | go-makefile-writer | git-commit |
 |------|-------------------|------------|
-| SKILL.md Token | ~1,960 | ~1,120 |
-| 总加载 Token | ~4,100-4,600 | ~1,120 |
+| SKILL.md Token | ~1,960 | ~1,150 |
+| 总加载 Token | ~4,100-4,600 | ~1,150 |
 | 通过率提升 | +31.0% | +22.7% |
 | 每 1% 的 Token（SKILL.md） | ~63 tok | ~51 tok |
 | 每 1% 的 Token（full） | ~149 tok | ~51 tok |
+
+> 更正（2026-12-29）：`git-commit` 一列的 token 数原来写的是 ~1,120，与每 1% 约 51 对不上。这一列的通过率提升和 ~51 都出自 2026-03-11 的 `git-commit` 报告，那份报告写的是 ~1,150 tokens（1,150 / 22.7 ≈ 51）。
 
 go-makefile-writer 的 SKILL.md 效费比与 git-commit 接近，但参考资料带来了显著的额外 Token 开销。参考资料的价值主要体现在**Makefile 结构一致性**和**避免 anti-patterns**，这些是难以通过 assertion 量化的质量维度。
 

@@ -109,7 +109,7 @@ This is the **most consistent difference across all 3 scenarios**: with-skill us
 | Phase 3: Hypothesis and Testing | ✅ 3/3 explicit hypothesis | ❌ 0/3 missing |
 | Phase 4: Implementation | ✅ 3/3 RED→GREEN→Verify | ⚠️ 2/3 have fix and test but no verification flow |
 
-> Note (2026-12-29): the Phase 4 row says that two scenarios had no verification flow, while §3.2 and §6.2 record a missing fix verification for one scenario only (Eval 3). The report does not contain the outputs of the runs, so it cannot be decided here which one is right.
+> Note (2026-12-29): the Phase 4 row says that two scenarios had no verification flow, while §3.2 and §6.2 record a missing fix verification for one scenario only (Eval 3). The report does not contain the outputs of the runs, so it cannot be decided here which one is right. The pass rates in §3.1 count one.
 
 **Analysis**: The base model’s default debugging pattern is **Root Cause → Fix → Test**, skipping Pattern Analysis and Hypothesis. The skill’s four-phase framework enforces extra analysis cycles; this is especially clear in Eval 2—with-skill’s Phase 2 explicitly compared REST vs GraphQL working/broken paths, while without-skill did similar comparison but embedded in root-cause analysis rather than a separate step.
 
