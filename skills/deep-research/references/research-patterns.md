@@ -12,17 +12,22 @@ search only).
 
 This matters because the failure is silent: an unsupported operator is matched
 as literal text, so the engine returns degraded results instead of an error and
-the skill's honest-degradation machinery never fires. Each block below is
-tagged with the engine its syntax targets.
+the skill's honest-degradation machinery never fires. The queries below are for
+`retrieve`, except where a comment tags them:
 
-- **Any engine** — use directly with `retrieve`.
 - **Google-only** — for the user to run in Google. The host `WebSearch` tool is
-  **not** Google: measured 2026-09-24, it ignores `before:` / `after:` (identical
-  results with and without them), so routing a Google-only query through it
-  silently drops the filter. It does honour `site:` (including a path prefix),
-  `-site:` and `filetype:`. Record any `WebSearch` call with
-  `reserve-budget --budget retrieval_calls`.
+  **not** Google: `before:` / `after:` do not filter there (measured 2026-09-24:
+  identical results with and without them), so routing a Google-only query
+  through it silently drops the filter.
 - **GitHub-only** — run it in GitHub code search; `retrieve` cannot express it.
+
+`WebSearch` does not filter by `site:`, `-site:` or `filetype:` either. They may
+influence its ranking, but other hosts and file types can still come back:
+measured 2026-12-29, one of nine results for a query with `-site:postgresql.org`
+was on that site. To run a query below with it, pass the host as
+`allowed_domains` or `blocked_domains` instead, which the tool does enforce, and
+check the file type of each result yourself. Record each call with
+`reserve-budget --budget retrieval_calls`.
 
 Date filtering on DuckDuckGo is a request parameter, not a query operator. To
 bound a time window through `retrieve`, put the year in the query as a plain
@@ -263,13 +268,13 @@ live execution proof or use it to produce High.
 | Operator | Function | Example |
 |----------|----------|---------|
 | `""` | Exact phrase match | `"concurrent map writes"` |
-| `site:` | Restrict to domain | `site:go.dev context.WithCancel` |
+| `site:` | Restrict to domain (`WebSearch`: use `allowed_domains`) | `site:go.dev context.WithCancel` |
 | `filetype:` | Specific file type — but `fetch-content` reads HTML and text only and reports a PDF as `unsupported content type`, so a PDF hit can locate a document, never support a finding: cite its HTML rendering (`rfc-editor.org/rfc/rfc9110.html`, not `.pdf`) | `filetype:html "system design"` |
 | `intitle:` | Word must be in title | `intitle:benchmark Go HTTP` |
 | `-keyword` | Exclude results | `Go context -tutorial -beginner` |
 | `OR` | Either term matches | `gRPC OR "connect-go"` |
 | `*` | Wildcard placeholder | `"Go * pattern" concurrency` |
-| `after:YYYY` | Document **last updated** after the date, not published and not the event date — **Google-only**; ignored by DDG and by `WebSearch` | `Kafka performance after:2024` |
-| `before:YYYY` | Document **last updated** before the date — **Google-only**; ignored by DDG and by `WebSearch` | `before:2020` for historical context |
+| `after:YYYY` | Document **last updated** after the date, not published and not the event date — **Google-only**; DDG ignores it, and in `WebSearch` it is not a filter | `Kafka performance after:2024` |
+| `before:YYYY` | Document **last updated** before the date — **Google-only**; DDG ignores it, and in `WebSearch` it is not a filter | `before:2020` for historical context |
 | `related:` | Find similar sites — **removed by Google; supported nowhere** | `related:kubernetes.io` |
 | `inurl:` | URL must contain | `inurl:benchmark "Go HTTP"` |

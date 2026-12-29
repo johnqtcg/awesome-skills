@@ -21,7 +21,7 @@ catch it. An inventory nobody checks is a claim, not a record.
 | `scripts/deep_research.py` | compatibility CLI plus the shared validation and report engine |
 | `scripts/deep_research_lib/__init__.py` | package marker |
 | `scripts/deep_research_lib/authority.py` | curated source-authority registry lookup and user-content exclusion |
-| `scripts/deep_research_lib/claim_support.py` | claim-support attestation plus polarity, numeric, and relevance screens |
+| `scripts/deep_research_lib/claim_support.py` | claim-support attestation and the mechanical screens; its module docstring lists them |
 | `scripts/deep_research_lib/planning.py` | multilingual classification, routing confidence, and mode budgets |
 | `scripts/deep_research_lib/reporting.py` | cited-source selection and ceiling enforcement |
 | `scripts/deep_research_lib/repository.py` | Git provenance, read-only snapshot metadata, and static host-receipt verification |

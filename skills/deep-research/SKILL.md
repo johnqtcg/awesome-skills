@@ -15,7 +15,7 @@ Produce research whose claims can be traced to content actually read or reposito
 | Need | Action |
 |---|---|
 | Classify `web \| codebase \| hybrid` and `quick \| standard \| deep` | Run `plan` before retrieval |
-| Enforce cumulative query, extraction, and report-source ceilings | Reuse the session artifact created by `plan --output` |
+| Enforce the cumulative budget ceilings | Reuse the session artifact created by `plan --output` |
 | Author findings JSON | Load `references/output-contract-template.md` |
 | Assess hallucination, confidence, or source quality | Load `references/hallucination-and-verification.md` |
 | Understand Web trust boundaries and safe egress | Load `references/web-evidence-and-egress.md` |
@@ -139,9 +139,9 @@ Pick the mode from this table and pass it as `--mode`; a mode the user names win
 | Standard | 25 | 10 | 20 | 15–25 retrievals, 8–20 sources |
 | Deep | 50 | 15 | 40 | 30–50 retrievals, 15–40 sources |
 
-Only the three ceilings are executable. The advisory column is guidance for
-planning a run; no command enforces a floor, so a Quick report citing two
-sources is not rejected.
+Only ceilings are executable: the three above and the one for live verification
+(Gate 6). The advisory column is guidance for planning a run; no command enforces
+a floor, so a Quick report citing two sources is not rejected.
 
 ### 5) Hallucination Awareness Gate
 
@@ -349,9 +349,9 @@ python3 scripts/deep_research.py report \
 
 Use one rule everywhere:
 
-- Require an attested claim-support review (`stance: supports`, no screened
-  conflict, no unquoted number) for every `High`. Citation integrity and claim
-  support are separate gates and High needs both.
+- Require an attested claim-support review (`stance: supports`, no screen
+  objecting) for every `High`. Citation integrity and claim support are separate
+  gates and High needs both.
 - Allow `High` for a narrow single fact only when the current validator/report
   process freshly fetched the cited page, matched the excerpt, and re-derived
   T1 from the effective final URL.
@@ -475,4 +475,4 @@ GOOD: Finding (Medium): X was faster in this benchmark, with method limits. evid
 ## Network Access
 
 - `retrieve`, `fetch-content` and `--live-web` resolve DNS themselves, because that is how they pin a validated IP. Under an agent sandbox that gives scripts no DNS (measured 2026-12-10 in Claude Code, whose own `WebSearch`/`WebFetch` still work) they stop with `no Web host resolves from this process` and reserve nothing. Run them outside the sandbox, or search and fetch with the host tools, record each call with `reserve-budget`, and save the pages as content records: those stay untrusted, so Web findings then cap below High. Report the method actually used.
-- DDG Lite sometimes answers with a bot challenge; `retrieve` exits 2 saying so, and also when every query parses to zero results, which is what a changed result page looks like. `WebSearch` is not Google: measured 2026-09-24 it ignores `before:`/`after:`, and `site:stackoverflow.com` silently returns other hosts — Stack Overflow is unreachable (403 to `fetch-content`, refused by `WebSearch` and `WebFetch`), so check result hosts against every filter. `fetch-content` reads HTML and text only: a PDF fails as `unsupported content type`, so cite the HTML rendering.
+- DDG Lite sometimes answers with a bot challenge; `retrieve` exits 2 saying so, and also when every query parses to zero results, which is what a changed result page looks like. `WebSearch` is not Google: an operator in the query (`site:`, `-site:`, `filetype:`, `before:`, `after:`) may influence the ranking but is not a filter, so other hosts, file types and dates can still come back. Restrict it with the `allowed_domains`/`blocked_domains` parameters, and check the hosts of the results. Stack Overflow is unreachable (403 to `fetch-content`, refused by `WebSearch` and `WebFetch`). `fetch-content` reads HTML and text only: a PDF fails as `unsupported content type`, so cite the HTML rendering.

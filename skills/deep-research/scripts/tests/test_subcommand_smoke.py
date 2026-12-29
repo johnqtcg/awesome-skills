@@ -101,7 +101,6 @@ class SubcommandSmokeTests(unittest.TestCase):
         self.findings = self.tmp / "findings.json"
         self.findings.write_text(
             json.dumps({
-                "executive_summary": "Go exposes explicit connection-pool limits.",
                 "findings": [{
                     "title": "Open connection limit",
                     "claim_type": "single_fact",
@@ -317,6 +316,18 @@ class QuickCheckOneShotTests(unittest.TestCase):
         self.assertIn("support_review", finding)
         self.assertEqual("single_fact", finding["claim_type"])
         self.assertEqual(1, len(finding["evidence"]))
+
+    def test_skeleton_has_exactly_the_fields_of_the_contract(self) -> None:
+        """An extra field is worse than none: `report` ignores it, so what the
+        author writes there is lost without a word."""
+        self._run()
+        template = json.loads(
+            (self.workdir / "findings.template.json").read_text(encoding="utf-8")
+        )
+        contract = (SKILL_MD.parent / "references" / "output-contract-template.md").read_text(
+            encoding="utf-8")
+        document = contract.split("### Findings document", 1)[1].split("```json", 1)[1]
+        self.assertEqual(set(json.loads(document.split("```", 1)[0])), set(template))
 
     def test_extraction_is_charged_to_the_session_ledger(self) -> None:
         self._run()

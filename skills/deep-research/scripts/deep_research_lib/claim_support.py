@@ -578,6 +578,8 @@ _ALTERATION_STOPWORDS = (ANCHOR_STOPWORDS - {"will", "can", "may", "must", "shou
     "towards", "using",
     # Auxiliaries: "does not retain" -> "permanently retains" is not a swap of "does".
     "do", "does", "did", "has", "have", "had", "being",
+    # The answer to a question in the title adds nothing to it.
+    "yes",
     # Pronouns and determiners: "a command, which" -> "CONCURRENTLY, which".
     "which", "who", "whose", "where", "what", "there", "these", "those", "they",
     "them", "their", "we", "you", "our", "your", "us", "he", "she", "his", "her",
@@ -638,7 +640,7 @@ def _alteration_tokens(text: str) -> List[Tuple[str, str]]:
 
 
 def wording_changes(
-    claim: str, excerpts: Sequence[str], derived_numbers: bool = False
+    claim: str, excerpts: Sequence[str], derived_numbers: bool = False, stated: str = ""
 ) -> List[Tuple[Tuple[str, ...], Tuple[str, ...]]]:
     """Return `(excerpt words, claim words)` for each change the claim makes to
     an excerpt it otherwise copies. An empty side is a pure addition or a
@@ -646,6 +648,9 @@ def wording_changes(
 
     With `derived_numbers` the author has declared that figures in the claim
     are computed from the excerpt, so a changed number is not reported.
+    `stated` is the finding a single sentence comes from: a modal it states in
+    another sentence is not dropped, as a qualifier anywhere in the claim
+    satisfies `overstatement`.
     """
     claim_tokens = _alteration_tokens(_assertion(claim))
     excerpts = [str(e) for e in excerpts if str(e).strip()]
@@ -657,6 +662,7 @@ def wording_changes(
     if any(word.endswith(_MODAL_SUFFIXES) for word, _ in claim_tokens):
         in_claim.add("can")
     in_any_excerpt = {key for tokens in excerpt_tokens for _, key in tokens}
+    modals_stated = _MODALS & set(_tokens(_assertion(stated)))
 
     def keep(word: str) -> bool:
         return not (derived_numbers and word.replace(".", "").isdigit())
@@ -698,7 +704,7 @@ def wording_changes(
                 if not (dropped and added) or max(len(dropped), len(added)) > MAX_EDGE_SWAP_TOKENS:
                     continue
             if not added:
-                dropped = tuple(w for w in dropped if w in _MODALS)
+                dropped = tuple(w for w in dropped if w in _MODALS - modals_stated)
             elif not dropped and not verbatim:
                 continue
             if dropped or added:
@@ -746,15 +752,32 @@ def altered_wording(
     ]
 
 
-def claim_text(finding: Dict[str, Any]) -> str:
-    """Return the claim sentence a finding asserts, across its schema variants."""
-    parts = [
-        str(finding.get("title", "")),
-        str(finding.get("analysis", "")),
-        str(finding.get("statement", "")),
-        str(finding.get("content", "")),
-    ]
+# Where a finding, an analysis section or a statement row states its claim.
+CLAIM_FIELDS = ("title", "analysis", "statement", "content")
+_SENTENCE_END_RE = re.compile(r"(?<=[.!?])[)\]*_]*\s+|(?<=[。！？])|\n+")
+
+
+def claim_text(finding: Dict[str, Any], fields: Sequence[str] = CLAIM_FIELDS) -> str:
+    """Return the whole claim a finding asserts, across its schema variants."""
+    parts = [str(finding.get(field, "")) for field in fields]
     return " ".join(part for part in parts if part.strip())
+
+
+def claim_sentences(finding: Dict[str, Any]) -> List[str]:
+    """Return each sentence of the claim, for a screen that aligns texts.
+
+    An aligner given only the joined claim settles on the part closest to the
+    excerpt: a title repeating "disabled by default" took the match, and
+    "enabled by default" in the body was never compared. A question asserts
+    nothing on its own, so it is left out here.
+    """
+    sentences: List[str] = []
+    for field in CLAIM_FIELDS:
+        # Quoted and code spans go first, because one may hold a full stop.
+        for sentence in _SENTENCE_END_RE.split(_assertion(finding.get(field, ""))):
+            if sentence.strip() and not sentence.rstrip().endswith(("?", "？")):
+                sentences.append(sentence)
+    return sentences
 
 
 def read_attestation(finding: Any) -> Dict[str, Any]:
@@ -821,11 +844,17 @@ def review_claim_support(
         for item in verified_evidence
         if item.get("kind") == "web" and str(item.get("excerpt", "")).strip()
     ]
-    claim = claim_text(finding if isinstance(finding, dict) else {})
+    finding = finding if isinstance(finding, dict) else {}
+    claim = claim_text(finding)
+    body = claim_text(finding, CLAIM_FIELDS[1:])
 
     conflicts: List[str] = []
     for excerpt in excerpts:
-        anchor = polarity_conflict(claim, excerpt)
+        # The body again without the title: a title that repeats the source
+        # lends its negation to a body that reverses it. The title is not read
+        # alone, because a heading ("CREATE INDEX CONCURRENTLY locks") states
+        # no polarity and would conflict with every negated excerpt.
+        anchor = polarity_conflict(claim, excerpt) or polarity_conflict(body, excerpt)
         if anchor:
             conflicts.append(anchor)
     drift = numeric_drift(claim, excerpts) if excerpts and not attestation["derived_numbers"] else []
@@ -841,7 +870,16 @@ def review_claim_support(
         ],
     )
     absent = absence_claim(claim, web_excerpts) if web_excerpts else []
-    changes = wording_changes(claim, web_excerpts, derived_numbers=attestation["derived_numbers"])
+    # The joined text as well: "Request coalescing flag" / "It is enabled by default" names
+    # the subject in one part and changes the word in another, so neither part alone
+    # resembles the excerpt.
+    changes = list(dict.fromkeys(
+        change
+        for sentence in dict.fromkeys((claim, *claim_sentences(finding)))
+        for change in wording_changes(
+            sentence, web_excerpts, derived_numbers=attestation["derived_numbers"], stated=claim
+        )
+    ))
     altered = [format_change(c) for c in changes if not change_is_acknowledged(c, attestation["rationale"])]
     acknowledged = [format_change(c) for c in changes if change_is_acknowledged(c, attestation["rationale"])]
 

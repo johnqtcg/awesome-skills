@@ -809,6 +809,14 @@ class TestSearchEngineFacts(unittest.TestCase):
     def test_google_only_is_not_routed_to_websearch_as_if_it_were_google(self):
         self.assertRegex(self.patterns, r"is\s+\*\*not\*\*\s+Google")
 
+    def test_websearch_is_restricted_by_parameter_not_by_operator(self):
+        """Measured 2026-12-29: one of nine results for a query with
+        `-site:postgresql.org` was on that site, so an operator is no filter."""
+        self.assertNotRegex(self.patterns, r"(?i)\bhonou?rs?\s+`-?site:")
+        self.assertRegex(self.patterns, r"`WebSearch` does not filter by `site:`")
+        self.assertIn("`allowed_domains`", self.patterns)
+        self.assertIn("`allowed_domains`", _read(SKILL_MD).split("## Network Access", 1)[1])
+
     def test_no_query_template_targets_stack_overflow(self):
         for line in self.patterns.splitlines():
             if line.lstrip().startswith("#"):

@@ -182,7 +182,7 @@ def web_finding(
         "analysis": "WithTimeout returns a derived context.",
         "support_review": {
             "stance": "supports",
-            "rationale": "the excerpt states the return value the claim asserts",
+            "rationale": "a 'derived' context is what the excerpt calls a 'copy' of the 'parent'",
         },
         "evidence": [
             {
@@ -1010,7 +1010,6 @@ class TestCodebaseEvidence(unittest.TestCase):
 class TestCanonicalReport(unittest.TestCase):
     def test_exact_nine_sections_and_actual_counts(self) -> None:
         findings = {
-            "executive_summary": "WithTimeout returns a derived context.",
             "findings": [web_finding()],
             "analysis_sections": [
                 {

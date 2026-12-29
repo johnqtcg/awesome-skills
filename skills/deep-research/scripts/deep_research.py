@@ -2453,7 +2453,7 @@ def generate_report(
 - Validation checks performed: required-input, extraction-success, exact excerpt, repository reference, claim-support review, confidence, and degradation checks
 - Citation integrity (this is what `Degradation` above reports): every cited excerpt was re-read from the artifact it names
 - Claim support (a separate verdict, not implied by the one above): {support_summary.get('state', 'none')} — attested {support_counts.get('attested', 0)}, qualified {support_counts.get('qualified', 0)}, unreviewed {support_counts.get('unreviewed', 0)}, disputed {support_counts.get('disputed', 0)}, blocked {support_counts.get('contradicted', 0)}
-- Machine checks cannot decide entailment. A polarity and number screen can only remove support; the reviewed stance on each finding is an author attestation.
+- Machine checks cannot decide entailment. The claim-support screens can only remove support, never add it; the reviewed stance on each finding is an author attestation.
 {budget_line}
 
 ## 3) Executive Summary
@@ -3114,7 +3114,6 @@ def cmd_quick_check(args: argparse.Namespace) -> int:
     write_json(
         template_path,
         {
-            "executive_summary": "<one sentence answering the question>",
             "findings": [
                 {
                     "id": "finding-1",

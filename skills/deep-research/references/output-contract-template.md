@@ -59,10 +59,10 @@ capture in the current process.
 debate rows alike. `stance` is one of `supports | partial | context-only |
 contradicts`; an absent or malformed block, or `supports` without a rationale
 of at least 20 characters in your own words, is `unreviewed`, never an implicit
-pass, and caps the row below High. When the claim restates an excerpt, use the
-excerpt's words: a near copy with a word changed is capped, and a true synonym
-needs both words named in the rationale. See the Claim Support section of
-`hallucination-and-verification.md` for the full verdict table.
+pass, and caps the row below High. When the title or the body restates an
+excerpt, use the excerpt's words: a near copy with a word changed is capped, and
+a true synonym needs both words named in the rationale. See the Claim Support
+section of `hallucination-and-verification.md` for the full verdict table.
 
 Quote the whole sentence when it carries a condition ("only on Linux", "if no
 conflicting configurations are set"): the validator reads the sentence the

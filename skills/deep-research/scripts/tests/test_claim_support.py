@@ -64,6 +64,31 @@ class PolarityScreenCorpus(unittest.TestCase):
             f"recall {recall:.2f} below floor; missed {missed}",
         )
 
+    def test_a_title_restating_the_source_does_not_hide_a_reversed_body(self) -> None:
+        """Measured 2026-12-29: a title has no full stop, so its "not" covered
+        the first clause of the body and 8 of 9 reversals were attested."""
+        def review(case: dict, title: str, body: str = "") -> dict:
+            return claim_support.review_claim_support(
+                dict(_supporting(title), analysis=body or case["claim"]),
+                [{"kind": "web", "excerpt": case["excerpt"]}])
+
+        for case in cases_labelled("conflict"):
+            with self.subTest(case=case["id"]):
+                verdict = review(case, case["excerpt"].rstrip("."))
+                self.assertTrue(verdict["screens"]["polarity_conflicts"])
+                self.assertFalse(verdict["high_eligible"])
+                # The title still counts when the body says nothing about it.
+                verdict = review(case, case["claim"], "The linked page has the details.")
+                self.assertTrue(verdict["screens"]["polarity_conflicts"])
+        for case in cases_labelled("supported"):
+            with self.subTest(case=case["id"]):
+                verdict = review(case, case["excerpt"].rstrip("."))
+                self.assertEqual([], verdict["screens"]["polarity_conflicts"])
+        # A heading states no polarity, so a title is never judged alone.
+        case = next(c for c in CASES if c["id"] == "supported-concurrently-double-negative")
+        verdict = review(case, "CREATE INDEX CONCURRENTLY locks")
+        self.assertEqual([], verdict["screens"]["polarity_conflicts"])
+
     def test_correct_findings_are_not_flagged(self) -> None:
         """A false conflict costs a real author an attestation and a level."""
         flagged = [
@@ -978,6 +1003,82 @@ class AlteredWordingCorpus(unittest.TestCase):
         ]
         flagged = [(c["id"], self._flags(c)) for c in faithful if self._flags(c)]
         self.assertLessEqual(len(flagged), THRESHOLDS["max_false_alterations"], flagged)
+
+    # A finding has a title and a body, and either can restate the source next
+    # to the claim. The cases above put the claim alone in the title.
+    LAYOUTS = {
+        "title is a heading": lambda c: {
+            "title": " ".join(c["excerpt"].split()[:3]), "analysis": c["claim"]},
+        "title repeats the source": lambda c: {"title": c["excerpt"], "analysis": c["claim"]},
+        "body repeats the source": lambda c: {"title": c["claim"], "analysis": c["excerpt"]},
+        "one paragraph holds both": lambda c: {"analysis": f"**{c['excerpt']}** {c['claim']}"},
+        "one list holds both": lambda c: {
+            "content": "- " + c["excerpt"].rstrip(".。") + "\n- " + c["claim"]},
+    }
+
+    @staticmethod
+    def _finding_flags(finding: dict, excerpt: str) -> list:
+        review = claim_support.review_claim_support(finding, [{"kind": "web", "excerpt": excerpt}])
+        return review["screens"]["altered_wording"]
+
+    def test_a_restated_source_does_not_hide_a_changed_sentence(self) -> None:
+        """Measured 2026-12-29: with the source restated beside the claim, the
+        joined text matched the restatement and 0 of 33 changes were seen."""
+        for layout, build in self.LAYOUTS.items():
+            with self.subTest(layout=layout):
+                missed = {c["id"] for c in alteration_cases("altered")
+                          if not self._finding_flags(build(c), c["excerpt"])}
+                # These two only drop "can", which the restatement still states.
+                self.assertEqual({"found-can-be-configured", "heldout-D12-modal-can-does"}, missed)
+
+    def test_faithful_findings_stay_unflagged_in_every_layout(self) -> None:
+        faithful = alteration_cases("faithful") + [
+            c for c in CASES if c["label"] == "supported" and "alteration" not in c
+        ]
+        for layout, build in self.LAYOUTS.items():
+            with self.subTest(layout=layout):
+                flagged = [(c["id"], self._finding_flags(build(c), c["excerpt"])) for c in faithful]
+                flagged = [f for f in flagged if f[1]]
+                self.assertLessEqual(len(flagged), THRESHOLDS["max_false_alterations"], flagged)
+
+    def test_a_change_split_from_its_subject_is_flagged(self) -> None:
+        """One part of the finding names the subject, another changes the word: alone,
+        neither resembles the excerpt. Comparing only single sentences let these
+        reach High."""
+        excerpt = "The request coalescing flag is disabled by default in the proxy."
+        for title, body in (
+            ("Request coalescing flag", "It is {} by default in the proxy."),
+            ("Is the request coalescing flag {} by default in the proxy?", "Yes."),
+            ("Is the request coalescing flag {} by default in the proxy?",
+             "Yes, the proxy documentation states the default."),
+            ("Request coalescing default",
+             "The proxy has a request coalescing flag. It is {} by default."),
+            ("Request coalescing default",
+             "The request coalescing flag is\n{} by default in the proxy."),
+        ):
+            with self.subTest(title=title, body=body):
+                def flags(word: str) -> list:
+                    return self._finding_flags(
+                        {"title": title.format(word), "analysis": body.format(word)}, excerpt)
+
+                self.assertEqual(["disabled -> enabled"], flags("enabled"))
+                self.assertEqual([], flags("disabled"))
+
+    def test_only_what_a_sentence_asserts_is_compared(self) -> None:
+        excerpt = "The request coalescing flag is disabled by default in the proxy."
+        question = "Is the request coalescing flag enabled by default in the proxy?"
+        self.assertEqual([], self._finding_flags({"title": question, "analysis": excerpt}, excerpt))
+        # A later sentence may leave out a modal the finding has already stated.
+        excerpt = "The client can retry failed idempotent requests automatically."
+        later = "The client retries failed idempotent requests automatically."
+        self.assertEqual(["-can"], self._finding_flags({"analysis": later}, excerpt))
+        self.assertEqual([], self._finding_flags({"analysis": f"{excerpt} {later}"}, excerpt))
+        # From a recorded answer: the full stops inside the code span are not
+        # the end of a sentence.
+        self.assertEqual([], self._finding_flags(
+            {"analysis": "It is disallowed inside an explicit transaction block (`BEGIN ... COMMIT`), "
+                         "unlike a regular `CREATE INDEX`, which can run within a transaction block."},
+            "ERROR: CREATE INDEX CONCURRENTLY cannot run inside a transaction block"))
 
     def test_recorded_limits_stay_recorded(self) -> None:
         """If a label here stops matching the screen, the screen changed:

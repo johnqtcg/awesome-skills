@@ -139,7 +139,7 @@ executed end to end.
 
 | Metric | Count |
 |---|---:|
-| Total tests | 482 |
+| Total tests | 489 |
 | Golden fixtures | 16 |
 | Claim-support corpus cases | 44 |
 | Behavioral fixtures executed through code | 8 |
@@ -306,6 +306,21 @@ covered by the stopword list) were deleted rather than tested.
 
 Not measured: the altered-wording screen on real page text beyond the stored
 A/B excerpts, for the same reason as the context screen above.
+
+## Guards Added 2026-12-29
+
+A finding has a title and a body, and the claim-support screens read both as one
+text. The corpus put every claim alone in the title, so nothing showed that a
+sentence restating the source hides a changed sentence beside it. The pairs below
+are the corpus pairs, laid out as findings. Mutation check: 10 mutants of the new
+code, each applied once to a temp copy, 10 killed, the unmodified copy green first.
+
+| Guard | Defect it pins |
+|---|---|
+| `AlteredWordingCorpus` layouts (+3) | The aligner settles on the sentence closest to the excerpt. With the source restated in the title, the body, the same paragraph or the same list, 0 of 33 altered claims were flagged; with a heading as the title, 21. Comparing sentence by sentence flags 31 in each of these layouts; the other two only drop `can`, which the finding states elsewhere. Faithful pairs flagged: 0 of 49 before and after. Recorded A/B answers flagged: 1 of 36 before, 2 after; the second is the restructured sentence already among the 3 of 124 above |
+| `PolarityScreenCorpus` title case (+1) | A title has no full stop, so its `not` covered the first clause of the body: with the source as the title, 0 of 9 reversed bodies were flagged, now 9. One faithful pair of 49 loses High in that layout, one that also loses it when the claim stands alone. Still open: a title that reverses a body restating the source is flagged in 1 of 9 |
+| `QuickCheckOneShotTests` fields (+1) | The findings skeleton offered `executive_summary`, which the output contract forbids and `report` ignores |
+| `TestSearchEngineFacts` operators (+1) | `research-patterns.md` said `WebSearch` honours `site:`, `-site:` and `filetype:`, while one of nine results for a query with `-site:postgresql.org` was on that site |
 
 ## Adding Coverage
 

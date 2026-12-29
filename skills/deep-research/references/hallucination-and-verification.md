@@ -131,7 +131,12 @@ Six mechanical screens run alongside the attestation. All can only *remove*
 support, never grant it:
 
 - **Polarity** — when the claim and an excerpt share an anchor phrase but
-  disagree on negation within the clause that carries it.
+  disagree on negation within the clause that carries it. The body is also read
+  without the title, so a title that restates the source does not cover a body
+  that reverses it. So repeat the negation in the body: "does not create an
+  index" in the title and "create an index yourself" in the body count as a
+  conflict. The opposite case passes: a title is not judged on its own, because a
+  heading has no polarity, so make the title say what the body says.
 - **Unquoted numbers** — when the claim asserts a figure no cited excerpt
   contains. Set `derived_numbers: true` when the figure is computed from
   quoted values, and say so in the rationale.
@@ -168,7 +173,13 @@ support, never grant it:
   `should`), or reverses two roles (`server` ↔ `client`). Every other screen
   looks for one kind of word, so a one-word change passed them all: measured
   2026-12-16, 10 of 10 such pairs were `attested`. The screen keys on the shape
-  instead of a word list. Function words, word endings (`retries`/`retry`,
+  instead of a word list. It compares each sentence of the title and the body on
+  its own, so a sentence that restates the source does not hide a changed one
+  beside it, and then the whole text, because the subject can stand in the title
+  and the changed word in the body ("Request coalescing flag" / "It is enabled by
+  default"). A question is compared only with its answer. One case still passes:
+  both at once, the source restated in one part and the change split over others.
+  A modal counts as dropped only when no sentence of the finding states it. Function words, word endings (`retries`/`retry`,
   `configured`/`configurable`), thousands separators and spelled numbers do not
   count as changes, and trimming the excerpt is not a change. A lexical screen
   cannot tell a synonym from an antonym, so a swap stands when the rationale

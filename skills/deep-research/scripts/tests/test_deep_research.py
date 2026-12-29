@@ -683,7 +683,6 @@ class TestGenerateReport(unittest.TestCase):
             word_count=7,
         )
         findings = {
-            "executive_summary": "Summary text",
             "findings": [{
                 "title": "F1",
                 "claim_type": "single_fact",
