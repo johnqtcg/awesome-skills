@@ -36,6 +36,12 @@ import re
 import sys
 from typing import Callable, Iterable
 
+# Word boundaries for the rules that know a value by its shape. `\b` and `\w` also count
+# Chinese and accented letters, so a value written directly behind one, as in Chinese
+# text (`手机号13812345678`, `用户alice@example.com`), had no boundary and stayed.
+_START = r"(?<![A-Za-z0-9_])"
+_END = r"(?![A-Za-z0-9_])"
+
 # A key name is secret when its LAST segment names a secret. Segments split on `_`,
 # `-`, `.` and camelCase humps, so DB_PASSWORD, dbPassword, X-Auth-Token and
 # aws_secret_access_key all qualify, while mypassword, max_tokens and token_type do
@@ -88,12 +94,16 @@ PRESERVED_KEYS = frozenset({
 # Redacted only under --redact-user-id, i.e. for a report leaving the company.
 # Internally these are kept: user_id walks traces, tenant_id confirms blast
 # radius. Externally they identify a customer, which is what makes them PII.
+#
+# One entry stands for every spelling: user_id, userId, UserID, user-id, user.id. The
+# whole name has to fit, so superuser_idle is not user_id.
 EXTERNAL_ONLY_KEYS = frozenset({
     "account_id", "customer_id", "email", "org_id", "organization_id",
-    "tenant", "tenant_id", "user", "user_email", "user_id", "username",
+    "tenant", "tenant_id", "user", "user_email", "user_id", "user_name",
 })
-_EXTERNAL_NAME = (r"(?<![A-Za-z0-9_])(?:"
-                  + "|".join(sorted(EXTERNAL_ONLY_KEYS, key=len, reverse=True)) + r")")
+_EXTERNAL_NAME = (_START + r"(?:"
+                  + "|".join(k.replace("_", "[_.-]?")
+                             for k in sorted(EXTERNAL_ONLY_KEYS, key=len, reverse=True)) + r")")
 _EXTERNAL_KEY = re.compile(_EXTERNAL_NAME + r"\Z", re.IGNORECASE)
 
 # Keys whose values are numeric and must never be mistaken for a card number.
@@ -112,8 +122,9 @@ _PHONE_OR_CARD_KEY = re.compile(
     r"(?:[_-]?(?:no|num|number))?\Z", re.IGNORECASE)
 
 # Optional `key=` / `"key":` prefix captured so _pan_sub can inspect the field
-# name. Python's re has no variable-width lookbehind, hence the capture group.
-_KEY_PREFIX = r"""(["']?[A-Za-z_][A-Za-z0-9_.-]*["']?\s*[:=]\s*)?"""
+# name. Python's re has no variable-width lookbehind, hence the capture group. Behind a
+# letter of another script the name is only part of one (`手机id=138…`), so it does not count.
+_KEY_PREFIX = r"""((?<!\w)["']?[A-Za-z_][A-Za-z0-9_.-]*["']?\s*[:=]\s*)?"""
 
 REDACTED = "***REDACTED***"
 
@@ -139,8 +150,10 @@ _SEP = (r"""(?:\\?["'])?(?:\s*(?:=>|:=|:(?!=))|\s+=+(?![=>])|=+(?![=>]|\s+[\w.-]
 
 # Nothing to mask: the value is masked already, or harmless up to its end. Without the
 # first half a rule would fire on its own output, and `verify`, which defines residue as
-# "the redactor would still act here", would never come clean.
-_GUARD = (r"(?!\*\*\*REDACTED|" + _HARMLESS
+# "the redactor would still act here", would never come clean. A mask from a rule for one
+# kind of value, with Chinese text right behind it (`user=***REDACTED-ID***张三`), hides
+# only the first part.
+_GUARD = (r"(?!\*\*\*REDACTED(?!-[A-Z-]+\*\*\*[^\x00-\x7f])|" + _HARMLESS
           + r"""(?(q)(?:(?P=q)|$)|(?=[\s,;&"'}\])]|\|[\w.-]+\s*[:=]|$)))""")
 
 # A value in quotes or brackets runs to the closing one; \" does not close ", nor does
@@ -162,8 +175,9 @@ _NOT_EMPTY_COOKIE = r"(?!" + _NEXT_SECRET + r""":[\s"'])"""
 _COOKIE_PART = r"(?:" + _STOP + r"""(?!"\s*[,}\]])[^;\s])+"""
 # In text a bare `auth:` is mostly the component that wrote the line (`auth: token
 # expired`, `auth: user=bob`). What follows it is a credential only when it is quoted,
-# contains a digit, or is an encoded word after a scheme.
-_NOT_A_COMPONENT = (r"""(?!auth\s*:\s*(?!\s)(?:[\w.-]+=[^=\s]|(?!["']|\S*\d|""" + _SCHEME
+# contains a digit, or is an encoded word after a scheme. The search for the digit has a
+# limit, because it starts again at every `auth:`; no ordinary word is that long.
+_NOT_A_COMPONENT = (r"""(?!auth\s*:\s*(?!\s)(?:[\w.-]+=[^=\s]|(?!["']|\S{0,99}\d|\S{100}|""" + _SCHEME
                     + r"""\s+(?-i:\S*(?:[a-z][A-Z]|=)))))""")
 
 
@@ -224,19 +238,30 @@ def _iban_ok(s: str) -> bool:
 #
 # A trace ID (32 hex digits) or span ID (16) passes the checksum one time in 97. No
 # country issues an IBAN of that length and alphabet, except Belgium: BE + 14 digits.
-_IBAN = re.compile(r"(?i)(?<![\w-])(?!(?:[0-9a-f]{32}|(?!be\d{14})[0-9a-f]{16})(?![\w-]))"
-                   r"[A-Z]{2}\d{2}(?:[ ]?[A-Z0-9]{4}){2,7}[ ]?[A-Z0-9]{1,4}(?![\w-])")
+_IBAN_HEAD = (r"(?!(?:[0-9a-f]{32}|(?!be\d{14})[0-9a-f]{16})(?![A-Za-z0-9_-]))"
+              r"[A-Z]{2}\d{2}")
+_IBAN = re.compile(r"(?i)(?<![A-Za-z0-9_-])" + _IBAN_HEAD
+                   + r"(?:[ ]?[A-Z0-9]{4}){2,}[ ]?[A-Z0-9]{1,4}(?![A-Za-z0-9_-])")
+_IBAN_FIRST_WORD = re.compile(_IBAN_HEAD, re.IGNORECASE)
 
 
 def _iban_sub(m: re.Match[str]) -> str:
-    """The pattern allows spaces between the groups, so it also takes the words behind
-    a compact IBAN (`BE68539007547034 failed`). The longest valid prefix is the IBAN."""
+    """The pattern allows spaces between the groups, so it also takes the words behind an
+    IBAN (`BE68539007547034 failed`), and those may be the next IBAN. So any word of the
+    match can start one, and every word of every valid run is masked. One run in 97 is
+    valid by chance: an IBAN with the first groups of the next one, say. To go on behind
+    it would leave the other groups of that IBAN; its own run covers them."""
     words = m.group(0).split(" ")
-    for n in range(len(words), 0, -1):
-        iban = " ".join(words[:n])
-        if _iban_ok(iban):
-            return "***REDACTED-IBAN***" + _IBAN.sub(_iban_sub, m.group(0)[len(iban):])
-    return m.group(0)
+    out = []
+    masked = 0  # words[:masked] are written
+    for i, word in enumerate(words):
+        # 34 characters in groups of four are nine words at most.
+        n = _IBAN_FIRST_WORD.match(word) and next(
+            (n for n in range(9, 0, -1) if _iban_ok(" ".join(words[i:i + n]))), 0)
+        if i >= masked:
+            out.append("***REDACTED-IBAN***" if n else word)
+        masked = max(masked, i + (n or 1))
+    return " ".join(out)
 
 
 def _pan_sub(m: re.Match[str]) -> str:
@@ -253,8 +278,29 @@ def _pan_sub(m: re.Match[str]) -> str:
     return prefix + "***REDACTED-PAN***"
 
 
+# Both patterns below are built so that a long run of their characters is read once. With
+# a plain `\bNAME+@`, each `_-` in a run is a new place to start, and each start reads to
+# the end of the run: 20 KB of `_-` took more than a second.
+#
+# E-mail: a match begins only where the run begins. An address that touches the one
+# before it (`a@x.com-b@y.com`) begins inside a run, so the pattern takes both.
+_EMAIL = (r"([.%+-]*)([A-Za-z0-9_])[A-Za-z0-9._%+-]*"
+          r"@([A-Za-z0-9.-]+\.[A-Za-z]{2,})" + _END)
+_EMAIL_ONE = re.compile(_EMAIL)
+_EMAILS = re.compile(r"(?<![A-Za-z0-9._%+-])(?:" + _EMAIL + r")+")
+
+# JWT: the first part is taken even when no second part follows, so the search goes on
+# behind it. Header and payload are base64url JSON, so both start `eyJ`; the signature
+# may be empty (alg=none).
+_JWT = re.compile(_START + r"eyJ[A-Za-z0-9_-]{5,}(\.eyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]*)?")
+
+
 def _email_sub(m: re.Match[str]) -> str:
-    return f"{m.group(1)[0]}***@{m.group(2)}"
+    return _EMAIL_ONE.sub(r"\1\2***@\3", m.group(0))
+
+
+def _jwt_sub(m: re.Match[str]) -> str:
+    return "***REDACTED-JWT***" if m.group(1) else m.group(0)
 
 
 def _cn_mobile_sub(m: re.Match[str]) -> str:
@@ -298,12 +344,12 @@ def _cn_id_sub(m: re.Match[str]) -> str:
 # rewritten by an earlier rule.
 _RULES: list[tuple[str, re.Pattern[str], Callable[[re.Match[str]], str] | str]] = [
     ("private_key",
-     re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*?-----END [A-Z ]*PRIVATE KEY-----",
+     re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*?(?:-----END [A-Z ]*PRIVATE KEY-----|\Z)",
                 re.DOTALL),
      "***REDACTED-PRIVATE-KEY***"),
 
     ("bearer",
-     re.compile(r"\bBearer\s+[A-Za-z0-9._~+/-]+=*"),
+     re.compile(_START + r"Bearer\s+[A-Za-z0-9._~+/-]+=*"),
      "Bearer " + REDACTED),
 
     # Any other Authorization scheme (Basic, Digest, AWS4-HMAC-SHA256, ...).
@@ -326,7 +372,7 @@ _RULES: list[tuple[str, re.Pattern[str], Callable[[re.Match[str]], str] | str]] 
      r"://\1:***@"),
 
     ("api_key",
-     re.compile(r"\b(?:sk-[A-Za-z0-9_-]{20,}"
+     re.compile(_START + r"(?:sk-[A-Za-z0-9_-]{20,}"
                 r"|AKIA[0-9A-Z]{16}"
                 r"|ASIA[0-9A-Z]{16}"
                 r"|xox[bpasr]-[A-Za-z0-9-]{10,}"
@@ -341,11 +387,8 @@ _RULES: list[tuple[str, re.Pattern[str], Callable[[re.Match[str]], str] | str]] 
      "***REDACTED-API-KEY***"),
 
     # A JWT outside an Authorization header (`jwt=…`, a callback URL, a message).
-    # Header and payload are base64url JSON, so both start `eyJ`; the signature may
-    # be empty (alg=none). Runs after `bearer`, which keeps its own form.
-    ("jwt",
-     re.compile(r"\beyJ[A-Za-z0-9_-]{5,}\.eyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]*"),
-     "***REDACTED-JWT***"),
+    # Runs after `bearer`, which keeps its own form.
+    ("jwt", _JWT, _jwt_sub),
 
     # Values of secret-named keys (password=hunter2, db_password: "a b", sid=9f8e).
     ("secret_kv",
@@ -354,13 +397,13 @@ _RULES: list[tuple[str, re.Pattern[str], Callable[[re.Match[str]], str] | str]] 
      _pair_sub),
 
     ("govt_id",
-     re.compile(r"\b\d{3}-\d{2}-\d{4}\b"),
+     re.compile(_START + r"\d{3}-\d{2}-\d{4}" + _END),
      "***REDACTED-ID***"),
 
     # Mainland-China resident ID: 17 digits + a check character. Runs before the
     # card rules, which would otherwise eat an all-digit ID that happens to pass Luhn.
     ("cn_id",
-     re.compile(r"(?<![\w.-])\d{17}[\dXx](?![\w.-])"),
+     re.compile(r"(?<![A-Za-z0-9_.-])\d{17}[\dXx](?![A-Za-z0-9_.-])"),
      _cn_id_sub),
 
     # Runs before the PAN rules so a numeric IBAN body is not partially eaten as a card
@@ -370,10 +413,11 @@ _RULES: list[tuple[str, re.Pattern[str], Callable[[re.Match[str]], str] | str]] 
     # Card numbers: grouped or contiguous, Luhn-checked, and skipped when the
     # preceding field name says the value is numeric (epoch millis are 13 digits).
     ("pan",
-     re.compile(r"(?<![\w.-])" + _KEY_PREFIX + r"(\d{4}[ -]\d{4}[ -]\d{4}[ -]\d{1,7})(?![\w.-])"),
+     re.compile(r"(?<![A-Za-z0-9_.-])" + _KEY_PREFIX
+                + r"(\d{4}[ -]\d{4}[ -]\d{4}[ -]\d{1,7})(?![A-Za-z0-9_.-])"),
      _pan_sub),
     ("pan",
-     re.compile(r"(?<![\w.-])" + _KEY_PREFIX + r"(\d{13,19})(?![\w.-])"),
+     re.compile(r"(?<![A-Za-z0-9_.-])" + _KEY_PREFIX + r"(\d{13,19})(?![A-Za-z0-9_.-])"),
      _pan_sub),
 
     # Phones require an explicit international prefix or NANP shape, so that
@@ -383,27 +427,33 @@ _RULES: list[tuple[str, re.Pattern[str], Callable[[re.Match[str]], str] | str]] 
     # SKILL.md Gate 2 and log-pii-redaction.md promise ("mask middle digits").
     # An earlier version masked everything, quietly contradicting both.
     ("phone",
-     re.compile(r"\+\d{1,3}[- ]?\(?\d{2,4}\)?[- ]?\d{3,4}[- ]?(\d{4})\b"),
+     re.compile(r"\+\d{1,3}[- ]?\(?\d{2,4}\)?[- ]?\d{3,4}[- ]?(\d{4})" + _END),
      r"+***-***-\1"),
     ("phone",
-     re.compile(r"(?<![\w.-])\d{3}-\d{3}-(\d{4})(?![\w.-])"),
+     re.compile(r"(?<![A-Za-z0-9_.-])\d{3}-\d{3}-(\d{4})(?![A-Za-z0-9_.-])"),
      r"***-***-\1"),
     ("phone",
-     re.compile(r"(?<![\w.+-])" + _KEY_PREFIX + r"(1[3-9]\d{9})(?![\w.-])"),
+     re.compile(r"(?<![A-Za-z0-9_.+-])" + _KEY_PREFIX + r"(1[3-9]\d{9})(?![A-Za-z0-9_.-])"),
      _cn_mobile_sub),
 
-    ("email",
-     re.compile(r"\b([A-Za-z0-9._%+-]+)@([A-Za-z0-9.-]+\.[A-Za-z]{2,})\b"),
-     _email_sub),
+    ("email", _EMAILS, _email_sub),
 ]
 
-_IP_RULE = ("ip", re.compile(r"(?<![\w.])(?:\d{1,3}\.){3}\d{1,3}(?![\w.])"), "<masked-ip>")
+_IP_RULE = ("ip", re.compile(r"(?<![A-Za-z0-9_.])(?:\d{1,3}\.){3}\d{1,3}(?![A-Za-z0-9_.])"),
+            "<masked-ip>")
 
 # --redact-user-id in TEXT logs. The JSON walker matches EXTERNAL_ONLY_KEYS by
 # field name, but plain-text lines (and the non-JSON continuation lines inside a
 # JSON stream, e.g. a stack trace) never reach it. Without this rule an external
 # report leaked `user_id=u-17 tenant_id=acme` verbatim while verify said clean.
-_EXTERNAL_KV_RULE = ("external_kv", _pairs(_EXTERNAL_NAME, _WORD), _pair_sub)
+#
+# As with the secrets, an empty value may have the next key right behind it
+# (`tenant_id: user_id: 42`).
+_EXTERNAL_KV_RULE = (
+    "external_kv",
+    _pairs(_EXTERNAL_NAME,
+           r"(?!(?<=\s)[A-Za-z0-9_.-]*?" + _EXTERNAL_NAME + r"""(?:\s*=|:[\s"']))""" + _WORD),
+    _pair_sub)
 
 # Rules that indicate a genuine secret whatever the surrounding field is called.
 # Applied even to PRESERVED_KEYS, because "the key is named trace_id" is not
@@ -502,15 +552,19 @@ class Redactor:
         multi-line key block. Single-line BEGIN...END pairs are left to the
         ordinary rule so the surrounding text on that line survives.
         """
+        ends = [m.end() for m in _KEY_END.finditer(raw)]
+        # A BEGIN that no END follows: the block is still open after this line.
+        begin = _KEY_BEGIN.search(raw, ends[-1] if ends else 0)
         if self._in_private_key:
-            if _KEY_END.search(raw):
-                self._in_private_key = False
+            self._in_private_key = not ends or begin is not None
             return ""  # body and END line are dropped entirely
-        if _KEY_BEGIN.search(raw) and not _KEY_END.search(raw):
-            self._in_private_key = True
-            self._bump("private_key", 1)
-            return _KEY_BEGIN.sub("***REDACTED-PRIVATE-KEY***", raw)
-        return None
+        if begin is None:
+            return None
+        self._in_private_key = True
+        self._bump("private_key", 1)
+        # What follows on the same line is key material, too: a JSON log writes the
+        # block with \n in it, and the collector may have cut the line.
+        return self.text(raw[:begin.start()]) + "***REDACTED-PRIVATE-KEY***"
 
     def _walk(self, node: object, key: str = "") -> object:
         if isinstance(node, dict):
@@ -534,7 +588,7 @@ class Redactor:
                 # A key can be data itself: {"alice@example.com": 3}. One made of digits
                 # is judged like a bare number, by the name above it. Ordinary names are
                 # skipped: the shortest value a rule knows by its shape has 15 characters.
-                if len(k) > 14 or not k.isidentifier():
+                if len(k) > 14 or not (k.isascii() and k.isidentifier()):
                     k = self.text(k, numeric_field=k.isdigit() and not _PHONE_OR_CARD_KEY.search(key))
                     if k in out:  # two addresses can share one mask
                         k = f"{k}#{len(out)}"

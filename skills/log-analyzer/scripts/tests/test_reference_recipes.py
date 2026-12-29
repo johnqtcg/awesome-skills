@@ -75,6 +75,7 @@ EXECUTED = {
     "slog-text-errors", "slog-text-top-msgs", "go-panic-awk", "go-panic-rg",
     "python-traceback", "syslog-severity", "logfmt-to-json", "utc-window",
     "bucket-15min", "strip-ids", "logcli-jq", "user-window",
+    "session-groups",
 }
 
 needs_jq = pytest.mark.skipif(shutil.which("jq") is None, reason="jq is not installed")
@@ -219,6 +220,15 @@ LOGCLI_JSONL = "\n".join(json.dumps(o) for o in [
 ]) + "\n"
 
 
+SESSIONS = """\
+{"level":"ERROR","request_id":"r1","session_id":"secret-a"}
+{"level":"INFO","request_id":"r2","session_id":"secret-b"}
+{"level":"ERROR","request_id":"r3","session_id":"secret-a"}
+{"level":"ERROR","request_id":"r4","session_id":null}
+{"level":"ERROR","request_id":"r5"}
+"""
+
+
 def _counts(stdout: str) -> dict[str, int]:
     out = {}
     for line in stdout.splitlines():
@@ -283,6 +293,14 @@ class TestRecipesRun:
         for doc, out, _ in run_recipe("user-window", {"app.log": USER_WINDOW}):
             msgs = [json.loads(l)["msg"] for l in out.splitlines()]
             assert msgs == ["in (5 s before)", "in (offset)", "in (4.9 s after)"], f"{doc}: {msgs}"
+
+    @needs_jq
+    def test_session_groups_do_not_print_the_session(self):
+        for doc, out, _ in run_recipe("session-groups", {"app.log": SESSIONS}):
+            assert "secret" not in out, f"{doc}: a session ID was printed:\n{out}"
+            assert [json.loads(l) for l in out.splitlines()] == [
+                {"group": 0, "errors": 2, "request_ids": ["r1", "r3"]},
+                {"group": 1, "errors": 0, "request_ids": ["r2"]}], f"{doc}: {out}"
 
     @needs_jq
     def test_15_minute_bucket(self):

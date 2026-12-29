@@ -10,6 +10,7 @@ The single most valuable move in a multi-service investigation is **walking one 
 - [When Correlation IDs Are Missing](#when-correlation-ids-are-missing)
 - [Fallback: Pivot by `request_id` Within One Service](#fallback-pivot-by-requestid-within-one-service)
 - [Fallback: Time Plus User](#fallback-time-plus-user)
+- [Fallback: Sessions, Before Redaction](#fallback-sessions-before-redaction)
 - [Quoting Trace Walks in Reports](#quoting-trace-walks-in-reports)
 - [Anti-Patterns Specific to Correlation](#anti-patterns-specific-to-correlation)
 
@@ -23,7 +24,7 @@ The single most valuable move in a multi-service investigation is **walking one 
 | `correlation_id` / `x-correlation-id` | Cross-service, ad-hoc | Header set at edge | Older alternative to `trace_id` |
 | `tenant_id` / `org_id` | Multi-tenant | Auth middleware | Slice by customer to confirm blast radius |
 | `user_id` | Per-user | Auth middleware | Confirm "who was affected" |
-| `session_id` | Per-session | Auth middleware | Useful for "this user keeps getting 500s" |
+| `session_id` | Per-session | Auth middleware | "This visitor keeps getting 500s" when no `user_id` is logged. Only [before redaction](#fallback-sessions-before-redaction): the redactor masks it |
 
 Field names vary. In `slog` you may see `trace_id`; in `zap` projects sometimes `traceID`; OTel-instrumented services often emit `trace_id` and `span_id` together in lower-snake-case. Try both casings.
 
@@ -114,6 +115,25 @@ jq -c --arg u "user_42" --arg t "2026-04-28T08:14:00Z" '
 ```
 
 Be honest in the report: this is *temporal correlation*, not causal correlation. State the window and acknowledge the false-positive risk.
+
+## Fallback: Sessions, Before Redaction
+
+Whoever holds a session ID may be able to use the session, so `redact_log.py` masks the
+value, and in the redacted copy every session reads `***REDACTED***`. Use `user_id` where
+the log has one. For visitors who are not logged in, group the original file by session
+without printing the ID, and walk the request IDs of a group from there:
+
+<!-- recipe: session-groups -->
+```bash
+jq -sc 'map(select(.session_id)) | group_by(.session_id) | to_entries[]
+  | {group: .key, errors: (.value | map(select(.level == "ERROR")) | length),
+     request_ids: (.value | map(.request_id))}' app.log
+```
+
+`group` is a number that this query assigns; it has no meaning outside its output.
+
+`--redact-user-id` masks `user_id` and `tenant_id` as well, so for an external report
+correlate first and redact afterwards.
 
 ## Quoting Trace Walks in Reports
 

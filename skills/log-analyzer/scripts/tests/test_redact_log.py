@@ -16,6 +16,7 @@ import pathlib
 import re
 import subprocess
 import sys
+import time
 
 import pytest
 
@@ -500,10 +501,43 @@ class TestVerifyMatchesRedactionPolicy:
                 else f"req {key}=keep-me")
         assert "keep-me" in r.line(line, json_mode=(fmt == "json"))
 
+    @pytest.mark.parametrize("key", [
+        "userId", "userID", "UserId", "user-id", "user.id", "X-User-Id", "tenantId", "TenantID",
+        "orgId", "organizationId", "accountId", "customerId", "userEmail", "userName", "user_name",
+    ])
+    def test_every_spelling_of_an_external_key(self, key):
+        """Until 2026-12-29 only the snake_case names were known: `userId=` and
+        `"tenantId":` stayed in an external report and `verify` called it clean."""
+        for line, json_mode in [(f"req {key}=sensitive-1 trace_id=t1", False),
+                                (f"req {key}: sensitive-1 trace_id=t1", False),
+                                (f"GET /orders?{key}=sensitive-1&trace_id=t1", False),
+                                (json.dumps({key: "sensitive-1", "trace_id": "t1"}), False),
+                                (json.dumps({key: "sensitive-1", "trace_id": "t1"}), True)]:
+            out = R.Redactor(redact_user_id=True).line(line, json_mode)
+            assert "sensitive-1" not in out and key in out and "t1" in out, out
+            assert R.verify([line], json_mode, redact_user_id=True), f"verify calls {line} clean"
+            assert R.verify([out], json_mode, redact_user_id=True) == {}
+            assert R.Redactor().line(line, json_mode).replace(" ", "") == line.replace(" ", "")
+
+    @pytest.mark.parametrize("line", [
+        "superuser_idle=3", "superuserIdle=3", "user_idle=3", "useridle=3", "userIdle=3",
+        "User-Agent: curl", "users=3", "tenantIdle=3", "orgIds_total=3", "emailed=3",
+    ])
+    def test_names_that_only_contain_an_external_key_survive(self, line):
+        assert R.Redactor(redact_user_id=True).line(line, json_mode=False) == line
+        key, value = re.split(r"=|: ", line)
+        obj = {key: value}
+        assert red_json(json.dumps(obj), redact_user_id=True) == obj
+
+    @pytest.mark.parametrize("line", ["tenant_id: user_id: bob", "tenantId: X-User-Id: bob"])
+    def test_an_empty_value_does_not_hide_the_next_key(self, line):
+        assert "bob" not in R.Redactor(redact_user_id=True).line(line, json_mode=False)
+
     def test_text_external_rule_is_counter_idempotent(self):
         r = R.Redactor(redact_user_id=True)
         once = r.line("req user_id=u-1 tenant_id=acme", json_mode=False)
         assert R.verify([once], redact_user_id=True) == {}
+
     def test_round_trip_external(self, tmp_path):
         """scan with external flags, then verify with the same flags, is clean."""
         red = self._run(["scan", "--json", "--mask-ip", "--redact-user-id"],
@@ -670,6 +704,36 @@ class TestIban:
         IBAN whose length is a multiple of four failed its checksum and was kept."""
         assert red(line) == expected
 
+    BE, ES = "BE68 5390 0754 7034", "ES91 2100 0418 4502 0005 1332"
+
+    @pytest.mark.parametrize("line,expected", [
+        (f"{ES} {BE} done", "***REDACTED-IBAN*** ***REDACTED-IBAN*** done"),
+        (f"{BE} {ES} {ES}", "***REDACTED-IBAN*** ***REDACTED-IBAN*** ***REDACTED-IBAN***"),
+        (f"node AB12 with {BE} failed", "node AB12 with ***REDACTED-IBAN*** failed"),
+        ("AB12 with some more text, AB12 ABCD ABCD ABCD", None),
+    ])
+    def test_ibans_with_spaces_side_by_side(self, line, expected):
+        """The pattern stopped after nine words, in the middle of the second IBAN, and gave
+        up when the first word of a match was no IBAN, whatever came behind it."""
+        assert red(line) == (expected or line)
+        assert R.verify([red(line)]) == {}
+
+    @pytest.mark.parametrize("line", [
+        "from BE26 9922 5238 6190 NO03 1772 6417 761 done",
+        "from PL34 7317 6867 4072 0531 6624 9567 MT78 JC40 96DW CEJO Z02O KAGA GY2N ELZ done",
+        "from ZZ57 7105 6803 2495 5718 QX79 2775 3473 7394 7653 27 done",  # no such countries
+        "from ZZ47 DE72 7973 6876 5491 5926 77 done",  # ZZ47 is an ordinary word
+    ])
+    def test_a_chance_checksum_does_not_uncover_the_next_iban(self, line):
+        """An IBAN and the first groups of the next one pass MOD-97 together one time in 97.
+        Taken as one IBAN, they left the other groups of the second in clear."""
+        assert red(line) == "from ***REDACTED-IBAN*** done"
+        assert R.verify([red(line)]) == {}
+
+    def test_ibans_of_unknown_countries_side_by_side(self):
+        assert red("from ZZ12 4885 4452 2297 4967 QX62 1614 9131 0889 6152 70 done") == (
+            "from ***REDACTED-IBAN*** ***REDACTED-IBAN*** done")
+
     @pytest.mark.parametrize("tid", ["ef07a7924f7246eec6dbf90af2cd5464", "af6430a18e03c711"])
     def test_hex_id_that_passes_the_checksum_survives(self, tid):
         assert R._iban_ok(tid), "fixture must pass MOD-97 to be meaningful"
@@ -770,6 +834,30 @@ class TestDocTableMatchesImplementation:
                 line = example.replace('"to"', f'"{name}"')
                 assert "13812345678" not in R.Redactor().line(line, json_mode), f"{line} is not masked"
                 assert R.verify([line], json_mode), f"verify calls {line} clean"
+
+    def test_correlation_table_names_no_key_that_redaction_removes(self):
+        """`session_id` was recommended like the others, although every session looks the
+        same in the redacted copy that the report quotes from."""
+        doc = (SCRIPTS.parent / "references" / "log-correlation.md").read_text(encoding="utf-8")
+        rows = [l for l in doc.splitlines() if l.startswith("| `")]
+        masked = set()
+        for row in rows:
+            for key in re.findall(r"`([\w-]+)`", row.split("|")[1]):
+                if red_json(json.dumps({key: "abc123def"}))[key] == R.REDACTED:
+                    masked.add(key)
+                    assert "before redaction" in row, f"{key} is masked, and the row does not say so"
+        assert len(rows) >= 7 and masked == {"session_id"}
+
+    def test_external_name_limit_is_documented_as_it_is(self):
+        doc = (SCRIPTS.parent / "references" / "log-pii-redaction.md").read_text(encoding="utf-8")
+        row, = [l for l in doc.splitlines() if l.startswith("| User and tenant IDs under a longer name")]
+        fit, rest = row.split("compares the whole name:")[1].split("|")[0].split(" fit, ")
+        for names, masked in ((fit, True), (rest, False)):
+            names = re.findall(r"`([\w-]+)`", names)
+            assert len(names) == 3
+            for name in names:
+                out = red_json(json.dumps({name: "abc123def"}), redact_user_id=True)
+                assert (out[name] == R.REDACTED) is masked, name
 
     def test_iban_is_not_described_as_a_card(self):
         assert not re.search(r"Credit card / IBAN", self.GATE2), \
@@ -967,6 +1055,118 @@ class TestPairsInText:
         p = subprocess.run([sys.executable, str(SCRIPT_PATH), "scan"], text=True,
                            input="blob " + "aB3" * 2000 + " end\n", capture_output=True, timeout=60)
         assert p.returncode == 0 and p.stdout.endswith(" end\n")
+
+
+    @pytest.mark.parametrize("unit", ["_-", "a.", "eyJhbGciOi-", "auth:", "aB3", "AB12 ",
+                                      "-----BEGIN PRIVATE KEY-----"])
+    def test_time_grows_no_faster_than_the_line(self, unit):
+        """20 KB of `_-` took more than a second and 40 KB four, because every `_-` was a
+        new place for the e-mail rule to start, and each start read to the end. The ratio
+        is the same on a slow machine: 8 for a line eight times as long, 64 for that rule."""
+        def seconds(size: int) -> float:
+            line, best = (unit * size)[:size], float("inf")
+            for _ in range(3):
+                start = time.process_time()
+                red(line, mask_ip=True, redact_user_id=True)
+                best = min(best, time.process_time() - start)
+            return best
+        assert seconds(24000) < 24 * seconds(3000)
+
+    @pytest.mark.parametrize("line,expected", [
+        ("a@x.com-bob@y.com", "a***@x.com-b***@y.com"),
+        ("bob@y.com,eve@z.com", "b***@y.com,e***@z.com"),
+        ("--alice@x.com %bob@y.com", "--a***@x.com %b***@y.com"),
+        ("a@b.com_c@d.com", "a@b***@d.com"),
+        ("eyJhbGciOi-eyJhbGciOi.eyJzdWIi.c2ln", "***REDACTED-JWT***"),
+        ("eyJhbGciOi.x eyJhbGciOi.eyJzdWIi.", "eyJhbGciOi.x ***REDACTED-JWT***"),
+        ("1.1.1@1.1.1 a@b @x.com", None),
+    ])
+    def test_what_the_faster_patterns_still_find(self, line, expected):
+        assert red(line) == (expected or line)
+
+    def test_a_long_word_behind_auth_is_a_credential(self):
+        word = "abcdefghij" * 12
+        assert word not in red(f"auth: {word}")
+        assert red("auth: abcdefghij failed") == "auth: abcdefghij failed"
+
+
+# ──────────────────────────────────────────────────────────────────────
+class TestChineseTextAroundValues:
+    """Chinese has no spaces between words, and for Python a Chinese character is a word
+    character, so the value rules saw no boundary there. Until 2026-12-29 each of these
+    values stayed, and `verify` called the line clean."""
+
+    LINES = [
+        ("用户alice@example.com登录失败", "用户a***@example.com登录失败"),
+        ("手机号13812345678发送失败", "手机号***-***-5678发送失败"),
+        ("电话+1-555-123-4567无效", "电话+***-***-4567无效"),
+        ("电话555-123-4567无效", "电话***-***-4567无效"),
+        ("身份证11010519491231002X不匹配", "身份证***REDACTED-ID***不匹配"),
+        ("社保123-45-6789不匹配", "社保***REDACTED-ID***不匹配"),
+        ("卡号4111111111111111被拒", "卡号***REDACTED-PAN***被拒"),
+        ("卡号4111 1111 1111 1111被拒", "卡号***REDACTED-PAN***被拒"),
+        ("账号GB82WEST12345698765432失败", "账号***REDACTED-IBAN***失败"),
+        ("令牌Bearer abcdef123456过期", "令牌Bearer ***REDACTED***过期"),
+        ("密钥AKIAIOSFODNN7EXAMPLE失效", "密钥***REDACTED-API-KEY***失效"),
+        ("回调eyJhbGciOi.eyJzdWIi.c2ln失败", "回调***REDACTED-JWT***失败"),
+        ("来自203.0.113.42的请求", "来自<masked-ip>的请求"),
+    ]
+
+    @pytest.mark.parametrize("line,expected", LINES)
+    def test_value_next_to_chinese_text(self, line, expected):
+        assert red(line, mask_ip=True) == expected
+        assert R.verify([line], mask_ip=True) and R.verify([expected], mask_ip=True) == {}
+        assert red_json(json.dumps({"msg": line}), mask_ip=True) == {"msg": expected}
+        assert list(red_json(json.dumps({line: 1}), mask_ip=True)) == [expected]
+
+    @pytest.mark.parametrize("line", [
+        "编号213812345678完成", "版本v1.3812345678上线", "提交a1b2c3d4e5f6a7b8完成",
+        "订单1234567890123456完成", "时间2026-04-28T08:14:31.047Z开始", "构建BUILD2024ABCD1234完成",
+    ])
+    def test_lookalikes_next_to_chinese_text_survive(self, line):
+        assert red(line, mask_ip=True) == line
+
+    def test_numbers_masked_by_mistake_are_documented(self):
+        """A byte count and a four-part version have the shape of a phone number and of an
+        address. Beside a space they were masked before, too."""
+        doc = (SCRIPTS.parent / "references" / "log-pii-redaction.md").read_text(encoding="utf-8")
+        examples = dict(re.findall(r"`([^`]+)`\s+becomes\s+`([^`]+)`", doc))
+        assert set(examples) == {"大小17179869184字节", "版本1.2.3.4发布"}
+        for line, expected in examples.items():
+            assert red(line, mask_ip=True) == expected
+
+    def test_text_behind_a_masked_value_is_masked_with_it(self):
+        """As one value under `user=`, the name behind the number was masked before, too."""
+        assert red("user=11010519491231002X张三 ok", redact_user_id=True) == "user=***REDACTED*** ok"
+
+    def test_a_name_behind_chinese_text_does_not_vouch_for_the_number(self):
+        assert "13812345678" not in red("手机id=13812345678")
+
+
+# ──────────────────────────────────────────────────────────────────────
+class TestPrivateKeyCutOff:
+    """A log line that was cut inside a key has a BEGIN and no END. The marker was
+    replaced, and the key behind it on the same line stayed."""
+
+    BEGIN, END = "-----BEGIN PRIVATE KEY-----", "-----END PRIVATE KEY-----"
+
+    @pytest.mark.parametrize("line", [
+        "load failed {b} MIIEowsecret",
+        '{{"msg":"load failed","key":"{b}\\nMIIEowsecret',
+        "load failed {b} MIIE {e} {b} MIIEowsecret",
+        "load failed password=MIIEowsecret {b}",
+    ])
+    def test_nothing_behind_the_marker_stays(self, line):
+        line = line.format(b=self.BEGIN, e=self.END)
+        out = R.Redactor().line(line, json_mode=False)
+        assert "MIIE" not in out and "load failed" in out, out
+        assert R.verify([line]) and R.verify([out]) == {}
+
+    def test_two_keys_without_a_newline_between_them(self):
+        lines = [self.BEGIN, "MIIEfirst", self.END + self.BEGIN, "MIIEsecond", self.END, "next"]
+        r = R.Redactor()
+        out = [r.line(l, json_mode=False) for l in lines]
+        assert out == ["***REDACTED-PRIVATE-KEY***", "", "", "", "", "next"]
 
 
 # ──────────────────────────────────────────────────────────────────────

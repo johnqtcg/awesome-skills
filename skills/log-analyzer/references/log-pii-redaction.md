@@ -76,6 +76,7 @@ are cases it does not cover:
 | Free-form postal addresses | No reliable shape across locales | Redact by hand |
 | Phones and national IDs in other formats | Only the shapes in the PII table are implemented (no UK `07700 900123`, no passport numbers) | Redact by hand |
 | Phone and card numbers without quotes in JSON | Most bare numbers are sizes, offsets or times (16 GiB in bytes has the shape of a mobile number). The script checks them only under a name such as `phone`, `mobile`, `tel` or `card`, so `{"to":13812345678}` stays | Redact by hand |
+| User and tenant IDs under a longer name, in an external report | `--redact-user-id` compares the whole name: `user_id`, `userId` and `X-User-Id` fit, `current_user_id`, `buyerId` and `user_ids` do not | Redact by hand |
 | Secrets in prose or under neutral names | `password is hunter2`, `key=…`, `value=…` carry no name or shape to match | Read the lines around auth / connection failures |
 
 So `verify: clean` means "none of the **automated** categories survived", not "this
@@ -128,6 +129,10 @@ In plain text, `auth:` in front of ordinary words (`auth: token expired`) is rea
 component that wrote the line. Its value is masked when it is quoted, contains a digit,
 or is an encoded word after a scheme (`Basic dXNl…`).
 
+Phone numbers and IPv4 addresses are recognised by shape, also directly beside Chinese
+text, so a byte count or a version can be masked by mistake: `大小17179869184字节` becomes
+`大小***-***-9184字节`, and with `--mask-ip` `版本1.2.3.4发布` becomes `版本<masked-ip>发布`.
+
 ### Verify against the policy you redacted with
 
 `verify` checks the policy it is *told* about. An external-facing file verified
@@ -140,7 +145,8 @@ python3 ${CLAUDE_SKILL_DIR}/scripts/redact_log.py verify --json --mask-ip --reda
 ```
 
 `--redact-user-id` covers more than `user_id`: also `email`, `tenant_id`, `org_id`,
-`account_id`, `customer_id` and `username`. Hostnames and pod names stay manual.
+`account_id`, `customer_id` and `username`, also written `tenantId`, `tenant-id` or
+`tenant.id`. Hostnames and pod names stay manual.
 
 `verify` does not maintain its own pattern list: residue is defined as "the
 redactor would still act on this", so it can never check fewer categories than the
