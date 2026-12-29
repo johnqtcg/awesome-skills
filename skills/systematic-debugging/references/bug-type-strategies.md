@@ -208,7 +208,7 @@ For EACH difference between working and broken environments, check:
 **This is the one bug type where Phase 1 Step 1 is often sufficient.** Read the error, fix the error. If the error is unclear, check:
 - Dependency version compatibility
 - Generated code that's out of date (`go generate`, protobuf, etc.)
-- Cache staleness (`go clean -cache`, `rm -rf node_modules`, `mvn clean`)
+- Cache staleness (`go clean -cache`, `mvn clean`). Deleting `node_modules` is not a cache cleanup: ask the user first and confirm the exact path, see `references/safety-and-authorization.md`
 
 ## Decision Flowchart
 

@@ -19,10 +19,12 @@ This evaluation assesses the systematic-debugging skill along two dimensions: **
 | **Assertion pass rate** | **40/40 (100%)** | 29/40 (72.5%) | **+27.5 percentage points** |
 | **Phase structure** | 3/3 correct | 0/3 | Largest single-item delta |
 | **Explicit hypothesis statement** | 3/3 | 0/3 | Skill-only |
-| **Investigation step completeness** | 3/3 | 0/3 | At least 1 step missing |
+| **Investigation step completeness** | 3/3 | 1/3 | Eval 1 missed 3 steps, Eval 3 missed 1 |
 | **Skill Token cost (SKILL.md)** | ~2,000 tokens | 0 | — |
 | **Skill Token cost (incl. references)** | ~3,000 tokens | 0 | — |
 | **Token cost per 1% pass-rate gain** | ~73 tokens (SKILL.md only) / ~109 tokens (full) | — | — |
+
+> Correction (2026-12-29): the row "Investigation step completeness" said 0/3 without the skill. According to §3.2 and §4.3, Eval 2 missed no investigation step, so the figure is 1/3.
 
 ---
 
@@ -106,6 +108,8 @@ This is the **most consistent difference across all 3 scenarios**: with-skill us
 | Phase 2: Pattern Analysis | ✅ 3/3 separate section | ❌ 0/3 missing or implicit |
 | Phase 3: Hypothesis and Testing | ✅ 3/3 explicit hypothesis | ❌ 0/3 missing |
 | Phase 4: Implementation | ✅ 3/3 RED→GREEN→Verify | ⚠️ 2/3 have fix and test but no verification flow |
+
+> Note (2026-12-29): the Phase 4 row says that two scenarios had no verification flow, while §3.2 and §6.2 record a missing fix verification for one scenario only (Eval 3). The report does not contain the outputs of the runs, so it cannot be decided here which one is right.
 
 **Analysis**: The base model’s default debugging pattern is **Root Cause → Fix → Test**, skipping Pattern Analysis and Hypothesis. The skill’s four-phase framework enforces extra analysis cycles; this is especially clear in Eval 2—with-skill’s Phase 2 explicitly compared REST vs GraphQL working/broken paths, while without-skill did similar comparison but embedded in root-cause analysis rather than a separate step.
 
@@ -204,7 +208,7 @@ SKILL.md content split by functional module:
 |--------|-------------|-------------------------|--------------------|
 | **Iron Law + Phase order** | ~120 | 3 (Phase structure) | **Very high** — 40 tok/assertion |
 | **Phase 3: Hypothesis rules** | ~150 | 3 (explicit hypothesis) | **Very high** — 50 tok/assertion |
-| **Phase 1: 5-step investigation checklist** | ~400 | 3 (reproduce/history/compare/test review) | **High** — 133 tok/assertion |
+| **Phase 1: 5-step investigation checklist** | ~400 | 3 (reproduce/history/test review) | **High** — 133 tok/assertion |
 | **Phase 4: Implementation discipline** | ~250 | 1 (verification) | **Medium** — 250 tok/assertion |
 | **Phase 2: Pattern Analysis** | ~150 | 1 (working example comparison) | **Medium** — 150 tok/assertion |
 | **Red Flags checklist** | ~200 | Indirect (reinforces no-skip discipline) | **Medium** — no direct assertion |
@@ -216,10 +220,12 @@ SKILL.md content split by functional module:
 
 ### 5.4 High-Leverage vs Low-Leverage Instructions
 
-**High leverage (~670 tokens SKILL.md → 10 assertion delta):**
+**High leverage (~670 tokens SKILL.md → 9 assertion delta):**
 - Iron Law + Phase order (120 tok → 3)
 - Phase 3 Hypothesis rules (150 tok → 3)
-- Phase 1 five-step investigation checklist (400 tok → 4)
+- Phase 1 five-step investigation checklist (400 tok → 3)
+
+> Correction (2026-12-29): §5.4 and §5.5 counted the working example comparison twice, under Phase 1 and under Phase 2, and §5.3 named it in both rows. The numbers in §5.3 count it under Phase 2, so Phase 1 stands for 3 assertions instead of 4, and the high-leverage part for 9 of 11 instead of 10.
 
 **Medium leverage (~750 tokens → indirect):**
 - Phase 4 implementation discipline (250 tok → 1 direct + red/green flow indirect)
@@ -240,7 +246,7 @@ SKILL.md content split by functional module:
 |--------|------------|
 | **Overall ROI** | **Excellent** — ~3,000 tokens for +27.5% pass rate |
 | **SKILL.md ROI** | **Excellent** — ~2,000 tokens contains all high-leverage rules |
-| **High-leverage token share** | ~34% (670/2,000) directly contributes 10/11 assertion delta |
+| **High-leverage token share** | ~34% (670/2,000) directly contributes 9/11 assertion delta (corrected, see §5.4) |
 | **Low-leverage token share** | ~22% (430/2,000) contributes nothing in this evaluation |
 | **Reference cost-effectiveness** | **Medium** — ~1,000 tokens root-cause-tracing.md provides indirect gain |
 

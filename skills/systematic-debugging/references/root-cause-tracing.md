@@ -110,13 +110,7 @@ npm test 2>&1 | grep 'DEBUG git init'
 
 If something appears during tests but you don't know which test:
 
-Use the bisection script `scripts/find-polluter.sh`:
-
-```bash
-./scripts/find-polluter.sh '.git' './src/**/*.test.ts'
-```
-
-Runs tests one-by-one, stops at first polluter. See script for usage.
+Use `find-polluter.sh`. It runs the matching test files one by one in sorted order and stops at the first one that creates the artifact. `SKILL.md` (Load References Selectively) shows the command with its full path, which this file cannot show because `${CLAUDE_SKILL_DIR}` is not expanded here.
 
 ## Real Example: Empty projectDir
 

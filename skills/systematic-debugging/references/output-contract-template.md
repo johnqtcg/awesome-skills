@@ -151,11 +151,9 @@ Also include:
 
 ## PASS/FAIL Rules
 
-The report is PASS only when all of these hold:
+The report is PASS only when both of these hold:
 - Critical tier has no FAIL (C1-C5; N/A is not a FAIL when the N/A conditions in `references/scope-and-severity.md` genuinely apply)
-- Standard score is at least `4/6`
-- Hygiene score is at least `3/4`
-- sections 1-9 are present in order
+- the other conditions in `SKILL.md` are met: the ones under Standard and Hygiene (count and required items) and the minimum requirements of the Output Contract
 
 The five bullets below are exactly the five Critical criteria (C1-C5) restated as symptoms — they are **not** a second, separate rule layered on top of the Standard/Hygiene tiers, and they are **not** offset by a good Standard/Hygiene score. Any one of them, by itself, makes the report FAIL regardless of every other number:
 - fix proposed before the evidence its declared mode/severity requires (fails C1; not applicable — N/A — in diagnose-only mode, since no fix was requested)
@@ -164,4 +162,4 @@ The five bullets below are exactly the five Critical criteria (C1-C5) restated a
 - root cause lacks concrete evidence, or a multi-component issue's failing hop lacks boundary evidence specifically (fails C3)
 - a command, profile, trace, or verification is claimed to have run when it didn't (fails C5 — Reporting Integrity)
 
-A report can still fail on Standard/Hygiene alone even with a clean Critical tier — e.g. thin-but-honest verification (S4) or missing owner/ETA (H3) — but that is a Standard/Hygiene fail, not one of the five above.
+A report can still fail on Standard/Hygiene alone even with a clean Critical tier — because a required item fails, e.g. a missing section (H1) or a relevant boundary without evidence (S2), or because too many of the other items fail — but that is a Standard/Hygiene fail, not one of the five above.

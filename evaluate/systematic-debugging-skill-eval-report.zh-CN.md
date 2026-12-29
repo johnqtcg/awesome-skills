@@ -19,10 +19,12 @@
 | **Assertion 通过率** | **40/40 (100%)** | 29/40 (72.5%) | **+27.5 百分点** |
 | **Phase 结构化** | 3/3 全对 | 0/3 | 最大单项差异 |
 | **显式假设陈述** | 3/3 | 0/3 | Skill 独有 |
-| **调查步骤完整性** | 3/3 | 0/3 | 至少缺 1 步 |
+| **调查步骤完整性** | 3/3 | 1/3 | Eval 1 漏了 3 步，Eval 3 漏了 1 步 |
 | **Skill Token 开销（SKILL.md）** | ~2,000 tokens | 0 | — |
 | **Skill Token 开销（含参考资料）** | ~3,000 tokens | 0 | — |
 | **每 1% 通过率提升的 Token 成本** | ~73 tokens（SKILL.md only）/ ~109 tokens（full） | — | — |
+
+> 更正（2026-12-29）：“调查步骤完整性”这一行原来写的是不用 skill 时 0/3。按 §3.2 和 §4.3 的明细，Eval 2 没有漏掉任何调查步骤，所以应该是 1/3。
 
 ---
 
@@ -106,6 +108,8 @@ Assertion 聚焦于 **调试过程纪律**（process discipline），而非最�
 | Phase 2: Pattern Analysis | ✅ 3/3 独立章节 | ❌ 0/3 完全缺失或隐含 |
 | Phase 3: Hypothesis and Testing | ✅ 3/3 显式假设 | ❌ 0/3 完全缺失 |
 | Phase 4: Implementation | ✅ 3/3 RED→GREEN→Verify | ⚠️ 2/3 有修复和测试但无验证流程 |
+
+> 说明（2026-12-29）：Phase 4 这一行写的是有两个场景没有验证流程，而 §3.2 和 §6.2 只记录了一个场景（Eval 3）缺少修复验证。报告里没有保存各次运行的输出，所以在这里无法判断哪个说法正确。
 
 **分析**: 基础模型的默认调试范式是 **Root Cause → Fix → Test**，跳过了 Pattern Analysis 和 Hypothesis 两个关键中间步骤。Skill 的四阶段框架强制了额外的分析周期，这在 Eval 2 中尤为明显——with-skill 的 Phase 2 明确对比了 REST 和 GraphQL 的工作/破损路径，而 without-skill 虽然也做了类似对比，但是嵌入在根因分析中而非独立环节。
 
@@ -204,7 +208,7 @@ With-skill 在 Phase 1 中执行的调查子步骤在 without-skill 中部分缺
 |------|-----------|-------------------|--------|
 | **Iron Law + Phase 顺序** | ~120 | 3 条（Phase 结构化） | **极高** — 40 tok/assertion |
 | **Phase 3: Hypothesis 规则** | ~150 | 3 条（显式假设） | **极高** — 50 tok/assertion |
-| **Phase 1: 5 步调查清单** | ~400 | 3 条（复现/历史/对比/测试审查） | **高** — 133 tok/assertion |
+| **Phase 1: 5 步调查清单** | ~400 | 3 条（复现/历史/测试审查） | **高** — 133 tok/assertion |
 | **Phase 4: 实现纪律** | ~250 | 1 条（验证） | **中** — 250 tok/assertion |
 | **Phase 2: Pattern Analysis** | ~150 | 1 条（工作示例对比） | **中** — 150 tok/assertion |
 | **Red Flags 清单** | ~200 | 间接贡献（强化不跳步纪律） | **中** — 无直接 assertion |
@@ -216,10 +220,12 @@ With-skill 在 Phase 1 中执行的调查子步骤在 without-skill 中部分缺
 
 ### 5.4 高杠杆 vs 低杠杆指令
 
-**高杠杆（~670 tokens SKILL.md → 10 条 assertion 差值）:**
+**高杠杆（~670 tokens SKILL.md → 9 条 assertion 差值）:**
 - Iron Law + Phase 顺序（120 tok → 3 条）
 - Phase 3 Hypothesis 规则（150 tok → 3 条）
-- Phase 1 五步调查清单（400 tok → 4 条）
+- Phase 1 五步调查清单（400 tok → 3 条）
+
+> 更正（2026-12-29）：§5.4 和 §5.5 把“工作示例对比”算了两次，Phase 1 和 Phase 2 各算了一次；§5.3 也在这两行里都写了它。§5.3 的数字是把它算在 Phase 2 的，所以 Phase 1 对应的是 3 条，不是 4 条；高杠杆部分合计是 11 条中的 9 条，不是 10 条。
 
 **中杠杆（~750 tokens → 间接贡献）:**
 - Phase 4 实现纪律（250 tok → 1 条直接 + 红/绿流程间接）
@@ -240,7 +246,7 @@ With-skill 在 Phase 1 中执行的调查子步骤在 without-skill 中部分缺
 |------|------|
 | **整体 ROI** | **优秀** — ~3,000 tokens 换取 +27.5% 通过率 |
 | **SKILL.md 本身 ROI** | **优秀** — ~2,000 tokens 包含全部高杠杆规则 |
-| **高杠杆 Token 比例** | ~34%（670/2,000）直接贡献 10/11 条 assertion 差值 |
+| **高杠杆 Token 比例** | ~34%（670/2,000）直接贡献 9/11 条 assertion 差值（已更正，见 §5.4） |
 | **低杠杆 Token 比例** | ~22%（430/2,000）在当前评估中无增量贡献 |
 | **参考资料效费比** | **中等** — ~1,000 tokens root-cause-tracing.md 提供间接提升 |
 

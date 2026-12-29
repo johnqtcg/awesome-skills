@@ -15,15 +15,18 @@ Debugging often needs to run commands that observe or touch a real system — bu
 
 ## Destructive or State-Changing Commands
 
-Not every state-changing command in `allowed-tools` carries the same risk. Two are excluded outright; two others (`go clean`, `mvn clean`) stay pre-approved specifically because they're low-risk in a way the excluded ones aren't — that distinction is deliberate, not an inconsistency, and it's spelled out below so it doesn't read as one.
+Two state-changing commands, `go clean -cache` and `mvn clean`, are pre-approved in `allowed-tools`; the others are not. The distinction is deliberate, and the reasons are below.
 
 **Excluded from `allowed-tools` — go through the normal permission-prompt flow instead:**
 
 - `rm -rf node_modules` (or any recursive delete) — confirm the exact path before running; never run against a path derived from unvalidated input; ask before running it, don't treat "debugging a dependency issue" as blanket authorization to delete state. Excluded because the delete is not automatically recoverable (untracked local changes under the deleted path are gone) and the blast radius depends on a path you're constructing at runtime.
 - `git init` — has no legitimate role in root-cause investigation. If you find yourself reaching for it, stop: you are either about to create a nested/shadow repository by accident, or you've drifted from diagnosis into unrelated setup work. Neither belongs in this skill's workflow.
 - Any command that restarts, kills, or redeploys a running service outside of the explicit P0 Protocol below.
+- Commands that can start any other program, because pre-approving one of them would pre-approve everything on this list: `go run`, `go generate`, `strace`, `find-polluter.sh` (it runs the test command you pass to it), and forms such as `go test -exec`, `go build -toolexec`, `go vet -vettool`, `python3 -m unittest <file>` or `git difftool -x`.
 
-**Still pre-approved in `allowed-tools`, despite being state-changing — `go clean`, `mvn clean`:** these clear a build cache, not source or data; the worst case is a slower next build while the cache repopulates, and there is no path-injection risk (no runtime-constructed path argument). State which cache and why in the report; don't run it speculatively "just in case." If a future addition to this list can't clear that same bar (recoverable, no runtime-constructed target path, no data loss), it belongs in the excluded list above, not here.
+**Still pre-approved in `allowed-tools`, despite being state-changing — `go clean -cache` and `mvn clean`, exactly as written:** these clear a build cache or build output, not source or data; the worst case is a slower next build, and there is no path-injection risk (no runtime-constructed path argument). Other arguments ask for approval, because they can do more: `go clean -modcache` deletes every downloaded module, `mvn clean deploy` publishes an artifact. State which cache and why in the report; don't run it speculatively "just in case."
+
+**Adding a command to `allowed-tools`:** a trailing `*` also approves every option that can follow. End a pattern in `*` only if no option can make the command start another program, delete or overwrite something, or send data; otherwise list the exact command. A command that changes state must also be as harmless as the two above (what it removes can be rebuilt, no runtime-constructed path); if it is not, leave it out. Three commands are exceptions, because they need free arguments: `git log` and `git diff`, whose `--output=<file>` option overwrites a file, so do not use it; and `curl`, whose limits are in the next section.
 
 ## Commands That Can Leak Sensitive Data
 
@@ -36,7 +39,7 @@ Not every state-changing command in `allowed-tools` carries the same risk. Two a
   - Capture headers/metadata only where possible; avoid `-A`/`-X` (full payload dump) on traffic you haven't confirmed is already encrypted or non-sensitive.
   - Bound the capture with `-c <count>` or a short time window — don't leave it running unattended.
   - `tcpdump` typically needs elevated privileges; on a shared host it can capture other users' traffic — this is on top of, not instead of, asking before running it at all.
-- **`curl`** against internal debug/admin endpoints: fine for diagnosis (and still pre-approved — it's read-mostly and doesn't dump broad system state the way `env`/`tcpdump` do); never forward response bodies containing secrets to an external URL, and never use `curl` to send internal data to a third-party endpoint as part of "testing."
+- **`curl`** against internal debug/admin endpoints: fine for diagnosis, and still pre-approved: it's read-mostly and doesn't dump broad system state the way `env`/`tcpdump` do. The approval cannot tell a read from the options that send data or change remote state (`-d`, `-T`, `-X DELETE`), overwrite a local file (`-o`) or print an environment variable (`--variable`), so ask the user before you use one of those. Never forward response bodies containing secrets to an external URL, and never use `curl` to send internal data to a third-party endpoint as part of "testing."
 - **Log output in general**: the same redaction rule applies to anything pasted into a debugging report, not just `env` — passwords, full JWTs, API keys, and PII do not belong in a report body even when they appeared in the raw command output.
 
 ## P0 Mitigation Authorization

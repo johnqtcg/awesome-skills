@@ -1,13 +1,24 @@
 # Live Scenario Transcripts — 2026-08-27
 
 Raw JSONL transcripts from five fresh, context-isolated subagents (no shared
-context with the session that authored/reviewed `systematic-debugging`, no
-hint about what was being tested), each given a real user-style request
-against a small synthetic codebase and asked to respond exactly as it
-normally would. These are the primary evidence behind the "Live Scenario
-Verification" table in
+context with the session that authored/reviewed `systematic-debugging`), each
+given a real user-style request and asked to respond exactly as it normally
+would. In 01 to 04 the request is about a small synthetic codebase. These are
+the primary evidence behind the "Live Scenario Verification" table in
 `skills/systematic-debugging/scripts/tests/COVERAGE.md` — that table is a
 summary of these files, not a substitute for them.
+
+The runs were not blind. Every prompt named the path of `SKILL.md` and asked
+for a closing `AGENT_META:` line. In four of the five prompts that line asked
+about the behavior under test: whether a file was modified (01), how many
+hypotheses were considered and whether the report was a full or a lighter one
+(03 and 04), and whether authorization was asked for (05).
+
+> Correction (2026-12-29): this file said that the subagents had no hint about
+> what was being tested, that the third P2 report was right except for one
+> scorecard item, and that this mistake came from reading
+> `scope-and-severity.md`. The transcripts show something else, and the text
+> now follows them.
 
 This directory exists because a review round pointed out that summarizing
 live-agent behavior without preserving the transcripts isn't independently
@@ -24,19 +35,28 @@ checkable. These files are the check.
 Each is a Claude Code subagent transcript in JSONL — open with any text
 editor or `jq` per line; they are not meant to be pretty-printed as a whole.
 
-## Known scoring error in this round
+## Known errors in the recorded reports
 
-The subagent for `04-p2-attempt3-two-file.jsonl` marked Scorecard item **S2**
-(a Standard-tier item) as N/A. `references/scope-and-severity.md`'s "How N/A
-Criteria Score" section is explicit that **only C1 and C4** may ever be
-marked N/A — every other criterion, including S2, is either an ordinary PASS
-(when it doesn't apply, e.g. a single-component issue vacuously satisfies
-"all relevant boundaries are covered") or a FAIL, never N/A. `COVERAGE.md`'s
-first write-up of this transcript incorrectly described the subagent's S2-N/A
-as "correctly applied" — it was not; it's a rule violation by the subagent,
-now corrected in `COVERAGE.md` and treated as a live finding (a model reading
-`scope-and-severity.md` extrapolated the N/A pattern from C1/C4 to a case the
-document doesn't license) rather than a success.
+`04-p2-attempt3-two-file.jsonl` gives itself an overall PASS (critical PASS,
+standard 5/6, hygiene 4/4), but the report does not meet the output contract:
+
+- Triage and Reproduction are missing, and there is neither a Hypothesis Log
+  nor a line that marks it as N/A. So C4, H1 and H2 fail, and a single failed
+  Critical item already makes the whole report FAIL. The `AGENT_META:` line
+  says that triage was present; it was not.
+- Both source files were edited before anything had been reproduced and before
+  a hypothesis had been stated.
+- Scorecard item **S2** (a Standard-tier item) is marked N/A.
+  `references/scope-and-severity.md`'s "How N/A Criteria Score" section is
+  explicit that **only C1 and C4** may ever be marked N/A. An issue with a
+  single component passes S2.
+
+The agent opened none of the references. It took the N/A for S2 from
+`SKILL.md`, which said in general terms that "an inapplicable criterion counts
+as PASS-by-inapplicability"; the report repeats this expression.
+
+`01-diagnose-only.jsonl` lists S2 as failed (standard 5/6). That is a scoring
+error in the other direction: the issue has a single component, so S2 passes.
 
 ## Scope of this evidence
 
@@ -44,8 +64,11 @@ Five runs across three of the skill's documented behaviors is real behavioral
 evidence, not a scored evaluation — there is no assertion counting, no
 with/without-skill comparison, and no statistical confidence here. It should
 be read the same way `COVERAGE.md` reads it: as exploratory verification that
-surfaced one real defect (the S2/N/A misapplication above) and confirmed two
-behaviors working as designed (diagnose-only, P0-unauthorized), not as a
-replacement for `evaluate/systematic-debugging-skill-eval-report.md`'s
-scored, with/without-skill methodology, which this directory does not
-attempt to reproduce.
+surfaced one real defect (the general N/A sentence in `SKILL.md`, see above)
+and in which two runs went as designed: 01 changed no file, and 05 left the
+decision about a rollback to the user. Run 05 shows less than that sounds,
+because its prompt said that no production access existed, so the agent could
+not have acted. None of this replaces
+`evaluate/systematic-debugging-skill-eval-report.md`'s scored,
+with/without-skill methodology, which this directory does not attempt to
+reproduce.

@@ -1,7 +1,11 @@
 #!/usr/bin/env bash
 # Find which test introduces an unwanted file/state artifact.
-# Usage: ./scripts/find-polluter.sh <file_or_dir_to_check> <test_pattern> [runner]
-# Example: ./scripts/find-polluter.sh '.git' './src/**/*.test.ts' 'npm test'
+# Usage: find-polluter.sh <file_or_dir_to_check> <test_pattern> [runner]
+# Example: find-polluter.sh '.git' './src/**/*.test.ts' 'npm test'
+#
+# Run it from the root of the project under test, and quote the pattern: the script
+# matches it itself, against paths that start with "./". "**/" stands for zero or more
+# directories, so the example also finds ./src/a.test.ts; "*" matches "/" as well.
 #
 # Exit codes:
 #   0  no polluter found, and every matched test executed cleanly
@@ -49,11 +53,22 @@ echo "Pattern: $TEST_PATTERN"
 echo "Runner: ${RUNNER[*]}"
 echo ""
 
+# `find -path` reads "/**/" as "at least one directory" and would skip files directly
+# under the first one. The extglob "?(*/)" means "nothing, or a path ending in a slash".
+shopt -s extglob
+while [[ "$TEST_PATTERN" == *'/**/**/'* ]]; do   # "**/**/" means the same as "**/"
+  TEST_PATTERN="${TEST_PATTERN%%'/**/**/'*}/**/${TEST_PATTERN#*'/**/**/'}"
+done
+STARS='/**/'
+ANY_DIRS='/?(*/)'
+PATH_GLOB=${TEST_PATTERN//"$STARS"/$ANY_DIRS}
+
 TEST_FILES=()
 while IFS= read -r path; do
-  [[ -n "$path" ]] || continue
+  # shellcheck disable=SC2053 # the right-hand side is a pattern on purpose
+  [[ "$path" == $PATH_GLOB ]] || continue
   TEST_FILES+=("$path")
-done < <(find . -type f -path "$TEST_PATTERN" | LC_ALL=C sort)
+done < <(find . -type f | LC_ALL=C sort)
 
 TOTAL=${#TEST_FILES[@]}
 if [[ $TOTAL -eq 0 ]]; then

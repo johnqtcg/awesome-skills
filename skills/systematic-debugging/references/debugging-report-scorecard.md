@@ -23,7 +23,7 @@ The scorecard prevents that failure mode.
 
 ## Critical
 
-Any FAIL here means the entire report FAILS — no Standard/Hygiene score can offset a Critical FAIL. `references/scope-and-severity.md` defines exactly when C1 and C4 are legitimately N/A (diagnose-only, P2 collapsed hypothesis) rather than FAIL; N/A always requires a one-line stated reason.
+Any FAIL here means the entire report FAILS — no Standard/Hygiene score can offset a Critical FAIL. `references/scope-and-severity.md` defines exactly when C1 and C4 are legitimately N/A (diagnose-only, P2 collapsed hypothesis) rather than FAIL; N/A always requires a one-line stated reason. While the status is `investigating` or `blocked`, C2 and C3 fail and so does the report: it is an honest interim report, not a finished one.
 
 | ID | Question | PASS standard |
 |----|----------|---------------|
@@ -35,7 +35,7 @@ Any FAIL here means the entire report FAILS — no Standard/Hygiene score can of
 
 ## Standard
 
-Need at least 4 of 6. These are completeness/quality checks *beyond* the Critical floor above — e.g. S2 is broader coverage of every boundary, not just the one C3 already requires for the failing hop; S4 is the thoroughness of verification (regression checks, adjacent risk), not the honesty check C5 already covers.
+`SKILL.md` says how many of these must pass, and which ones must be among them (Quality Scorecard, Standard). These are completeness/quality checks *beyond* the Critical floor above — e.g. S2 is broader coverage of every boundary, not just the one C3 already requires for the failing hop; S4 is the thoroughness of verification (regression checks, adjacent risk), not the honesty check C5 already covers.
 
 | ID | Question | PASS standard |
 |----|----------|---------------|
@@ -48,11 +48,11 @@ Need at least 4 of 6. These are completeness/quality checks *beyond* the Critica
 
 ## Hygiene
 
-Need at least 3 of 4.
+`SKILL.md` says how many of these must pass, and which one must be among them (Quality Scorecard, Hygiene).
 
 | ID | Question | PASS standard |
 |----|----------|---------------|
-| H1 | Does the report follow the required section order? | Sections 1-9 in order |
+| H1 | Does the report have every required section, in the required order? | Sections 1-9 present, in order |
 | H2 | Are severity, mode, and bug type classified? | All three present |
 | H3 | Are owners / ETA present when follow-ups exist? | Owner + ETA shown |
 | H4 | Is the wording concrete and concise? | Low filler, low hedging |
@@ -63,6 +63,7 @@ Need at least 3 of 4.
 2. If any Critical item fails, overall result is FAIL immediately — do not proceed to compute Standard/Hygiene as a way to "make up for" a Critical fail; they cannot.
 3. Score Standard next.
 4. Score Hygiene last.
+5. Derive the overall verdict with the rule in `SKILL.md` (Scorecard Output Rules).
 
 Output format:
 

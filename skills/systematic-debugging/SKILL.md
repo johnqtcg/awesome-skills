@@ -1,7 +1,7 @@
 ---
 name: systematic-debugging
 description: Use when debugging, diagnosing, or investigating any bug, test failure, flaky test, race condition, unexpected behavior, build failure, production incident, third-party breakage, root cause analysis, or performance regression before proposing fixes
-allowed-tools: Read, Grep, Glob, Bash(go test*), Bash(go build*), Bash(go run*), Bash(go vet*), Bash(go mod graph*), Bash(go generate*), Bash(go clean*), Bash(git log*), Bash(git diff*), Bash(npm ls*), Bash(python3 -m unittest*), Bash(./scripts/find-polluter.sh*), Bash(df*), Bash(free*), Bash(lsof*), Bash(strace*), Bash(dmesg*), Bash(top*), Bash(log show*), Bash(nslookup*), Bash(curl*), Bash(ulimit*), Bash(mvn clean*)
+allowed-tools: Read, Grep, Glob, Bash(go test ./...), Bash(go test -race ./...), Bash(go build ./...), Bash(go vet ./...), Bash(go mod graph *), Bash(go clean -cache), Bash(git log *), Bash(git diff *), Bash(npm ls *), Bash(${CLAUDE_SKILL_DIR}/scripts/find-polluter.sh --help), Bash(df *), Bash(free *), Bash(lsof *), Bash(dmesg), Bash(top *), Bash(log show *), Bash(nslookup *), Bash(curl *), Bash(ulimit *), Bash(mvn clean)
 ---
 
 # Systematic Debugging
@@ -24,7 +24,7 @@ Phase 1 always applies. How much of Phases 2-4 apply, and what the final report 
 
 ### Diagnostic Instrumentation Exemption
 
-Adding temporary code to collect evidence is **NOT a fix**. Permitted during Phase 1: print/log statements, temporary breakpoints or debug flags, probe scripts, temporary test harnesses, system commands (`df -h`, `lsof`, `strace`, `tcpdump`) to observe runtime state. "Permitted" here is about scope (it's investigation, not a fix), not about pre-approval — `tcpdump` and `env` specifically are not pre-approved in `allowed-tools` and require asking first; see `references/safety-and-authorization.md`.
+Adding temporary code to collect evidence is **NOT a fix**. Permitted during Phase 1: print/log statements, temporary breakpoints or debug flags, probe scripts, temporary test harnesses, system commands (`df -h`, `lsof`, `strace`, `tcpdump`) to observe runtime state. "Permitted" here is about scope (it's investigation, not a fix), not about pre-approval. Commands that can start another program or delete something are not pre-approved in `allowed-tools` and ask for approval: `go run`, `go generate`, `strace`, `find-polluter.sh`, and `go test`, `go build`, `go vet`, `go clean` or `mvn clean` with other arguments than the ones listed there. `curl` is the deliberate exception: it is pre-approved, but ask the user before you use an option that sends data, changes remote state, writes a file or prints an environment variable (`-d`, `-T`, `-X DELETE`, `-o`, `--variable`). `tcpdump` and `env` are not pre-approved either, and you must ask the user before running them; see `references/safety-and-authorization.md`.
 
 **Rules:** mark diagnostic code clearly (`// DEBUG-INVESTIGATION` or `# DIAG`), remove it after root cause is identified, and it must not change program behavior — only observe.
 
@@ -48,14 +48,14 @@ Use for any technical issue: test failures, bugs in production, unexpected behav
 | High     | blocking users,     | no shortcuts                 |                  |
 |          | test suite failing  |                               |                  |
 +----------+---------------------+------------------------------+------------------+
-| P2       | Minor bug, cosmetic | Phase 1 required; Phase 2    | 15-30min         |
-| Medium   | edge case, non-     | skippable if cause is        |                  |
-|          | blocking            | obvious; Phase 3 collapses   |                  |
-|          |                     | to one hypothesis line       |                  |
+| P2       | Minor bug, cosmetic | Phase 1 required. If cause   | 15-30min         |
+| Medium   | edge case, non-     | is obvious: skip Phase 2,    |                  |
+|          | blocking            | Phase 3 is one hypothesis    |                  |
+|          |                     | line. Otherwise: all phases  |                  |
 +----------+---------------------+------------------------------+------------------+
 ```
 
-Severity sets the time budget and how much of Phases 2-3 compress. It does not change what Critical gate C1 requires — C1's evidence bar moves *with* severity instead (see Mandatory Gates).
+Severity sets the time budget. Phases 2-3 compress only for a P2 whose cause is obvious after Phase 1; `references/scope-and-severity.md` has the exact limits. Scorecard item C1 asks for the evidence of the phases that apply.
 
 ### P0 Protocol: Mitigate First, Investigate Second
 
@@ -77,7 +77,7 @@ Severity sets the time budget and how much of Phases 2-3 compress. It does not c
 | Environment / "works on my machine" | Diff environments systematically; run environment health check (Phase 1 step 4) | `df -h`, `free -h`, `lsof`, `dmesg`, `env` (not pre-approved, ask first, redact secrets), Docker, dependency versions |
 | Third-party dependency change | Check changelogs and version diffs | `git log`, `go mod graph`, `npm ls` |
 | Build / compilation error | Read error message literally | Usually Phase 1 step 1 is sufficient |
-| Configuration error | Validate config propagation layer by layer | Phase 1 step 4 (multi-component evidence) |
+| Configuration error | Validate config propagation layer by layer | Phase 1 step 5 (multi-component evidence) |
 
 ## Scope & Mode (Do This Second)
 
@@ -85,7 +85,7 @@ Decide which mode applies before investigating — it determines how far through
 
 | Mode | When | How far | Fix Plan section says |
 |------|------|---------|------------------------|
-| **Diagnose-only** | Request is scoped to "why"/"investigate"/root cause, or you lack authorization to change the target system | Stop after Phase 3 / Output Contract §5 (Root Cause) | "Not implemented — root cause identified, awaiting authorization to fix." A valid PASS, not a skipped step. |
+| **Diagnose-only** | Request is scoped to "why"/"investigate"/root cause, or you lack authorization to change the target system | Stop after Phase 3 (root cause); the report still has all nine sections | "Not implemented — root cause identified, awaiting authorization to fix." A valid PASS, not a skipped step. |
 | **Diagnose-and-fix** (default) | Request expects a fix | Full Phases 1-4, scaled by severity above | The actual fix |
 | **P0 incident** | Production down, data loss, security | P0 Protocol first, then full Phases 1-4 for the permanent fix | Mitigation now; permanent fix tracked separately |
 
@@ -151,7 +151,7 @@ Phase 1 is always required. How much of Phases 2-4 apply is set by Scope & Mode 
 
 ### Phase 2: Pattern Analysis
 
-Skippable for P2 when the cause is already obvious (see Scope & Mode).
+Skippable only for a P2 whose cause is obvious after Phase 1 (see Severity Triage).
 
 1. **Find Working Examples** — locate similar working code in the same codebase.
 2. **Compare Against References** — if implementing a pattern, read the reference implementation completely, don't skim.
@@ -160,7 +160,7 @@ Skippable for P2 when the cause is already obvious (see Scope & Mode).
 
 ### Phase 3: Hypothesis and Testing
 
-For P2, this collapses to step 1 alone (state the hypothesis, then go to Phase 4) unless it's rejected — see Scope & Mode.
+For a P2 whose cause is obvious after Phase 1, this collapses to step 1 alone (state the hypothesis, then go to Phase 4). If that hypothesis is rejected, the cause was not obvious: go back to Phase 2, then work through this whole phase. Every other issue, any other P2 included, needs the whole phase (see Severity Triage).
 
 1. **Form Single Hypothesis** — state clearly: "I think X is the root cause because Y." Write it down. Be specific.
 2. **Test Minimally** — the smallest change that tests the hypothesis, one variable at a time, don't fix multiple things at once.
@@ -198,21 +198,21 @@ For P2, this collapses to step 1 alone (state the hypothesis, then go to Phase 4
 
 ## Quality Scorecard
 
-Every debugging report MUST include a scorecard verdict, scaled to the declared Scope & Mode. Use `references/debugging-report-scorecard.md`; N/A-scoring rules for diagnose-only and collapsed-P2 reports live in `references/scope-and-severity.md` — an inapplicable criterion counts as PASS-by-inapplicability with a one-line stated reason, never a silent FAIL.
+Every debugging report MUST include a scorecard verdict, scaled to the declared Scope & Mode. Use `references/debugging-report-scorecard.md`. Only C1 (diagnose-only: no fix was requested) and C4 (a P2 whose obvious cause was confirmed by its single hypothesis) can be N/A; an N/A needs a one-line reason and counts as a PASS. Every other item is PASS or FAIL. A Standard or Hygiene item is a PASS when its condition never arose, for example S2 with a single component or S6 after fewer than 3 failed fix attempts. An interim report without a confirmed root cause (status `investigating` or `blocked`) fails C2 and C3, so its verdict is FAIL: say that the investigation is not finished and what is missing, and never word a guess as the cause to get a PASS. Details: `references/scope-and-severity.md`.
 
 ### Critical
 Any FAIL here means the whole report FAILS.
 
 | ID | Requirement |
 |----|-------------|
-| C1 | No permanent fix proposed before the evidence the declared mode/severity requires exists (P1: Phases 1-3; P2: Phase 1 + explicit hypothesis; diagnose-only: N/A, no fix was requested) |
+| C1 | No permanent fix proposed before the evidence the declared mode/severity requires exists (Phases 1-3; for a P2 whose cause is obvious, Phase 1 + explicit hypothesis; diagnose-only: N/A, no fix was requested) |
 | C2 | Root cause is stated as a cause, not a symptom |
 | C3 | Root cause is backed by concrete evidence from reproduction, trace, profile, or boundary instrumentation — for a multi-component issue, this means boundary evidence at the specific failing hop |
-| C4 | Hypothesis log exists and matches the investigation path taken, or is marked N/A with a one-line reason (e.g., P2 collapsed hypothesis) |
+| C4 | Hypothesis log exists and matches the investigation path taken, or is marked N/A with a one-line reason (only for a P2 whose obvious cause was confirmed by its single hypothesis) |
 | C5 | No command, profile, trace, or verification is claimed to have run unless it actually did (Reporting Integrity Gate) — anything not run is marked `Not run in this environment` with why and the next command |
 
 ### Standard
-Pass at least 4 of 6.
+Pass at least 4 of 6. S2, S3 and S6 must be among them, because they check Mandatory Gates 2, 3 and 4.
 
 | ID | Requirement |
 |----|-------------|
@@ -224,11 +224,11 @@ Pass at least 4 of 6.
 | S6 | If 3+ fix attempts failed, the report explicitly questions architecture |
 
 ### Hygiene
-Pass at least 3 of 4.
+Pass at least 3 of 4. H1 must be among them, because the Output Contract requires it.
 
 | ID | Requirement |
 |----|-------------|
-| H1 | Report follows the output contract order |
+| H1 | All nine Output Contract sections are present, in order |
 | H2 | Severity, mode, and bug type are classified |
 | H3 | Owners / ETA are included when follow-ups exist |
 | H4 | Wording is concise and avoids filler or hand-waving |
@@ -246,7 +246,7 @@ Pass at least 3 of 4.
 }
 ```
 
-Interpretation: any Critical fail => overall FAIL; Standard below 4/6 => overall FAIL; Hygiene below 3/4 => overall FAIL.
+Interpretation: overall is PASS only when no Critical item fails, the Standard and Hygiene conditions above are met (count and required items), and the report meets the minimum requirements of the Output Contract. Otherwise it is FAIL.
 
 ## Red Flags — STOP and Return to Phase 1
 
@@ -287,7 +287,7 @@ Required anti-example coverage: symptom presented as root cause; guessed fix wit
 - Writing the final report or checking completeness against the required sections → `references/output-contract-template.md`.
 - Grading a debugging report's quality → `references/debugging-report-scorecard.md`.
 - Report is weak or hand-wavy and needs concrete improvement patterns → `references/bad-good-debugging-reports.md`.
-- Test suite pollutes filesystem/state and you need to isolate the polluting test → run `scripts/find-polluter.sh`, which sequentially tests each matching file in sorted order (a linear scan) and reports the first one whose run leaves the artifact behind.
+- Test suite pollutes filesystem/state and you need to isolate the polluting test → from the project root, run `${CLAUDE_SKILL_DIR}/scripts/find-polluter.sh '.git' './src/**/*.test.ts' 'npm test'` with your own artifact, test pattern and test command. It sequentially tests each matching file in sorted order (a linear scan) and reports the first one whose run leaves the artifact behind.
 
 **Related skills:**
 - **`tdd-workflow`** — for creating the failing test case (Phase 4, step 1)
@@ -298,18 +298,18 @@ Required anti-example coverage: symptom presented as root cause; guessed fix wit
 
 Return debugging outputs using `references/output-contract-template.md`.
 
-Minimum required order: 1. Triage (incl. mode) 2. Reproduction 3. Evidence collected 4. Hypothesis log (or N/A + reason) 5. Root cause 6. Fix plan/change (or "not implemented, awaiting authorization" for diagnose-only) 7. Verification 8. Residual risk/follow-ups 9. Scorecard.
+Minimum required order: 1. Triage (incl. mode) 2. Reproduction 3. Evidence collected 4. Hypothesis log (or N/A where C4 allows it) 5. Root cause 6. Fix plan/change (or "not implemented, awaiting authorization" for diagnose-only) 7. Verification 8. Residual risk/follow-ups 9. Scorecard.
 
 Minimum quality requirements:
 - Do not *implement* a fix (write or apply a code change) until sections 1-5 are complete, and never in diagnose-only mode without new authorization. Describing/sketching what a fix would look like in section 6, clearly labeled as unimplemented, is fine in diagnose-only mode (see `references/scope-and-severity.md`) — it's the act of changing code that's gated, not the act of describing one.
-- Hypothesis log must contain at least one row for non-trivial debugging, or be marked N/A with a one-line reason.
+- Hypothesis log must contain at least one row for non-trivial debugging, or be marked N/A where C4 allows it.
 - Evidence must cover every relevant component boundary.
 - Root cause must explain source, not just symptom.
 - Verification must include explicit commands or exact checks.
 
 ## Regression Commands (Skill Maintenance)
 
-Run all regression checks when editing this skill:
+Run all regression checks from this skill's directory when editing it:
 
 ```bash
 ./scripts/run_regression.sh
@@ -317,4 +317,4 @@ Run all regression checks when editing this skill:
 
 That wrapper must execute:
 - `python3 -m unittest discover -s scripts/tests -p 'test_*.py' -v`
-- `./scripts/find-polluter.sh --help`
+- `${CLAUDE_SKILL_DIR}/scripts/find-polluter.sh --help`
