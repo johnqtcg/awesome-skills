@@ -43,8 +43,12 @@ User request: *"Go 微服务项目里，MySQL 连接池配置多大合适？"*
 - `max_connections wait_timeout` (allowed_domains: dev.mysql.com)
 - `Go MySQL 连接池 MaxOpenConns 生产环境 配置` (allowed_domains: zhihu.com)
 
-**Round 2** (1 query — reformulate to look for measured, not asserted, numbers):
+**Round 2** (2 queries — reformulate to look for measured, not asserted, numbers):
 - `Go sql.DB SetMaxOpenConns 压测 基准 连接池 上限` (allowed_domains: juejin.cn)
+- `database/sql connection pool sizing benchmark methodology MaxOpenConns MySQL`
+
+**Stop here**: the evidence chain is still incomplete, but 5 of 5 queries are used. An exhausted
+budget ends the search (SKILL.md Gate 7), and the gap goes into the answer.
 
 **Result — separated by what each source actually establishes**:
 
@@ -60,7 +64,9 @@ say what the knobs do, not what to set them to. Community posts circulate
 `MaxOpenConns = QPS × avg_query_seconds × 1.5` — Little's Law with a 1.5 headroom factor. The one
 post found states it without hardware, workload, version, or measurement, and MySQL's
 `max_connections` page says nothing about client-side pool sizing, so it does not corroborate the
-formula. Treat it as the first candidate value for a load test, not as an answer.
+formula. Treat it as the first candidate value for a load test, not as an answer. The last
+query found no measurement on MySQL: its search summary describes two Go pool experiments, both on
+PostgreSQL. Those pages were not opened, so nothing here rests on them.
 
 **Output Contract**:
 
@@ -69,11 +75,11 @@ formula. Treat it as the first candidate value for a load test, not as an answer
 | 1 | Execution mode | Standard |
 | 2 | Degradation level | **Partial** — official basis covers knob semantics only; no official sizing guidance found |
 | 3 | Conclusion | Raise `MaxIdleConns` to match `MaxOpenConns` for a steady-QPS service, because the default of 2 closes every further returned connection and forces reconnect churn. Keep `ConnMaxLifetime` below MySQL `wait_timeout`. Size `MaxOpenConns` by load test; Little's Law (`QPS × avg_query_seconds`, plus headroom) supplies the first value to test, not the value to ship. |
-| 4 | Evidence chain status | best practice: official basis (knob semantics) ✅ · practitioner report (sizing) — single source, no methodology · official sizing guidance — not found in four queries, so the chain is incomplete |
+| 4 | Evidence chain status | best practice: official basis (knob semantics) ✅ · practitioner report (sizing) — single source, no methodology · official sizing guidance — not found in five queries, so the chain is incomplete |
 | 5 | Key evidence | `pkg.go.dev/database/sql` (documented defaults and clamping behaviour) · `dev.mysql.com` (`max_connections` is server-wide, `wait_timeout` closes idle connections) · one Juejin post (the formula, methodology not disclosed) |
 | 6 | Source assessment | Knob semantics: official, no conflict, directly answers. Sizing: one practitioner post, not independently cross-checked, no disclosed methodology — reported as an attributed claim rather than a fact. The official pages found are about a different question than the one asked. |
 | 7 | Key numbers | `MaxIdleConns` default = 2 (`High`, `Official`) · `MaxOpenConns` default = 0 / unlimited (`High`, `Official`) · headroom factor 1.5 (`Low`, `Practitioner report`) |
-| 8 | Reusable queries | `SetMaxOpenConns SetMaxIdleConns site:pkg.go.dev` · `max_connections wait_timeout site:dev.mysql.com` · `Go MySQL 连接池 MaxOpenConns 生产环境 配置 site:zhihu.com` · `Go sql.DB SetMaxOpenConns 压测 基准 连接池 上限 site:juejin.cn` · `"database/sql" pool sizing benchmark methodology after:2025-01-01` (not run) |
+| 8 | Reusable queries | `SetMaxOpenConns SetMaxIdleConns site:pkg.go.dev` · `max_connections wait_timeout site:dev.mysql.com` · `Go MySQL 连接池 MaxOpenConns 生产环境 配置 site:zhihu.com` · `Go sql.DB SetMaxOpenConns 压测 基准 连接池 上限 site:juejin.cn` · `database/sql connection pool sizing benchmark methodology MaxOpenConns MySQL` · `"database/sql" pool sizing benchmark methodology after:2025-01-01` (not run) |
 
 | Gate | Result |
 |------|--------|
@@ -83,8 +89,8 @@ formula. Treat it as the first candidate value for a load test, not as an answer
 | 4. Language | Both (EN vendor docs, CN production experience) |
 | 5. Source Path | Go stdlib + MySQL server docs, then community |
 | 6. Mode | Standard |
-| 7. Budget | 4/5 executed queries |
-| 8. Integrity | All 4 queries executed; pkg.go.dev, dev.mysql.com and the Juejin page opened; the Zhihu result was a repost of the same formula and is not counted as independent |
+| 7. Budget | 5/5 executed queries: budget exhausted, so the search stopped |
+| 8. Integrity | All 5 queries executed; pkg.go.dev, dev.mysql.com and the Juejin page opened; the PostgreSQL experiments known from the search summary only; the Zhihu result was a repost of the same formula and is not counted as independent |
 
 **Why this example degrades to Partial.** The tempting move is to pair a real official page with a
 blog number and call the chain complete. It is not complete: the official page answers "what does

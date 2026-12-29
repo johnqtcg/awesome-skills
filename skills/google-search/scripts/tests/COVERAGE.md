@@ -33,7 +33,7 @@ that must agree drift, and the weaker one silently wins.
 
 | Suite | Responsible for |
 |-------|-----------------|
-| `test_skill_contract.py` | Structure: frontmatter and tool pre-approval, the 8 numbered gates in serial order, mode definitions and budgets, output-contract fields, reference files exist and are linked, GitHub's two search engines are documented separately, SKILL.md line bounds |
+| `test_skill_contract.py` | Structure: frontmatter and tool pre-approval, the 8 numbered gates in serial order, mode definitions and budgets, output-contract fields, the sentences listed in `RULES` (compared whole) and the main tables (compared by row), reference files exist and are linked, GitHub's two search engines are documented separately, SKILL.md line bounds |
 | `test_golden_scenarios.py` | Scoped fixtures: each pattern is required *in the file and section that owns it*, and forbidden patterns are expressible. Includes negative controls proving the scope resolver rejects a bad scope instead of falling back to the corpus, and that the forbidden check fires when a pattern is in scope |
 | `test_lint_mutations.py` | Proof the linter is not inert: every rule in `ALL_RULES` fires on a mutation that reintroduces the specific defect it exists to catch, plus the skill's own worked examples must pass the output contract they teach |
 | `lint_search_report.py --self-test` | The linter grades itself on crafted violations before it is trusted to grade anything else |
@@ -65,10 +65,15 @@ Rules whose reason is not obvious from their name:
 - **GD002** fails if the do-not-use table stops naming `filename:` / `stars:`. GitHub gives no
   error for either, so the table is what keeps a reader from using them. GD001 does not depend on
   the table: it checks the examples against the qualifier sets in the linter.
-- **GS010** wants two source hosts, except in a Standard report whose evidence chain names Gate 3's
-  single factual claim and states the official or primary source as satisfied, with nothing missing.
-  The ways to write that a source is absent have no end, so the rule accepts the stated form and
-  returns `unknown` for any other wording; a field that names another row is an error.
+- **GS010** wants two source hosts in Standard and three in Deep (Gate 6). One is enough in a Standard
+  report whose evidence chain names Gate 3's single factual claim and states the official or primary
+  source as satisfied, with nothing missing. A Partial or Blocked report may cite fewer when its
+  evidence chain says what is missing ("2 of 3 sources found", "behind a paywall"); Partial still
+  needs one source. It is an error only when the field says of every link that it is satisfied; "found"
+  alone does not say that. The rule counts hosts, and a
+  host is not a source: enough pages on too few hosts is `unknown`, and enough hosts does not prove
+  that their publishers are independent. The ways to write that a source is absent have no end, so an
+  evidence chain in a wording the rule does not know is `unknown` too.
 - **GS003** and **GS011** return `unknown`, not a pass, when a report contains no executed-query list.
   A Quick answer never has one.
 - **GQ012** returns `unknown` when a GitHub query does not declare its engine. This one is not
@@ -108,6 +113,11 @@ corpus-wide. A `scope` that names a missing file or section is a hard error.
 | `source-evaluation.md` ranked original documents second, Gate 5 first | Gate 5 holds the only ranking | `test_kinds_of_source_are_ranked_in_gate_5_only` |
 | Deep was sent to a Deep example that does not exist | the row says what Deep adds to the Standard example | `test_the_worked_examples_row_names_no_mode_without_an_example` |
 | worked example 2 said official sizing guidance "does not exist" after four queries | "not found in four queries" | `test_a_failed_search_is_not_taught_as_proof_of_absence` |
+| Deep needs 3+ sources in Gate 6, but `GS010` asked for two hosts | the linter follows Gate 6 | `test_deep_needs_three_sources`, `test_the_mode_minimum_is_the_one_in_gate_6` |
+| `GS010` refused a Partial report that names its missing second source, which is what Honest Degradation asks for | accepted; the same gap under Full stays an error. A first version still refused "2 of 3 sources found", "behind a paywall" and "nothing found" | `test_a_partial_report_that_names_its_missing_source_is_accepted`, `test_only_blocked_may_cite_nothing` |
+| a government notice and its PDF attachment were an example of two sources | one publisher is one source | `test_the_whole_sentence_stands` |
+| worked example 2 stopped after 4 of 5 queries, chain incomplete, and named no rule | the fifth query was run on 2026-12-29 and did not change the answer; the example now stops on the exhausted budget and says so | `test_example_2_stops_because_a_stopping_rule_applies` |
+| 72 of 77 rules could be turned into their opposite with every test green, because the tests looked for a word | 59 sentences are compared whole, six tables by row, and the decision tree is followed. A review then reversed 24 other rules; 23 survived and were added. Run again: 6 of the 77 and none of the 24 stay green. The rules outside these lists have no such test | `TestRulesKeepTheirMeaning`, `TestDegradation`, `test_each_field_keeps_its_grade_per_mode`, `TestAntiExamplesAreTheRightWayRound` |
 
 The operator figures were read from live results once and are not stored as recordings.
 
@@ -281,7 +291,7 @@ the skill's own references. This is one sample per arm: directional, not a resul
 What the run found that nothing offline could: on GS-E5 the with-skill arm wrote "no live search
 needed, the skill's own reference answers it", ran no query, cited no URL, and declared
 `Quick · Full`. SKILL.md Gate 8 now says the skill is not a source and that every mode runs at
-least one query; `test_skill_is_not_a_source` pins it. The without-skill arm of GS-E6 also found
+least one query; `test_the_whole_sentence_stands` pins it. The without-skill arm of GS-E6 also found
 something the skill had wrong: Google Search Central documents `imagesize:` and `src:` (Images
 only), so "Google documents only the Tier A group" was scoped too broadly.
 

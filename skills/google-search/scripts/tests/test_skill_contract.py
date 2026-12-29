@@ -4,6 +4,7 @@ Validates that SKILL.md and reference files maintain required sections,
 gates, modes, patterns, and quality criteria.
 """
 
+import itertools
 import os
 import re
 import pytest
@@ -19,6 +20,44 @@ def _read(path: str) -> str:
 
 
 SKILL_TEXT = _read(SKILL_MD)
+
+
+def _section(text, heading):
+    """One markdown section, up to the next heading of the same or a higher level."""
+    m = re.search(rf"^(#+)\s+{re.escape(heading)}\s*$", text, re.M)
+    assert m, f"no section {heading!r}"
+    rest = text[m.end():]
+    nxt = re.search(rf"^#{{1,{len(m.group(1))}}}\s+\S", rest, re.M)
+    return rest[: nxt.start()] if nxt else rest
+
+
+def _table(text, *header):
+    """The rows of the table that opens with `header`, as {first cell: the other cells}, without
+    emphasis marks."""
+    rows = [[c.strip().replace("**", "") for c in l.strip().strip("|").split("|")]
+            for l in text.split("\n") if l.startswith("|") and not l.startswith("|--")]
+    at = next((i for i, r in enumerate(rows) if tuple(r[: len(header)]) == header), None)
+    assert at is not None, f"no table opens with {header}"
+    return {r[0]: r[1:] for r in itertools.takewhile(lambda r: len(r) == len(rows[at]), rows[at + 1:])}
+
+
+def _statements(text):
+    """The sentences of a section, one string each: soft wraps joined, list and emphasis marks gone.
+
+    A rule is compared with a whole sentence. A keyword check stays green when the rule is turned
+    round: "never X", "X is not a rule" and "do not X" all still contain X."""
+    out, block, fenced = [], [], False
+    for line in text.split("\n") + [""]:
+        if line.startswith("```"):
+            fenced = not fenced
+        starts = re.match(r"\s*(?:[-*]\s+(?:\[ \]\s+)?|\d+\.\s+)", line)
+        if starts or fenced or not line.strip() or line.startswith(("|", "#", "```")):
+            joined = re.sub(r"\s+", " ", " ".join(block).replace("**", "")).strip()
+            out += re.split(r"(?<=[.!?])\s+(?![a-z])", joined)
+            block = [line[starts.end():]] if starts else []
+        else:
+            block.append(line)
+    return [sentence for sentence in out if sentence]
 
 
 # ── Frontmatter ──────────────────────────────────────────────────────────
@@ -96,9 +135,6 @@ class TestMandatoryGates:
             positions.append(m.start())
         assert positions == sorted(positions), "Gates must appear in serial order 1-8"
 
-    def test_stop_and_ask(self):
-        assert "STOP and ASK" in SKILL_TEXT, "Ambiguity gate must include STOP and ASK directive"
-
     @staticmethod
     def _timing_rows():
         body = SKILL_TEXT.split("## Mandatory Gates")[1].split("\n### ")[0]
@@ -142,35 +178,44 @@ class TestMandatoryGates:
                     f"{m.group(1)} has no section {heading!r}")
 
     def test_evidence_chain_table(self):
-        assert "Conclusion Type" in SKILL_TEXT, "Evidence Requirements gate must have conclusion type table"
-        assert "Minimum Evidence Chain" in SKILL_TEXT, "Evidence Requirements gate must define evidence chains"
-        assert "Target Confidence" in SKILL_TEXT, "Evidence Requirements gate must set target confidence"
-
-    def test_evidence_chain_types(self):
-        for ctype in ["Single factual claim", "Best practice", "Numeric claim",
-                       "Technology comparison", "Person or entity", "Disputed"]:
-            assert ctype in SKILL_TEXT, f"Evidence chain missing conclusion type: {ctype}"
+        """Which sources a claim needs, and how sure the answer may sound, row by row."""
+        gate3 = _section(SKILL_TEXT, "3) Evidence Requirements Gate")
+        rows = _table(gate3, "Conclusion Type", "Minimum Evidence Chain", "Target Confidence")
+        assert {re.sub(r"\s*\(.*\)", "", k): v for k, v in rows.items()} == {
+            "Single factual claim": ["1 official or primary source", "High"],
+            "Best practice or recommendation": ["1 official basis + 1 practitioner report", "Medium"],
+            "Numeric claim that is measured or estimated":
+                ["1 primary dataset + 1 independent cross-check, both labeled", "High"],
+            "Technology comparison or ranking":
+                ["2+ independent benchmarks with disclosed methodology", "Medium"],
+            "Person or entity identification":
+                ["2+ independent public records with cross-match; linkage stays an inference unless "
+                 "a source states it", "Medium"],
+            "Disputed or fast-moving topic":
+                ["3+ sources from different tiers + conflict resolution; label every claim separately "
+                 "and give ranges, not point values", "Low"],
+        }
 
 
 # ── Execution Modes ──────────────────────────────────────────────────────
 
 class TestExecutionModes:
-    def test_three_modes_defined(self):
-        for mode in ["Quick", "Standard", "Deep"]:
-            assert mode in SKILL_TEXT, f"Mode '{mode}' must be defined"
-
     def test_mode_auto_selection_table(self):
-        assert "Signal" in SKILL_TEXT and "→ Mode" in SKILL_TEXT, \
-            "Must have signal-to-mode auto-selection table"
+        gate6 = _section(SKILL_TEXT, "6) Execution Mode Gate")
+        assert {k: v[0] for k, v in _table(gate6, "Signal", "→ Mode").items()} == {
+            "Simple factual question with likely definitive answer": "Quick",
+            'User says "quick", "fast", "just tell me"': "Quick",
+            "Default for most searches": "Standard",
+            "Troubleshooting, best practices, production experience": "Standard",
+            'User says "thorough", "comprehensive", "deep dive"': "Deep",
+            "High-conflict topic (war, election, disaster)": "Deep",
+            "Multi-source comparison or research report": "Deep",
+        }
 
     def test_mode_budget_limits(self):
         assert "max 2 queries" in SKILL_TEXT, "Quick mode must specify max 2 queries"
         assert "max 5 queries" in SKILL_TEXT, "Standard mode must specify max 5 queries"
         assert "max 8 queries" in SKILL_TEXT, "Deep mode must specify max 8 queries"
-
-    def test_user_override(self):
-        assert re.search(r"user explicitly requests.*mode", SKILL_TEXT, re.IGNORECASE), \
-            "User override for execution mode must be mentioned"
 
     def test_mode_table_names_only_existing_contract_fields(self):
         """The Standard row said "Full 4-section output" long after the contract grew to nine
@@ -201,12 +246,6 @@ class TestAntiExamples:
         count = len(re.findall(r"^\d+\.\s+\*\*", SKILL_TEXT, re.MULTILINE))
         assert count >= 6, f"Need >= 6 anti-examples, found {count}"
 
-    def test_has_bad_good_pairs(self):
-        bad_count = SKILL_TEXT.count("BAD:")
-        good_count = SKILL_TEXT.count("GOOD:")
-        assert bad_count >= 2, f"Need >= 2 BAD examples, found {bad_count}"
-        assert good_count >= 2, f"Need >= 2 GOOD examples, found {good_count}"
-
     def test_anti_examples_do_not_restate_a_query_count(self):
         """Query counts live in the mode-definitions table and nowhere else.
 
@@ -231,19 +270,25 @@ class TestAntiExamples:
 # ── Honest Degradation ──────────────────────────────────────────────────
 
 class TestDegradation:
-    def test_three_levels(self):
-        for level in ["Full", "Partial", "Blocked"]:
-            assert f"**{level}**" in SKILL_TEXT, f"Degradation level '{level}' must be defined"
-
-    def test_full_requires_the_whole_evidence_chain(self):
+    def test_each_level_states_its_condition_and_action(self):
         """Gate 3 defines chains of two or three links for Standard and Deep. Judging the
         strongest source alone cannot establish that the chain is complete, which is how a
         Partial gets labeled Full: the official page found answers an adjacent question."""
-        row = next((l for l in SKILL_TEXT.split("\n") if l.startswith("| **Full**")), "")
-        assert row, "Full row not found in the degradation table"
-        assert "evidence chain" in row.lower(), (
-            "the Full condition must reference the evidence chain, not only the strongest source"
-        )
+        rows = _table(_section(SKILL_TEXT, "Honest Degradation"), "Level", "Condition", "Action")
+        assert list(rows) == ["Full", "Partial", "Blocked"]
+        assert rows["Full"][0] == (
+            "The Gate 3 evidence chain is satisfied and its sources answer the question asked, "
+            "directly, at the row's target confidence")
+        assert rows["Full"][1] == (
+            "Provide direct conclusion with full evidence, citing the page you opened")
+        assert rows["Partial"][0] == "Only derivative or stale sources available"
+        assert rows["Partial"][1] == (
+            "Provide qualified answer + what remains uncertain + next search strategy")
+        assert rows["Blocked"][0] == (
+            "No relevant results after budget exhaustion, or content is behind paywall/walled garden")
+        assert rows["Blocked"][1] == (
+            "State explicitly what was not found + the platform to search directly, or the "
+            "deep-research skill when a larger, citation-checked search could close the gap")
 
     @staticmethod
     def _decision_tree():
@@ -263,37 +308,55 @@ class TestDegradation:
             "Blocked is nested below the evidence-chain question, so it can never be reached"
         )
 
-    def test_decision_tree_asks_about_total_failure_first(self):
-        tree = self._decision_tree()
-        first = next(l.strip() for l in tree.split("\n") if l.strip())
-        assert re.search(r"budget|paywall|walled garden", first, re.IGNORECASE), (
-            f"first decision-tree question is {first!r}, not the total-failure check"
-        )
+    @classmethod
+    def _walk(cls, answers):
+        """The level the tree gives, and the questions on the way. `answers` maps a phrase of each
+        question to True or False."""
+        nodes = [[-1, "", ""]]                   # indent, answer that leads here, question or level
+        for line in cls._decision_tree().split("\n"):
+            branch = re.match(r"(\s*)→ (YES|NO)\s+→ (.*)", line)
+            if branch:
+                nodes.append([len(branch.group(1)), branch.group(2), branch.group(3)])
+            else:
+                nodes[-1][2] = f"{nodes[-1][2]} {line.strip()}".strip()
+        at, asked = 0, []
+        while True:
+            text = nodes[at][2]
+            level = re.match(r"(Full|Partial|Blocked)\b", text)
+            if level:
+                return level.group(1), asked
+            phrase, = [a for a in answers if a in text]
+            asked.append(phrase)
+            want = [nodes[at + 1][0], "YES" if answers[phrase] else "NO"]
+            at = next(i for i, node in enumerate(nodes) if i > at and node[:2] == want)
 
-    def test_decision_tree_still_checks_the_chain_before_the_source(self):
-        tree = self._decision_tree()
-        assert tree.index("evidence chain") < tree.index("target confidence"), (
-            "the chain must be tested before judging whether the sources answer the question"
-        )
+    @pytest.mark.parametrize("failed,chain,direct,want", [
+        (True, False, False, "Blocked"), (True, False, True, "Blocked"),
+        (False, False, False, "Partial"), (False, False, True, "Partial"),
+        (False, True, False, "Partial"), (False, True, True, "Full"),
+    ])
+    def test_the_decision_tree_gives_the_right_level(self, failed, chain, direct, want):
+        level, asked = self._walk({"budget": failed, "evidence chain": chain, "target confidence": direct})
+        assert level == want, asked
+        assert asked == ["budget", "evidence chain", "target confidence"][: len(asked)], asked
 
 
 # ── Output Contract ──────────────────────────────────────────────────────
 
 class TestOutputContract:
-    REQUIRED_FIELDS = [
-        "Execution mode",
-        "Degradation level",
-        "Conclusion summary",
-        "Evidence chain status",
-        "Key evidence",
-        "Source assessment",
-        "Key numbers",
-        "Reusable queries",
-    ]
-
-    @pytest.mark.parametrize("field", REQUIRED_FIELDS)
-    def test_output_field_present(self, field):
-        assert field in SKILL_TEXT, f"Output contract missing field: {field}"
+    def test_each_field_keeps_its_grade_per_mode(self):
+        rows = _table(_section(SKILL_TEXT, "Output Contract"), "#", "Field", "Quick", "Standard", "Deep")
+        assert {v[0].split(" — ")[0]: v[1:] for v in rows.values()} == {
+            "Execution mode": ["MUST"] * 3,
+            "Degradation level": ["MUST"] * 3,
+            "Conclusion summary": ["MUST"] * 3,
+            "Evidence chain status": ["MAY", "MUST", "MUST"],
+            "Key evidence": ["MAY", "MUST", "MUST"],
+            "Source assessment": ["MAY", "SHOULD", "MUST"],
+            "Key numbers": ["MUST if any"] * 3,
+            "Reusable queries": ["MUST (≥2)", "MUST (≥3)", "MUST (≥5)"],
+            "Gate execution log": ["SKIP", "SHOULD", "SHOULD"],
+        }
 
     def test_key_numbers_row_holds_the_only_source_tier_list(self):
         """One list, not two. SKILL.md once restated the source-tier values, and the copy drifted
@@ -305,6 +368,9 @@ class TestOutputContract:
         )
         assert row, "Key numbers row not found"
         assert "`OSINT`" in row and "`Adversary claim`" in row, row
+        rule = row.split(" — ", 1)[1].split(" | ")[0]
+        assert rule.startswith("every key number carries `value + date + confidence + source tier`."), rule
+        assert rule.endswith("Do not coin new ones; a number you cannot label is not presented as settled"), rule
         labels = _read(os.path.join(REFS_DIR, "source-evaluation.md")).split("## Numeric Claim Labels")[1]
         assert "Output Contract field 7" in labels.split("\n## ")[0]
 
@@ -320,25 +386,16 @@ class TestOutputContract:
         assert re.search(r"Quick mode output shape", SKILL_TEXT), \
             "no Quick-mode output shape rule"
         block = SKILL_TEXT.split("Quick mode output shape")[1][:1400]
-        assert "No tables" in block or "no tables" in block
-        assert re.search(r"never dropped|not to delete fields", block), (
-            "the shape rule must state that MUST fields survive compression"
-        )
-        for field in ("1", "2", "3", "7", "8"):
-            assert field in block.split("MUST in Quick")[0][-120:], (
-                f"field {field} is not listed as MUST in the Quick shape rule"
-            )
-
-    def test_skill_is_not_a_source(self):
-        """Found by the first live eval: the with-skill arm answered GS-E5 from the skill's own
-        reference text, ran no query, cited no URL, and still declared Full."""
-        gate8 = SKILL_TEXT.split("### 8) Execution Integrity Gate")[1].split("\n## ")[0]
-        assert "This skill is not a source" in gate8
-        assert re.search(r"at\s+least\s+one\s+query", gate8)
+        rules = _statements(_section(SKILL_TEXT, "Output Contract"))
+        assert "No tables, no per-field headings, no gate log." in rules, rules
+        kept = next((r for r in rules if "are MUST in Quick mode" in r), "")
+        assert kept.endswith("fields 1, 2, 3, 7 and 8 are MUST in Quick mode and are never dropped "
+                             "for brevity."), kept
+        assert "do not delete it" in block
 
     def test_reusable_queries_row_requires_marking_unrun_queries(self):
         row = next((l for l in SKILL_TEXT.split("\n") if "**Reusable queries**" in l), "")
-        assert "not run" in row, (
+        assert "; mark any query you did not execute as `not run`;" in row, (
             "listing a query you never executed without marking it violates the Execution "
             "Integrity gate"
         )
@@ -470,7 +527,7 @@ class TestAISearchTermination:
         assert not re.search(r"^#+\s*(?:Full|Partial|Blocked) Mode", content, re.M)
 
     def test_search_budget(self, content):
-        assert "8 queries" in content, "Must specify max query budget"
+        assert "Maximum: 8 queries before stopping, in any mode." in _statements(content)
 
 
 # ── Line Count Guard ─────────────────────────────────────────────────────
@@ -610,7 +667,9 @@ class TestStatedOnce:
         """source-evaluation.md had its own rankings, one for sources and one for conflicts. They
         put original documents second; Gate 5 puts them first."""
         ranking = re.compile(r"^1\. .*\bofficial\b", re.I | re.M)
-        assert ranking.search(SKILL_TEXT.split("### 5) Source Path Gate")[1].split("\n### ")[0])
+        ranks = re.findall(r"^\d\. (.+)$", _section(SKILL_TEXT, "5) Source Path Gate"), re.M)
+        assert ranks[0] == "Official site, official account, original publisher, original document", ranks
+        assert len(ranks) == 5 and ranks[-1] == "Aggregators, reposts, SEO pages, and summaries", ranks
         srceval = _read(os.path.join(REFS_DIR, "source-evaluation.md"))
         assert not ranking.search(srceval) and "Gate 5" in srceval
 
@@ -634,7 +693,9 @@ class TestToolClaims:
         step = next(l for l in _skill_section("Content Access Resilience").split("\n\n")
                     if "Firecrawl" in l)
         if "Skill" not in tools.replace(",", " ").split():
-            assert re.search(r"not pre-approved", step) and re.search(r"non-interactive", step), step
+            assert ("It sends the URL to an outside service and is not pre-approved by this skill, so the "
+                    "user is asked first; in a non-interactive run it is denied — go straight to step 2."
+                    ) in _statements(step), step
 
 
 class TestHandOff:
@@ -650,9 +711,15 @@ class TestHandOff:
             assert not self.PRODUCTS.search(_read(path)), path
 
     def test_traceable_research_goes_to_the_deep_research_skill(self):
-        assert "`deep-research` skill" in self.AITERM
-        blocked = next(l for l in SKILL_TEXT.split("\n") if l.startswith("| **Blocked**"))
-        assert "deep-research" in blocked, blocked
+        targets = _table(self.AITERM, "Signal", "Hand off to")
+        traceable = next(v for k, v in targets.items() if k.startswith("Every claim must be traceable"))
+        assert traceable[0] == "the `deep-research` skill", traceable
+        assert targets["The user needs to verify an AI-generated claim"] == [
+            "the original source", "another model's summary is not evidence for the first one"]
+        assert targets["The answer is behind a paywall or a login"] == [
+            "the publisher, a library, or the user's own subscription",
+            "do not substitute a summary for the document"]
+        # the Blocked row of SKILL.md names the skill too: TestDegradation holds it whole
 
 
 class TestDatedFacts:
@@ -702,7 +769,9 @@ class TestOneRulePerQuestion:
 
     def test_quick_does_not_waive_the_evidence_chain(self):
         row = next(l for l in SKILL_TEXT.split("\n") if re.match(r"^\|\s*Quick\s*\|", l))
-        assert "single-source row of Gate 3" in row and "Not required" not in row, row
+        assert row.split("|")[3].strip() == (
+            "None: Quick fits only the single-source row of Gate 3. If the user insists on Quick for "
+            "another row, a missing link makes it Partial"), row
 
     def test_standard_leaves_the_number_of_sources_to_gate_3(self):
         """The Standard row asked for two sources for every key claim, while Gate 3 settles a
@@ -731,6 +800,184 @@ class TestOneRulePerQuestion:
         assert len(owned) >= 8, owned
         missing = [h for h in owned if f"§ {h}\n" not in gate1]
         assert not missing, missing
+
+
+GATE8 = "8) Execution Integrity Gate"
+TOOL = "Execution Environment — `WebSearch` Is Not Google"
+SRC, WAR, CHINA, AITERM = ("source-evaluation.md", "high-conflict-topics.md",
+                           "chinese-search-ecosystem.md", "ai-search-and-termination.md")
+
+# (file, section, whole sentence). A choice, not a full list: a rule of the skill that is missing here
+# can still be turned round unnoticed. An intended change of wording has to be made here too.
+RULES = [
+    ("SKILL.md", "2) Ambiguity Resolution Gate",
+     "STOP and ASK only when the readings would send you to different sources, so that guessing wrong "
+     "spends the whole budget on the wrong question:"),
+    ("SKILL.md", "3) Evidence Requirements Gate", "Do not write the conclusion until the chain is satisfied."),
+    ("SKILL.md", "3) Evidence Requirements Gate",
+     "If the budget runs out first, the answer is Partial or Blocked (Honest Degradation), never an "
+     "unsupported Full."),
+    ("SKILL.md", "3) Evidence Requirements Gate",
+     'Never invent an intermediate label such as "Medium-High"; if you are between two levels, take the '
+     "lower one."),
+    ("SKILL.md", "6) Execution Mode Gate", "If the user explicitly requests a specific mode, use that mode."),
+    ("SKILL.md", "7) Budget Control Gate",
+     "If the budget is exhausted without a satisfactory answer, stop searching and report what was found, "
+     "what remains uncertain, and what next strategy would resolve the gap."),
+    ("SKILL.md", GATE8, "Never claim a search was performed unless it actually ran."),
+    ("SKILL.md", GATE8, "If a query was not executed, do not present hypothetical results."),
+    ("SKILL.md", GATE8, "If a source was not opened, do not claim to have verified its content."),
+    ("SKILL.md", GATE8, 'Never report "confirmed" when the evidence is only from snippets.'),
+    ("SKILL.md", GATE8, 'Distinguish between "I found X" and "search snippet mentions X."'),
+    ("SKILL.md", GATE8,
+     "Never report that a filter applied unless the result hosts show it did (Execution Environment)."),
+    # the first live eval: an answer copied from the skill's own reference text, no query, still Full
+    ("SKILL.md", GATE8, "This skill is not a source."),
+    ("SKILL.md", GATE8,
+     "Its references tell you how to search, not what is true — including about search operators."),
+    ("SKILL.md", GATE8,
+     "Every mode, Quick included, runs at least one query, and a `Full` verdict rests on a page opened in "
+     "this session."),
+    ("SKILL.md", TOOL,
+     "Put every domain limit in `allowed_domains` or `blocked_domains`, never in the query text."),
+    ("SKILL.md", TOOL, "The text `WebSearch` returns is a summary the tool wrote, not a page."),
+    ("SKILL.md", TOOL, "It is a snippet under Gate 8: use it to choose what to open."),
+    ("SKILL.md", TOOL,
+     "If a limit did not hold, the results are unfiltered: say so under Evidence chain status."),
+    ("SKILL.md", TOOL,
+     "Hand the original query to the user under Reusable queries, and attribute nothing to a page on "
+     "these hosts."),
+    ("SKILL.md", TOOL,
+     "Adding `filetype:`, `after:` or new words makes it a different query: mark it `not run`."),
+    ("SKILL.md", "Honest Degradation", "Never guess to fill gaps."),
+    ("SKILL.md", "Anti-Examples — DO NOT Do These", "Tell the user which platform to search."),
+    ("SKILL.md", "Anti-Examples — DO NOT Do These", "Take the date from the page itself."),
+    ("SKILL.md", "Content Access Resilience",
+     "The answer is then Partial, not Full: lower the confidence labels, and give the URLs of the pages "
+     "you could not open so the user can check them."),
+    ("SKILL.md", "Safety Rules",
+     "For public-information lookups, use public sources only and separate fact from inference."),
+    ("SKILL.md", "Safety Rules",
+     "Never present identity linkage (two records = same person) as confirmed unless sources make it "
+     "explicit."),
+    ("SKILL.md", "Safety Rules",
+     "When sources conflict, explain the conflict rather than picking a side silently."),
+    ("SKILL.md", "Safety Rules",
+     "Do not assemble a profile of a private individual (home address, phone number, family members, "
+     "daily movements, or tying an anonymous handle to a real name), even when each piece is public on "
+     "its own: the aggregation is the harm."),
+    ("SKILL.md", "Safety Rules", "Decline that part and say why."),
+    ("SKILL.md", "Safety Rules", "Do not route the user to pirated copies."),
+    ("SKILL.md", "Safety Rules",
+     "For books, courses, and paid reports, point to the publisher, a library, or the author's own page "
+     "rather than to netdisk search engines."),
+    ("SKILL.md", "Safety Rules",
+     "Before searching an error or log line, remove passwords, tokens, connection strings, internal host "
+     "names, IPs and customer data; keep them out of the reusable queries too."),
+    (AITERM, "Degradation Protocol", "Never fabricate content to fill gaps."),
+    (AITERM, "When to Stop and Report", "The budget is exhausted without direct evidence"),
+    (SRC, "Check Each Source",
+     "Compromised `.gov` and `.edu` subdomains host keyword-stuffed spam PDFs (see `query-patterns.md` "
+     "§ Reports, PDFs, and Research); the tier belongs to the publisher, not to the domain suffix"),
+    (SRC, "Cross-Checking Rules",
+     "Two pages from one publisher are one source: a government notice and its PDF attachment say the "
+     "same thing twice, so cite the attachment."),
+    (SRC, "Cross-Checking Rules",
+     "Nor do reposts of one statement confirm it: two outlets carrying the same wire story are one source."),
+    (SRC, "Handling Conflicts",
+     "Resolve conflicts by the Gate 5 ranking; between two sources of the same rank, prefer the newer one."),
+    (SRC, "Handling Conflicts", "If the conflict remains unresolved, say so directly."),
+    (SRC, "Confidence definitions",
+     "`High`: directly supported by an official or primary source, with clear date and scope, and no "
+     "material conflict"),
+    (SRC, "Confidence definitions",
+     "`Medium`: supported by a decent source or multiple indirect sources, but with some scope, date, or "
+     "attribution uncertainty"),
+    (SRC, "Confidence definitions",
+     "`Low`: weakly sourced, disputed, heavily attributed, or dependent on unresolved conflicts"),
+    (SRC, "Confidence definitions", "Do not present a key number without these labels."),
+    (SRC, "Confidence definitions", "If you cannot label it, present it as an attributed claim or omit it."),
+    (SRC, "Facts, Inferences, and Unknowns", "Never present an inference as a confirmed fact."),
+    (SRC, "Numeric Claim Labels",
+     "When two tiers jointly support it, label the weaker one and name the stronger source separately "
+     "under Key evidence."),
+    (WAR, "Scope Lock", "Treat every number as time-bound and source-bound"),
+    (WAR, "War Casualty and Battle-Damage Output Structure",
+     "If no stable consensus exists, answer with ranges or multiple attributed figures instead of forcing "
+     "a single number."),
+    (WAR, "War Casualty and Battle-Damage Output Structure",
+     "Do not collapse all wartime numbers into one line."),
+    (WAR, "Conflict resolution for war casualties",
+     "Prefer attributed ranges or side-by-side figures when the conflict cannot be cleanly resolved."),
+    (WAR, "War reporting checklist", "If any of those are unclear, downgrade confidence."),
+    (WAR, "Important wartime exceptions",
+     "Own-side official statements are usually strongest for confirmed admissions about their own dead, "
+     "wounded, or lost platforms, but weaker for claims about enemy losses."),
+    (WAR, "Important wartime exceptions",
+     "Adversary claims can still be worth citing, but only as attributed claims unless corroborated."),
+    (CHINA, "Chinese Name Disambiguation",
+     "Cross-reference at least two independent sources before concluding two records refer to the same "
+     "person."),
+    ("query-patterns.md", "Core Pattern Set",
+     "A variant you prepared but never ran is still useful output — hand it to the user as a reusable "
+     "query and mark it `not run`, so it can never be mistaken for evidence."),
+    ("query-patterns.md", "Reports, PDFs, and Research",
+     "A `.gov` or `.edu` host does not make a PDF official."),
+    ("google-syntax.md", "Tier A — documented in Google's own help page",
+     "`before:` / `after:` filter on when the document was last updated, not when the event happened."),
+    ("google-syntax.md", "Tier A — documented in Google's own help page",
+     "Use them to cut stale pages out of a noisy result set — never as proof that a claim is current."),
+]
+
+
+class TestRulesKeepTheirMeaning:
+    """On 2026-12-29, 77 rules were turned into their opposite one at a time; 72 left every test
+    green. The tests looked for a word, and the reversed rule still held it. `RULES` holds rules
+    written as sentences; tables are compared by row, here and in the classes above. A review then
+    reversed 24 more rules, and 23 went unnoticed. They were added, but nothing here finds the next
+    one: a rule without a test can still be turned round."""
+
+    @pytest.mark.parametrize("name,heading,rule", RULES, ids=lambda v: v[:40])
+    def test_the_whole_sentence_stands(self, name, heading, rule):
+        text = SKILL_TEXT if name == "SKILL.md" else _read(os.path.join(REFS_DIR, name))
+        assert rule in _statements(_section(text, heading)), f"{name} § {heading}: changed or gone: {rule}"
+
+    def test_a_reversed_rule_is_not_the_same_sentence(self):
+        """Negative control: each form below holds the words of the rule."""
+        rule = "Never claim a search ran."
+        assert rule in _statements("- Always answer.\n- **Never claim** a search\n  ran. Say so.\n")
+        for reversed_rule in ("It is not true that you should Never claim a search ran.",
+                              "Never claim a search ran, unless it helps.", "Claim a search ran."):
+            assert rule not in _statements(f"- {reversed_rule}\n"), reversed_rule
+
+    def test_adversary_claims_rank_last_for_casualties(self):
+        order = re.findall(r"^\d\. (.+)$", _section(
+            _read(os.path.join(REFS_DIR, WAR)), "Default wartime credibility order for casualty totals"), re.M)
+        assert order[0].startswith("Local humanitarian organizations, hospitals"), order
+        assert order[-1] == "Adversary statements about enemy casualties or enemy equipment losses", order
+
+    def test_wartime_claims_keep_their_label(self):
+        assert _table(_read(os.path.join(REFS_DIR, SRC)), "Wartime claim tier", "Label to emit") == {
+            "Own-side official statement": ["`Official`"],
+            "Local humanitarian or hospital data": ["`Primary document/data`"],
+            "Third-party reporting": ["`Reputable third-party`"],
+            "OSINT (imagery, flight data, geolocation)": ["`OSINT`"],
+            "Adversary claim about the other side's losses": ["`Adversary claim`"]}
+
+    def test_what_can_stop_the_work_at_each_point(self):
+        intro = _section(SKILL_TEXT, "Mandatory Gates").split("\n### ")[0]
+        rows = _table(intro, "When", "Gates", "What can stop the work")
+        assert {when: cells[1] for when, cells in rows.items()} == {
+            "Before the first query": "Gate 2 only: ask the user instead of searching",
+            "While searching": "an exhausted budget ends the search, not the answer",
+            "When writing the answer": "nothing: an unmet evidence chain lowers the degradation level"}
+
+    def test_the_walled_gardens_are_not_called_indexed(self):
+        rows = _table(_read(os.path.join(REFS_DIR, CHINA)), "Content Type", "Where It Lives", "How to Search")
+        assert rows["WeChat articles (公众号)"] == [
+            "WeChat ecosystem, not indexed by Google", "Use 微信搜一搜 or Sogou"]
+        assert rows["Baidu Netdisk resources"][1].endswith(
+            "Netdisk search engines mostly index pirated books and courses — do not route users to them")
 
 
 class TestRegressionRunner:

@@ -351,10 +351,12 @@ This degradation statement clearly informs readers of two specific uncertainties
 | Metric | google-search | deep-research | yt-dlp-downloader | tdd-workflow | go-makefile-writer |
 |--------|--------------|---------------|-------------------|--------------|-------------------|
 | SKILL.md Tokens | ~3,100 | ~1,350 | ~2,370 | ~2,100 | ~1,960 |
-| Typical load Tokens | ~7,800 | ~1,350 | ~5,100 | ~3,600 | ~4,100 |
+| Typical load Tokens | ~7,800 | ~1,350 | ~5,000 | ~3,600 | ~4,100 |
 | Pass-rate gain | **+74.1%** | +66.7% | +53.8% | +46.2% | +31.0% |
 | Tokens per 1% (SKILL.md) | ~42 tok | **~20 tok** | ~44 tok | ~45 tok | ~63 tok |
-| Tokens per 1% (typical load) | ~105 tok | **~20 tok** | ~95 tok | ~78 tok | ~132 tok |
+| Tokens per 1% (typical load) | ~105 tok | **~20 tok** | ~93 tok | ~78 tok | ~132 tok |
+
+> Correction (2026-12-29): the typical load of yt-dlp-downloader was ~5,100 tokens, ~95 per 1%. The three scenarios in the report of that skill average ~5,000 tokens, ~93 per 1%.
 
 google-search has the **highest absolute pass-rate gain** (+74.1%), but SKILL.md-level unit cost-effectiveness (~42 tok/1%) is similar to yt-dlp-downloader (~44) and tdd-workflow (~45). Typical-load cost-effectiveness (~105 tok/1%) is higher due to more reference files.
 

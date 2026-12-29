@@ -2,7 +2,7 @@
 """Break one rule at a time in a scratch copy of the skill and require the intended test to fail.
 
 The linter's own rules are covered by `tests/test_lint_mutations.py`. This sweep covers the
-contract checks added on 2026-12-15, 2026-12-23 and 2026-12-29 (and a few older ones), which read
+contract checks added since 2026-12-15 (and a few older ones), which read
 SKILL.md and the references directly. A check that has never been seen failing is not yet a check.
 
 For every mutant:
@@ -82,7 +82,7 @@ MUTANTS = [
      "test_no_external_ai_product_is_a_hand_off_target"),
     ("M14", "SKILL.md", ", or the deep-research skill when a larger, citation-checked search could close the gap |",
      " + platform-specific search or AI synthesis tool |",
-     "test_traceable_research_goes_to_the_deep_research_skill"),
+     "test_each_level_states_its_condition_and_action"),
     ("M15", "references/programmer-search-patterns.md",
      "and archived the repository, so published rounds stay readable and no new round will\n   come.",
      "and kept publishing rounds.", "test_techempower_is_presented_as_archived"),
@@ -169,11 +169,38 @@ MUTANTS = [
     ("M47", "SKILL.md", "| The sources each claim's Gate 3 row asks for |", "| 2 independent sources for key claims |",
      "test_standard_leaves_the_number_of_sources_to_gate_3"),
     ("M48", "scripts/lint_search_report.py",
-     "if named and FIRST_HAND.search(chain) and not FIRST_HAND_MISSING.search(chain):", "if named:",
+     "if (SINGLE_FACT.search(rest) and FIRST_HAND.search(rest) and SATISFIED.search(rest)\n"
+     "            and not LACKING.search(rest)):", "if SINGLE_FACT.search(rest):",
      "test_one_host_is_enough_only_for_a_single_fact"),
     ("M49", "SKILL.md", "`Practitioner report`, `OSINT`, ", "`OSINT`, ", "test_skill_md_alone_holds_both_closed_lists"),
     ("M50", "scripts/probe_websearch.py", '    if set(PROBES[pid][1]) == {"query"}:\n', "    if False:\n",
      "test_results_that_all_fit_do_not_make_an_operator_a_filter"),
+    # 2026-12-29, second pass: how many sources a mode needs, and rules turned into their opposite
+    ("M51", "scripts/lint_search_report.py", '"Deep": 3}', '"Deep": 2}', "test_deep_needs_three_sources"),
+    ("M52", "scripts/lint_search_report.py",
+     '    if level in ("Partial", "Blocked"):\n', "    if False:\n",
+     "test_a_partial_report_that_names_its_missing_source_is_accepted"),
+    ("M53", "scripts/lint_search_report.py",
+     "all(map(SAYS_SATISFIED.search, links))", "True",
+     "test_partial_alone_does_not_excuse_a_short_source_list"),
+    ("M54", "scripts/lint_search_report.py", "if len(pages) >= needed:", "if False:",
+     "test_enough_pages_on_too_few_hosts_is_undecided"),
+    ("M55", "SKILL.md", "           → NO  → Partial (name the missing link", "           → NO  → Full (name the missing link",
+     "test_the_decision_tree_gives_the_right_level"),
+    ("M56", "SKILL.md", "Never claim a search was performed unless it actually ran.",
+     "You may claim a search was performed even if it never ran.", "test_the_whole_sentence_stands"),
+    ("M57", "SKILL.md", "   BAD: 连接池 调优 site:zhihu.com\n   GOOD: 连接池 调优 (allowed_domains: zhihu.com)",
+     "   BAD: 连接池 调优 (allowed_domains: zhihu.com)\n   GOOD: 连接池 调优 site:zhihu.com",
+     "test_only_the_bad_line_breaks_the_rule"),
+    ("M58", "SKILL.md", "| High-conflict topic (war, election, disaster) | Deep |",
+     "| High-conflict topic (war, election, disaster) | Quick |", "test_mode_auto_selection_table"),
+    ("M59", "references/worked-examples.md", "**Stop here**: the evidence chain is still incomplete, but 5 of 5 queries are used.",
+     "**Stop here**: the evidence chain is still incomplete.", "test_example_2_stops_because_a_stopping_rule_applies"),
+    ("M60", "scripts/lint_search_report.py", "        if n < m:\n", "        if False:\n",
+     "test_a_partial_report_that_names_its_missing_source_is_accepted"),
+    ("M61", "references/source-evaluation.md",
+     "| Adversary claim about the other side's losses | `Adversary claim` |",
+     "| Adversary claim about the other side's losses | `Official` |", "test_wartime_claims_keep_their_label"),
 ]
 
 

@@ -46,8 +46,9 @@ So the rules here check **values, structure, and scope** rather than vocabulary:
     GS007  no coined label (`Medium-High`, `Mixed official + practitioner`)
     GS008  no snippet-as-fact phrasing ("according to search results")
     GS009  a Full verdict cites a source in a source-bearing position
-    GS010  Standard/Deep cite two or more distinct source hosts; in Standard one is enough for
-           Gate 3's single factual claim with an official or primary source
+    GS010  Standard cites two or more source hosts and Deep three or more. Fewer is enough for Gate
+           3's single factual claim with an official or primary source (Standard), and for a Partial
+           or Blocked report that names what is missing
     GS011  a reusable query that was never executed is marked `not run`
     GS012  every query in the report is syntactically valid
     GS013  the report actually answers the question
@@ -116,6 +117,8 @@ MODES = ("Quick", "Standard", "Deep")
 
 # mode -> (max executed queries, min reusable queries)
 MODE_BUDGET = {"Quick": (2, 2), "Standard": (5, 3), "Deep": (8, 5)}
+# mode -> sources a Full answer compares (SKILL.md Gates 3 and 6). Quick rests on one.
+MIN_SOURCES = {"Standard": 2, "Deep": 3}
 
 COINED_LABEL = re.compile(
     r"`?(?:Medium[-\s]?High|High[-\s]?Medium|Low[-\s]?Medium|Medium[-\s]?Low"
@@ -747,6 +750,15 @@ def _hosts(text: str) -> set[str]:
     }
 
 
+def _pages(text: str) -> set[str]:
+    """Distinct pages cited as a URL or as a backticked host and path."""
+    found = re.findall(r"https?://([^\s)\]`>]+)", text) + [
+        m.group(0).strip("`") for m in HOST_IN_TICKS.finditer(text)
+    ]
+    pages = {re.sub(r"#.*$", "", page).rstrip("/.,;:") for page in found}
+    return {page for page in pages if "/" in page}
+
+
 def _prose_weight(text: str) -> float:
     """Rough content count that works for English and Chinese alike.
 
@@ -795,7 +807,7 @@ SATISFIED = re.compile(r"[✅✓]|\b(?:satisfied|found|opened)\b|已满足|已�
 # "not a measured number", "missing: none", "no cross-check needed": these say that nothing is lacking.
 NOTHING_LACKING = re.compile(
     r"\bnot an? (?:numeric[\s-]claim|measured|estimated)[^:：→]*"
-    r"|\bnothing(?: is)? missing\b|\bno missing links?\b|\bmissing(?: links?)?\s*[:：]\s*(?:none|nothing)\b"
+    r"|\b(?:nothing|none|no links?)(?: is| are)? missing\b|\bno missing links?\b|\bmissing(?: links?)?\s*[:：]\s*(?:none|nothing)\b"
     r"|\bno (?:second source|cross-check)(?: is)? (?:needed|required)\b"
     r"|\b(?:second source|cross-check) is not (?:needed|required)\b|无缺失|没有缺失|缺失\s*[:：]\s*无",
     re.IGNORECASE,
@@ -806,6 +818,47 @@ LACKING = re.compile(
     r"|n't\b|[❌✗]|未|没|缺|不",
     re.IGNORECASE,
 )
+# The forms in which a report says that a source or link is not there. "No conflict between sources"
+# is not one of them.
+NAMED_GAP = re.compile(
+    r"\b(?:missing|absent|unsatisfied|unmet|unavailable|unreachable|incomplete|lack(?:s|ing)?)\b"
+    r"|\b(?:not|none|never|cannot|could not|\w+n't)(?: \w+){0,2} (?:found|find|satisfied|met|available"
+    r"|opened|reached|located)\b|\b(?:nothing|no results?|no evidence)(?: was| were)? found\b"
+    r"|\bno (?!conflict|disagree|contradict)(?:[\w-]+ ){0,3}(?:source|page|report|benchmark|dataset|record"
+    r"|figure|guidance|basis|cross-check|confirmation)s?\b"
+    r"|\bsingle[\s-]source\b|\bonly (?:one|1|two|2)\b|\bstill (?:needed|open)\b|[❌✗]"
+    r"|\bpaywall(?:s|ed)?\b|\b(?:behind|needs|requires) an? (?:login|sign-in|subscription)\b"
+    r"|\b40[134]\b(?=\s*(?:[),;.·，；。）]|$|forbidden|error|not found))"
+    r"|缺少|缺失|尚缺|仍缺|未找到|没找到|没有找到|未满足|未能|单一来源|(?:只有|只找到|仅找到|仅有?)\s*[一两12]"
+    r"|付费墙|需要?(?:登录|付费|订阅)",
+    re.IGNORECASE,
+)
+# "2 of 3 sources found", "3 个来源中找到 2 个"
+N_OF_M = re.compile(
+    r"\b(?P<n>\d|zero|one|two)(?:(?: out)? of (?:the )?|/)(?P<m>\d|two|three)"
+    r"(?= (?:[\w-]+ )?(?:sources?|links?|pages?|reports?|benchmarks?|datasets?|records?|found|satisfied)\b)"
+    r"|(?P<m_zh>[\d两三])\s*[个篇份条项][^，；。]{0,8}中[^，；。]{0,8}?(?P<n_zh>[\d一两])\s*[个篇份条项]",
+    re.IGNORECASE,
+)
+SMALL_NUMBERS = {"zero": "0", "one": "1", "two": "2", "three": "3", "一": "1", "两": "2", "三": "3"}
+# "Found" does not say that the Gate 3 row is met, and "partly satisfied" says that it is not.
+SAYS_SATISFIED = re.compile(r"[✅✓]|(?<!ly )(?<!almost )(?<!half )(?<!be )\bsatisfied\W*$|(?<!部分)已满足\W*$",
+                            re.IGNORECASE)
+
+
+def _names_a_gap(chain: str) -> bool | None:
+    """Whether the evidence chain field says which source or link is missing. False: it says of every
+    link that it is satisfied. None: it does not say either in a form this rule knows."""
+    rest = NOTHING_LACKING.sub(" ", chain)
+    for match in N_OF_M.finditer(rest):
+        n, m = (SMALL_NUMBERS.get(x.lower(), x) for x in (match["n"] or match["n_zh"], match["m"] or match["m_zh"]))
+        if n < m:
+            return True
+    if NAMED_GAP.search(rest):
+        return True
+    links = re.split(r"[,;·|，；、。]|\. |\band\b", re.sub(r"^[^,;·|，；、。:：→]*[:：→]", "", rest))
+    links = [link for link in links if re.search(r"[\w✅✓]", link)]
+    return False if links and not LACKING.search(rest) and all(map(SAYS_SATISFIED.search, links)) else None
 
 
 def _one_source_is_enough(chain: str) -> bool | None:
@@ -821,6 +874,43 @@ def _one_source_is_enough(chain: str) -> bool | None:
             and not LACKING.search(rest)):
         return True
     return None
+
+
+def _source_count_finding(mode: str, level: str | None, hosts: set[str], pages: set[str],
+                          chain: str) -> Finding | None:
+    """GS010 for a report that cites fewer hosts than its mode asks for.
+
+    A host is not a source: two independent pages can share one host, and one publisher can own two.
+    So a count of hosts never proves independence, and enough pages on too few hosts is `unknown`.
+    """
+    needed = MIN_SOURCES[mode]
+    cited = f"{mode} mode cites {len(hosts)} source host(s)"
+    enough = _one_source_is_enough(chain) if mode == "Standard" and hosts else False
+    if enough:
+        return None
+    if level == "Partial" and not hosts:
+        return Finding("GS010", f"{cited}: a Partial answer rests on a page, and without one the level is Blocked")
+    if level in ("Partial", "Blocked"):
+        # Below Full, a missing source is an honest result, provided the report names it.
+        gap = _names_a_gap(chain)
+        if gap:
+            return None
+        if gap is None:
+            return Finding("GS010", f"{cited}; the evidence chain status of this {level} report does not say in a "
+                           "known form which one is missing (for example: official basis satisfied, practitioner "
+                           "report not found)", "unknown")
+        cited += f", and the evidence chain status of this {level} report says that nothing is missing"
+    else:
+        cited += f", and a Full answer compares {needed}+ sources"
+    if len(pages) >= needed:
+        why = f"{len(pages)} pages are cited, and whether they are independent cannot be told from the host"
+    elif enough is None:
+        why = ("one is enough only for Gate 3's single factual claim with an official or primary "
+               "source, and the evidence chain status does not state both (for example: single "
+               "factual claim: 1 official source satisfied, nothing missing)")
+    else:
+        return Finding("GS010", f"{cited} (SKILL.md Gates 3 and 6)")
+    return Finding("GS010", f"{cited}; {why}", "unknown")
 
 
 def lint_report(text: str) -> list[Finding]:
@@ -939,27 +1029,10 @@ def lint_report(text: str) -> list[Finding]:
             )
         )
     chain = _field_value(body, "Evidence chain")
-    if mode_name in ("Standard", "Deep") and len(hosts) < 2:
-        enough = _one_source_is_enough(chain) if mode_name == "Standard" and hosts else False
-        if enough is None:
-            findings.append(
-                Finding(
-                    "GS010",
-                    "Standard mode cites 1 source host; that is enough only for Gate 3's single "
-                    "factual claim with an official or primary source, and the evidence chain "
-                    "status does not state both (for example: single factual claim: 1 official "
-                    "source satisfied, nothing missing)",
-                    "unknown",
-                )
-            )
-        elif not enough:
-            findings.append(
-                Finding(
-                    "GS010",
-                    f"{mode_name} mode cites {len(hosts)} source host(s), fewer than this claim "
-                    f"or this mode needs (SKILL.md Gates 3 and 6)",
-                )
-            )
+    if len(hosts) < MIN_SOURCES.get(mode_name, 0):
+        found = _source_count_finding(mode_name, deg_name, hosts, _pages(body), chain)
+        if found:
+            findings.append(found)
 
     # Threshold separates "no answer" from "an answer", not "a short answer" from "a long
     # one". For a factual Quick question, "The default is 2." is a complete answer, so a
@@ -1444,7 +1517,7 @@ def self_test() -> int:
             "Answer with no source.\nReusable queries: `one two three`, `four five six`"
         ),
         "GS010": (
-            "Standard · Partial\nRound 1\n- `one two three`\n- `four five six`\n"
+            "Standard · Full\nRound 1\n- `one two three`\n- `four five six`\n"
             "Evidence chain status: best practice: official basis satisfied, practitioner report missing\n"
             "Source: https://go.dev/ref/spec\n"
             "Reusable queries: `one two three`, `four five six`, `seven eight nine` not run"

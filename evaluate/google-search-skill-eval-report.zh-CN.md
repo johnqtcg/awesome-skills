@@ -332,10 +332,12 @@ Eval 3 的 With-skill 输出最能展现此机制：
 | 指标 | google-search | deep-research | yt-dlp-downloader | tdd-workflow | go-makefile-writer |
 |------|--------------|---------------|-------------------|-------------|-------------------|
 | SKILL.md Token | ~3,100 | ~1,350 | ~2,370 | ~2,100 | ~1,960 |
-| 典型加载 Token | ~7,800 | ~1,350 | ~5,100 | ~3,600 | ~4,100 |
+| 典型加载 Token | ~7,800 | ~1,350 | ~5,000 | ~3,600 | ~4,100 |
 | 通过率提升 | **+74.1%** | +66.7% | +53.8% | +46.2% | +31.0% |
 | 每 1% 的 Token（SKILL.md） | ~42 tok | **~20 tok** | ~44 tok | ~45 tok | ~63 tok |
-| 每 1% 的 Token（典型加载） | ~105 tok | **~20 tok** | ~95 tok | ~78 tok | ~132 tok |
+| 每 1% 的 Token（典型加载） | ~105 tok | **~20 tok** | ~93 tok | ~78 tok | ~132 tok |
+
+> 更正（2026-12-29）：yt-dlp-downloader 的典型加载原来写的是 ~5,100 tokens，每 1% 约 95。那个 skill 的报告里，三个场景平均是 ~5,000 tokens，每 1% 约 93。
 
 google-search 在**绝对通过率提升**上最高（+74.1%），但 SKILL.md 层面的单位效费比（~42 tok/1%）与 yt-dlp-downloader（~44）和 tdd-workflow（~45）相当。典型加载效费比（~105 tok/1%）因参考文件较多而偏高。
 

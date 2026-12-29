@@ -108,6 +108,18 @@ class TestWorkedExamplesSatisfyContract:
         assert "not found" in L._field_value(body, "Evidence chain status")
         assert not re.search(r"\bdoes not exist\b|\bno [\w ]+\bexists\b", body)
 
+    def test_example_2_stops_because_a_stopping_rule_applies(self):
+        """It stopped after 4 of 5 queries with the chain incomplete, which no rule in Gate 7 or in
+        "When to Stop and Report" allows, and it did not say why it stopped."""
+        body = WORKED.split("\n## Example 2", 1)[1].split("\n## ", 1)[0]
+        rounds = re.findall(r"\*\*Round \d\*\* \((\d+) quer[^\n]*\n((?:- `[^\n]*\n)+)", body)
+        run = [len(queries.splitlines()) for _, queries in rounds]
+        assert run == [int(stated) for stated, _ in rounds] == [3, 2], rounds
+        assert sum(run) == L.MODE_BUDGET["Standard"][0]
+        assert "incomplete" in L._field_value(body, "Evidence chain status")
+        stop = body.split("**Stop here**", 1)[1].split("\n\n")[0]
+        assert "5 of 5 queries" in stop and "Gate 7" in stop, stop
+
     def test_example_2_labels_the_formula_as_practitioner(self):
         body = L.section(
             WORKED,
@@ -119,6 +131,19 @@ class TestWorkedExamplesSatisfyContract:
             "the community sizing factor must be labeled Practitioner report / Low, "
             "not Official or Mixed"
         )
+
+
+class TestAntiExamplesAreTheRightWayRound:
+    """The check counted the words BAD and GOOD, so swapping the two lines of a pair passed."""
+
+    def test_only_the_bad_line_breaks_the_rule(self):
+        pairs = re.findall(r"BAD: (.+)\n\s*GOOD: (.+)", L.section(SKILL_MD, "Anti-Examples — DO NOT Do These"))
+        assert len(pairs) >= 3, pairs
+        breaks = [(bool(L.SNIPPET_AS_FACT.search(line)), bool(L.TYPED_LIMIT.search(line)))
+                  for pair in pairs for line in pair]
+        bad, good = breaks[::2], breaks[1::2]
+        assert (True, False) in bad and (False, True) in bad, pairs
+        assert set(good) == {(False, False)}, pairs
 
 
 # ── GD001 / GD002: GitHub qualifier discipline ─────────────────────────────────
@@ -757,6 +782,102 @@ class TestSourceCountFollowsGate3:
         uncited = replace_all(fact, "`pkg.go.dev/database/sql`", "the package page")
         for text in (deep, uncited):
             assert [f.severity for f in L.lint_report(text) if f.rule == "GS010"] == ["error"]
+
+    BOTH_MET = "best practice: official basis satisfied, practitioner report satisfied"
+
+    @staticmethod
+    def _gs010(level_line, chain, evidence):
+        text = (f"{level_line}\n\nThe pool limit has to come from a load test.\n\n"
+                f"Evidence chain status: {chain}\n\nKey evidence: {evidence}\n")
+        return [f.severity for f in L.lint_report(text) if f.rule == "GS010"]
+
+    def test_the_mode_minimum_is_the_one_in_gate_6(self):
+        rows = {r[0]: r[2] for r in L.table_rows(L.section(SKILL_MD, "6) Execution Mode Gate"))
+                if len(r) == 4}
+        assert rows["Deep"].startswith(f"{L.MIN_SOURCES['Deep']}+ sources"), rows["Deep"]
+        assert rows["Standard"] == "The sources each claim's Gate 3 row asks for", rows["Standard"]
+        assert "Quick" not in L.MIN_SOURCES and rows["Quick"].startswith("None"), rows["Quick"]
+
+    def test_deep_needs_three_sources(self):
+        two = "https://a.org/1 and https://b.org/1"
+        assert self._gs010("Deep · Full", "comparison: 2 benchmarks found", two) == ["error"]
+        assert self._gs010("Deep · Full", "comparison: 3 benchmarks found", two + ", https://c.org/1") == []
+
+    @pytest.mark.parametrize("level,evidence,want", [
+        # two pages can share a host and still be independent, and the text does not say
+        ("Standard · Full", "https://github.com/a/x and https://github.com/b/y", "unknown"),
+        ("Deep · Full", "https://github.com/a/x, https://github.com/b/y, https://c.org/1", "unknown"),
+        # one page cited twice is one page
+        ("Standard · Full", "https://github.com/a/x and https://github.com/a/x#usage", "error"),
+        ("Deep · Full", "https://github.com/a/x, https://github.com/a/x/, https://c.org/1", "error"),
+    ])
+    def test_enough_pages_on_too_few_hosts_is_undecided(self, level, evidence, want):
+        assert self._gs010(level, self.BOTH_MET, evidence) == [want]
+
+    @pytest.mark.parametrize("chain", [
+        "best practice: official basis satisfied, practitioner report missing",
+        "best practice: official basis ✅ · practitioner report not found in five queries",
+        "best practice: official basis satisfied; no second source found",
+        "numeric claim: primary dataset satisfied; independent cross-check: none found",
+        "best practice: official basis satisfied; practitioner report single-source",
+        "最佳实践：官方依据已满足，缺少实践者报告",
+        "数字类：一手数据已满足，未找到独立核对来源",
+        # 2026-12-29, second review: the first version of this rule called these an error
+        "technology comparison: 1 of 2 benchmarks found",
+        "technology comparison: one of the two benchmarks found",
+        "disputed topic: 2 of 3 sources found",
+        "best practice: 0 of 2 links satisfied",
+        "争议话题：3 个来源中只找到 2 个",
+        "person: 1 public record found, a second still open",
+        "best practice: official basis satisfied; practitioner page behind a paywall",
+        "best practice: official basis satisfied · practitioner report — paywalled",
+        "best practice: official basis found; practitioner report: 403",
+        "best practice: official basis satisfied; practitioner page needs a login",
+        "最佳实践：官方依据已满足；实践者文章在付费墙后",
+        "最佳实践：官方依据已满足；实践者文章需要登录",
+    ])
+    def test_a_partial_report_that_names_its_missing_source_is_accepted(self, chain):
+        one = "https://go.dev/doc/x"
+        for mode in ("Standard", "Deep"):
+            assert self._gs010(f"{mode} · Partial", chain, one) == [], mode
+            # the same gap under Full is the overclaim the rule is for
+            assert self._gs010(f"{mode} · Full", chain, one) == ["error"], mode
+
+    @pytest.mark.parametrize("chain,want", [
+        (BOTH_MET, "error"),
+        ("best practice: official basis satisfied, practitioner report satisfied, none missing", "error"),
+        ("best practice: 2 of 2 links satisfied", "error"),
+        ("最佳实践：官方依据已满足，实践者报告已满足", "error"),
+        # one link is not said to be satisfied, so the field does not say that nothing is missing
+        ("best practice: official basis satisfied; practitioner report found", "unknown"),
+        ("best practice: official basis satisfied, practitioner report partly satisfied", "unknown"),
+        ("best practice: official basis satisfied and practitioner report skimmed", "unknown"),
+        ("technology comparison: one benchmark found, the second was not", "unknown"),
+        ("best practice: both links satisfied, no conflict between sources", "unknown"),
+        ("best practice: a maintainer thread, thinner than hoped", "unknown"),
+    ])
+    def test_partial_alone_does_not_excuse_a_short_source_list(self, chain, want):
+        assert self._gs010("Standard · Partial", chain, "https://go.dev/doc/x") == [want]
+
+    def test_only_blocked_may_cite_nothing(self):
+        for chain in ("best practice: official basis missing, practitioner report missing",
+                      "best practice: nothing found", "disputed topic: 0 of 3 sources found", "最佳实践：什么都没找到"):
+            for mode in ("Standard", "Deep"):
+                assert self._gs010(f"{mode} · Blocked", chain, "none found") == [], chain
+                assert self._gs010(f"{mode} · Partial", chain, "none found") == ["error"], chain
+        assert self._gs010("Standard · Blocked", self.BOTH_MET, "none found") == ["error"]
+
+    @pytest.mark.parametrize("level,chain,evidence", [
+        ("Partial", BOTH_MET, "https://go.dev/doc/x"),
+        ("Partial", "best practice: a maintainer thread", "https://go.dev/doc/x"),
+        ("Partial", "best practice: practitioner report missing", "none found"),
+        ("Blocked", BOTH_MET, "none found"),
+    ])
+    def test_the_message_does_not_hold_a_lower_level_to_full(self, level, chain, evidence):
+        text = (f"Standard · {level}\n\nThe pool limit has to come from a load test.\n\n"
+                f"Evidence chain status: {chain}\n\nKey evidence: {evidence}\n")
+        message, = [f.message for f in L.lint_report(text) if f.rule == "GS010"]
+        assert "Full" not in message and level in message, message
 
     def test_only_the_first_row_of_gate_3_is_settled_by_one_source(self):
         rows = list(L.table_rows(L.section(SKILL_MD, "3) Evidence Requirements Gate")))[1:]

@@ -32,11 +32,13 @@ Reject or down-rank sources that:
 How many independent sources a claim needs is set by its row in SKILL.md Gate 3. Examples of two
 sources for one claim:
 
-- A company's own announcement plus a reputable media report
-- A government notice plus the underlying PDF attachment
-- A profile page plus a public publication or institutional record
+- A company's own announcement plus a media report that adds its own facts, not a rewrite of it
+- A government notice plus figures or reporting from another institution
+- A person's own profile page plus a publication or record that someone else issued
 
-Do not count multiple reposts of the same underlying statement as independent confirmation. Two outlets carrying the same wire story are one source.
+Two pages from one publisher are one source: a government notice and its PDF attachment say the same
+thing twice, so cite the attachment. Nor do reposts of one statement confirm it: two outlets carrying
+the same wire story are one source.
 
 ## Wartime and Active-Conflict Source Tiers
 
