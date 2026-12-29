@@ -1161,6 +1161,67 @@ class NumberForms(unittest.TestCase):
         self.assertEqual([], claim_support.numeric_drift("It took 41 seconds.", ["It took forty-one seconds."]))
         self.assertEqual(["60"], claim_support.numeric_drift("Grace period: 60 seconds.", ["a grace period of thirty seconds"]))
 
+    def test_a_version_form_backs_a_version_in_the_claim(self) -> None:
+        """Until 2026-12-29 "v3.0" was no number at all: an honest "Kafka 3.0"
+        lost High, and a claim that wrote "v3.1" for 3.0 kept it."""
+        def drift(claim: str, excerpt: str) -> list:
+            return claim_support.numeric_drift(claim, [excerpt])
+
+        for excerpt in ("Changed in v3.0.", "Changed in V3.0.", "Changed in v3.0.x.", "Changed in kafka3.0."):
+            with self.subTest(excerpt=excerpt):
+                for claim in ("It changed in Kafka {}.", "It changed in version {}.", "It changed in {} 版.",
+                              "It changed in Kafka v{}."):
+                    self.assertEqual([], drift(claim.format("3.0"), excerpt))
+                    self.assertEqual(["3.1"], drift(claim.format("3.1"), excerpt))
+        # A sentence starts with a capital, so there the source has to use the
+        # word as a name, or have the same words around the number.
+        self.assertEqual([], drift("Kafka 3.0 changed it.", "Changed in v3.0 of Kafka."))
+        self.assertEqual([], drift("Kafka 3.0 changed it.", "Kafka v3.0\nchanged it."))
+        self.assertEqual(["3"], drift("Takes 3.0 seconds.", "With v3.0 it takes 5 seconds."))
+        self.assertEqual(["3"], drift("The v3 API changed it.", "The v2 API changed it."))
+        # Digits inside a name are not a figure, on either side.
+        self.assertEqual([], claim_support.numbers_in("int64, IPv6, x86_64, rfc9110, sha256"))
+        self.assertEqual(["64"], drift("It holds 64 entries.", "The size is an int64."))
+
+    def _state(self, claim: str, excerpt: str) -> str:
+        return claim_support.review_claim_support(
+            _supporting(claim), [{"kind": "web", "excerpt": excerpt}])["state"]
+
+    def test_a_version_prefix_does_not_cost_a_faithful_claim_high(self) -> None:
+        """Through the whole verdict: the wording screen splits "go1.22" and
+        "TLSv1.2" too."""
+        kafka = next(c for c in CORPUS["alteration_cases"] if c["id"] == "faithful-version-prefix")
+        for claim, excerpt, altered in (
+            (kafka["claim"], kafka["excerpt"], "The default changed in Kafka 3.1."),
+            ("Go 1.22 gives each loop iteration its own variable.",
+             "go1.22 gives each loop iteration its own variable.",
+             "Go 1.21 gives each loop iteration its own variable."),
+            ("TLS 1.2 is the minimum version the server accepts.",
+             "TLSv1.2 is the minimum version the server accepts.",
+             "TLS 1.3 is the minimum version the server accepts."),
+            ("TLSv1.2 is the minimum version the server accepts.",
+             "TLS 1.2 is the minimum version the server accepts.",
+             "TLSv1.3 is the minimum version the server accepts."),
+        ):
+            with self.subTest(claim=claim):
+                self.assertEqual("attested", self._state(claim, excerpt))
+                self.assertEqual("qualified", self._state(altered, excerpt))
+
+    def test_a_version_in_the_source_does_not_back_an_altered_quantity(self) -> None:
+        """The 3 of "v3 client" is not the source of "retries 3 times"."""
+        for claim, excerpt in (
+            ("The v3 client retries 3 times by default.", "The v3 client retries 5 times by default."),
+            ("The /v1/orders endpoint returns 1 item per page.", "The /v1/orders endpoint returns 20 items per page."),
+            ("The rate limit of API v2 is 2 requests per second.",
+             "The rate limit of API v2 is 100 requests per second."),
+            ("Requests time out after 1.22 seconds.", "With go1.22 requests time out after 30 seconds."),
+            ("After 1.22 seconds requests time out.", "After v1.22 requests time out in 30 seconds."),
+            ("The pool keeps Kafka 1.22 partitions open.", "In API v1.22 the pool keeps Kafka 57 partitions open."),
+            ("The gateway uses 3 clients by default.", "The gateway uses v3 clients by default, 5 of them."),
+        ):
+            with self.subTest(claim=claim):
+                self.assertEqual("qualified", self._state(claim, excerpt))
+
 
 if __name__ == "__main__":
     unittest.main()

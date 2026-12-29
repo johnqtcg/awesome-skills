@@ -139,7 +139,7 @@ executed end to end.
 
 | Metric | Count |
 |---|---:|
-| Total tests | 489 |
+| Total tests | 492 |
 | Golden fixtures | 16 |
 | Claim-support corpus cases | 44 |
 | Behavioral fixtures executed through code | 8 |
@@ -299,7 +299,7 @@ covered by the stopword list) were deleted rather than tested.
 | `SupportRationaleIsRequired` (3) + `TestDocumentedRationalesAreSlots` | `stance: supports` with an empty rationale, or the template's own placeholder, was `attested`; the documented examples were long enough to pass if copied |
 | `QuickCheckOneShotTests` (+2) | The quick-check skeleton pre-filled `stance: supports`; its printed `report` command used a bare script name and Python `repr` quoting, which bash rejects when a question holds both quote kinds |
 | `AlteredWordingCorpus` (9) + 65 `alteration_cases` | 10 of 10 one-word changes outside the corpus were `attested` (subject, antonym, unit, modal, status, scope, role). Held-out first run: 21 of 23 caught (1 before), 13 of 18 faithful kept High (17 before). Real A/B answers: 3 of 124 sentences flagged |
-| `NumberForms` (2) | "1,000" read as 1 and 000, and a page's "thirty" backed no claim's 30 |
+| `NumberForms` (5) | "1,000" read as 1 and 000, and a page's "thirty" backed no claim's 30. "v3.0" and "go1.22" were read as no number: an honest "Kafka 3.0" lost High, and "v3.1" cited to 3.0 kept it. They back only a version in the claim: the first fix let the 3 of "v3 client" back an altered "retries 3 times" |
 | `SourceSentenceAndEvidenceChains` (+1) | Chains compared the author's excerpts, so two halves of one copied sentence, or a copy with a word edited, counted as two independent units |
 | `TestExecutableModeStateMachine` (+5 routing rows), `PlanRoutingNotice` (2), `test_plan_example_passes_the_callers_choice` | Keyword routing matched the mode table on 9 of 14 review probes and 5 of 20 held-out requests; after class fixes 14 of 14 and 7 of 20, while a model applying the table matched 20 of 20 (agreement with labels also written from the table, not ground truth). SKILL.md now has the caller choose and pass both flags, and `plan` announces every keyword guess |
 | `TestNoGenericCommandPreapproval` (scope widened) | `test-receipt-schema.md` still said the skill pre-approves Go, pytest and unittest commands three months after that stopped; the guard read SKILL.md only |

@@ -24,7 +24,7 @@ from __future__ import annotations
 
 import difflib
 import re
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Dict, List, NamedTuple, Optional, Sequence, Tuple
 
 SUPPORT_SCHEMA = "deep-research/support-review-v1"
 VALID_STANCES = ("supports", "partial", "context-only", "contradicts")
@@ -87,7 +87,9 @@ _CLAUSE_RE = re.compile(
     r"|\.(?=\s|$)"
     r"|\b(?:and|but|so|while|whereas|although|though|because)\b"
 )
-_NUMBER_RE = re.compile(r"(?<![\w.])(\d+(?:\.\d+)?)")
+# A number and the letters written onto it: none in "30", "v" in "v3" and
+# "/v1/", "go" in "go1.22", "int" in "int64".
+_NUMBER_RE = re.compile(r"(?<![\w.])([A-Za-z]*)(\d+(?:\.\d+)?)")
 
 # --- Overstatement -----------------------------------------------------------
 # Polarity and numbers were the only screens, so with an author attestation a
@@ -299,6 +301,9 @@ def polarity_conflict(claim: str, excerpt: str) -> Optional[str]:
 
 # "1,000" is one number, not "1" and "000"; "8080,9090" stays two.
 _THOUSANDS_RE = re.compile(r"(?<=\d),(?=\d{3}(?!\d))")
+# The gap in "go1.22" and the "v" in "TLSv1.2". Only before a dotted number, so
+# "int64" stays one word, and only after two letters, so "v3.0" does too.
+_GLUED_VERSION_RE = re.compile(r"(?<=[A-Z]{2})v(?=\d+\.\d)|(?<=[A-Za-z]{2})(?=\d+\.\d)")
 _NUMBER_WORDS = {
     word: value
     for value, word in enumerate(
@@ -316,13 +321,38 @@ _SPELLED_RE = re.compile(
 )
 
 
-def numbers_in(text: str) -> List[str]:
-    """Return normalized standalone numbers, ignoring version-style dotted runs."""
-    out: List[str] = []
-    for raw in _NUMBER_RE.findall(_THOUSANDS_RE.sub("", str(text or ""))):
-        value = raw.rstrip("0").rstrip(".") if "." in raw else raw
-        out.append(value or "0")
+def _separate_figures(text: str) -> str:
+    """Join "1,000" and split "go1.22" and "TLSv1.2", so each figure reads the
+    way it is spelled elsewhere."""
+    return _GLUED_VERSION_RE.sub(" ", _THOUSANDS_RE.sub("", str(text or "")))
+
+
+class _Number(NamedTuple):
+    value: str
+    is_version: bool  # written "v3" or "go1.22"; False for a bare number
+    raw: str
+    before: str
+    after: str
+
+
+def _numbers(text: str) -> List[_Number]:
+    """The numbers of a text; of "3.0.1" only 3.0 is read, and the digits of a
+    name ("int64", "IPv6", "python3") are none."""
+    text = _THOUSANDS_RE.sub("", str(text or ""))
+    out: List[_Number] = []
+    for match in _NUMBER_RE.finditer(text):
+        letters, raw = match.groups()
+        if letters and letters.lower() != "v" and "." not in raw:
+            continue
+        value = (raw.rstrip("0").rstrip(".") if "." in raw else raw) or "0"
+        start, end = match.span()
+        out.append(_Number(value, bool(letters), raw, text[max(0, start - 40) : start], text[end : end + 40]))
     return out
+
+
+def numbers_in(text: str) -> List[str]:
+    """Return normalized bare numbers: "v3" and "go1.22" state a version."""
+    return [number.value for number in _numbers(text) if not number.is_version]
 
 
 def spelled_numbers(text: str) -> List[str]:
@@ -352,13 +382,52 @@ _SPELLED_KEYS = dict(
 )
 
 
+def _states_a_version(number: _Number, excerpts: Sequence[str]) -> bool:
+    """Whether a claim's number is a version, which a "v3" in the source backs.
+
+    A bare one is when it follows the word "version", or when two of three
+    signs say so: it is dotted, it follows a name, a source has it between the
+    same two words ("Kafka 3.0 changed" for "Kafka v3.0 changed"). Otherwise
+    the 3 of "v3 client" would back an altered "retries 3 times". When in doubt
+    it is no version: a lost High is a smaller error than a missed alteration.
+    """
+    if number.is_version or re.search(r"(?i)(?:\bversion |版本 ?)$", number.before) or re.match(r" ?版", number.after):
+        return True
+    word = re.search(r"([A-Za-z][\w+#-]*) $", number.before)
+    following = re.match(r"\W*\w+", number.after)
+    unit = following.group().lower() if following else ""
+    # Where the source counts "57 partitions", "1.22 partitions" is a quantity too.
+    if not word or unit and any(
+        other.after.lower().startswith(unit)
+        for excerpt in excerpts for other in _numbers(excerpt) if not other.is_version
+    ):
+        return False
+    # Every sentence starts with a capital, so that one alone makes no name.
+    named = word.group(1)[0].isupper() and any(
+        re.search(r"(?:[\w,;(] |[一-鿿] ?)" + re.escape(word.group(1)) + r"(?!\w)", text)
+        for text in [number.before, *excerpts]
+    )
+    phrase = f"{word.group()}{number.raw}{unit}".lower()
+    same_words = any(
+        phrase in " ".join(re.sub(r"\b[vV](?=\d)", "", _separate_figures(excerpt)).lower().split())
+        for excerpt in excerpts
+    )
+    return sum(("." in number.raw, named, same_words)) >= 2
+
+
 def numeric_drift(claim: str, excerpts: Sequence[str]) -> List[str]:
     """Return numbers asserted by the claim that no cited excerpt contains."""
-    quoted = set()
+    stated, versions = set(), set()
     for excerpt in excerpts:
-        quoted.update(numbers_in(excerpt))
-        quoted.update(spelled_numbers(excerpt))
-    return [n for n in dict.fromkeys(numbers_in(claim)) if n not in quoted]
+        stated.update(spelled_numbers(excerpt))
+        for number in _numbers(excerpt):
+            (versions if number.is_version else stated).add(number.value)
+    return list(dict.fromkeys(
+        number.value
+        for number in _numbers(claim)
+        if number.value not in stated
+        and not (number.value in versions and _states_a_version(number, excerpts))
+    ))
 
 
 def _assertion(text: str) -> str:
@@ -631,7 +700,7 @@ def _fold_word(word: str) -> str:
 def _alteration_tokens(text: str) -> List[Tuple[str, str]]:
     return [
         (word, _fold_word(word))
-        for word in _tokens(_THOUSANDS_RE.sub("", _truncate_for_screen(text)))
+        for word in _tokens(_separate_figures(_truncate_for_screen(text)))
         if word not in _ALTERATION_STOPWORDS
         and word not in NEGATORS
         # A lone letter is a possessive's "s" or a variable name in prose.

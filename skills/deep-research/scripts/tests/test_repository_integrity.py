@@ -1,5 +1,7 @@
 """Repository evidence must be proven against Git, files, and real processes."""
 
+from __future__ import annotations
+
 import importlib.util
 import hashlib
 import json

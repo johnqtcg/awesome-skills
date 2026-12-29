@@ -138,8 +138,11 @@ support, never grant it:
   conflict. The opposite case passes: a title is not judged on its own, because a
   heading has no polarity, so make the title say what the body says.
 - **Unquoted numbers** — when the claim asserts a figure no cited excerpt
-  contains. Set `derived_numbers: true` when the figure is computed from
-  quoted values, and say so in the rationale.
+  contains. `3.0.1` counts as 3.0. A `v3.0` or `go1.22` in the excerpt backs only a
+  number that the claim uses as a version: "in Kafka 3.0" or "version 3", not
+  "3 retries". "Python 3" for `python3` is still flagged. Set
+  `derived_numbers: true` when the figure is computed from quoted values, and
+  say so in the rationale.
 - **Overstatement** — when the claim, outside its quoted and code spans, is
   stronger than every cited excerpt: a universal (`every`, `always`, `never`)
   no excerpt backs, a causal link (`because`, `caused`, `leads to`) or a
