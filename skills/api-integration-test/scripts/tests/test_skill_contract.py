@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Contract tests for api-integration-test skill."""
 
+from __future__ import annotations
+
 import importlib.util
 import json
 import os
@@ -513,7 +515,7 @@ class CrossFileConsistencyGuardTests(unittest.TestCase):
         self.assertGreaterEqual(len(required), 6)
         checked = 0
         for label, text in (("SKILL.md", self.skill), ("advanced-patterns.md", self.advanced)):
-            for lang, block in re.findall(r"```(bash|yaml)\n(.*?)```", text, re.S):
+            for lang, block in re.findall(r"```(bash|yaml|ini)\n(.*?)```", text, re.S):
                 for stanza in block.split("\n\n"):
                     if "TEST_TENANT_ID" not in stanza:
                         continue
@@ -614,6 +616,28 @@ class NormativeRuleGuardTests(unittest.TestCase):
         # Two cells say Fatal; the prose must name both of those causes.
         self.assertIn("config missing", section)
         self.assertIn("prod target unauthorized", section)
+
+    ALLOWED_SKIPS = ("set INTERNAL_API_INTEGRATION=1 to run",
+                     "destructive: set INTEGRATION_ALLOW_DESTRUCTIVE=1 to run")
+
+    def test_go_examples_skip_only_where_the_rule_allows(self) -> None:
+        """An example in internal-api-patterns.md skipped on an empty SERVICE_ENDPOINTS, while the
+        same file says a missing variable is "never `t.Skip`" — and an agent copies the code. Only
+        the run gate and the destructive tier may skip, plus the Scaffold example, whose section
+        says its skips are temporary."""
+        seen = 0
+        docs = {"SKILL.md": SKILL_TEXT}
+        docs.update({f: read(os.path.join(REFS_DIR, f))
+                     for f in sorted(os.listdir(REFS_DIR)) if f.endswith(".md")})
+        gate = "common-integration-gate.md"
+        docs[gate] = docs[gate].replace(md_section(docs[gate], "Scaffold Mode Example"), "")
+        for name, text in docs.items():
+            for block in re.findall(r"```go\n(.*?)```", text, re.S):
+                for call in re.findall(r"\bt\.Skip(?:f|Now)?\(.*", block):
+                    seen += 1
+                    with self.subTest(doc=name, call=call):
+                        self.assertIn(call, [f't.Skip("{m}")' for m in self.ALLOWED_SKIPS])
+        self.assertGreaterEqual(seen, 4, "the examples' own run-gate skips were not found")
 
     # --- Execution integrity ---
 
@@ -811,10 +835,24 @@ class ToolPermissionGuardTests(unittest.TestCase):
     with no prompt, and an unlisted command is not forbidden — it just prompts. Two things
     must hold, and both were broken:
 
-    * every command the skill tells you to run must be matchable, or the documented
-      workflow stalls on a prompt at exactly the step that matters;
+    * the command the skill tells you to run must be matchable, or the documented workflow
+      stalls on a prompt at exactly the step that matters;
     * nothing broader than the workflow needs may be pre-approved.
     """
+
+    APPROVED = ["make test-api-integration", "bash ${CLAUDE_SKILL_DIR}/scripts/run_integration.sh*"]
+
+    # Each of these runs a program the caller names, or something other than the gated tests.
+    MUST_PROMPT = [
+        "go test -exec=/tmp/x -tags=integration ./...",
+        "go build -toolexec=/tmp/x ./...",
+        "go vet -vettool=/tmp/x ./...",
+        "make test-api-integration GO=/tmp/x",
+        "make test-api-integration deploy",
+        "make test-api-integration -f /tmp/Makefile",
+        "make deploy",
+        "bash scripts/run_integration.sh .integration.env ./...",
+    ]
 
     @staticmethod
     def bash_patterns() -> list:
@@ -824,9 +862,7 @@ class ToolPermissionGuardTests(unittest.TestCase):
 
     @staticmethod
     def matches(pattern: str, command: str) -> bool:
-        """Prefix match with `*` as the only wildcard, anchored at the START of the
-        command — which is the rule that broke this skill: `Bash(go test*)` does not match
-        `INTERNAL_API_INTEGRATION=1 … go test …`, because the first token is an assignment."""
+        """`*` is the only wildcard, and the match is anchored at both ends of the command."""
         return re.fullmatch(re.escape(pattern).replace(r"\*", ".*"), command, re.S) is not None
 
     def documented_commands(self) -> list:
@@ -836,15 +872,17 @@ class ToolPermissionGuardTests(unittest.TestCase):
             joined = re.sub(r"\\\n\s*", " ", block)          # unfold line continuations
             for ln in joined.splitlines():
                 ln = ln.strip()
-                if ln and not ln.startswith(("#", "export ", "cat >", "EOF", "INTERNAL_")):
+                if ln and not ln.startswith("#"):
                     out.append(ln)
         return out
 
-    def test_the_primary_run_recipe_is_auto_approved(self) -> None:
-        """At least one documented way to actually run the tests must need no prompt."""
+    def test_every_documented_command_is_auto_approved_except_the_inline_form(self) -> None:
+        """SKILL.md says which command prompts: the inline `VAR=1 … go test …`. A new command
+        in a ```bash fence needs a grant, or the same explanation."""
         patterns = self.bash_patterns()
-        runnable = [c for c in self.documented_commands() if "run_integration.sh" in c]
-        self.assertTrue(runnable, "SKILL.md documents no wrapper invocation")
+        runnable = [c for c in self.documented_commands() if not c.startswith("INTERNAL_API_INTEGRATION=1 ")]
+        self.assertTrue([c for c in runnable if "run_integration.sh" in c],
+                        "SKILL.md documents no wrapper invocation")
         for cmd in runnable:
             with self.subTest(cmd=cmd[:70]):
                 self.assertTrue(any(self.matches(p, cmd) for p in patterns),
@@ -948,17 +986,28 @@ class ToolPermissionGuardTests(unittest.TestCase):
                         "SKILL.md documents no skill-dir invocation of the wrapper")
 
     def test_skill_explains_why_the_inline_form_is_not_auto_approved(self) -> None:
-        cmds = md_section(SKILL_TEXT, "Execution Commands")
-        self.assertIn("first token", cmds.lower())
+        cmds = " ".join(md_section(SKILL_TEXT, "Execution Commands").split())
+        self.assertIn("`go test -exec=<program>` runs any program", cmds)
+        self.assertIn("`go test`, `go vet`, `go build` and `make` with anything added to the "
+                      "command line **ask for permission**", cmds)
         self.assertIn("do not carry env vars forward", cmds)
 
-    def test_no_overbroad_bash_pattern(self) -> None:
-        """`Bash(make*)` pre-approved every target in the project's Makefile — including
-        `make deploy` — for the sake of one integration target."""
-        for pattern in self.bash_patterns():
+    def test_only_the_wrapper_and_the_bare_make_target_are_auto_approved(self) -> None:
+        """A trailing `*` cannot exclude a flag. `Bash(go test*)` approved `go test -exec=…`,
+        which runs any program past every check in the wrapper; `Bash(make test-api-integration*)`
+        approved `GO=…`, which make puts into the recipe, and any further target."""
+        patterns = self.bash_patterns()
+        self.assertEqual(self.APPROVED, patterns)
+        for cmd in self.MUST_PROMPT:
+            with self.subTest(cmd=cmd):
+                self.assertEqual([], [p for p in patterns if self.matches(p, cmd)])
+
+    def test_the_permission_matcher_still_detects(self) -> None:
+        """Synthetic patterns for the test above: the old grants must match what they let through."""
+        for pattern, cmd in (("go test*", self.MUST_PROMPT[0]), ("go build*", self.MUST_PROMPT[1]),
+                             ("make test-api-integration*", self.MUST_PROMPT[3])):
             with self.subTest(pattern=pattern):
-                self.assertNotIn(pattern, ("make*", "go*", "bash*", "sh*", "*"),
-                                 f"`{pattern}` pre-approves far more than this skill needs")
+                self.assertTrue(self.matches(pattern, cmd))
 
 
 class CoverageDocConsistencyTests(unittest.TestCase):

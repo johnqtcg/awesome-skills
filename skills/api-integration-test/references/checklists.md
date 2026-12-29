@@ -19,7 +19,7 @@ Apply before writing any test code.
 | # | Check | Pass Criteria |
 |---|-------|---------------|
 | C1 | API target identified | Specific endpoint/method name documented |
-| C2 | Gate env var defined | `INTERNAL_API_INTEGRATION=1` (or project equivalent) present |
+| C2 | Gate env var defined | `INTERNAL_API_INTEGRATION=1` present (a project-specific variable only in addition) |
 | C3 | Build tag isolation | `//go:build integration` at file top |
 | C4 | Production safety gate | Refuse prod by ENV **or** resolved host unless `INTEGRATION_ALLOW_PROD=1`; when the run gate is enabled, `t.Fatalf` (not `t.Skip`) |
 

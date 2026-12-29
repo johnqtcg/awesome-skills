@@ -238,7 +238,7 @@ For list-type env vars:
 ```go
 rawEndpoints := strings.TrimSpace(os.Getenv("SERVICE_ENDPOINTS"))
 if rawEndpoints == "" {
-    t.Skip("set SERVICE_ENDPOINTS (comma-separated) to run")
+    t.Fatalf("integration enabled but SERVICE_ENDPOINTS (comma-separated) is empty")
 }
 endpoints := strings.Split(rawEndpoints, ",")
 for i := range endpoints {

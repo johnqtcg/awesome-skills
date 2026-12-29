@@ -563,13 +563,13 @@ _RUNNER_FIXTURE = textwrap.dedent(
     \t}
     }
 
-    // A table test whose cases skip unless RT_SUB=run. When every case skips, Go still
+    // Table tests whose cases skip unless RT_SUB=run. When every case skips, Go still
     // reports the PARENT as `--- PASS` — the shape a PASS-line grep mistakes for a run.
-    func TestTable_Integration(t *testing.T) {
+    func runCases(t *testing.T, names ...string) {
     \tif os.Getenv("INTERNAL_API_INTEGRATION") != "1" {
     \t\tt.Skip("INTERNAL_API_INTEGRATION != 1")
     \t}
-    \tfor _, name := range []string{"list", "get"} {
+    \tfor _, name := range names {
     \t\tt.Run(name, func(t *testing.T) {
     \t\t\tif os.Getenv("RT_SUB") != "run" {
     \t\t\t\tt.Skip("per-case prerequisite not set")
@@ -577,6 +577,11 @@ _RUNNER_FIXTURE = textwrap.dedent(
     \t\t})
     \t}
     }
+
+    func TestTable_Integration(t *testing.T) { runCases(t, "list", "get") }
+
+    // Route names contain slashes themselves: TestRoutes_Integration/GET_/v1/users.
+    func TestRoutes_Integration(t *testing.T) { runCases(t, "GET /v1/users", "GET /v1/orders") }
 
     func TestPlainHelper(t *testing.T) {}
     """
@@ -641,12 +646,14 @@ class RunnerScriptTests(_RunnerFixture):
     # ---- a parent test PASSes when every subtest skips ----
 
     def test_parent_whose_subtests_all_skip_is_exit_4(self):
-        rc, out = self._run(["INTERNAL_API_INTEGRATION=1"], "-run", "TestTable_Integration")
-        self.assertIn("--- PASS: TestTable_Integration", out,
-                      "precondition: Go reports the parent as PASS — the trap this guards")
-        self.assertIn("--- SKIP: TestTable_Integration/list", out)
-        self.assertEqual(4, rc, out)
-        self.assertIn("no test PASSED", out)
+        for parent, case in (("TestTable_Integration", "list"), ("TestRoutes_Integration", "GET_/v1/users")):
+            with self.subTest(parent):
+                rc, out = self._run(["INTERNAL_API_INTEGRATION=1"], "-run", parent)
+                self.assertIn(f"--- PASS: {parent}", out,
+                              "precondition: Go reports the parent as PASS — the trap this guards")
+                self.assertIn(f"--- SKIP: {parent}/{case}", out)
+                self.assertEqual(4, rc, out)
+                self.assertIn("no test PASSED", out)
 
     def test_a_passing_subtest_is_a_real_pass(self):
         rc, out = self._run(["INTERNAL_API_INTEGRATION=1", "RT_SUB=run"], "-run", "TestTable_Integration")
@@ -777,6 +784,85 @@ class RunnerScriptTests(_RunnerFixture):
         rc, out = self._run(["INTERNAL_API_INTEGRATION=1", "RT_MODE=fail"])
         self.assertNotIn(rc, (0, 4), f"expected go test's own failure status:\n{out}")
         self.assertIn("--- FAIL: TestUser_Integration", out)
+
+
+# Result lines as Go 1.26.1 prints them for a green run, and the runner's exit code for each. A
+# result is evidence only when it is a LEAF.
+_END = "PASS\\nok  \\tpkg\\t0.001s\\n"
+_GREEN_RUNS = [
+    ("every subtest skipped", 4,
+     "--- PASS: TestRead_Integration (0.00s)\\n"
+     "    --- SKIP: TestRead_Integration/list (0.00s)\\n"
+     "    --- SKIP: TestRead_Integration/get (0.00s)\\n" + _END),
+    ("every subtest skipped, slashes in their names", 4,
+     "--- PASS: TestRead_Integration (0.00s)\\n"
+     "    --- SKIP: TestRead_Integration/GET_/v1/users (0.00s)\\n"
+     "    --- SKIP: TestRead_Integration/GET_/ (0.00s)\\n" + _END),
+    ("one subtest passed", 0,
+     "--- PASS: TestRead_Integration (0.00s)\\n"
+     "    --- SKIP: TestRead_Integration/GET_/v1/users (0.00s)\\n"
+     "    --- PASS: TestRead_Integration/GET_/v1/orders (0.00s)\\n" + _END),
+    ("same test name: passed in one package, all subtests skipped in the next", 0,
+     "--- PASS: TestRead_Integration (0.00s)\\n" + _END +
+     "--- PASS: TestRead_Integration (0.00s)\\n"
+     "    --- SKIP: TestRead_Integration/list (0.00s)\\n" + _END),
+    ("a subtest passed, a sibling whose name goes on skipped", 0,
+     "--- PASS: TestRead_Integration (0.00s)\\n"
+     "    --- PASS: TestRead_Integration/GET_/v1/users (0.00s)\\n"
+     "    --- SKIP: TestRead_Integration/GET_/v1/users/42 (0.00s)\\n" + _END),
+    ("the test printed text without a final newline", 0,
+     "{\"id\":1}--- PASS: TestRead_Integration (0.00s)\\n" + _END),
+    ("the same text before a parent whose subtests all skipped", 4,
+     "{\"id\":1}--- PASS: TestRead_Integration (0.00s)\\n"
+     "    --- SKIP: TestRead_Integration/list (0.00s)\\n" + _END),
+    ("a logged response body that is not UTF-8", 0,
+     "    read_test.go:9: body \\377\\376\\n--- PASS: TestRead_Integration (0.00s)\\n" + _END),
+]
+
+
+@unittest.skipIf(shutil.which("bash") is None, "needs bash")
+class RunnerWithoutGoTests(unittest.TestCase):
+    """scripts/run_integration.sh with a stand-in `go` that prints recorded output, so a machine
+    without Go (the CI job of this repository) checks the runner too."""
+
+    def _run(self, go_output, *extra):
+        try:
+            root = tempfile.mkdtemp(prefix="aip-fakego-")
+        except OSError as exc:
+            self.skipTest(f"cannot create temp dir: {exc}")
+        self.addCleanup(shutil.rmtree, root, ignore_errors=True)
+        with open(os.path.join(root, "env"), "w", encoding="utf-8") as fh:
+            fh.write("INTERNAL_API_INTEGRATION=1\n")
+        bindir = os.path.join(root, "bin")
+        os.makedirs(bindir)
+        with open(os.path.join(bindir, "go"), "w", encoding="utf-8") as fh:
+            fh.write(f"#!/bin/sh\nprintf -- '{go_output}'\n")
+        os.chmod(os.path.join(bindir, "go"), 0o755)
+        env = dict(os.environ, TMPDIR=root, LC_ALL="en_US.UTF-8",
+                   PATH=bindir + os.pathsep + os.environ.get("PATH", ""))
+        res = subprocess.run(["bash", _RUNNER, os.path.join(root, "env"), "./x", *extra], cwd=root,
+                             env=env, capture_output=True, text=True, timeout=60, errors="replace")
+        return res.returncode, res.stdout + res.stderr
+
+    def test_green_run_is_judged_by_its_leaf_results(self):
+        for label, want, text in _GREEN_RUNS:
+            with self.subTest(label):
+                rc, out = self._run(text)
+                self.assertEqual(want, rc, out)
+                self.assertEqual(want == 4, "no test PASSED" in out, out)
+
+    def test_timeout_outside_the_bound_is_refused(self):
+        # bash reads a leading zero as octal: 07000 was taken for 3584, and 0999m passed because
+        # the arithmetic failed.
+        for value in ("0s", "3601s", "61m", "2h", "07000s", "0999m", "18446744073709551617s", "30"):
+            with self.subTest(value):
+                rc, out = self._run(_GREEN_RUNS[2][2], f"-timeout={value}")
+                self.assertEqual(2, rc, out)
+                self.assertNotIn("+ go test", out)
+        for value in ("1s", "3600s", "60m", "1h"):
+            with self.subTest(value):
+                rc, out = self._run(_GREEN_RUNS[2][2], f"-timeout={value}")
+                self.assertEqual(0, rc, out)
 
 
 @unittest.skipIf(GO is None or shutil.which("make") is None, "needs go and make")

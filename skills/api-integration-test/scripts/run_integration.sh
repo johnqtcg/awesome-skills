@@ -14,13 +14,15 @@
 #
 # WHY A WRAPPER — two tool-runtime facts, not a style preference:
 #
-#   1. A strict `Bash(go test*)` allowlist matches only a command whose FIRST token is
-#      `go test`. The inline form `INTERNAL_API_INTEGRATION=1 ENV=dev … go test …` starts with a
-#      variable assignment, so it does NOT match and needs a prompt.
+#   1. `go test` is not auto-approved: an allowlist pattern cannot exclude a flag, and
+#      `go test -exec=<program>` runs any program and skips every check below. This script
+#      restricts the arguments, so it is the form that runs without a permission prompt.
 #   2. Separate Bash invocations do not carry env vars forward, so "export … then `go test`"
 #      runs the test with none of the exported variables.
 #
-# Exit codes (2/3/4 are the same scheme as thirdparty-api-integration-test's runner):
+# Exit codes (thirdparty-api-integration-test's runner uses 2, 3 and 4 the same way; its 3 also
+# covers a missing sandbox/account allowlist and a production target, and it adds 5 for a
+# credential value in the output of a green run):
 #   2  usage error; env file missing or malformed; a refused env key; a disallowed extra arg
 #   3  run gate refused: INTERNAL_API_INTEGRATION missing, or not exactly `1`
 #   4  `go test` exited 0 but no LEAF test under an `…Integration…` test PASSED: every test or
@@ -55,7 +57,8 @@ fi
 # proves (-count, -json, -list, -c, -args, and every `-test.*` binary-flag form). Only
 # run-selection flags and a bounded -timeout pass; everything else is refused.
 timeout_ok() {
-    [[ "$1" =~ ^([0-9]+)(s|m|h)$ ]] || return 1
+    # `0*` keeps a leading zero out of the number: bash would read 07000 as octal 3584.
+    [[ "$1" =~ ^0*([0-9]{1,9})(s|m|h)$ ]] || return 1
     local n="${BASH_REMATCH[1]}" secs
     case "${BASH_REMATCH[2]}" in
         s) secs=$n ;;
@@ -176,13 +179,17 @@ status=${PIPESTATUS[0]}
 set -e
 
 # A PARENT test reports `--- PASS` when every one of its subtests SKIPs, so "some PASS line
-# names an Integration test" is not evidence that anything ran. Count LEAF results only: a
-# result whose name is no other result's parent. The Makefile target in
-# references/advanced-patterns.md carries the same program; the contract suite compares them.
+# names an Integration test" is not evidence that anything ran. Count LEAF results only: go
+# prints the subtests of a test right below it and indented deeper, so a result is a leaf when the
+# next one is not deeper. The names cannot tell: `GET /v1/users` and `GET /v1/users/42` may be
+# siblings. A result also counts after text that a test printed without a newline. The Makefile
+# target in references/advanced-patterns.md carries the same program; the contract suite
+# compares them. LC_ALL=C: macOS awk aborts on output that is not valid UTF-8, such as a logged
+# binary response body.
 # Prints: ok | other (only non-Integration leaves passed) | none (no leaf passed).
 # leaf-verdict-begin
 leaf_verdict() {
-    awk '/^ *--- (PASS|FAIL|SKIP): / { sub(/^ +/, ""); v[$3] = $2; k = split($3, s, "/"); if (k > 1) { p = s[1]; for (j = 2; j < k; j++) p = p "/" s[j]; c[p] = 1 } } END { r = "none"; for (n in v) if (v[n] == "PASS:" && !(n in c)) { split(n, s, "/"); if (s[1] ~ /Integration/) { r = "ok" } else if (r == "none") { r = "other" } } print r }' "$1"
+    LC_ALL=C awk 'function leaf() { split(name, s, "/"); if (s[1] ~ /Integration/) { r = "ok" } else if (r == "none") { r = "other" } } BEGIN { r = "none" } /--- (PASS|FAIL|SKIP): [^ ]+ \([0-9.]+s\)$/ { sub(/^.*[^ ] *--- /, "--- "); match($0, /^ */); d = RLENGTH; if (name != "" && d <= depth) leaf(); depth = d; name = ($2 == "PASS:") ? $3 : "" } END { if (name != "") leaf(); print r }' "$1"
 }
 # leaf-verdict-end
 

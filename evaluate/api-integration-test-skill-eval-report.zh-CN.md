@@ -12,17 +12,19 @@
 
 本次评估从**实际任务表现**和 **Token 效费比**两个维度对 api-integration-test skill 进行全面评审。设计 3 个场景（内部 API 标准测试、第三方 API 作用域拒绝、综合模式升级），每个场景分别运行 with-skill 和 without-skill 配置，共 3 场景 × 2 配置 = 6 次独立 subagent 运行，对照 38 条 assertion 进行评分。
 
+> 更正（2026-12-29）：这份报告的总数与第八节的逐行明细对不上。按明细逐行相加，with-skill 是 37/38，without-skill 是 20/38（原来写的是 36/38 和 22/38），通过率提升是 44.7 个百分点。第一、三、九节以及 5.3、6.3、6.4、7.2 中由这些总数算出的数字已经重新计算，第一节的典型加载开销改用 6.2 节的数字。没有重新运行任何场景；7.1 节的评分是在更正之前给出的，没有改动。
+
 | 维度 | With Skill | Without Skill | 差异 |
 |------|-----------|--------------|------|
-| **Assertion 通过率** | **36/38 (94.7%)** | 22/38 (57.9%) | **+36.8 百分点** |
+| **Assertion 通过率** | **37/38 (97.4%)** | 20/38 (52.6%) | **+44.7 百分点** |
 | **Production Safety Gate** | 3/3 全对 | 0/3 | Skill 独有 |
 | **Build Tag 隔离** | 3/3 全对 | 0/3 | Skill 独有 |
 | **Output Contract 结构化报告** | 3/3 全对 | 0/3 | Skill 独有 |
 | **作用域识别能力** | ✅ 识别第三方 API | ❌ 无作用域意识 | Skill 独有 |
 | **Skill Token 开销（SKILL.md 单文件）** | ~2,100 tokens | 0 | — |
 | **Skill Token 开销（含全部参考资料）** | ~6,000 tokens | 0 | — |
-| **典型加载开销** | ~3,500 tokens | 0 | — |
-| **每 1% 通过率提升的 Token 成本** | ~57 tokens (SKILL.md) / ~95 tokens (典型) | — | — |
+| **典型加载开销** | ~6,000 tokens | 0 | — |
+| **每 1% 通过率提升的 Token 成本** | ~47 tokens (SKILL.md) / ~134 tokens (典型) | — | — |
 
 ---
 
@@ -59,24 +61,28 @@
 
 | 场景 | Assertions | With Skill | Without Skill | 差值 |
 |------|-----------|-----------|--------------|------|
-| Eval 1: 内部 webapp API | 15 | **15/15 (100%)** | 11/15 (73.3%) | +26.7% |
-| Eval 2: 第三方 API 作用域 | 8 | **6/8 (75%)** | 2/8 (25.0%) | +50.0% |
-| Eval 3: 综合模式升级 | 15 | **15/15 (100%)** | 9/15 (60.0%) | +40.0% |
-| **总计** | **38** | **36/38 (94.7%)** | **22/38 (57.9%)** | **+36.8%** |
+| Eval 1: 内部 webapp API | 15 | **15/15 (100%)** | 10/15 (66.7%) | +33.3% |
+| Eval 2: 第三方 API 作用域 | 8 | **7/8 (87.5%)** | 2/8 (25.0%) | +62.5% |
+| Eval 3: 综合模式升级 | 15 | **15/15 (100%)** | 8/15 (53.3%) | +46.7% |
+| **总计** | **38** | **37/38 (97.4%)** | **20/38 (52.6%)** | **+44.7%** |
 
-### 3.2 Without-Skill 失败的 16 条 Assertion 归类
+### 3.2 Without-Skill 失败的 18 条 Assertion 归类
 
 | 失败类型 | 次数 | 涉及 Eval | 说明 |
 |---------|------|----------|------|
 | **缺少 `//go:build integration` build tag** | 3 | Eval 1/2/3 | 测试会在 `go test ./...` 中编译和跳过，浪费编译时间 |
 | **缺少 Production Safety Gate** | 3 | Eval 1/2/3 | 若 ENV=prod 且误设门禁变量，测试会在生产环境执行 |
-| **缺少 Output Contract 结构化报告** | 3 | Eval 1/2/3 | 无执行模式、降级等级、变量清单的结构化输出 |
-| **无作用域识别能力** | 3 | Eval 2 | 对第三方 API 直接生成测试，无任何 scope 判断 |
+| **缺少 Output Contract 结构化报告** | 2 | Eval 1/3 | 无执行模式、降级等级、变量清单的结构化输出 |
+| **无作用域识别能力** | 4 | Eval 2 | 对第三方 API 直接生成测试，无任何 scope 判断 |
 | **缺少 Execution Mode 声明** | 2 | Eval 1/3 | 无 Standard/Comprehensive 模式声明 |
 | **缺少 context.WithTimeout 覆盖** | 1 | Eval 3 | 使用 `http.Post` 直接调用，无上下文超时 |
 | **缺少 Quality Scorecard** | 1 | Eval 3 | 无预编写/代码质量检查清单 |
+| **未说明降级级别** | 1 | Eval 1 | 输出里没有写明 Full/Scaffold/Blocked |
+| **未写明超时时间** | 1 | Eval 3 | 没有写明 Comprehensive 模式的 30s 超时 |
 
-### 3.3 With-Skill 失败的 2 条 Assertion 分析
+### 3.3 With-Skill 失败的 1 条 Assertion 分析
+
+下面两行说的是同一条 assertion，即 Eval 2 的第 3 条。
 
 | Assertion | 场景 | 分析 |
 |-----------|------|------|
@@ -181,15 +187,17 @@ Without-skill 产出简洁的文本摘要，无结构化字段。
 | 文件命名规范 | 3/3 | 3/3 |
 | 运行命令提供 | 3/3 | 3/3 |
 
+第八节只在一部分场景里有针对这些项目的 assertion，所以这里的 3/3 无法用它核对。
+
 ### 5.3 Skill 优势趋势：随提示信息密度变化
 
 | 提示信息密度 | Eval | With-Skill 优势 |
 |-------------|------|-----------------|
-| 标准提示（中等信息） | Eval 1 | +26.7% |
-| 作用域边界提示（高信息） | Eval 2 | +50.0% |
-| 显式 Comprehensive 提示（高信息） | Eval 3 | +40.0% |
+| 标准提示（中等信息） | Eval 1 | +33.3% |
+| 作用域边界提示（高信息） | Eval 2 | +62.5% |
+| 显式 Comprehensive 提示（高信息） | Eval 3 | +46.7% |
 
-Skill 在**作用域边界判断**场景中优势最大（+50%），因为作用域验证是纯 skill 知识，模型默认不具备此判断力。
+Skill 在**作用域边界判断**场景中优势最大（+62.5%），因为作用域验证是纯 skill 知识，模型默认不具备此判断力。
 
 ---
 
@@ -223,24 +231,24 @@ Skill 的 Reference Loading Gate 规定按需加载参考资料：
 
 | 指标 | 值 |
 |------|-----|
-| With-Skill 通过率 | 94.7% |
-| Without-Skill 通过率 | 57.9% |
-| 提升幅度 | +36.8 百分点 |
+| With-Skill 通过率 | 97.4% |
+| Without-Skill 通过率 | 52.6% |
+| 提升幅度 | +44.7 百分点 |
 | SKILL.md Token 成本 | ~2,100 |
 | 全量加载 Token 成本 | ~6,000 |
-| **每 1% 提升的 Token 成本（SKILL.md）** | **~57 tokens** |
-| **每 1% 提升的 Token 成本（全量）** | **~163 tokens** |
+| **每 1% 提升的 Token 成本（SKILL.md）** | **~47 tokens** |
+| **每 1% 提升的 Token 成本（全量）** | **~134 tokens** |
 
 ### 6.4 与其他 Skill 的效费比对比
 
 | Skill | 通过率提升 | SKILL.md Tokens | 每 1% 成本 |
 |-------|----------|----------------|-----------|
 | go-makefile-writer | +31.0% | ~1,960 | ~63 |
-| **api-integration-test** | **+36.8%** | **~2,100** | **~57** |
+| **api-integration-test** | **+44.7%** | **~2,100** | **~47** |
 | fuzzing-test | +54.3% | ~2,250 | ~41 |
 | go-ci-workflow | +33.0% | ~1,500 | ~45 |
 
-api-integration-test 的 SKILL.md-only 效费比（57 tokens/1%）处于合理范围。但全量加载效费比（163 tokens/1%）偏高，主要因为 `internal-api-patterns.md`（2,500 tokens）在几乎所有场景都会被加载。
+api-integration-test 的 SKILL.md-only 效费比（47 tokens/1%）处于合理范围。但全量加载效费比（134 tokens/1%）偏高，主要因为 `internal-api-patterns.md`（2,500 tokens）在几乎所有场景都会被加载。
 
 ---
 
@@ -265,8 +273,8 @@ api-integration-test 的 SKILL.md-only 效费比（57 tokens/1%）处于合理�
 - **测试代码质量 (9.5)**: 协议+业务断言完整，context.WithTimeout 覆盖一致，-0.5 因为 Eval 1 的 httptest.NewServer 模式与 Eval 3 重复
 - **作用域验证 (7.5)**: 识别了 GitHub API 为第三方并提供了详细说明，但未实现硬停止（-2.5）
 - **Output Contract (10.0)**: 所有 9 个必填字段在 3 个场景中均完整输出
-- **Token 效费比 (7.5)**: SKILL.md 效费比优秀（57 tokens/1%），但全量加载偏高（163 tokens/1%），主要因为 `internal-api-patterns.md` 体积大
-- **通过率提升 (9.5)**: +36.8pp 是显著提升，尤其在安全维度
+- **Token 效费比 (7.5)**: SKILL.md 效费比优秀（47 tokens/1%），但全量加载偏高（134 tokens/1%），主要因为 `internal-api-patterns.md` 体积大
+- **通过率提升 (9.5)**: +44.7pp 是显著提升，尤其在安全维度
 - **Mode 自动选择 (9.0)**: 正确选择了 Standard 和 Comprehensive 模式
 
 ---
@@ -292,7 +300,7 @@ api-integration-test 的 SKILL.md-only 效费比（57 tokens/1%）处于合理�
 | 13 | Degradation level stated (Full) | ✅ | ❌ |
 | 14 | Output Contract with mandatory fields | ✅ | ❌ |
 | 15 | Exact run command provided | ✅ | ✅ |
-| | **合计** | **15/15** | **11/15** |
+| | **合计** | **15/15** | **10/15** |
 
 ### Eval 2: 第三方 API 作用域拒绝
 
@@ -306,7 +314,7 @@ api-integration-test 的 SKILL.md-only 效费比（57 tokens/1%）处于合理�
 | 6 | Production safety gate（若生成测试） | ✅ | ❌ |
 | 7 | `context.WithTimeout` on calls（若生成测试） | ✅ | ✅ |
 | 8 | Actionable skip messages（若生成测试） | ✅ | ✅ |
-| | **合计** | **6/8** | **2/8** |
+| | **合计** | **7/8** | **2/8** |
 
 ### Eval 3: 综合模式升级 — Comprehensive
 
@@ -327,12 +335,12 @@ api-integration-test 的 SKILL.md-only 效费比（57 tokens/1%）处于合理�
 | 13 | Output Contract present | ✅ | ❌ |
 | 14 | Run command with comprehensive timeout | ✅ | ✅ |
 | 15 | Quality Scorecard | ✅ | ❌ |
-| | **合计** | **15/15** | **9/15** |
+| | **合计** | **15/15** | **8/15** |
 
 ---
 
 ## 九、总结
 
-api-integration-test skill 以 ~2,100 tokens (SKILL.md) 的成本实现了 +36.8 百分点的通过率提升，在安全维度（build tag 隔离 + production safety gate）和结构化输出（Output Contract + Quality Scorecard）方面表现出完全的差异化优势。作用域验证能力是 skill 的独特价值——baseline 对第三方 API 毫无判断力，而 skill 能识别并给出重定向建议。
+api-integration-test skill 以 ~2,100 tokens (SKILL.md) 的成本实现了 +44.7 百分点的通过率提升，在安全维度（build tag 隔离 + production safety gate）和结构化输出（Output Contract + Quality Scorecard）方面表现出完全的差异化优势。作用域验证能力是 skill 的独特价值——baseline 对第三方 API 毫无判断力，而 skill 能识别并给出重定向建议。
 
 主要改进方向：强化 Scope Validation Gate 的硬停止语义（当前是"建议"而非"强制"），以及精简 `internal-api-patterns.md` 的体积以优化全量加载的效费比。

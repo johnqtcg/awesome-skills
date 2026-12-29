@@ -5,7 +5,6 @@
     "actions/checkout",
     "re:actions/setup-go",
     "services:",
-    "re:docker.compose",
     "test-api-integration:",
     "-tags=integration"
   ]

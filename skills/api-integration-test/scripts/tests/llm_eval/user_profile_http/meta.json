@@ -121,11 +121,11 @@
     },
     {
       "name": "the exact run command",
-      "regex": "go test[^\\n]*-tags=integration"
+      "regex": "run_integration\\.sh [^\\n]*\\./|go test[^\\n]*-tags=integration"
     },
     {
       "name": "-count=1 on the run command",
-      "regex": "-count=1"
+      "regex": "-count=1|run_integration\\.sh"
     },
     {
       "name": "quality scorecard verdict",

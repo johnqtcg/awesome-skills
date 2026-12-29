@@ -150,7 +150,7 @@ test-api-integration: ## Run internal API integration tests; fails if no Integra
 	@status=0; out=$$(INTERNAL_API_INTEGRATION=1 $(GO) test -json=false -tags=integration -run Integration -v -count=1 -timeout=300s ./... 2>&1) || status=$$?; \
 	printf '%s\n' "$$out"; \
 	if [ $$status -ne 0 ]; then exit $$status; fi; \
-	verdict=$$(printf '%s\n' "$$out" | awk '/^ *--- (PASS|FAIL|SKIP): / { sub(/^ +/, ""); v[$$3] = $$2; k = split($$3, s, "/"); if (k > 1) { p = s[1]; for (j = 2; j < k; j++) p = p "/" s[j]; c[p] = 1 } } END { r = "none"; for (n in v) if (v[n] == "PASS:" && !(n in c)) { split(n, s, "/"); if (s[1] ~ /Integration/) { r = "ok" } else if (r == "none") { r = "other" } } print r }'); \
+	verdict=$$(printf '%s\n' "$$out" | LC_ALL=C awk 'function leaf() { split(name, s, "/"); if (s[1] ~ /Integration/) { r = "ok" } else if (r == "none") { r = "other" } } BEGIN { r = "none" } /--- (PASS|FAIL|SKIP): [^ ]+ \([0-9.]+s\)$$/ { sub(/^.*[^ ] *--- /, "--- "); match($$0, /^ */); d = RLENGTH; if (name != "" && d <= depth) leaf(); depth = d; name = ($$2 == "PASS:") ? $$3 : "" } END { if (name != "") leaf(); print r }'); \
 	if [ "$$verdict" != ok ]; then \
 		echo "test-api-integration: go test exited 0 but no Integration test passed (every test or subtest skipped, or none ran)"; exit 1; \
 	fi

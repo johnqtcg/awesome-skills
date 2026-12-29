@@ -177,8 +177,24 @@ class TestScenario_CIIntegration(unittest.TestCase):
     def test_service_containers(self):
         self.assertIn("services:", self.all_text)
 
-    def test_docker_compose(self):
-        self.assertTrue("docker compose" in self.all_text.lower() or "docker-compose" in self.all_text.lower())
+    # A topic SKILL.md says the CI section covers, and what in that section proves it.
+    CI_TOPICS = {
+        "GitHub Actions service containers": r"(?m)^ +services:$",
+        "Makefile targets": r"(?m)^test-api-integration:",
+    }
+
+    def test_the_ci_section_covers_every_topic_skill_md_promises(self):
+        """SKILL.md sent readers to this section for Docker Compose patterns that were never
+        there. The old test looked for the words anywhere, and found them in that sentence."""
+        pointer = re.search(r"For ([^.\n]+), see `references/advanced-patterns\.md` §CI Execution Pattern",
+                            read(SKILL_MD))
+        self.assertIsNotNone(pointer, "SKILL.md no longer points to §CI Execution Pattern")
+        section = read(os.path.join(REFS_DIR, "advanced-patterns.md")).split("## CI Execution Pattern\n", 1)[1]
+        section = section.split("\n## ", 1)[0]
+        for topic in re.split(r",? and |, ", pointer.group(1)):
+            with self.subTest(topic=topic):
+                self.assertIn(topic, self.CI_TOPICS, "a promised topic with no evidence for it")
+                self.assertRegex(section, self.CI_TOPICS[topic])
 
     def test_makefile_target(self):
         # A target DEFINITION, not the substring: "integration-test" is also the tail of the

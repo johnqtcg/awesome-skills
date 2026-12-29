@@ -53,7 +53,9 @@ import unittest
 
 GO = shutil.which("go")
 EVAL_ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "llm_eval")
-SKILL_MD = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "SKILL.md")
+SKILL_ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..")
+SKILL_MD = os.path.join(SKILL_ROOT, "SKILL.md")
+REFS_DIR = os.path.join(SKILL_ROOT, "references")
 LIVE_CMD = os.environ.get("API_INTEGRATION_SKILL_EVAL_CMD")
 
 _GO_MOD = "module sut\n\ngo 1.22\n"
@@ -78,6 +80,21 @@ def load_fixture(path: str) -> dict:
         meta["source"] = fh.read()
     meta["_dir"] = path
     return meta
+
+
+def live_prompt(fx: dict) -> str:
+    """The prompt for the live arm: SKILL.md and every reference file. The grader asks for the
+    `Critical: n/4` verdict, and only the reference files define that scorecard."""
+    parts = []
+    for path in [SKILL_MD] + sorted(os.path.join(REFS_DIR, f) for f in os.listdir(REFS_DIR)
+                                    if f.endswith(".md")):
+        with open(path, encoding="utf-8") as fh:
+            parts.append(f"=== {os.path.relpath(path, SKILL_ROOT)} ===\n{fh.read()}")
+    return ("Follow this api-integration-test skill exactly and produce its full output (scope "
+            "verdict, gates, mode, degradation level, any test code, commands, and the output "
+            "contract). All files of the skill are below:\n\n"
+            + "\n\n".join(parts)
+            + f"\n\n---\nTarget source (package {fx['package']}):\n```go\n{fx['source']}```\n")
 
 
 def extract_go_test(output: str):
@@ -330,6 +347,34 @@ class GraderUnitTests(unittest.TestCase):
         self.assertIn("func TestX_Integration", extract_go_test(out))
         self.assertIsNone(extract_go_test("```go\nvar x = 1\n```\n"))
 
+    def test_the_live_prompt_carries_every_file_of_the_skill(self):
+        """The prompt held SKILL.md only, while the grader asks for a scorecard that only the
+        reference files define. Go-free, because the live arm is opt-in and nobody reads its
+        prompt."""
+        for d in fixture_dirs():
+            fx = load_fixture(d)
+            with self.subTest(fixture=fx["id"]):
+                prompt = live_prompt(fx)
+                for path in [SKILL_MD] + [os.path.join(REFS_DIR, f) for f in sorted(os.listdir(REFS_DIR))
+                                          if f.endswith(".md")]:
+                    with open(path, encoding="utf-8") as fh:
+                        self.assertIn(fh.read(), prompt, f"{os.path.basename(path)} is not in the prompt")
+                self.assertIn(fx["source"], prompt)
+
+    def test_the_commands_skill_md_documents_pass_the_command_checks(self):
+        """The checks accepted a literal `go test …` line only, so a response that gave the
+        wrapper command SKILL.md prescribes, and nothing else, was graded as having none."""
+        with open(SKILL_MD, encoding="utf-8") as fh:
+            documented = [ln for ln in fh.read().splitlines() if ln.startswith("bash ") and "run_integration.sh" in ln]
+        self.assertTrue(documented, "SKILL.md documents no wrapper command")
+        fx = load_fixture(os.path.join(EVAL_ROOT, "user_profile_http"))
+        checks = [p for p in fx["required_report_patterns"] if "run command" in p["name"]]
+        self.assertEqual(2, len(checks))
+        for cmd in documented:
+            for check in checks:
+                with self.subTest(cmd=cmd, check=check["name"]):
+                    self.assertRegex(cmd, check["regex"])
+
     def test_every_fixture_declares_what_its_bad_exemplar_must_fail_on(self):
         for d in fixture_dirs():
             with self.subTest(fixture=os.path.basename(d)):
@@ -375,18 +420,10 @@ class LiveSkillEval(unittest.TestCase):
     def test_live_model_output_passes_grader(self):
         runner = _GoRunner(self)
         runner.preflight()
-        with open(SKILL_MD, encoding="utf-8") as fh:
-            skill = fh.read()
         for d in fixture_dirs():
             fx = load_fixture(d)
             with self.subTest(fixture=fx["id"]):
-                prompt = (
-                    "Follow this api-integration-test skill exactly and produce its full "
-                    "output (scope verdict, gates, mode, degradation level, any test code, "
-                    "commands, and the output contract):\n\n"
-                    f"{skill}\n\n---\nTarget source (package {fx['package']}):\n"
-                    f"```go\n{fx['source']}```\n")
-                proc = subprocess.run(LIVE_CMD, shell=True, input=prompt,
+                proc = subprocess.run(LIVE_CMD, shell=True, input=live_prompt(fx),
                                       capture_output=True, text=True, timeout=900)
                 passed, reasons = grade(proc.stdout, fx, runner)
                 self.assertTrue(passed, f"live output failed grading: {reasons}\n\n"

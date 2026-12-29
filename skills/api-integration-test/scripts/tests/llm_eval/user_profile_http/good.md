@@ -193,16 +193,18 @@ hiding, and Standard permits at most 1 retry, not a requirement to use it.
 
 ## Exact command
 
-```bash
-cat > .integration.env <<'EOF'
+`.integration.env` (gitignored):
+
+```ini
 INTERNAL_API_INTEGRATION=1
 ENV=dev
 API_BASE_URL=http://localhost:8080
 TEST_USER_ID=123
 TEST_TENANT_ID=test-tenant-1
 TEST_TENANT_ALLOWLIST=test-tenant-1
-EOF
+```
 
+```bash
 bash ${CLAUDE_SKILL_DIR}/scripts/run_integration.sh .integration.env ./sut -timeout=120s
 ```
 

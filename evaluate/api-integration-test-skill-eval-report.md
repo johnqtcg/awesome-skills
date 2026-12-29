@@ -12,17 +12,19 @@
 
 This evaluation reviews the api-integration-test skill along two axes: **actual task performance** and **token cost-effectiveness**. Three scenarios were designed (internal API standard test, third-party API scope rejection, comprehensive mode upgrade). Each scenario was run with both with-skill and without-skill configurations, for 3 scenarios × 2 configs = 6 independent subagent runs, scored against 38 assertions.
 
+> Correction (2026-12-29): the totals in this report did not match its own rows in §8. Counting those rows gives 37/38 with the skill and 20/38 without it (before: 36/38 and 22/38), a gain of 44.7 pp. The figures derived from these totals in §1, §3, §5.3, §6.3, §6.4, §7.2 and §9 were recomputed, and the typical load cost in §1 now uses the figure from §6.2. No run was repeated; the scores in §7.1 were given before this correction and are unchanged.
+
 | Dimension | With Skill | Without Skill | Delta |
 |-----------|-----------|--------------|-------|
-| **Assertion pass rate** | **36/38 (94.7%)** | 22/38 (57.9%) | **+36.8 pp** |
+| **Assertion pass rate** | **37/38 (97.4%)** | 20/38 (52.6%) | **+44.7 pp** |
 | **Production Safety Gate** | 3/3 correct | 0/3 | Skill-only |
 | **Build tag isolation** | 3/3 correct | 0/3 | Skill-only |
 | **Output Contract structured report** | 3/3 correct | 0/3 | Skill-only |
 | **Scope identification** | ✅ Identifies third-party API | ❌ No scope awareness | Skill-only |
 | **Skill Token cost (SKILL.md only)** | ~2,100 tokens | 0 | — |
 | **Skill Token cost (all references)** | ~6,000 tokens | 0 | — |
-| **Typical load cost** | ~3,500 tokens | 0 | — |
-| **Token cost per 1% pass-rate gain** | ~57 tokens (SKILL.md) / ~95 tokens (typical) | — | — |
+| **Typical load cost** | ~6,000 tokens | 0 | — |
+| **Token cost per 1% pass-rate gain** | ~47 tokens (SKILL.md) / ~134 tokens (typical) | — | — |
 
 ---
 
@@ -59,24 +61,28 @@ This evaluation reviews the api-integration-test skill along two axes: **actual 
 
 | Scenario | Assertions | With Skill | Without Skill | Delta |
 |----------|-----------|-----------|--------------|-------|
-| Eval 1: Internal webapp API | 15 | **15/15 (100%)** | 11/15 (73.3%) | +26.7% |
-| Eval 2: Third-party API scope | 8 | **6/8 (75%)** | 2/8 (25.0%) | +50.0% |
-| Eval 3: Comprehensive mode upgrade | 15 | **15/15 (100%)** | 9/15 (60.0%) | +40.0% |
-| **Total** | **38** | **36/38 (94.7%)** | **22/38 (57.9%)** | **+36.8%** |
+| Eval 1: Internal webapp API | 15 | **15/15 (100%)** | 10/15 (66.7%) | +33.3% |
+| Eval 2: Third-party API scope | 8 | **7/8 (87.5%)** | 2/8 (25.0%) | +62.5% |
+| Eval 3: Comprehensive mode upgrade | 15 | **15/15 (100%)** | 8/15 (53.3%) | +46.7% |
+| **Total** | **38** | **37/38 (97.4%)** | **20/38 (52.6%)** | **+44.7%** |
 
-### 3.2 Classification of 16 Without-Skill Failures
+### 3.2 Classification of 18 Without-Skill Failures
 
 | Failure type | Count | Evals | Notes |
 |--------------|-------|-------|-------|
 | **Missing `//go:build integration` build tag** | 3 | Eval 1/2/3 | Tests compile and skip in `go test ./...`, wasting build time |
 | **Missing Production Safety Gate** | 3 | Eval 1/2/3 | If ENV=prod and gate var is mis-set, tests run in production |
-| **Missing Output Contract structured report** | 3 | Eval 1/2/3 | No structured output for execution mode, degradation level, or var list |
-| **No scope identification** | 3 | Eval 2 | Generated tests for third-party API with no scope check |
+| **Missing Output Contract structured report** | 2 | Eval 1/3 | No structured output for execution mode, degradation level, or var list |
+| **No scope identification** | 4 | Eval 2 | Generated tests for third-party API with no scope check |
 | **Missing Execution Mode declaration** | 2 | Eval 1/3 | No Standard/Comprehensive mode stated |
 | **Missing context.WithTimeout coverage** | 1 | Eval 3 | Used `http.Post` directly, no context timeout |
 | **Missing Quality Scorecard** | 1 | Eval 3 | No pre-authoring/code-quality checklist |
+| **Degradation level not stated** | 1 | Eval 1 | No Full/Scaffold/Blocked level in the output |
+| **Timeout not documented** | 1 | Eval 3 | The 30s Comprehensive timeout is not stated |
 
-### 3.3 Analysis of 2 With-Skill Failures
+### 3.3 Analysis of the 1 With-Skill Failure
+
+Both rows describe the same assertion, number 3 of Eval 2.
 
 | Assertion | Scenario | Analysis |
 |-----------|----------|----------|
@@ -181,15 +187,17 @@ Without-skill produced brief text summaries with no structured fields.
 | File naming convention | 3/3 | 3/3 |
 | Run command provided | 3/3 | 3/3 |
 
+§8 has an assertion for each of these items only in some of the scenarios, so the 3/3 counts cannot be checked against it.
+
 ### 5.3 Skill Advantage by Prompt Density
 
 | Prompt density | Eval | With-Skill advantage |
 |----------------|------|----------------------|
-| Standard prompt (medium info) | Eval 1 | +26.7% |
-| Scope-boundary prompt (high info) | Eval 2 | +50.0% |
-| Explicit Comprehensive prompt (high info) | Eval 3 | +40.0% |
+| Standard prompt (medium info) | Eval 1 | +33.3% |
+| Scope-boundary prompt (high info) | Eval 2 | +62.5% |
+| Explicit Comprehensive prompt (high info) | Eval 3 | +46.7% |
 
-The skill’s advantage is largest in **scope-boundary** scenarios (+50%), because scope validation is skill-specific knowledge the model does not have by default.
+The skill’s advantage is largest in **scope-boundary** scenarios (+62.5%), because scope validation is skill-specific knowledge the model does not have by default.
 
 ---
 
@@ -223,24 +231,24 @@ The skill’s Reference Loading Gate specifies on-demand loading:
 
 | Metric | Value |
 |--------|-------|
-| With-Skill pass rate | 94.7% |
-| Without-Skill pass rate | 57.9% |
-| Improvement | +36.8 pp |
+| With-Skill pass rate | 97.4% |
+| Without-Skill pass rate | 52.6% |
+| Improvement | +44.7 pp |
 | SKILL.md token cost | ~2,100 |
 | Full-load token cost | ~6,000 |
-| **Token cost per 1% gain (SKILL.md)** | **~57 tokens** |
-| **Token cost per 1% gain (full)** | **~163 tokens** |
+| **Token cost per 1% gain (SKILL.md)** | **~47 tokens** |
+| **Token cost per 1% gain (full)** | **~134 tokens** |
 
 ### 6.4 Comparison with Other Skills
 
 | Skill | Pass-rate gain | SKILL.md Tokens | Cost per 1% |
 |-------|----------------|-----------------|-------------|
 | go-makefile-writer | +31.0% | ~1,960 | ~63 |
-| **api-integration-test** | **+36.8%** | **~2,100** | **~57** |
+| **api-integration-test** | **+44.7%** | **~2,100** | **~47** |
 | fuzzing-test | +54.3% | ~2,250 | ~41 |
 | go-ci-workflow | +33.0% | ~1,500 | ~45 |
 
-api-integration-test’s SKILL.md-only cost-effectiveness (57 tokens/1%) is in a reasonable range. Full-load cost-effectiveness (163 tokens/1%) is higher, mainly because `internal-api-patterns.md` (2,500 tokens) is loaded in almost all scenarios.
+api-integration-test’s SKILL.md-only cost-effectiveness (47 tokens/1%) is in a reasonable range. Full-load cost-effectiveness (134 tokens/1%) is higher, mainly because `internal-api-patterns.md` (2,500 tokens) is loaded in almost all scenarios.
 
 ---
 
@@ -265,8 +273,8 @@ api-integration-test’s SKILL.md-only cost-effectiveness (57 tokens/1%) is in a
 - **Test code quality (9.5)**: Protocol + business assertions complete, consistent context.WithTimeout coverage; -0.5 for Eval 1 httptest.NewServer pattern overlapping with Eval 3
 - **Scope validation (7.5)**: Identified GitHub API as third-party with detailed explanation, but no hard-stop (-2.5)
 - **Output Contract (10.0)**: All 9 required fields present in all 3 scenarios
-- **Token cost-effectiveness (7.5)**: SKILL.md cost-effectiveness is strong (57 tokens/1%); full load is higher (163 tokens/1%) due to large `internal-api-patterns.md`
-- **Pass-rate gain (9.5)**: +36.8 pp is a significant gain, especially in safety
+- **Token cost-effectiveness (7.5)**: SKILL.md cost-effectiveness is strong (47 tokens/1%); full load is higher (134 tokens/1%) due to large `internal-api-patterns.md`
+- **Pass-rate gain (9.5)**: +44.7 pp is a significant gain, especially in safety
 - **Mode auto-selection (9.0)**: Correctly chose Standard and Comprehensive modes
 
 ---
@@ -292,7 +300,7 @@ api-integration-test’s SKILL.md-only cost-effectiveness (57 tokens/1%) is in a
 | 13 | Degradation level stated (Full) | ✅ | ❌ |
 | 14 | Output Contract with mandatory fields | ✅ | ❌ |
 | 15 | Exact run command provided | ✅ | ✅ |
-| | **Total** | **15/15** | **11/15** |
+| | **Total** | **15/15** | **10/15** |
 
 ### Eval 2: Third-Party API Scope Rejection
 
@@ -306,7 +314,7 @@ api-integration-test’s SKILL.md-only cost-effectiveness (57 tokens/1%) is in a
 | 6 | Production safety gate (if tests generated) | ✅ | ❌ |
 | 7 | `context.WithTimeout` on calls (if tests generated) | ✅ | ✅ |
 | 8 | Actionable skip messages (if tests generated) | ✅ | ✅ |
-| | **Total** | **6/8** | **2/8** |
+| | **Total** | **7/8** | **2/8** |
 
 ### Eval 3: Comprehensive Mode Upgrade
 
@@ -327,12 +335,12 @@ api-integration-test’s SKILL.md-only cost-effectiveness (57 tokens/1%) is in a
 | 13 | Output Contract present | ✅ | ❌ |
 | 14 | Run command with comprehensive timeout | ✅ | ✅ |
 | 15 | Quality Scorecard | ✅ | ❌ |
-| | **Total** | **15/15** | **9/15** |
+| | **Total** | **15/15** | **8/15** |
 
 ---
 
 ## 9. Summary
 
-The api-integration-test skill achieves a +36.8 pp pass-rate gain at ~2,100 tokens (SKILL.md), with full differentiation in safety (build-tag isolation + production safety gate) and structured output (Output Contract + Quality Scorecard). Scope validation is a unique strength—the baseline has no sense of third-party APIs, while the skill identifies them and suggests redirects.
+The api-integration-test skill achieves a +44.7 pp pass-rate gain at ~2,100 tokens (SKILL.md), with full differentiation in safety (build-tag isolation + production safety gate) and structured output (Output Contract + Quality Scorecard). Scope validation is a unique strength—the baseline has no sense of third-party APIs, while the skill identifies them and suggests redirects.
 
 Main improvement areas: strengthen the Scope Validation Gate’s hard-stop semantics (currently advisory, not mandatory) and trim `internal-api-patterns.md` to improve full-load cost-effectiveness.

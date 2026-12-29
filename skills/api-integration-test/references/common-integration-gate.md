@@ -9,7 +9,8 @@ Apply this gate before generating or updating runnable integration tests.
    - purpose
    - expected format/type
    - whether it is required or optional (with default)
-3. Include gate variable(s) (for example `INTERNAL_API_INTEGRATION=1` or vendor-specific gate).
+3. Include the run gate variable `INTERNAL_API_INTEGRATION=1`. The runner checks this name; a
+   project-specific variable can only be required in addition, never instead.
 4. Enforce production safety gate — validate the **resolved host**, not just `ENV`:
    - refuse if `ENV` is `prod`/`production` **OR** the base-URL host matches a prod
      pattern. Fail **closed**: `url.Parse` accepts relative refs — `api.production.internal`

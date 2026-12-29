@@ -1,7 +1,7 @@
 ---
 name: api-integration-test
 description: "Create, maintain, and run gated Go integration tests for internal APIs and service-to-service clients (HTTP/gRPC). Use for endpoint verification, contract checks with real runtime config, opt-in execution, timeout/retry safety, and integration failure triage in Go services."
-allowed-tools: Read, Write, Grep, Glob, Bash(go test*), Bash(go build*), Bash(make test-api-integration*), Bash(bash ${CLAUDE_SKILL_DIR}/scripts/run_integration.sh*)
+allowed-tools: Read, Write, Grep, Glob, Bash(make test-api-integration), Bash(bash ${CLAUDE_SKILL_DIR}/scripts/run_integration.sh*)
 ---
 
 # API Integration Test
@@ -219,7 +219,7 @@ skill produces the two integration layers. A stub-`httptest` adapter test belong
 2. Add build constraint at file top:
    - `//go:build integration`
    - `// +build integration`
-3. Enforce explicit run gate env var (for example `INTERNAL_API_INTEGRATION=1`); when unset, `t.Skip` (the run was not requested).
+3. Enforce the run gate env var `INTERNAL_API_INTEGRATION=1`; when unset, `t.Skip` (the run was not requested). The runner checks this name; a project-specific variable can only be required in addition.
 4. Validate all required env vars at test start. When the gate is set but a required var is missing, `t.Fatalf` with an actionable message — do NOT `t.Skip` (see §Skip vs Fail (CI Integrity)).
 5. Block production by ENV **and** by resolved host (never ENV alone):
    - refuse if `ENV` is `prod`/`production` OR the base-URL host matches a prod pattern, unless `INTEGRATION_ALLOW_PROD=1`; when the gate is set this refusal is `t.Fatalf`, not `t.Skip`.
@@ -408,13 +408,9 @@ For Scaffold mode pattern (tests with `t.Skip` + `// TODO:` markers for missing 
 
 ## Execution Commands
 
-Put the variables in a **gitignored** env file, then run the one-invocation wrapper from the
-target repository root. The wrapper ships with this skill, not with that repository: invoke it
-through `${CLAUDE_SKILL_DIR}` as written. A bare `scripts/run_integration.sh` names the target
-repository's own directory — missing, or a different program.
+Create a **gitignored** env file, for example `.integration.env`, with the Write tool. Write values without quotes, which the wrapper would pass on as part of the value:
 
-```bash
-cat > .integration.env <<'EOF'
+```ini
 INTERNAL_API_INTEGRATION=1
 ENV=dev
 API_BASE_URL=http://localhost:8080
@@ -422,8 +418,14 @@ CONFIG_DIR=/path/to/config
 TEST_USER_ID=123
 TEST_TENANT_ID=test-tenant-1
 TEST_TENANT_ALLOWLIST=test-tenant-1
-EOF
+```
 
+Then run the one-invocation wrapper from the target repository root. The wrapper ships with this
+skill, not with that repository: invoke it through `${CLAUDE_SKILL_DIR}` as written. A bare
+`scripts/run_integration.sh` names the target repository's own directory — missing, or a
+different program.
+
+```bash
 bash ${CLAUDE_SKILL_DIR}/scripts/run_integration.sh .integration.env ./internal/pkg/client/user -timeout=30s   # Smoke
 bash ${CLAUDE_SKILL_DIR}/scripts/run_integration.sh .integration.env ./internal/pkg/client/user -timeout=120s  # Standard
 bash ${CLAUDE_SKILL_DIR}/scripts/run_integration.sh .integration.env ./internal/pkg/client/user -timeout=300s  # Comprehensive
@@ -431,9 +433,10 @@ bash ${CLAUDE_SKILL_DIR}/scripts/run_integration.sh .integration.env ./internal/
 
 **Why the wrapper rather than an inline `VAR=1 … go test …`** — two tool-runtime facts:
 
-1. A strict `Bash(go test*)` allowlist matches only a command whose **first token** is
-   `go test`. `INTERNAL_API_INTEGRATION=1 … go test …` starts with a variable assignment,
-   so it does not match and stalls on a permission prompt.
+1. `allowed-tools` approves only this wrapper and the bare `make test-api-integration`. A pattern
+   cannot exclude a flag, and `go test -exec=<program>` runs any program and skips the wrapper's
+   checks. So `go test`, `go vet`, `go build` and `make` with anything added to the command line
+   **ask for permission**.
 2. Separate Bash invocations **do not carry env vars forward**, so "`export` … then
    `go test`" runs the test with none of the exported variables.
 
@@ -453,9 +456,12 @@ It refuses to report success for a run that verified nothing:
 | `4` | `go test` exited 0 but no **leaf** test under an `…Integration…` test passed — every test or every subtest skipped (a parent PASSes when all its subtests skip), `-run` matched nothing, or only other tests ran. Report it as **not run**, never PASS |
 | other | `go test`'s own exit status |
 
-The codes match `thirdparty-api-integration-test`'s runner, so a CI step can treat both alike.
+In `thirdparty-api-integration-test`'s runner, 2, 3 and 4 mean the same; its 3 also covers a missing
+sandbox or account allowlist and a production target. That runner adds 5, which this one never
+returns: the run was green, but a credential value appeared in the output.
 
-The equivalent inline form is still correct when you are at a normal shell:
+The inline form is for a normal shell. It has none of these checks: it exits 0 when every test
+skipped, so read its output before calling it a pass.
 
 ```bash
 INTERNAL_API_INTEGRATION=1 ENV=dev API_BASE_URL=http://localhost:8080 \
@@ -488,4 +494,4 @@ Use the shared output contract:
 
 Check if the project already has a Makefile with integration test targets (e.g., `make test-api-integration`). If so, align with existing targets rather than adding new ones. Cross-reference `$go-makefile-writer` when Makefile targets should be added or repaired.
 
-Integration tests in CI require service dependencies. For GitHub Actions service containers, Makefile targets, and Docker Compose patterns, see `references/advanced-patterns.md` §CI Execution Pattern.
+Integration tests in CI require service dependencies. For GitHub Actions service containers and Makefile targets, see `references/advanced-patterns.md` §CI Execution Pattern.
