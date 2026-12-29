@@ -295,19 +295,18 @@ class TestOutputContract:
     def test_output_field_present(self, field):
         assert field in SKILL_TEXT, f"Output contract missing field: {field}"
 
-    def test_key_numbers_row_defers_to_the_canonical_label_lists(self):
-        """One list, not two. SKILL.md used to restate the source-tier values, and the copy
-        drifted: it said Official/Primary/Third-party/OSINT/Adversary while
-        source-evaluation.md said something else and the worked example used a third form
-        ("Mixed official + practitioner") that appeared on neither list."""
+    def test_key_numbers_row_holds_the_only_source_tier_list(self):
+        """One list, not two. SKILL.md once restated the source-tier values, and the copy drifted
+        from source-evaluation.md. The row then only pointed there, which Quick never reads. Now
+        the row holds the list and the reference points at the row; linter rule GD007 looks for
+        further copies."""
         row = next(
             (l for l in SKILL_TEXT.split("\n") if "**Key numbers**" in l), ""
         )
         assert row, "Key numbers row not found"
-        assert "source-evaluation.md" in row, "row must point at the canonical list"
-        assert "OSINT" not in row and "Adversary" not in row, (
-            "row restates the tier enum instead of deferring to it"
-        )
+        assert "`OSINT`" in row and "`Adversary claim`" in row, row
+        labels = _read(os.path.join(REFS_DIR, "source-evaluation.md")).split("## Numeric Claim Labels")[1]
+        assert "Output Contract field 7" in labels.split("\n## ")[0]
 
     def test_quick_mode_output_shape_is_constrained(self):
         """Quick mode must be compact, and compactness must not be readable as permission to
@@ -563,9 +562,9 @@ def _skill_section(heading):
 
 class TestReferenceRouting:
     """Which reference to load used to be stated three times: a table at the top, a
-    "Read `references/...`" line inside most gates, and a "Load References Selectively" list
-    at the bottom — and query-patterns.md was loaded "for every search task", so a Quick
-    question read 37 KB of instructions to print four lines."""
+    "Read `references/...`" line inside three of the eight gates and in the Workflow, and a "Load
+    References Selectively" list at the bottom — and query-patterns.md was loaded "for every
+    search task", so a Quick question read 37 KB of instructions to print four lines."""
 
     @staticmethod
     def _rows():
@@ -590,16 +589,30 @@ class TestReferenceRouting:
             assert not re.search(r"\bevery\b|\balways\b|\bany search\b", when, re.I), when
         assert re.search(r"Quick mode needs none", _skill_section("References"))
 
+    def test_the_worked_examples_row_names_no_mode_without_an_example(self):
+        """Deep searches were sent to worked-examples.md, which has a Quick and a Standard example."""
+        when = next(r[0] for r in self._rows() if "worked-examples.md" in r[1])
+        worked = _read(os.path.join(REFS_DIR, "worked-examples.md"))
+        shown = set(re.findall(r"^## Example .*\((\w+) mode\)$", worked, re.M))
+        assert shown and set(re.findall(r"Quick|Standard|Deep", when)) <= shown, (when, shown)
+
 
 class TestStatedOnce:
     def test_key_number_label_rule_lives_in_the_output_contract_only(self):
         """The two-label rule for key numbers was stated in an anti-example, a safety rule and
-        the Output Contract. In SKILL.md it now lives in contract field 7 only; the label
-        lists themselves live in source-evaluation.md."""
+        the Output Contract. In SKILL.md it now lives in contract field 7 only."""
         lines = [l for l in SKILL_TEXT.split("\n")
                  if re.search(r"key (?:numeric|number)", l, re.I)
                  and re.search(r"source[- ]tier|confidence", l, re.I)]
         assert len(lines) == 1 and lines[0].startswith("| 7 |"), lines
+
+    def test_kinds_of_source_are_ranked_in_gate_5_only(self):
+        """source-evaluation.md had its own rankings, one for sources and one for conflicts. They
+        put original documents second; Gate 5 puts them first."""
+        ranking = re.compile(r"^1\. .*\bofficial\b", re.I | re.M)
+        assert ranking.search(SKILL_TEXT.split("### 5) Source Path Gate")[1].split("\n### ")[0])
+        srceval = _read(os.path.join(REFS_DIR, "source-evaluation.md"))
+        assert not ranking.search(srceval) and "Gate 5" in srceval
 
     def test_degradation_tree_reasoning_is_short(self):
         """The reasoning behind the tree order is design rationale; SKILL.md keeps the rule."""
@@ -690,6 +703,12 @@ class TestOneRulePerQuestion:
     def test_quick_does_not_waive_the_evidence_chain(self):
         row = next(l for l in SKILL_TEXT.split("\n") if re.match(r"^\|\s*Quick\s*\|", l))
         assert "single-source row of Gate 3" in row and "Not required" not in row, row
+
+    def test_standard_leaves_the_number_of_sources_to_gate_3(self):
+        """The Standard row asked for two sources for every key claim, while Gate 3 settles a
+        single fact with one."""
+        row = next(l for l in SKILL_TEXT.split("\n") if re.match(r"^\|\s*Standard\s*\|", l))
+        assert "Gate 3 row" in row and "independent" not in row, row
 
     def test_a_number_its_publisher_sets_needs_one_source(self):
         rows = [l for l in SKILL_TEXT.split("\n") if l.startswith("| ") and "primary" in l]

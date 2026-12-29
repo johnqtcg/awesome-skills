@@ -4,7 +4,8 @@ Use these patterns after classifying the search type. Change one variable at a t
 
 **The patterns are written in Google syntax, because that is what the user gets back.** When you run
 one yourself, move `site:` and `-site:` hosts into `allowed_domains` / `blocked_domains` and drop
-`filetype:`, `before:` and `after:`: `WebSearch` ignores them (SKILL.md § Execution Environment).
+`filetype:`, `before:` and `after:`: `WebSearch` does not filter by them (SKILL.md § Execution
+Environment).
 
 ## Core Pattern Set
 

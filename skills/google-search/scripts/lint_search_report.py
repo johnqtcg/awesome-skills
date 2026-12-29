@@ -46,7 +46,8 @@ So the rules here check **values, structure, and scope** rather than vocabulary:
     GS007  no coined label (`Medium-High`, `Mixed official + practitioner`)
     GS008  no snippet-as-fact phrasing ("according to search results")
     GS009  a Full verdict cites a source in a source-bearing position
-    GS010  Standard/Deep cite two or more distinct source hosts
+    GS010  Standard/Deep cite two or more distinct source hosts; in Standard one is enough for
+           Gate 3's single factual claim with an official or primary source
     GS011  a reusable query that was never executed is marked `not run`
     GS012  every query in the report is syntactically valid
     GS013  the report actually answers the question
@@ -55,11 +56,11 @@ So the rules here check **values, structure, and scope** rather than vocabulary:
     GS016  Deep states source assessment
     GS017  one query does not declare two different engines in two places
     GS018  a Quick report contains no table (the Quick output shape)
-    GS019  no executed query carries a Google operator that `WebSearch` ignores
+    GS019  no executed query states its limit as a Google operator, which is no filter in `WebSearch`
 
   Docs -- lint_docs()
     GD001  no recommended query example uses an invalid qualifier
-    GD002  the do-not-use table still names the invalid qualifiers (guards GD001)
+    GD002  the do-not-use table still names the invalid qualifiers
     GD003  no coined confidence label in label position
     GD004  the Gate 3 Target Confidence column holds only enum values
     GD005  worked-example key numbers use only enum labels
@@ -72,9 +73,10 @@ So the rules here check **values, structure, and scope** rather than vocabulary:
     GD012  no literal date inside a date operator (outside dated samples and probe records)
     GD013  a `site:` pattern for a host the search tool cannot reach says the user runs it
 
-Three rules deliberately return `unknown` instead of a pass, because the input does not let
-them decide: GS003 and GS011 need an explicit executed-query list (a Quick answer has none), and
-GQ012 needs to know which GitHub engine a query targets. `language:go errgroup stars:>100` is a valid repository
+A rule deliberately returns `unknown` instead of a pass when the input does not let it decide, and
+its message says what is missing; every such place below passes `"unknown"`. GS003, for example,
+needs an explicit executed-query list, which a Quick answer does not have, and GQ012 needs to know
+which GitHub engine a query targets. `language:go errgroup stars:>100` is a valid repository
 search *and* the exact thing someone writes when they wanted code from popular projects and
 did not know `stars:` is unavailable there; no property of the string separates those. So the
 engine is declared by the author (`[github-code]` / `[github-repo]` before the query) or the
@@ -96,7 +98,7 @@ SKILL_DIR = Path(__file__).resolve().parents[1]
 SKILL_MD = SKILL_DIR / "SKILL.md"
 REFS_DIR = SKILL_DIR / "references"
 
-# ── Closed enums (canonical definition: references/source-evaluation.md) ─────────
+# ── Closed enums (canonical definition: SKILL.md Gate 3 and Output Contract field 7) ─
 
 CONFIDENCE = ("High", "Medium", "Low")
 SOURCE_TIERS = (
@@ -107,6 +109,8 @@ SOURCE_TIERS = (
     "OSINT",
     "Adversary claim",
 )
+# The conclusion types of Gate 3, by the words that open their rows. Only the first is settled by
+# one source.
 DEGRADATION = ("Full", "Partial", "Blocked")
 MODES = ("Quick", "Standard", "Deep")
 
@@ -226,9 +230,9 @@ PLACEHOLDER_SITES = {
     "publisher-domain.com", "repost-domain.com", "low-value-domain.com",
 }
 
-# Operators `WebSearch` treats as ordinary words (SKILL.md § Execution Environment). In a query the
-# agent ran they claim a limit that never applied. `probe_websearch.py` re-measures this.
-IGNORED_BY_TOOL = re.compile(r"(?<![\w/.])-?(?:site|filetype|before|after):(?=\S)", re.IGNORECASE)
+# A limit typed into the query as a Google operator, which is not a filter in `WebSearch` (SKILL.md
+# § Execution Environment). `probe_websearch.py` re-measures this.
+TYPED_LIMIT = re.compile(r"(?<![\w/.])-?(?:site|filetype|before|after):(?=\S)", re.IGNORECASE)
 # How a domain limit is recorded after an executed query: (allowed_domains: go.dev, pkg.go.dev)
 TOOL_LIMIT = re.compile(r"(allowed|blocked)_domains`?\s*[:=]\s*([^()\n;]+)", re.IGNORECASE)
 HOST_NAME = re.compile(r"[a-z0-9-]+(?:\.[a-z0-9-]+)+", re.IGNORECASE)
@@ -778,6 +782,47 @@ def _prose_residue(body: str) -> str:
     return " ".join(out)
 
 
+# The rows of Gate 3 that need more than one source, as reports spell them.
+OTHER_ROWS = re.compile(
+    r"\b(?:best[\s-]practice|recommendation|numeric[\s-]claim|measured|estimated|benchmark|comparison"
+    r"|ranking|person|entity|identification|disputed|fast-moving)\b"
+    r"|最佳实践|推荐|建议|数字类|测量|估算|对比|比较|排名|人物|实体|争议|快速变化",
+    re.IGNORECASE,
+)
+SINGLE_FACT = re.compile(r"\bsingle[\s-]fact|单一事实|单个事实", re.IGNORECASE)
+FIRST_HAND = re.compile(r"\b(?:official|primary|first-party)\b|官方|一手", re.IGNORECASE)
+SATISFIED = re.compile(r"[✅✓]|\b(?:satisfied|found|opened)\b|已满足|已找到|已打开", re.IGNORECASE)
+# "not a measured number", "missing: none", "no cross-check needed": these say that nothing is lacking.
+NOTHING_LACKING = re.compile(
+    r"\bnot an? (?:numeric[\s-]claim|measured|estimated)[^:：→]*"
+    r"|\bnothing(?: is)? missing\b|\bno missing links?\b|\bmissing(?: links?)?\s*[:：]\s*(?:none|nothing)\b"
+    r"|\bno (?:second source|cross-check)(?: is)? (?:needed|required)\b"
+    r"|\b(?:second source|cross-check) is not (?:needed|required)\b|无缺失|没有缺失|缺失\s*[:：]\s*无",
+    re.IGNORECASE,
+)
+LACKING = re.compile(
+    r"\b(?:no|not|none|never|zero|0|without|missing|lack(?:s|ing)?|need(?:s|ed)?|requires?|required"
+    r"|un\w+|blocked|pending|incomplete|fail\w*|cannot|snippets?|cit(?:es|ing)|quot(?:es|ing))\b"
+    r"|n't\b|[❌✗]|未|没|缺|不",
+    re.IGNORECASE,
+)
+
+
+def _one_source_is_enough(chain: str) -> bool | None:
+    """Whether the evidence chain field shows a claim that one source settles. None: it does not say.
+
+    Only a field that states the official or primary source as satisfied, and nothing as lacking,
+    counts. The ways to write that a source is absent have no end, so an unclear field is None.
+    """
+    rest = NOTHING_LACKING.sub(" ", chain)
+    if OTHER_ROWS.search(rest):
+        return False
+    if (SINGLE_FACT.search(rest) and FIRST_HAND.search(rest) and SATISFIED.search(rest)
+            and not LACKING.search(rest)):
+        return True
+    return None
+
+
 def lint_report(text: str) -> list[Finding]:
     """Grade one search-report output against the Output Contract."""
     findings: list[Finding] = []
@@ -893,13 +938,28 @@ def lint_report(text: str) -> list[Finding]:
                 "elsewhere in the text is not a citation)",
             )
         )
+    chain = _field_value(body, "Evidence chain")
     if mode_name in ("Standard", "Deep") and len(hosts) < 2:
-        findings.append(
-            Finding(
-                "GS010",
-                f"{mode_name} mode cites {len(hosts)} source host(s), needs 2 independent",
+        enough = _one_source_is_enough(chain) if mode_name == "Standard" and hosts else False
+        if enough is None:
+            findings.append(
+                Finding(
+                    "GS010",
+                    "Standard mode cites 1 source host; that is enough only for Gate 3's single "
+                    "factual claim with an official or primary source, and the evidence chain "
+                    "status does not state both (for example: single factual claim: 1 official "
+                    "source satisfied, nothing missing)",
+                    "unknown",
+                )
             )
-        )
+        elif not enough:
+            findings.append(
+                Finding(
+                    "GS010",
+                    f"{mode_name} mode cites {len(hosts)} source host(s), fewer than this claim "
+                    f"or this mode needs (SKILL.md Gates 3 and 6)",
+                )
+            )
 
     # Threshold separates "no answer" from "an answer", not "a short answer" from "a long
     # one". For a factual Quick question, "The default is 2." is a complete answer, so a
@@ -922,7 +982,7 @@ def lint_report(text: str) -> list[Finding]:
                    ("Execution mode", "Evidence chain", "Key evidence", "Conclusion"))
     absent = "error" if labelled else "unknown"
     if mode_name in ("Standard", "Deep"):
-        if not _field_value(body, "Evidence chain").strip():
+        if not chain.strip():
             findings.append(
                 Finding(
                     "GS014",
@@ -960,10 +1020,10 @@ def lint_report(text: str) -> list[Finding]:
 
     executed_keys = {query_key(q, line) for line in executed_lines for q in _run_queries(line)}
     for q in executed:
-        hit = IGNORED_BY_TOOL.search(strip_quoted(q))
+        hit = TYPED_LIMIT.search(strip_quoted(q))
         if hit:
             findings.append(
-                Finding("GS019", f"`{hit.group(0)}` in an executed query filters nothing in "
+                Finding("GS019", f"`{hit.group(0)}` in an executed query is not a filter in "
                                  f"WebSearch; use allowed_domains / blocked_domains, or words", where=q)
             )
     unmarked = []
@@ -1029,6 +1089,18 @@ def _recommended_examples(body: str) -> list[str]:
     return out
 
 
+def _lists_source_tiers(text: str) -> bool:
+    """Whether one paragraph, one table row or the first column of a table lists the source tiers.
+    Tiers in a later column are a mapping onto the list (the wartime table), not a second list."""
+    for para in re.split(r"\n\s*\n", text):
+        rows = list(table_rows(para))
+        prose = "\n".join(l for l in para.split("\n") if not l.lstrip().startswith("|"))
+        blocks = [prose, " ".join(row[0] for row in rows), *(" ".join(row) for row in rows)]
+        if any(sum(t in block for t in SOURCE_TIERS) >= 4 for block in blocks):
+            return True
+    return False
+
+
 def lint_docs(overrides: dict[str, str] | None = None) -> list[Finding]:
     """Check the skill's own documentation.
 
@@ -1083,8 +1155,8 @@ def lint_docs(overrides: dict[str, str] | None = None) -> list[Finding]:
                 findings.append(
                     Finding(
                         "GD002",
-                        f"the do-not-use table no longer names `{bad}`, so GD001 would "
-                        f"pass vacuously",
+                        f"the do-not-use table no longer names `{bad}`; GitHub gives no error "
+                        f"for it, so readers need the warning",
                     )
                 )
 
@@ -1184,30 +1256,15 @@ def lint_docs(overrides: dict[str, str] | None = None) -> list[Finding]:
             )
         )
 
-    # GD007 -- the source-tier enum lives in exactly one file
-    enumerators = []
-    for path in [SKILL_MD, *sorted(REFS_DIR.glob("*.md"))]:
-        text = read(path.name)
-        for para in re.split(r"\n\s*\n", text):
-            hits = sum(1 for t in SOURCE_TIERS if t in para)
-            if hits >= 4:
-                enumerators.append(path.name)
-                break
-    if len(set(enumerators)) != 1:
-        findings.append(
-            Finding(
-                "GD007",
-                f"source-tier enum is enumerated in {sorted(set(enumerators)) or 'no'} "
-                f"file(s); it must live in exactly one",
-            )
-        )
-    elif enumerators[0] != "source-evaluation.md":
-        findings.append(
-            Finding("GD007", f"source-tier enum lives in {enumerators[0]}, "
-                             f"expected source-evaluation.md")
-        )
-
     all_docs = [(p.name, read(p.name)) for p in [SKILL_MD, *sorted(REFS_DIR.glob("*.md"))]]
+
+    # GD007 -- the source-tier enum lives in SKILL.md only: Quick needs it and loads no reference
+    enumerators = [name for name, text in all_docs if _lists_source_tiers(text)]
+    if enumerators != ["SKILL.md"]:
+        findings.append(
+            Finding("GD007", f"source-tier enum is enumerated in {enumerators or 'no file'}; "
+                             f"it must live in SKILL.md only")
+        )
 
     # GD008 -- every `site:` target is on the verified list. Fenced blocks are included on
     # purpose: the exclusion templates people copy live inside them.
@@ -1267,7 +1324,7 @@ def lint_docs(overrides: dict[str, str] | None = None) -> list[Finding]:
                 )
 
     # GD011 -- no instruction makes a date operator mandatory or treats it as proof of
-    # recency. `before:` / `after:` filter on last-updated time and `WebSearch` ignores them;
+    # recency. In Google they filter on last-updated time, and in `WebSearch` they are no filter;
     # until 2026-12-15 three tactics still said "always add `after:`" or called leaving it
     # out a mistake, two lines away from the anti-example that says a date bound is not the fix.
     for name, text in all_docs:
@@ -1388,6 +1445,7 @@ def self_test() -> int:
         ),
         "GS010": (
             "Standard · Partial\nRound 1\n- `one two three`\n- `four five six`\n"
+            "Evidence chain status: best practice: official basis satisfied, practitioner report missing\n"
             "Source: https://go.dev/ref/spec\n"
             "Reusable queries: `one two three`, `four five six`, `seven eight nine` not run"
         ),

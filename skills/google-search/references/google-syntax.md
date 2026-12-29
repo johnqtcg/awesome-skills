@@ -1,15 +1,15 @@
 # Google Search Syntax
 
-For the queries you hand back to the user. None of this applies to a query you run: `WebSearch`
-ignores these operators (SKILL.md § Execution Environment).
+For the queries you hand back to the user. In a query you run these operators are not a filter
+(SKILL.md § Execution Environment).
 
 Operators are graded by support level. Google documents operators on two official pages: the
 Search Help page "Refine web searches" (support.google.com/websearch/answer/2466433) lists the
 seven Tier A rows below, and Search Central's "Debugging with Google Search Operators"
 (developers.google.com/search/docs/monitor-debug/search-operators) adds two that work in Google
 **Images** only — `imagesize:` and `src:`. Everything else is community knowledge that Google may
-change or drop without notice — the `+` operator was removed outright. Build the evidence chain on Tier A operators; treat Tier B as convenience and
-Tier C as expendable.
+change or drop without notice — the `+` operator was removed outright. In a query you hand back,
+rely on Tier A operators; treat Tier B as convenience and Tier C as expendable.
 
 ## Tier A — documented in Google's own help page
 

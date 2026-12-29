@@ -32,7 +32,8 @@ Maximum: 8 queries before stopping, in any mode. If 8 queries do not produce a s
 Stop searching and report what you have when:
 
 - The Gate 3 evidence chain for the question is satisfied (for a single factual claim, one
-  official or primary source that directly answers it is the whole chain)
+  official or primary source that directly answers it is the whole chain) and, in Deep mode, three
+  or more sources have been compared
 - The budget is exhausted without direct evidence
 - The information does not appear to exist publicly
 

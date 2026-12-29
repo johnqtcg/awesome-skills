@@ -57,13 +57,18 @@ per rule in that file's module docstring. It is not restated here.
 | Family | Subject | Applied to |
 |--------|---------|-----------|
 | `GQ…` | Query syntax: balanced quotes/parens, operator spelling, Google support tier, date validity (constructed, so `2026-02-31` fails), GitHub qualifier belongs to the declared engine, no query mixes both GitHub engines | any query string, including the ones inside the docs and inside a graded report |
-| `GS…` | Output contract: mode and degradation declared, a conclusion actually present, executed queries within budget, reusable-query minimum, closed label enums, no snippet-as-fact phrasing, `Full` cites a source in a source-bearing position, Standard/Deep cite two hosts and state evidence chain + key evidence, Deep states source assessment, unrun queries marked, one query does not declare two engines | a finished search report (`python3 scripts/lint_search_report.py report.md`) |
-| `GD…` | Doc invariants: no invalid qualifier in a recommended example — checked per engine subsection against the engine that subsection promises — the warning that makes that rule non-vacuous still exists, label enums closed and enumerated in exactly one file, mode budgets agree across three files | the skill's own documentation |
+| `GS…` | Output contract: mode and degradation declared, a conclusion actually present, executed queries within budget, reusable-query minimum, closed label enums, no snippet-as-fact phrasing, `Full` cites a source in a source-bearing position, Standard/Deep cite as many hosts as the claim needs and state evidence chain + key evidence, Deep states source assessment, unrun queries marked, one query does not declare two engines | a finished search report (`python3 scripts/lint_search_report.py report.md`) |
+| `GD…` | Doc invariants: no invalid qualifier in a recommended example — checked per engine subsection against the engine that subsection promises — the table that warns against those qualifiers still exists, label enums closed and enumerated in exactly one file, mode budgets agree across three files | the skill's own documentation |
 
-Rules that exist only to keep other rules honest:
+Rules whose reason is not obvious from their name:
 
-- **GD002** fails if the do-not-use table stops naming `filename:` / `stars:`. Without it,
-  deleting that table would make GD001 pass vacuously.
+- **GD002** fails if the do-not-use table stops naming `filename:` / `stars:`. GitHub gives no
+  error for either, so the table is what keeps a reader from using them. GD001 does not depend on
+  the table: it checks the examples against the qualifier sets in the linter.
+- **GS010** wants two source hosts, except in a Standard report whose evidence chain names Gate 3's
+  single factual claim and states the official or primary source as satisfied, with nothing missing.
+  The ways to write that a source is absent have no end, so the rule accepts the stated form and
+  returns `unknown` for any other wording; a field that names another row is an error.
 - **GS003** and **GS011** return `unknown`, not a pass, when a report contains no executed-query list.
   A Quick answer never has one.
 - **GQ012** returns `unknown` when a GitHub query does not declare its engine. This one is not
@@ -73,8 +78,9 @@ Rules that exist only to keep other rules honest:
   separates the two readings, so the author declares the engine (`[github-code]` /
   `[github-repo]` before the query) or the linter reports that it guessed.
 
-A check that cannot see its subject must say so rather than fail open. Three rules
-can return `unknown`; the runner treats `unknown` as non-blocking but prints it.
+A check that cannot see its subject must say so rather than fail open. The rules that can return
+`unknown` are the ones that pass that severity in `lint_search_report.py`; the runner treats
+`unknown` as non-blocking but prints it.
 
 ## Fixtures
 
@@ -92,11 +98,24 @@ Golden fixtures are scoped JSON:
 `scope` omitted means the whole corpus, which is only appropriate for a claim that really is
 corpus-wide. A `scope` that names a missing file or section is a hard error.
 
-## Seventh review pass, 2026-12-23 — the search tool changed under the skill
+## Eighth review pass, 2026-12-29 — statements that contradicted each other
 
-`WebSearch` stopped honouring `site:`, `-site:` and `filetype:` between 2026-09-24 and 2026-12-23,
-and it refuses Reuters, AP and twelve other hosts. Every test was green, because every test was
-offline.
+| Finding | Fix | Check that now fails on it |
+|---|---|---|
+| this skill said `WebSearch` ignores Google operators, `deep-research` said it honours three of them | measured again, one query each: `site:go.dev` 9 of 9 results on the site, `filetype:pdf` 8 of 9 PDFs, `-site:postgresql.org` 1 of 9 from the excluded site. An operator may influence the ranking but is not a filter; both skills now say so | `test_the_recording_reproduces_the_documented_table`; `test_results_that_all_fit_do_not_make_an_operator_a_filter` (the probe called such a list "enforced") |
+| Standard and `GS010` asked for two sources for every claim, Gate 3 for one official source when the claim is a single fact | Gate 3 decides, and the evidence chain field names its row | `TestSourceCountFollowsGate3`, `test_standard_leaves_the_number_of_sources_to_gate_3` |
+| Quick must label key numbers, but the labels were listed only in a reference that Quick does not load | the source tiers are listed in contract field 7; `source-evaluation.md` points there | `test_skill_md_alone_holds_both_closed_lists`; `GD007` now expects SKILL.md and also reads tables by row and by first column |
+| `source-evaluation.md` ranked original documents second, Gate 5 first | Gate 5 holds the only ranking | `test_kinds_of_source_are_ranked_in_gate_5_only` |
+| Deep was sent to a Deep example that does not exist | the row says what Deep adds to the Standard example | `test_the_worked_examples_row_names_no_mode_without_an_example` |
+| worked example 2 said official sizing guidance "does not exist" after four queries | "not found in four queries" | `test_a_failed_search_is_not_taught_as_proof_of_absence` |
+
+The operator figures were read from live results once and are not stored as recordings.
+
+## Seventh review pass, 2026-12-23 — the search tool did not do what the skill said
+
+On 2026-09-24 the skill recorded `site:`, `-site:` and `filetype:` as honoured. On 2026-12-23 other
+queries returned pages that broke them, and the tool refused Reuters, AP and twelve other hosts.
+Every test was green, because every test was offline.
 
 | Finding | Fix | Check that now fails on it |
 |---|---|---|

@@ -57,11 +57,15 @@ def test_the_recording_reproduces_the_documented_table(capsys):
     ("site", "https://dev.mysql.com/doc/x"), ("minus-site", "https://go.dev/tour"),
     ("filetype", "https://platform9.com/media/x.pdf"), ("before", "https://go.dev/doc/go1.19"),
 ])
-def test_a_limit_that_starts_working_again_is_reported(pid, url, capsys):
+def test_results_that_all_fit_do_not_make_an_operator_a_filter(pid, url, capsys):
+    """This used to read as "observed enforced", which is how the 2026-09-24 table came to call the
+    operators filters. On 2026-12-29 all 9 results of a `site:go.dev` query were on the site, and a
+    `-site:postgresql.org` query still returned a page from postgresql.org."""
     streams = {p: recorded(p) for p in P.PROBES}
     streams[pid] = stream(P.call_for(pid, UNREACHABLE), links(url))
-    assert P.report(streams, SKILL) == 1
-    assert "SKILL.md says ignored, observed enforced" in capsys.readouterr().out
+    assert P.report(streams, SKILL) == 3
+    out = capsys.readouterr().out
+    assert "6 match, 0 differ, 1 not measured" in out and "ranking alone" in out
 
 
 @pytest.mark.parametrize("pid,url", [
@@ -69,7 +73,7 @@ def test_a_limit_that_starts_working_again_is_reported(pid, url, capsys):
 ])
 def test_a_parameter_that_stops_working_is_reported(pid, url):
     observed, _ = P.judge(pid, stream(P.call_for(pid, UNREACHABLE), links(url)), UNREACHABLE)
-    assert observed == "ignored" != ROWS[P.PROBES[pid][0]]
+    assert observed == "not a filter" != ROWS[P.PROBES[pid][0]]
 
 
 def refusal(hosts):

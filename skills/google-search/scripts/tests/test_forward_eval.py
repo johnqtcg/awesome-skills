@@ -462,7 +462,7 @@ class TestRunBookkeeping:
                 meta["searches_with_domain_parameter"]) == (3, 1, 1)
         E.print_behaviour({"with": [meta], "without": []})
         out = capsys.readouterr().out
-        assert "WebSearch: 3, limited by parameter 1" in out and "(filters nothing) 1" in out
+        assert "WebSearch: 3, limited by parameter 1" in out and "(not a filter) 1" in out
 
     def test_an_arm_that_never_searched_is_counted(self, capsys):
         E.print_behaviour({"with": [{"search_calls": 2}], "without": [{"search_calls": 0}]})

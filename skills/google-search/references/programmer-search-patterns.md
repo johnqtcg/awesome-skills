@@ -4,7 +4,7 @@ Use these patterns when the search category is "Programmer search" — error deb
 
 **The patterns are Google syntax, for the queries you hand back.** When you run one yourself, move
 the `site:` host into `allowed_domains` (`-site:` into `blocked_domains`) and drop `filetype:` and
-`after:`: `WebSearch` ignores them (SKILL.md § Execution Environment).
+`after:`: `WebSearch` does not filter by them (SKILL.md § Execution Environment).
 
 ## Error Debugging
 

@@ -1,14 +1,15 @@
 {
-  "scenario": "Confidence and source-tier labels come from closed enums",
-  "scope": "source-evaluation.md",
-  "section": "Numeric Claim Labels",
+  "scenario": "Source-tier labels come from one closed list that every mode reads",
+  "scope": "SKILL.md",
+  "section": "Output Contract",
   "required_keywords": [
-    "`High`",
-    "`Medium`",
-    "`Low`",
-    "Practitioner report",
-    "Adversary claim",
-    "regex:closed"
+    "`Official`",
+    "`Primary document/data`",
+    "`Reputable third-party`",
+    "`Practitioner report`",
+    "`OSINT`",
+    "`Adversary claim`",
+    "regex:exactly one of"
   ],
   "forbidden_keywords": [
     "another clearly named tier"

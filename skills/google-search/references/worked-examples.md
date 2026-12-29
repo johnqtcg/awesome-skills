@@ -32,7 +32,7 @@ A `Full` verdict has to name the page it rests on. "go.dev says so" is not trace
 what lets the user check the claim, and it is the difference between an opened source and a search
 snippet.
 
-## Example 2: Multi-round search where the official chain cannot be completed (Standard mode)
+## Example 2: Multi-round search where the official chain stays incomplete (Standard mode)
 
 User request: *"Go 微服务项目里，MySQL 连接池配置多大合适？"*
 
@@ -55,8 +55,8 @@ by age. MySQL's `max_connections` is a **server-wide** ceiling shared by every c
 of all pools across all instances has to fit under it, and the server drops idle connections after
 `wait_timeout` without the client noticing.
 
-*Not established by any source found.* An official sizing number or formula. The vendors document
-what the knobs do, not what to set them to. Community posts circulate
+*Not established by any source found.* An official sizing number or formula. The vendor pages opened
+say what the knobs do, not what to set them to. Community posts circulate
 `MaxOpenConns = QPS × avg_query_seconds × 1.5` — Little's Law with a 1.5 headroom factor. The one
 post found states it without hardware, workload, version, or measurement, and MySQL's
 `max_connections` page says nothing about client-side pool sizing, so it does not corroborate the
@@ -67,9 +67,9 @@ formula. Treat it as the first candidate value for a load test, not as an answer
 | # | Field | Value |
 |---|-------|-------|
 | 1 | Execution mode | Standard |
-| 2 | Degradation level | **Partial** — official basis covers knob semantics only; no official sizing guidance exists |
+| 2 | Degradation level | **Partial** — official basis covers knob semantics only; no official sizing guidance found |
 | 3 | Conclusion | Raise `MaxIdleConns` to match `MaxOpenConns` for a steady-QPS service, because the default of 2 closes every further returned connection and forces reconnect churn. Keep `ConnMaxLifetime` below MySQL `wait_timeout`. Size `MaxOpenConns` by load test; Little's Law (`QPS × avg_query_seconds`, plus headroom) supplies the first value to test, not the value to ship. |
-| 4 | Evidence chain status | official basis (knob semantics) ✅ · practitioner report (sizing) — single source, no methodology · official sizing guidance — does not exist, chain cannot be completed |
+| 4 | Evidence chain status | best practice: official basis (knob semantics) ✅ · practitioner report (sizing) — single source, no methodology · official sizing guidance — not found in four queries, so the chain is incomplete |
 | 5 | Key evidence | `pkg.go.dev/database/sql` (documented defaults and clamping behaviour) · `dev.mysql.com` (`max_connections` is server-wide, `wait_timeout` closes idle connections) · one Juejin post (the formula, methodology not disclosed) |
 | 6 | Source assessment | Knob semantics: official, no conflict, directly answers. Sizing: one practitioner post, not independently cross-checked, no disclosed methodology — reported as an attributed claim rather than a fact. The official pages found are about a different question than the one asked. |
 | 7 | Key numbers | `MaxIdleConns` default = 2 (`High`, `Official`) · `MaxOpenConns` default = 0 / unlimited (`High`, `Official`) · headroom factor 1.5 (`Low`, `Practitioner report`) |

@@ -352,11 +352,11 @@ This degradation statement clearly informs readers of two specific uncertainties
 |--------|--------------|---------------|-------------------|--------------|-------------------|
 | SKILL.md Tokens | ~3,100 | ~1,350 | ~2,370 | ~2,100 | ~1,960 |
 | Typical load Tokens | ~7,800 | ~1,350 | ~5,100 | ~3,600 | ~4,100 |
-| Pass-rate gain | **+74.1%** | +66.7% | +55.0% | +46.2% | +31.0% |
-| Tokens per 1% (SKILL.md) | ~42 tok | **~20 tok** | ~43 tok | ~45 tok | ~63 tok |
-| Tokens per 1% (typical load) | ~105 tok | **~20 tok** | ~93 tok | ~78 tok | ~132 tok |
+| Pass-rate gain | **+74.1%** | +66.7% | +53.8% | +46.2% | +31.0% |
+| Tokens per 1% (SKILL.md) | ~42 tok | **~20 tok** | ~44 tok | ~45 tok | ~63 tok |
+| Tokens per 1% (typical load) | ~105 tok | **~20 tok** | ~95 tok | ~78 tok | ~132 tok |
 
-google-search has the **highest absolute pass-rate gain** (+74.1%), but SKILL.md-level unit cost-effectiveness (~42 tok/1%) is similar to yt-dlp-downloader (~43) and tdd-workflow (~45). Typical-load cost-effectiveness (~105 tok/1%) is higher due to more reference files.
+google-search has the **highest absolute pass-rate gain** (+74.1%), but SKILL.md-level unit cost-effectiveness (~42 tok/1%) is similar to yt-dlp-downloader (~44) and tdd-workflow (~45). Typical-load cost-effectiveness (~105 tok/1%) is higher due to more reference files.
 
 ---
 
@@ -484,6 +484,8 @@ The measurable effect is behavioural, not accuracy on questions the base model a
 ## 10. 2026-12-23 Re-review and Fixes
 
 A read-only review again scored the skill about 7/10. The main problem was new: the search tool had changed, and the skill's description of it had not.
+
+> Correction (2026-12-29): that the tool had changed was an inference. The older description rested on queries of 2026-09-24 whose results happened to fit. On 2026-12-29 all nine results of a `site:go.dev` query were on that site again, while one of nine results of a query with `-site:postgresql.org` came from the excluded site. An operator may influence the ranking, but no measurement shows that it ever worked as a filter. The fixes below stand.
 
 | Problem | Basis | Fix |
 |---|---|---|

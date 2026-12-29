@@ -2,9 +2,10 @@
 """Re-measure how Claude Code's `WebSearch` treats the constructs SKILL.md makes claims about.
 
 SKILL.md § Execution Environment tells the agent which limits the search tool enforces and which
-it ignores. Between 2026-09-24 and 2026-12-23 three of those rows became false (`site:`, `-site:`
-and `filetype:` stopped filtering) and nothing in the repository could notice, because every other
-check here is offline. Run this after a Claude Code upgrade.
+are not a filter. On 2026-09-24 every result of the `site:`, `-site:` and `filetype:` queries fitted
+the operator, so the table called them filters; on 2026-12-23 other queries returned pages that broke
+them, and nothing in the repository could notice, because every other check here is offline. Run this
+after a Claude Code upgrade.
 
     python3 scripts/probe_websearch.py --list          # the calls it would make
     python3 scripts/probe_websearch.py --run           # make them (needs a logged-in CLI)
@@ -15,9 +16,11 @@ is no second copy here to forget. `--run` starts one `claude -p` per probe with 
 allowed and saves each stream to `--out`. Inside Claude Code's own sandbox the child reports "Not
 logged in", because the sandbox hides the login; use a plain terminal.
 
-A probe counts only if the recorded call is the one that was asked for and it returned results.
-One sample per probe shows that behaviour changed; it does not prove a rule. Read the URLs it
-prints before editing SKILL.md, then update the table, its date and version, and lint rule GS019.
+A probe counts only if the recorded call is the one that was asked for and it returned results. One
+result that breaks a limit shows that it is not a filter. Results that all fit prove nothing for an
+operator typed into the query, because it can influence the ranking: that is "not measured". One
+sample per probe shows that behaviour changed; it does not prove a rule. Read the URLs it prints
+before editing SKILL.md, then update the table, its date and version, and lint rule GS019.
 
 Exit codes: 0 every probe matches SKILL.md · 1 at least one differs · 3 at least one was not measured
 """
@@ -36,7 +39,7 @@ from urllib.parse import urlparse
 
 SKILL_DIR = Path(__file__).resolve().parents[1]
 SECTION = "Execution Environment — `WebSearch` Is Not Google"
-EFFECTS = ("ignored", "enforced", "refused")
+EFFECTS = ("not a filter", "enforced", "refused")
 
 
 def _load_linter():
@@ -187,7 +190,9 @@ def judge(pid: str, raw: str, unreachable: list[str]) -> tuple[str | None, str]:
         return None, f"no results, so nothing was tested: {text[:120]!r}"
     broke = [u for u in urls if PROBES[pid][2](u)]
     if broke:
-        return "ignored", f"{len(broke)} of {len(urls)} results break it: " + " ".join(broke[:3])
+        return "not a filter", f"{len(broke)} of {len(urls)} results break it: " + " ".join(broke[:3])
+    if set(PROBES[pid][1]) == {"query"}:
+        return None, f"all {len(urls)} results fit, which ranking alone can do; try other queries"
     return "enforced", f"all {len(urls)} results respect it"
 
 

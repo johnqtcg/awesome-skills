@@ -4,15 +4,8 @@ Use this reference to decide whether search results are strong enough to support
 
 ## Source Ranking
 
-Default ranking from strongest to weakest:
-
-1. Official website, official account, original publisher, original statement
-2. Primary document, primary dataset, filing, standard, paper, release note
-3. Reputable institution or media outlet that cites the original source correctly
-4. Specialist community content with concrete evidence
-5. Aggregator, repost, SEO summary, unsourced commentary
-
-Prefer the highest-ranked source that directly answers the user's question.
+SKILL.md Gate 5 ranks the kinds of source. Prefer the highest-ranked source that directly answers
+the user's question.
 
 ## Check Each Source
 
@@ -36,9 +29,8 @@ Reject or down-rank sources that:
 
 ## Cross-Checking Rules
 
-For key factual claims, seek 2-3 independent sources when feasible.
-
-Examples:
+How many independent sources a claim needs is set by its row in SKILL.md Gate 3. Examples of two
+sources for one claim:
 
 - A company's own announcement plus a reputable media report
 - A government notice plus the underlying PDF attachment
@@ -60,13 +52,7 @@ When sources disagree, explain the most likely reason:
 - Old page still indexed
 - Secondary source misread the original
 
-Resolve conflicts with this precedence:
-
-1. Newer official or primary source
-2. Newer primary document or dataset
-3. Reputable secondary source that links the original
-4. Community interpretation
-
+Resolve conflicts by the Gate 5 ranking; between two sources of the same rank, prefer the newer one.
 If the conflict remains unresolved, say so directly.
 
 ### Conflict pattern for war casualties and losses
@@ -85,14 +71,9 @@ Never present an inference as a confirmed fact.
 
 ## Numeric Claim Labels
 
-This section is the canonical definition of both label sets. Every other file in this skill
-defers to it. Both lists are **closed** — using a value that is not on them is a defect.
-
-Every key numeric claim in the final answer must include both:
-
-- A confidence label — exactly one of: `High`, `Medium`, `Low`
-- A source-tier label — exactly one of: `Official`, `Primary document/data`,
-  `Reputable third-party`, `Practitioner report`, `OSINT`, `Adversary claim`
+This section says which label fits a number. The values themselves are listed in SKILL.md:
+confidence in Gate 3, source tiers in Output Contract field 7. Both lists are **closed** — using a
+value that is not on them is a defect.
 
 Use the source-tier label to show where the number comes from, and the confidence label to show how much trust it deserves after cross-checking.
 
@@ -107,7 +88,7 @@ evidence. A formula quoted from a blog post and merely "consistent with" vendor 
 
 `high-conflict-topics.md` orders wartime claims by a domain-specific vocabulary. Those are
 positions in a credibility ordering, not extra label values — a report still labels every
-number with one of the six tiers above:
+number with one of the source tiers in field 7:
 
 | Wartime claim tier | Label to emit |
 |---|---|
@@ -143,7 +124,7 @@ You can usually provide a direct conclusion when:
 - The top source is official or primary
 - The page directly answers the question
 - The date is visible and appropriate
-- At least one additional source supports the key point when needed
+- Every other link of the claim's Gate 3 row is satisfied too
 
 You should usually return a qualified or uncertain answer when:
 
@@ -166,7 +147,7 @@ You should usually return a qualified or uncertain answer when:
 
 ### Standard (should pass — skip weakens quality)
 
-- [ ] 2+ independent sources confirm key claims
+- [ ] Each key claim has the independent sources its Gate 3 row asks for
 - [ ] Source conflicts explained, not hidden
 - [ ] Reusable queries provided for follow-up
 - [ ] Chinese + English paired queries used when topic is mixed

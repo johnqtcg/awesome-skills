@@ -9,8 +9,8 @@ allowed-tools: Read, Grep, Glob, WebSearch, WebFetch
 ## Overview
 
 Turn a vague search request into a bounded search whose conclusion rests on pages you opened.
-Do the search for the user and answer it, then hand back the reusable Google queries so they can
-continue in Google themselves — those queries are part of every answer, not an optional extra.
+Do the search for the user and answer it, then hand back, in every answer, the reusable Google
+queries so they can continue in Google themselves.
 
 ## References
 
@@ -21,11 +21,11 @@ Load a reference only when its row applies. Quick mode needs none of them.
 | Standard or Deep mode, except a programmer search | `references/query-patterns.md` | Primary / Precision / Expansion variants, the pattern section for the Gate 1 category, the refinement loop |
 | Programmer search in Standard or Deep mode | `references/programmer-search-patterns.md` | error-message normalisation, official-doc hosts, GitHub's two search engines; it stands alone |
 | A reusable query needs an operator other than quotes, `-word`, `site:`, `filetype:` or `after:`, or the user asks what an operator does | `references/google-syntax.md` | which Google operators are documented, unreliable or removed |
-| Judging whether sources are strong enough, or sources conflict | `references/source-evaluation.md` | source ranking, conflict precedence, the closed label lists for key numbers |
+| Judging whether sources are strong enough, or sources conflict | `references/source-evaluation.md` | source checks, how to resolve a conflict, which label fits a key number |
 | Chinese-language or China-centric topic | `references/chinese-search-ecosystem.md` | content Google cannot reach, Chinese hosts to target, content-farm filtering |
 | War, election, disaster, market move or any other fast-changing event | `references/high-conflict-topics.md` | scope lock, wartime claim tiers, the casualty query bundle |
 | Deciding to stop, or handing off at Blocked | `references/ai-search-and-termination.md` | stop conditions, what each round is for, the Blocked hand-off |
-| Unsure what a finished Standard or Deep report looks like | `references/worked-examples.md` | complete Quick and Standard outputs |
+| Unsure what a finished report looks like | `references/worked-examples.md` | Quick and Standard outputs; Deep adds a source comparison table |
 
 ## Mandatory Gates
 
@@ -125,7 +125,7 @@ Auto-select the mode from the task signals and state it in the output:
 | Mode | Queries | Cross-check | Output |
 |------|---------|-------------|--------|
 | Quick | 1–2 | None: Quick fits only the single-source row of Gate 3. If the user insists on Quick for another row, a missing link makes it Partial | Output Contract fields 1–3, 7, 8 in four lines |
-| Standard | 3–5 | 2 independent sources for key claims | Output Contract fields 1–8 |
+| Standard | 3–5 | The sources each claim's Gate 3 row asks for | Output Contract fields 1–8 |
 | Deep | 5–8 | 3+ sources, explicit conflict resolution | Output Contract fields 1–8 + source comparison table |
 
 If the user explicitly requests a specific mode, use that mode.
@@ -155,21 +155,22 @@ Never claim a search was performed unless it actually ran.
 ## Execution Environment — `WebSearch` Is Not Google
 
 The reusable queries this skill hands back are Google syntax, for the user to run in Google. The
-queries **you** execute go through Claude Code's `WebSearch`, a different engine that treats Google
-operators as ordinary words. Measured twice on 2026-12-23 with Claude Code 2.1.356:
+queries **you** execute go through Claude Code's `WebSearch`, a different engine. A Google operator
+may influence its ranking but is not a filter: pages outside the site or of another type can still
+come back. Measured on 2026-12-23 (Claude Code 2.1.356) and 2026-12-29:
 
 | In the call you make | Effect | Observed |
 |---|---|---|
-| `site:` in the query | **ignored** | `site:dev.mysql.com` mixed in other hosts; `site:zhihu.com`, `site:x.com` and `site:reddit.com` returned no page from the site at all |
-| `-site:` in the query | **ignored** | `-site:csdn.net` still returned CSDN |
-| `filetype:` in the query | **ignored** | 2 of 17 results were PDFs |
-| `before:` / `after:` in the query | **ignored** | a `before:2023-01-01` query returned 2025 pages |
+| `site:` in the query | **not a filter** | only the site for `go.dev`, other hosts mixed in for `dev.mysql.com`, no page from the site at all for `zhihu.com`, `x.com` and `reddit.com` |
+| `-site:` in the query | **not a filter** | `-site:csdn.net` still returned CSDN |
+| `filetype:` in the query | **not a filter** | 2 of 17 results were PDFs, 8 of 9 in another query |
+| `before:` / `after:` in the query | **not a filter** | a `before:2023-01-01` query returned 2025 pages |
 | `allowed_domains` | **enforced** | only the named host and its subdomains |
 | `blocked_domains` | **enforced** | the named host is gone |
 | `allowed_domains` with an unreachable host | **refused** | a 400 error naming the unreachable hosts; nothing is searched, even if other hosts in the list are fine |
 
-Three months earlier the first three rows did filter, so this table ages. When results contradict
-it, believe the results.
+A list that fits an operator is therefore no proof of a filter. When results contradict this table,
+believe the results.
 
 **Unreachable hosts:** `reuters.com`, `apnews.com`, `afp.com`, `bbc.com`, `bbc.co.uk`, `nytimes.com`, `wsj.com`, `ft.com`, `economist.com`, `theguardian.com`, `politico.com`, `dw.com`, `stackoverflow.com`, `reddit.com`
 
@@ -189,8 +190,7 @@ Rules that follow:
 4. **The text `WebSearch` returns is a summary the tool wrote, not a page.** It is a snippet under
    Gate 8: use it to choose what to open.
 5. **If the tool asks for a `mode`, use `standard`.** `extended` costs several times more and
-   ignored `-site:` and `filetype:` just the same; use it once, when `standard` came back thin or
-   outdated.
+   does not filter by operators either; use it once, when `standard` came back thin or outdated.
 6. **Record a query the way you ran it, and translate it for the user.** You ran
    `sync.Pool GC behavior` (allowed_domains: go.dev); the reusable version is
    `sync.Pool GC behavior site:go.dev`, and it counts as run. Adding `filetype:`, `after:` or new
@@ -200,9 +200,8 @@ Rules that follow:
 
 1. **Build query sets** — Primary (the question in natural words), Precision (exact phrase plus a
    domain limit) and Expansion (synonyms, other terminology) variants. Quick prepares only the
-   first two, since it can run at most two. Preparing a variant is not running it: the Gate 7
-   budget caps executed queries only, and a prepared-but-unrun variant is reported as a reusable
-   query marked `not run`.
+   first two, since it can run at most two. The Gate 7 budget caps executed queries only; the rest
+   go to the user, marked `not run`.
 2. **Execute and triage** — run the strongest query first. Open first-party or original sources
    before commentary. If the first pass is weak, change one variable at a time.
 3. **Evaluate and cross-check** — treat results as candidate evidence, not truth. For each
@@ -240,7 +239,7 @@ full. Then try, in order:
    BAD: Go latest features
    GOOD: Go release history (allowed_domains: go.dev), then open go.dev/doc/devel/release
    ```
-   The release-history page lists every release with its date, so its newest entry answers "latest" without writing a version number into the query that will itself go stale. A date bound is not the fix: `after:` filters on when the document was **last updated**, not when the event happened, and `WebSearch` ignores it entirely. Take the date from the page itself.
+   The release-history page lists every release with its date, so its newest entry answers "latest" without writing a version number into the query that will itself go stale. A date bound is not the fix: `after:` filters on when the document was **last updated**, not when the event happened, and in `WebSearch` it is no filter at all. Take the date from the page itself.
 
 4. **Returning raw links without synthesis** — answer first, then give sources and reusable queries.
 
@@ -248,7 +247,7 @@ full. Then try, in order:
 
 6. **Verifying an AI-generated claim with another AI tool** — find the original source. Another model's summary is not evidence for the first one.
 
-7. **Typing a Google operator into `WebSearch`** — it raises no error and filters nothing.
+7. **Typing a Google operator into `WebSearch`** — it raises no error and is not a filter.
    ```
    BAD: 连接池 调优 site:zhihu.com
    GOOD: 连接池 调优 (allowed_domains: zhihu.com)
@@ -302,17 +301,17 @@ Partial gets labelled Full. Never guess to fill gaps.
 
 ## Output Contract
 
-The last message must hold the answer; after a progress note, go on and write it. Every completed use of this skill must include the fields below. Fields are graded MUST / SHOULD / MAY per mode:
+The last message must hold the answer; after a progress note, go on and write it. Every answer includes the fields below, graded MUST / SHOULD / MAY per mode:
 
 | # | Field | Quick | Standard | Deep |
 |---|-------|-------|----------|------|
 | 1 | **Execution mode** — Quick / Standard / Deep | MUST | MUST | MUST |
 | 2 | **Degradation level** — Full / Partial / Blocked | MUST | MUST | MUST |
 | 3 | **Conclusion summary** — answer directly, state exact dates, distinguish fact/inference/unknown | MUST | MUST | MUST |
-| 4 | **Evidence chain status** — which links satisfied, which missing | MAY | MUST | MUST |
-| 5 | **Key evidence** — strongest sources, what each contributed, cross-check source | MAY | MUST | MUST |
+| 4 | **Evidence chain status** — name the claim's Gate 3 row, then its satisfied and its missing links | MAY | MUST | MUST |
+| 5 | **Key evidence** — strongest sources, what each contributed, the cross-check if the row needs one | MAY | MUST | MUST |
 | 6 | **Source assessment** — credibility, gaps, stale dates, disagreements, confidence justification | MAY | SHOULD | MUST |
-| 7 | **Key numbers** — every key number carries `value + date + confidence + source tier`. Both labels must be taken verbatim from the canonical lists in `references/source-evaluation.md` § Numeric Claim Labels — do not coin new ones; a number you cannot label is not presented as settled | MUST (if numbers exist) | MUST (if numbers exist) | MUST (if numbers exist) |
+| 7 | **Key numbers** — every key number carries `value + date + confidence + source tier`. Confidence is a Gate 3 value; source tier is exactly one of `Official`, `Primary document/data`, `Reputable third-party`, `Practitioner report`, `OSINT`, `Adversary claim`. Do not coin new ones; a number you cannot label is not presented as settled | MUST if any | MUST if any | MUST if any |
 | 8 | **Reusable queries** — copyable queries with precision + expansion variants; mark any query you did not execute as `not run`; prefix a query written for GitHub with `[github-code]` or `[github-repo]` | MUST (≥2) | MUST (≥3) | MUST (≥5) |
 | 9 | **Gate execution log** — one-line summary per gate (skip for Quick, recommended for Standard/Deep) | SKIP | SHOULD | SHOULD |
 

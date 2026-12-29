@@ -82,7 +82,7 @@ class TestWorkedExamplesSatisfyContract:
 
     @pytest.mark.parametrize("heading", [
         "Example 1: Single-round factual search (Quick mode)",
-        "Example 2: Multi-round search where the official chain cannot be completed "
+        "Example 2: Multi-round search where the official chain stays incomplete "
         "(Standard mode)",
     ])
     def test_example_passes_report_lint(self, heading):
@@ -94,18 +94,24 @@ class TestWorkedExamplesSatisfyContract:
     def test_example_2_declares_partial(self):
         body = L.section(
             WORKED,
-            "Example 2: Multi-round search where the official chain cannot be completed "
+            "Example 2: Multi-round search where the official chain stays incomplete "
             "(Standard mode)",
         )
         assert "Partial" in L._field_value(body, "Degradation level"), (
-            "Example 2 must model honest degradation: no official source gives a pool "
-            "sizing number, so the chain is incomplete"
+            "Example 2 must model honest degradation: no official sizing number was found, "
+            "so the chain is incomplete"
         )
+
+    def test_a_failed_search_is_not_taught_as_proof_of_absence(self):
+        """Example 2 said that official sizing guidance "does not exist" after four queries."""
+        body = WORKED.split("\n## Example 2", 1)[1].split("\n## ", 1)[0]
+        assert "not found" in L._field_value(body, "Evidence chain status")
+        assert not re.search(r"\bdoes not exist\b|\bno [\w ]+\bexists\b", body)
 
     def test_example_2_labels_the_formula_as_practitioner(self):
         body = L.section(
             WORKED,
-            "Example 2: Multi-round search where the official chain cannot be completed "
+            "Example 2: Multi-round search where the official chain stays incomplete "
             "(Standard mode)",
         )
         numbers = L._field_value(body, "Key numbers")
@@ -136,12 +142,14 @@ class TestGitHubQualifierRules:
         fires("GD001", L.lint_docs({"programmer-search-patterns.md": mutated}))
 
     def test_gd002_fires_when_the_warning_table_is_deleted(self):
-        """Guard the guard: deleting the do-not-use table would make GD001 vacuous."""
+        """GitHub gives no error for a wrong qualifier, so the table has to stay. GD001 does not
+        depend on it: it checks the examples against the qualifier sets in the linter."""
         section = L.section(PROG, "Qualifiers that do NOT work in code search")
         assert section.strip(), "warning section missing"
         mutated = replace_all(PROG, section, "\nRemoved.\n")
-        found = L.lint_docs({"programmer-search-patterns.md": mutated})
-        fires("GD002", found)
+        fires("GD002", L.lint_docs({"programmer-search-patterns.md": mutated}))
+        mutated = replace_all(mutated, '- `path:go.mod "go-redis"`', '- `filename:go.mod "go-redis"`')
+        fires("GD001", L.lint_docs({"programmer-search-patterns.md": mutated}))
 
     def test_recommended_examples_are_actually_extracted(self):
         """Negative control: if the extractor returned nothing, GD001 could never fire."""
@@ -227,13 +235,31 @@ class TestLabelEnumRules:
         )
         fires("GD005", L.lint_docs({"worked-examples.md": mutated}))
 
-    def test_gd007_fires_when_the_enum_is_duplicated(self):
-        dup = (
-            "\n\nTiers: `Official`, `Primary document/data`, `Reputable third-party`, "
-            "`Practitioner report`, `OSINT`, `Adversary claim`.\n\n"
-        )
-        mutated = SKILL_MD + dup
+    @pytest.mark.parametrize("dup", [
+        "Tiers: " + ", ".join(f"`{t}`" for t in L.SOURCE_TIERS) + ".",
+        "| Tiers | " + ", ".join(f"`{t}`" for t in L.SOURCE_TIERS) + " |",
+        "| Tier | Meaning |\n|---|---|\n" + "\n".join(f"| `{t}` | x |" for t in L.SOURCE_TIERS),
+    ], ids=["paragraph", "table-row", "table-column"])
+    def test_gd007_fires_when_the_enum_is_duplicated(self, dup):
+        fires("GD007", L.lint_docs({"source-evaluation.md": f"{SRCEVAL}\n\n{dup}\n"}))
+
+    def test_gd007_fires_when_skill_md_loses_the_list(self):
+        mutated = replace_all(SKILL_MD, "`Reputable third-party`, `Practitioner report`, `OSINT`, ", "")
         fires("GD007", L.lint_docs({"SKILL.md": mutated}))
+        # still one list, but in a reference, which a Quick run never opens
+        moved = f"{SRCEVAL}\n\nTiers: " + ", ".join(f"`{t}`" for t in L.SOURCE_TIERS) + ".\n"
+        fires("GD007", L.lint_docs({"SKILL.md": mutated, "source-evaluation.md": moved}))
+
+    def test_skill_md_alone_holds_both_closed_lists(self):
+        """Quick must label its key numbers and loads no reference, so the values it may use
+        cannot be listed in one. The source tiers used to be in source-evaluation.md only."""
+        gate3 = L.section(SKILL_MD, "3) Evidence Requirements Gate")
+        values = re.search(r"exactly three values — ([^.]+)\.", gate3).group(1)
+        assert tuple(L._backticked(values)) == L.CONFIDENCE
+        row = next(l for l in SKILL_MD.split("\n") if "**Key numbers**" in l)
+        assert "exactly one of" in row, row
+        tiers = row.split("exactly one of", 1)[1].split(". ", 1)[0]
+        assert tuple(L._backticked(tiers)) == L.SOURCE_TIERS
 
 
 # ── GD006: cross-file budget agreement ─────────────────────────────────────────
@@ -420,13 +446,14 @@ GOOD_QUICK = (
 
 GOOD_STANDARD = (
     "Standard · Partial\n\n"
-    "The knob semantics are documented but no vendor publishes a sizing number, so the "
-    "value has to come from a load test rather than from a formula.\n\n"
+    "The knob semantics are documented but the vendor pages opened give no sizing number, so "
+    "the value has to come from a load test rather than from a formula.\n\n"
     "Round 1\n"
     "- `SetMaxOpenConns SetMaxIdleConns` (allowed_domains: pkg.go.dev)\n"
     "- `max_connections wait_timeout` (allowed_domains: dev.mysql.com)\n"
     "- `Go MySQL 连接池 生产环境` (allowed_domains: zhihu.com)\n\n"
-    "Evidence chain status: official basis satisfied; practitioner report single-source\n\n"
+    "Evidence chain status: best practice: official basis satisfied; practitioner report "
+    "single-source\n\n"
     "Key evidence: `pkg.go.dev/database/sql` documents the defaults, "
     "`dev.mysql.com` documents the server-wide ceiling\n\n"
     "Key numbers: MaxIdleConns default = 2 (`High`, `Official`)\n\n"
@@ -444,7 +471,8 @@ GOOD_DEEP = (
     "- `Gin Echo Fiber benchmark 2026`\n"
     "- `TechEmpower Go framework composite` (allowed_domains: techempower.com)\n"
     "- `Fiber fasthttp tradeoff` (allowed_domains: github.com)\n\n"
-    "Evidence chain status: two independent benchmarks found; neither discloses hardware, "
+    "Evidence chain status: technology comparison: two independent benchmarks found; neither "
+    "discloses hardware, "
     "so the methodology link is unsatisfied\n\n"
     "Key evidence: `techempower.com` composite ranking, `github.com` maintainer thread on "
     "fasthttp tradeoffs\n\n"
@@ -637,11 +665,13 @@ class TestReportContract:
         )
         hit = fires("GS010", L.lint_report(text))
         assert "0 source host" in hit[0].message, hit[0].message
+        assert hit[0].severity == "error"
 
     def test_gs014_standard_without_evidence_chain(self):
         mutated = replace_all(
             GOOD_STANDARD,
-            "Evidence chain status: official basis satisfied; practitioner report single-source\n\n",
+            "Evidence chain status: best practice: official basis satisfied; practitioner report "
+            "single-source\n\n",
             "",
         )
         fires("GS014", L.lint_report(mutated))
@@ -676,6 +706,69 @@ class TestReportContract:
     def test_gs016_does_not_apply_to_standard(self):
         """The contract marks source assessment SHOULD for Standard, MUST for Deep."""
         assert "GS016" not in {f.rule for f in L.lint_report(GOOD_STANDARD)}
+
+
+class TestSourceCountFollowsGate3:
+    """GS010 refused every Standard report with one source host, while Gate 3 settles a single fact
+    with one official or primary source."""
+
+    REPORT = (
+        "Standard · Full\n\n"
+        "The default of `SetMaxIdleConns` is 2 idle connections.\n\n"
+        "Round 1\n"
+        "- `SetMaxIdleConns default` (allowed_domains: pkg.go.dev)\n\n"
+        "Evidence chain status: {chain}\n\n"
+        "Key evidence: `pkg.go.dev/database/sql` states the default\n\n"
+        "Reusable queries: `SetMaxIdleConns default site:pkg.go.dev`, "
+        "`database/sql idle connections` not run, `SetMaxIdleConns 默认值 连接池` not run\n"
+    )
+
+    @pytest.mark.parametrize("chain,severity", [
+        ("single factual claim: 1 official source, satisfied", None),
+        ("Single-fact claim → primary source ✅ · nothing missing", None),
+        ("single factual claim: satisfied: 1 official source, missing: none", None),
+        ("single factual claim (documented default, not a measured number): 1 official source ✅", None),
+        ("Single factual claim → official documentation ✅ no cross-check needed", None),
+        ("单一事实：1 个官方来源，已满足，无缺失", None),
+        ("single factual claim: 1 blog post, satisfied", "unknown"),
+        ("single factual claim: official source not found, 1 blog post", "unknown"),
+        ("single factual claim: no official page, 1 blog post", "unknown"),
+        ("single factual claim: official source: none, 1 blog post found", "unknown"),
+        ("single factual claim: official page unreachable, blog post opened", "unknown"),
+        ("single factual claim: official source still needed, blog post satisfied", "unknown"),
+        ("single factual claim: found a blog post citing the official docs", "unknown"),
+        ("single factual claim (needs 1 official or primary source): 1 blog post found", "unknown"),
+        ("single factual claim ❌ official source; ✅ blog post", "unknown"),
+        ("单一事实：官方来源未找到，只有一篇博客", "unknown"),
+        ("1 official source, satisfied", "unknown"),
+        ("best practice: official basis satisfied, practitioner report missing", "error"),
+        ("single factual claim: 1 official source ✅ · best practice: 1 practitioner report", "error"),
+        ("single factual claim: 1 official source ✅ · ranking: 1 benchmark", "error"),
+        ("single factual claim: 1 official source ✅ · fast-moving topic: 1 source", "error"),
+        ("最佳实践：官方依据已满足，缺少实践者报告", "error"),
+    ])
+    def test_one_host_is_enough_only_for_a_single_fact(self, chain, severity):
+        found = L.lint_report(self.REPORT.format(chain=chain))
+        assert [(f.rule, f.severity) for f in found] == ([("GS010", severity)] if severity else [])
+
+    def test_deep_and_a_report_without_a_source_are_still_refused(self):
+        fact = self.REPORT.format(chain="single factual claim: 1 official source, satisfied")
+        deep = replace_all(fact, "Standard ·", "Deep ·")
+        uncited = replace_all(fact, "`pkg.go.dev/database/sql`", "the package page")
+        for text in (deep, uncited):
+            assert [f.severity for f in L.lint_report(text) if f.rule == "GS010"] == ["error"]
+
+    def test_only_the_first_row_of_gate_3_is_settled_by_one_source(self):
+        rows = list(L.table_rows(L.section(SKILL_MD, "3) Evidence Requirements Gate")))[1:]
+        assert [r[1] == "1 official or primary source" for r in rows] == [True] + [False] * 5, rows
+        satisfied = ": 1 official source, satisfied"
+        # without the examples in brackets: the first row's mention "number"
+        names = [re.sub(r"\(.*?\)", "", row[0]) for row in rows]
+        assert [L._one_source_is_enough(name + satisfied) for name in names] == [True] + [False] * 5
+
+    def test_the_contract_asks_for_the_row(self):
+        row = next(l for l in SKILL_MD.split("\n") if "**Evidence chain status**" in l)
+        assert "Gate 3 row" in row, row
 
 
 # ── Coverage, derived ──────────────────────────────────────────────────────────
@@ -752,7 +845,7 @@ class TestGoogleExampleSyntax:
 
 
 class TestDateOperatorClaims:
-    """`before:` / `after:` filter on last-updated time and `WebSearch` ignores them. The
+    """In Google `before:` / `after:` filter on last-updated time; in `WebSearch` they are no filter. The
     2026-12-15 review found three tactics that still made `after:` mandatory, next to the
     anti-example that says a date bound is not the fix. Each mutation below restores one of
     those exact sentences."""
@@ -811,12 +904,12 @@ class TestQuickShape:
         fires("GS018", L.lint_report(mutated))
 
 
-# ── 2026-12-23: the search tool stopped honouring Google operators ──────────────────
+# ── 2026-12-23: Google operators are not a filter in the search tool ────────────────
 
 
 class TestExecutedQueries:
     """A query is run with tool parameters and handed back in Google syntax. The two spellings
-    are one query, and an operator typed into the executed one filters nothing."""
+    are one query, and an operator typed into the executed one is not a filter."""
 
     RUN = "- Precision: `sync.Pool GC behavior` (allowed_domains: go.dev)\n"
 
@@ -824,7 +917,7 @@ class TestExecutedQueries:
         "`sync.Pool GC behavior site:go.dev`", "`sync.Pool GC behavior -site:csdn.net`",
         "`sync.Pool GC behavior filetype:pdf`", "`sync.Pool GC behavior after:2026-01-01`",
     ])
-    def test_gs019_fires_on_an_operator_the_tool_ignores(self, typed):
+    def test_gs019_fires_on_a_limit_typed_as_an_operator(self, typed):
         mutated = replace_all(GOOD_QUICK, self.RUN, f"- Precision: {typed}\n")
         hit = fires("GS019", L.lint_report(mutated))
         assert hit[0].severity == "error"

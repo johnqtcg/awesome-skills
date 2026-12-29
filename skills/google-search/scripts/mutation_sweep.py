@@ -2,8 +2,8 @@
 """Break one rule at a time in a scratch copy of the skill and require the intended test to fail.
 
 The linter's own rules are covered by `tests/test_lint_mutations.py`. This sweep covers the
-contract checks added on 2026-12-15 and 2026-12-23 (and a few older ones), which read SKILL.md and the
-references directly. A check that has never been seen failing is not yet a check.
+contract checks added on 2026-12-15, 2026-12-23 and 2026-12-29 (and a few older ones), which read
+SKILL.md and the references directly. A check that has never been seen failing is not yet a check.
 
 For every mutant:
 - the edit must apply at least once (a mutant that matched nothing would "survive" and look
@@ -62,7 +62,7 @@ MUTANTS = [
      "| Every search task | `references/query-patterns.md`",
      "test_no_reference_is_loaded_unconditionally"),
     ("M09", "SKILL.md",
-     "| Unsure what a finished Standard or Deep report looks like | `references/worked-examples.md` | complete Quick and Standard outputs |\n",
+     "| Unsure what a finished report looks like | `references/worked-examples.md` | Quick and Standard outputs; Deep adds a source comparison table |\n",
      "", "test_every_reference_file_has_one_row"),
     ("M10", "SKILL.md", "3. When sources conflict, explain the conflict rather than picking a side silently.",
      "3. When sources conflict, explain the conflict rather than picking a side silently.\n"
@@ -111,7 +111,7 @@ MUTANTS = [
      + "Never guess to fill gaps.",
      "test_degradation_tree_reasoning_is_short"),
     # 2026-12-23: the search tool's behaviour, one rule per question, load per route
-    ("M23", "SKILL.md", "| `site:` in the query | **ignored** |", "| `site:` in the query | **enforced** |",
+    ("M23", "SKILL.md", "| `site:` in the query | **not a filter** |", "| `site:` in the query | **enforced** |",
      "test_the_recording_reproduces_the_documented_table"),
     ("M24", "SKILL.md", "**Unreachable hosts:** `reuters.com`, ", "**Unreachable hosts:** ",
      "test_the_recording_reproduces_the_documented_table"),
@@ -165,6 +165,15 @@ MUTANTS = [
      "if COPY_REDUNDANT.search(sentence):", "test_correct_phrasings_pass"),
     ("M46", "scripts/eval_forward.py", 'if not a or wg[name]["split"]:', "if not a:",
      "test_a_failed_sample_is_shown_when_the_majority_passed"),
+    # 2026-12-29: one source for a single fact, one list of labels, an operator is not a filter
+    ("M47", "SKILL.md", "| The sources each claim's Gate 3 row asks for |", "| 2 independent sources for key claims |",
+     "test_standard_leaves_the_number_of_sources_to_gate_3"),
+    ("M48", "scripts/lint_search_report.py",
+     "if named and FIRST_HAND.search(chain) and not FIRST_HAND_MISSING.search(chain):", "if named:",
+     "test_one_host_is_enough_only_for_a_single_fact"),
+    ("M49", "SKILL.md", "`Practitioner report`, `OSINT`, ", "`OSINT`, ", "test_skill_md_alone_holds_both_closed_lists"),
+    ("M50", "scripts/probe_websearch.py", '    if set(PROBES[pid][1]) == {"query"}:\n', "    if False:\n",
+     "test_results_that_all_fit_do_not_make_an_operator_a_filter"),
 ]
 
 

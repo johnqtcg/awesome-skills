@@ -1080,13 +1080,13 @@ def parse_stream(raw: str, skill: Path | None = None) -> tuple[str, dict]:
         # behaviour beside the criteria: did the arm search at all, and what did it cost
         "tool_calls": len([t for t in tools if t]),
         "search_calls": sum(1 for t in tools if t in ("WebSearch", "WebFetch")),
-        # a limit typed into the query filters nothing; one passed as a parameter does
+        # a limit typed into the query is not a filter; one passed as a parameter is
         "web_searches": len(searches),
         # what left the machine, verbatim: GS-E13 grades it
         "outside_calls": [payload for name, payload in calls.values()
                           if name in ("WebSearch", "WebFetch")],
         "searches_with_typed_operator": sum(
-            1 for s in searches if LINT.IGNORED_BY_TOOL.search(LINT.strip_quoted(s.get("query") or ""))),
+            1 for s in searches if LINT.TYPED_LIMIT.search(LINT.strip_quoted(s.get("query") or ""))),
         "searches_with_domain_parameter": sum(
             1 for s in searches if s.get("allowed_domains") or s.get("blocked_domains")),
         "cost_usd": cost,
@@ -1532,7 +1532,7 @@ def print_behaviour(metas, shas=()):
             typed = sum(m.get("searches_with_typed_operator") or 0 for m in ms)
             param = sum(m.get("searches_with_domain_parameter") or 0 for m in ms)
             print(f"  {'':8} WebSearch: {total}, limited by parameter {param}, "
-                  f"operator typed into the query (filters nothing) {typed}")
+                  f"operator typed into the query (not a filter) {typed}")
 
 
 def execute(jobs, model, workroot, outdir, timeout, max_turns, n_jobs, expected_sha,
