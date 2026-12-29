@@ -266,6 +266,10 @@ When reviewing an existing document:
    - **Critical**: reader cannot complete the task (missing steps, wrong commands, no verification, a task doc without Prerequisites or Rollback)
    - **Major**: reader will be confused or misled (inconsistent terms, incomplete prerequisites, no error handling)
    - **Minor**: polish items (formatting, redundant text, missing signposts)
+
+   Severity says what the defect does to the reader. The scorecard's Critical tier says what blocks
+   delivery, and the two can differ: a document that mixes terms is not deliverable, yet the
+   finding is Major.
 5. For every finding, provide a concrete **before/after fix**, not a vague suggestion.
 6. Acknowledge what works well — review is not just about finding faults.
 

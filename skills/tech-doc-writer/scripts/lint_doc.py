@@ -267,6 +267,24 @@ def discover_config(start: Path) -> Path | None:
     return None
 
 
+def kind_error(value, default) -> str | None:
+    """What `value` should have been, judged by the default of the same key; None if it is fine."""
+    if isinstance(default, bool):
+        return None if isinstance(value, bool) else "true or false"
+    # JSON `true` arrives as a bool, which Python counts as the integer 1.
+    number = not isinstance(value, bool)
+    if isinstance(default, int):
+        return None if number and isinstance(value, int) else "an integer"
+    if isinstance(default, float):
+        return None if number and isinstance(value, (int, float)) else "a number"
+    if isinstance(default, str):
+        return None if isinstance(value, str) else "a string"
+    if isinstance(default, list):
+        ok = isinstance(value, list) and all(isinstance(item, str) for item in value)
+        return None if ok else "a list of strings"
+    return None if isinstance(value, dict) else "an object"
+
+
 def validate_config(cfg: dict, where: str) -> None:
     """Reject a config whose shape is wrong, rather than misbehaving quietly.
 
@@ -274,46 +292,35 @@ def validate_config(cfg: dict, where: str) -> None:
     `resolve_field` then unpacked the string into its characters, looked up `m`, `a`, `i`, …,
     found nothing, and reported `metadata missing owner`. The author sees a confusing complaint
     about the very field they just aliased, with no hint that the config is at fault.
+
+    Every key is held to the kind of its default. Naming the keys one by one left out the three
+    field names: `"status_field": 5` switched the status check off without a word, and
+    `"date_field": ["updated"]` ended in a traceback with exit code 1, the code for a document
+    that has critical findings.
     """
-    meta = cfg["metadata"]
-    location = meta.get("location")
+    for section, defaults in DEFAULT_CONFIG.items():
+        for key, default in defaults.items():
+            expected = kind_error(cfg[section].get(key), default)
+            if expected:
+                raise ValueError(f"{where}: {section}.{key} must be {expected}, "
+                                 f"got {cfg[section].get(key)!r}")
+    location = cfg["metadata"]["location"]
     if location not in {"frontmatter", "footer", "none"}:
         raise ValueError(f"{where}: metadata.location must be "
                          f"frontmatter|footer|none, got {location!r}")
-    for key in ("required", "status_values"):
-        if not isinstance(meta.get(key), list):
-            raise ValueError(f"{where}: metadata.{key} must be a list")
-    aliases = meta.get("aliases", {})
-    if not isinstance(aliases, dict):
-        raise ValueError(f"{where}: metadata.aliases must be an object")
-    for field, names in aliases.items():
+    for field, names in cfg["metadata"]["aliases"].items():
         if not isinstance(names, list) or not all(isinstance(n, str) for n in names):
             raise ValueError(
                 f"{where}: metadata.aliases[{field!r}] must be a list of strings, got "
                 f"{names!r} — a bare string would be read one character at a time")
-    for key in ("max_age_days", "grace_days"):
-        if not isinstance(cfg["staleness"].get(key), int):
-            raise ValueError(f"{where}: staleness.{key} must be an integer")
-    if not isinstance(cfg["staleness"].get("cadence_days"), dict):
-        raise ValueError(f"{where}: staleness.cadence_days must be an object")
     for name, days in cfg["staleness"]["cadence_days"].items():
         if type(days) is not int:
             raise ValueError(
                 f"{where}: staleness.cadence_days[{name!r}] must be a number of days, got {days!r}")
-    # `"enabled": "false"` is a non-empty string, so the check the author switched off stayed on.
-    for section, defaults in DEFAULT_CONFIG.items():
-        for key, default in defaults.items():
-            if isinstance(default, bool) and not isinstance(cfg[section].get(key), bool):
-                raise ValueError(f"{where}: {section}.{key} must be true or false, "
-                                 f"got {cfg[section].get(key)!r}")
-    types = cfg["maintenance"].get("require_triggers_for")
-    if not isinstance(types, list) or any(t not in DOC_TYPES for t in types):
+    types = cfg["maintenance"]["require_triggers_for"]
+    if any(t not in DOC_TYPES for t in types):
         raise ValueError(f"{where}: maintenance.require_triggers_for must be a list of document "
                          f"types out of {list(DOC_TYPES)}, got {types!r}")
-    if not isinstance(cfg["title"].get("budget"), (int, float)):
-        raise ValueError(f"{where}: title.budget must be a number")
-    if not isinstance(cfg["tables"].get("reference_required_columns"), list):
-        raise ValueError(f"{where}: tables.reference_required_columns must be a list")
     unknown_cols = set(cfg["tables"]["reference_required_columns"]) - set(COLUMN_SYNONYMS)
     if unknown_cols:
         raise ValueError(
@@ -695,6 +702,9 @@ def check_staleness(fm: dict, cfg: dict, today: datetime.date) -> list[Finding]:
     if status == "active":
         hint = (" — status is `active`, which asserts the content is correct; set "
                 "`needs-update` or revise the document")
+    elif status in ("needs-update", "deprecated"):
+        # The workflow in references/docs-as-code.md matches this wording.
+        hint = f" — status `{status}` already warns the reader"
     return [Finding(
         "staleness", WARNING, 1,
         f"{meta['date_field']} {raw} is {age} days old, past the {limit}-day review window "
@@ -1112,15 +1122,26 @@ API_DOC_RE = re.compile(
     # `- 404: the order does not exist`, `### 404` — but not `- 401–800 lines`
     rf"|^\s*(?:[-*+]|#{{1,6}})\s*[`*]*{_STATUS_NO}[`*]*\s*(?:$|[:：]|[—–-]\s+\D)",
     re.I | re.M)
-STATUS_COLUMN_RE = re.compile(r"(?i)^\W*(?:HTTP\s*)?(?:status|code|response|状态|响应)\W*$")
+# Not `Error` or `Errors`: a bare 500 under those is as often a count.
+STATUS_COLUMN_RE = re.compile(
+    r"(?i)^\W*(?:HTTP(?:[\s_-]*error)?"
+    r"|(?:HTTP[\s_-]*)?(?:(?:(?:status|error|err|response|return|result)[\s_-]*)?codes?"
+    r"|(?:response[\s_-]*)?status|response"
+    r"|(?:响应)?状态|响应|代码|(?:(?:响应)?状态|响应|返回|错误|业务|结果)代?码))\W*$")
+# `Error Code` counts wherever it is written (API_DOC_RE). These spellings count only as a column
+# header, because `error_code` in a sentence or a parameter row is the name of a field.
+ERROR_CODE_COLUMN_RE = re.compile(r"(?i)^\W*(?:err(?:or)?[\s_-]*codes?|错误(?:代码|编码))\W*$")
 STATUS_CELL_RE = re.compile(rf"^[`*]*{_STATUS_NO}")
 
 
 def names_http_status(text: str, body: str) -> bool:
-    """Is there a status in running text, or in a table column headed Status / Code / Response?"""
+    """Is there a status in running text, or in a table column headed Status / Code / Response?
+    A column headed as error codes counts whatever its codes look like."""
     if API_DOC_RE.search(text):
         return True
     for table in iter_tables(body):
+        if any(ERROR_CODE_COLUMN_RE.match(name) for name in table.header):
+            return True
         columns = [i for i, name in enumerate(table.header) if STATUS_COLUMN_RE.match(name)]
         if any(i < len(cells) and STATUS_CELL_RE.match(cells[i])
                for _line, cells in table.rows for i in columns):

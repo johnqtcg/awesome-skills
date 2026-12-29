@@ -43,7 +43,7 @@ Maps to the 10-item quality checklist from `skill最佳实践.md` Appendix C:
 | Code fences | untagged fence warned |
 | Pangu spacing | violation detected with line number; inline code + fenced blocks exempt; **CJK-slash regression** (`读/写` prose must not mask violations — URL_RE was `\w`-based and Python `\w` matches CJK); real paths/URLs still exempt |
 | CLI contract | exit 0 clean / 1 critical / 1 with `--strict` on warnings / 2 unreadable file / **3 bad config or bad `--today`** |
-| **Staleness** (`StalenessTests`) | 26-year-old date reported; fresh date silent; **future date** reported; declared `review_cadence` tightens the window and its absence widens it to the 365-day default; `active` status names the remedy; window configurable; whole check switchable; an unparseable date is left to `date-format` so one defect yields one finding |
+| **Staleness** (`StalenessTests`) | 26-year-old date reported; fresh date silent; **future date** reported; declared `review_cadence` tightens the window and its absence widens it to the 365-day default; `active` status names the remedy, `needs-update` and `deprecated` are named as already warning the reader; window configurable; whole check switchable; an unparseable date is left to `date-format` so one defect yields one finding |
 | **Cadence value** (`CadenceValueTests`) | an unknown `review_cadence` is reported once, with the accepted names, whatever the date says; a repository's own names count, in any case; silent where staleness is switched off or metadata is not allowed |
 | **Maintenance triggers** (`MaintenanceTriggerTests`) | task doc with no trigger reported; satisfied by a `## Maintenance` heading, by a CJK heading, or by `review_cadence`; concept docs exempt; the word "maintenance" in prose does **not** count (only a heading does) |
 | **Reference table columns** (`ReferenceTableColumnTests`) | `Field \| Description` alone is critical; complete table passes; CJK column names accepted; error-code tables are not parameter tables; non-`reference` types untouched; corroboration rule (a neutral heading needs ≥2 of the 4 columns before firing); required set configurable |
@@ -55,10 +55,10 @@ Maps to the 10-item quality checklist from `skill最佳实践.md` Appendix C:
 | **Frontmatter robustness** (`FrontmatterRobustnessTests`) | UTF-8 BOM; block-list `owner:` (indented and unindented `- `); folded `title: >`; an empty value with no items is still missing |
 | **List fences** (`ListFenceTests`) | a fence four spaces in under `1.  ` is code; unclosed there is critical; four spaces outside a list stays an indented block; a fence as an item's first content; fence-balance and code-fence-lang share one tracker |
 | **Version sensitivity** (`VersionSensitivityTests`) | 12 positive spellings (nginx 1.25.3, PostgreSQL 16, JDK 21, Oracle 19c, `Go 1.24`, v1.29.0, …); 8 negatives (counts like `Kafka 3 brokers`, `spring 2025`, `python3`); fenced code and URLs excluded; **the warning and the scorecard condition agree on every case**; `--scorecard` resolves conditions from the file |
-| **API doc condition** (`ApiDocConditionTests`) | a status code counts in context (`Returns 404`, `HTTP 503`, a Status column, an error-code heading, CJK spellings); a bare number does not (a default of `500` in a parameter table, `500 rows`, `CWE-502`); two whole reference documents get 3 and 4 applicable Standard items |
+| **API doc condition** (`ApiDocConditionTests`) | a status code counts in context (`Returns 404`, `HTTP 503`, a Status column, an error-code heading, CJK spellings); so does a bare `404` under a column header that means a status (`Response Code`, `HTTP`, `返回码`, …), and any code under one that says "error code" (`errcode`, `错误代码`, …); a bare number does not (a default of `500` in a parameter table, `500 rows`, `CWE-502`, a `500` under `Errors` or `Lines`), nor does a field called `error_code`; two whole reference documents get 3 and 4 applicable Standard items |
 | **Title filler** (`TitleFillerTests`) | `Simple Queue Service`, `Basic Auth`, `Plan A Rollout`, `Complete Payment…` are names; articles and openers still caught, including a mid-title `The` |
 | **Config keys** (`ConfigKeyTests`) | an unknown key inside a section is rejected (`max_age_day`, `enable`); a section must be an object; user-keyed maps (`aliases`, `cadence_days`) stay free |
-| **Configuration** (`ConfigTests`) | defaults unchanged with no config; `aliases` accept a repo's own field names; status vocabulary, required-field set, title budget all overridable; `location: footer` and `location: none`; deep merge keeps unmentioned siblings; discovery walks up; nearest config wins; unknown top-level key rejected (a typo'd section would otherwise be silently ignored); malformed JSON and a value of the wrong kind exit 3; `location: none` also silences `applicable-versions` and takes the metadata items out of the scorecard, in the CLI output too; `--print-config` documents the schema |
+| **Configuration** (`ConfigTests`) | defaults unchanged with no config; `aliases` accept a repo's own field names; status vocabulary, required-field set, title budget all overridable; `location: footer` and `location: none`; deep merge keeps unmentioned siblings; discovery walks up; nearest config wins; unknown top-level key rejected (a typo'd section would otherwise be silently ignored); malformed JSON exits 3, and so does a value of the wrong kind: every key is tried with every other kind of JSON value; `location: none` also silences `applicable-versions` and takes the metadata items out of the scorecard, in the CLI output too; `--print-config` documents the schema |
 | **Read-only** (`ReadOnlyTests`) | no option of the linter writes a file |
 
 ## Golden Scenario Tests (`test_golden_scenarios.py`)
@@ -88,13 +88,15 @@ Each fixture generates 4 test methods: keywords, gates, reference, mode — plus
 Grades a produced **document**, not the skill text. `grade(output, fixture)` checks: declared
 mode, doc-type classification, the `Resolution: R1|R2|R3` path and degradation level, the
 reference actually cited, scorecard **arithmetic** (`N/M applicable`, not a bare verdict), and
-then runs `lint_doc.py` over the emitted markdown. Improve mode additionally measures the
+then runs `lint_doc.py` over the emitted markdown. A task or troubleshooting document
+with commands must state a **verification level**: a V2 with a file and line, a V3 with an
+`<!-- UNVERIFIED: … -->` marker (the marker alone counts as V3). Improve mode additionally measures the
 unified-diff size against the fixture's `max_changed_lines`, so a full rewrite fails even when
 the rewritten document is itself good.
 
 | Scenario | Fixture | Failure it detects |
 |---|---|---|
-| `runbook_write` | 001 | emitted doc fails the mechanical gate; wrong doc type; fabricated scorecard arithmetic |
+| `runbook_write` | 001 | emitted doc fails the mechanical gate; wrong doc type; fabricated scorecard arithmetic; a command without a valid verification level |
 | `audience_unknown` | 004 | no resolution path recorded; Level 2 without a labelled assumption |
 | `improve_minimal_diff` | 006 | rewriting instead of fixing what the scorecard flagged; reformatting content marked already-correct |
 | `review_troubleshooting` | 002 | findings not grouped by severity (Critical / Major / Minor); no before/after evidence |
@@ -112,9 +114,11 @@ nothing. Mutation tests confirm the grader is not a rubber stamp: fabricated ari
 (`99/99 applicable` used to pass), a PASS below the ⅔ threshold, a missing tier, a wrong doc type,
 truncation past an inner fence, and a rewrite that reformats a command marked already-correct.
 The severity check is tested in both directions: a review whose worst finding is Major passes, and
-a flat list fails although its scorecard has a tier named Critical. The commands in the good
-documents are held to Gate 0: a verification level, expected output, no `<placeholder>`, one
-command per block.
+a flat list fails although its scorecard has a tier named Critical. Headings such as `## Critical
+problems`, `## Critical / blocking` or `## Blockers (Critical)` count as groups; entries such as
+`- Major version upgrade is not mentioned` or `- Critical bug: the rollback deletes data` do not.
+The commands in the good documents are held to Gate 0: a verification level, expected output, no
+`<placeholder>`, one command per block.
 
 **Denominators are facts, not ranges.** Conditional scorecard items (`when diagrams present`,
 `when version-sensitive`, `api doc`) are resolved by inspecting the graded document, so the
@@ -182,10 +186,10 @@ backticks with no info string), and a test asserts each template reaches its own
 | Linter unit | `test_lint_doc.py` | each mechanical check behaves | document quality overall |
 | Template lint | `test_templates_lint.py` | the shipped skeletons pass the skill's own gate | prose quality |
 | Golden keywords | `test_golden_scenarios.py` | rules exist for each scenario (drift protection) | the produced document |
-| **Forward eval** | `test_forward_eval.py` | a graded **document**: type, resolution path, scorecard **arithmetic** (conditions resolved by `lint_doc.document_conditions`, the same function `--scorecard` prints), `lint_doc.py` over the emitted markdown, minimal-diff, severity grouping, scaffold integrity | that a *live* model passes — needs the opt-in hook |
+| **Forward eval** | `test_forward_eval.py` | a graded **document**: type, resolution path, scorecard **arithmetic** (conditions resolved by `lint_doc.document_conditions`, the same function `--scorecard` prints), `lint_doc.py` over the emitted markdown, verification levels, minimal-diff, severity grouping, scaffold integrity | that a *live* model passes — needs the opt-in hook |
 | Live plumbing | `stub_writer.py` via `LiveHarnessPlumbingTest` | the live path runs end to end, honours `LOAD:` on a second turn, and still **fails** on bad input | model behaviour — the stub replays a stored document |
 | Cross-layer drift | `test_cross_layer_drift.py` | `rationale/` and `evaluate/` do not present a retired level or gate number as current; gates contiguous, every cited phase/reference/script exists, the Phase 5 check table and the linter agree in both directions | whether those documents are otherwise right |
-| Docs-CI example | `test_docs_ci_example.py` | the shell steps of the workflow in `docs-as-code.md`, run in a throw-away repository: a pull request checks exactly the documents it changes, the schedule checks all of them and fails on a stale one, and a wrong path or a missing base branch fails instead of checking nothing | the third-party actions and GitHub's handling of `on:` |
+| Docs-CI example | `test_docs_ci_example.py` | the shell steps of the workflow in `docs-as-code.md`, run in a throw-away repository: a pull request checks exactly the documents it changes, the schedule checks all of them and fails on a stale one, a stale document set to `needs-update` as the linter advises passes in both, and a wrong path or a missing base branch fails instead of checking nothing | the third-party actions and GitHub's handling of `on:` |
 | **Live A/B** | `ab_eval.py` | with-skill vs. without-skill through the same grader — whether the skill *adds* anything, not just whether it works | `--samples N` repeats each cell, but the only run made so far used one sample per cell |
 
 Counts drift, so they are not restated here; `run_regression.sh` reports the live totals and
@@ -297,9 +301,17 @@ cell is owed before any score is quoted.
 3. **`table-columns` recall is untested against a real reference-doc corpus.** This repository
    contains no hand-written API reference docs, so the check's miss rate is unmeasured — only
    its false-positive rate is.
-4. **`grade()` does not look at verification levels.** SKILL.md makes them Critical, but a
-   produced document that leaves them out still passes the grader; only the good exemplars are
-   checked (`command_problems`).
+4. **`grade()` checks verification levels for the document as a whole.** It misses a single command
+   without a level beside others that have one, a V2 without its source when another file and line
+   (or a `host:port`) stands in the text, everything about V2 and V3 when all three levels are
+   named, and a level that is not true: a V1 on a command that never ran, a V2 that cites a file
+   which does not exist. The good exemplars are held to every rule of Gate 0, command by command
+   (`command_problems`). No model has been run since the level check was added.
+5. **The severity check reads one line at a time.** A one-word finding with its severity behind it
+   (`## Rollback (Critical)`) counts as a group, and so does the entry `- Critical issue (step 3)
+   has no check`. Not counted: a list item with another noun (`- Critical problems`),
+   `**Severity: Critical**`, which mostly labels a single finding, a label of several words before
+   the severity, and a label without the English word.
 
 ## Re-measured on 2026-12-07
 
@@ -338,3 +350,5 @@ reference and troubleshooting docs: 16,292 before and after, with no difference.
 **The `api doc` condition** used to hold for any number from 400 to 599. On the same files it held
 in 280; in 139 of them nothing but such a number supported it, and it no longer holds there. Six
 files that write only `4xx` or `5xx` are now recognised.
+Recognising more column headers later that day changed neither a finding nor this condition in any
+of the files.

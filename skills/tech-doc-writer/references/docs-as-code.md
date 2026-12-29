@@ -125,7 +125,10 @@ jobs:
             report=$(python3 tools/lint_doc.py "$file" 2>&1) || status=1
             printf '== %s\n%s\n' "$file" "$report"
             # Age is a warning, so it leaves the linter's exit code at 0.
-            case $report in *'] staleness '*) status=1 ;; esac
+            case $report in
+              *'] staleness '*'already warns the reader'*) ;;   # needs-update or deprecated
+              *'] staleness '*) status=1 ;;
+            esac
           done < "$RUNNER_TEMP/docs"
           exit "$status"
 
@@ -141,6 +144,11 @@ jobs:
           args: --no-progress --verbose 'docs/**/*.md'
           fail: true
 ```
+
+An overdue document fails the job until somebody revises it or sets `status: needs-update`. After
+that the job passes, because the document no longer claims to be correct, and the warning stays in
+the log. A `deprecated` document passes for the same reason; a `last_updated` in the future always
+fails.
 
 `lint_doc.py` gets only `docs/`, because a README or a changelog has no metadata block and would
 fail. Without `--type` it does not run the checks that depend on the document type

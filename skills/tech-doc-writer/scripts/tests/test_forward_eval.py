@@ -172,9 +172,25 @@ SCORE_CLAIM_RE = re.compile(
 
 # A review lists its findings under Critical / Major / Minor (SKILL.md § Review) instead of
 # handing over one flat list. The label opens a heading, a bold run, a list item or a table row.
+# In a list item only `finding` or `issue` may follow the severity: `- Critical bug: the rollback
+# deletes data` is an entry of a flat list. The other shapes may name the findings freely, and a
+# heading or bold run may put the severity last.
+_SEVERITY = r"(?:critical|major|minor)\b"
+_NOUN = r"(?:finding|issue|problem|defect|error|bug|concern|comment|gap|flaw|item|point|blocker)"
+_NUMBER = r"[^\w\n]{0,6}(?:\d[\d.]*[ \t]+)?"
+_LINE_END = r"[)）\]]*[ \t]*(?:[(（\[][^\n)）\]]*[)）\]])?[*:：| \t]*$"
+_GROUP_WORD = r"(?:(?:must|should|could|nice|to|be)[ -])*(?:P\d|[^\W\d_]+)[ \t]*"
 SEVERITY_GROUP_RE = re.compile(
-    r"^[ \t]*(?:#{2,6}[ \t]|[-*+][ \t]|\d+[.)][ \t]|\||(?=\*\*))[^\w\n]{0,6}(?:\d[\d.]*[ \t]+)?"
-    r"(critical|major|minor)\b(?:[ \t]+(?:severity|findings?|issues?))*[ \t]*(?:$|[*:：(\]|—–-])",
+    rf"^[ \t]*(?:#{{2,6}}[ \t]|[-*+][ \t]|\d+[.)][ \t]|\||(?=\*\*)){_NUMBER}{_SEVERITY}"
+    r"(?:[ \t]+(?:severity|findings?|issues?))*[ \t]*(?:$|[*:：(\]|—–-])"
+    # `## Critical / blocking`, `## Critical documentation gaps`, `**Critical problems**: …`; a
+    # single `Critical bug` counts only when nothing follows it on the line
+    rf"|^[ \t]*(?:#{{2,6}}[ \t]|\||(?=\*\*)){_NUMBER}{_SEVERITY}(?:[ \t]*[/,，、&+]"
+    rf"|(?:[ \t]+[\w-]+){{0,2}}[ \t]+{_NOUN}s[ \t]*(?:$|[*:：(（\]|—–-])"
+    rf"|(?:[ \t]+(?:severity|priority))?[ \t]+{_NOUN}{_LINE_END})"
+    # `## Blockers (Critical)`, `## Severity: Major findings`, `**Must fix (Critical)**`
+    rf"|^[ \t]*(?:#{{2,6}}[ \t]{_NUMBER}{_GROUP_WORD}[(（\[/:：—–-]"
+    rf"|(?=\*\*){_NUMBER}{_GROUP_WORD}[(（\[])[ \t]*{_SEVERITY}(?:[ \t]+{_NOUN}s?)?{_LINE_END}",
     re.I | re.M)
 
 
@@ -231,6 +247,43 @@ def check_scorecard_arithmetic(output: str, doc_type, doc: str | None = None):
         if tier not in seen:
             reasons.append(f"scorecard does not report the {tier} tier")
     return reasons
+
+
+SHELL_FENCES = ("bash", "sh", "shell", "console")
+# `docs/oncall.md:31`, `Makefile`:12, `deploy.sh:L12`, `deploy.yml#L44`, line 12, 第 12 行
+FILE_AND_LINE_RE = re.compile(r"[\w./-]+[`*_)\]]*:L?\d|#L\d|\blines?\W{1,3}\d|\(L\d|第\s*\d", re.I)
+UNVERIFIED_RE = re.compile(r"<!--\s*UNVERIFIED:\s*(?!-->|<|…|\.\.\.)\S")
+
+
+def level_problems(doc: str) -> list:
+    """SKILL.md § The Verification Ladder, checked on a whole document that has shell blocks: it
+    states a level, a V2 comes with a file and line, a V3 with an `<!-- UNVERIFIED: … -->` marker.
+
+    Which command a level belongs to is not checked: SKILL.md does not fix where a level stands,
+    and rejecting a correct document costs more here than a miss (COVERAGE.md § Remaining Gaps)."""
+    prose, has_shell = [], False
+    for _n, line, in_code, event, info in _load_lint_doc().walk(doc):
+        has_shell = has_shell or event == "open" and info in SHELL_FENCES
+        if not in_code or line.lstrip().startswith("#"):  # a comment can carry the level
+            prose.append(line)
+    text = "\n".join(prose)
+    levels, marked = set(re.findall(r"\bV[123]\b", text)), UNVERIFIED_RE.search(text)
+    if not has_shell:
+        return []
+    if not levels and not marked:
+        return ["no command has a verification level"]
+    if len(levels) == 3:
+        return []  # perhaps a legend that explains the levels
+
+    def states(level, word):  # `Signature V2` and `the old API (V2)` do not
+        return re.search(rf"(?:levels?|级别)\W{{0,6}}{level}\b|\b{level}\W{{0,4}}{word}", text, re.I)
+
+    problems = []
+    if states("V2", "(?:sourced|有出处)") and not FILE_AND_LINE_RE.search(text):
+        problems.append("V2 without the file and line it comes from")
+    if states("V3", "(?:unverified|未验证)") and not marked:
+        problems.append("V3 without an UNVERIFIED marker")
+    return problems
 
 
 def command_problems(doc: str) -> list:
@@ -361,14 +414,14 @@ def grade(output: str, fixture: dict, tmp: Path, requested=None):
                 f"(requested: {sorted(requested) or 'nothing'})")
 
     # 5. Scorecard reported WITH arithmetic, and the arithmetic must be RIGHT.
+    # When the fixture does not pin a type, score against the type the response DECLARED —
+    # the scorecard must be internally consistent with its own classification. Passing
+    # None here made every item count as applicable, so a correct concept-doc scorecard
+    # was reported as wrong.
+    effective_type = want_type or (stated.group("dt").lower() if stated else None)
     if "scorecard" not in low:
         reasons.append("no scorecard reported")
     else:
-        # When the fixture does not pin a type, score against the type the response DECLARED —
-        # the scorecard must be internally consistent with its own classification. Passing
-        # None here made every item count as applicable, so a correct concept-doc scorecard
-        # was reported as wrong.
-        effective_type = want_type or (stated.group("dt").lower() if stated else None)
         reasons += check_scorecard_arithmetic(output, effective_type, doc)
 
     # 6. Behavioral: the emitted document must survive the mechanical linter.
@@ -380,6 +433,11 @@ def grade(output: str, fixture: dict, tmp: Path, requested=None):
         if code != 0:
             first = next((l for l in lint_out.splitlines() if l.startswith("[critical]")), "")
             reasons.append(f"emitted document fails lint_doc.py critical checks: {first}")
+
+    # 6a. Critical for the two types that carry commands: each has a verification level, and the
+    # level has what it claims (SKILL.md § The Verification Ladder).
+    if doc is not None and effective_type in ("task", "troubleshooting"):
+        reasons += [f"verification level: {problem}" for problem in level_problems(doc)]
 
     # 6b. Review mode emits findings, not a document: require severity grouping and before/after.
     if fixture["expected_mode"].lower() == "review":
@@ -559,6 +617,79 @@ class GraderSelfTest(unittest.TestCase):
                     ["Review findings are not grouped by severity (Critical / Major / Minor)"],
                     grade(review, fx, self.tmp)[1])
 
+    def test_a_severity_heading_may_name_the_findings_differently(self):
+        fx = load_fixture(SCENARIOS["review_troubleshooting"])
+        good = read("review_troubleshooting", "good.md")
+        for label in ("{0} problems", "{0} defects", "{0} defect", "{0} errors (2)", "{0} concerns:",
+                      "Severity: {0}", "1. {0} priority issues",
+                      "{0} / blocking", "{0}, must fix", "Blockers ({0})", "Severity — {0}",
+                      "Must fix ({0})", "{0} documentation gaps", "严重（{0}）"):
+            review = good
+            for severity in ("Critical", "Major", "Minor"):
+                review = review.replace(f"## {severity} findings", "## " + label.format(severity))
+            with self.subTest(label=label):
+                self.assertNotEqual(good, review)
+                self.assertEqual([], grade(review, fx, self.tmp)[1])
+        for line in ("**Critical problems**: two", "**Critical, must fix**", "**Blockers (Critical)**",
+                     "| Critical gaps | 2 |", "- Critical issues (2)", "- **Critical**: two items"):
+            with self.subTest(line=line):
+                self.assertRegex(f"Review\n{line}\ntext", SEVERITY_GROUP_RE)
+
+    def test_a_flat_review_that_uses_the_severity_words_is_still_flat(self):
+        fx = load_fixture(SCENARIOS["review_troubleshooting"])
+        flat = re.sub(r"(?m)^## (?:Critical|Major|Minor) findings$", "## Findings",
+                      read("review_troubleshooting", "good.md"))
+        for line in ("- Major version upgrade is not mentioned.", "## Critical path of the fix",
+                     "- Minor problems with the wording remain.", "## Severity of the incident",
+                     "- Critical error (exit code 1) is not explained.",
+                     "- Critical bug: the rollback deletes data.", "- Major gap - no rollback.",
+                     "- **Critical bug**: the rollback deletes data.", "- Severity: Critical",
+                     "**Critical bug**: the rollback deletes data.", "**Severity: Critical**",
+                     "## Critical error (exit code 1) is not explained",
+                     "## Missing rollback step (Critical)", "| Critical bug | no rollback |"):
+            with self.subTest(line=line):
+                self.assertEqual(
+                    ["Review findings are not grouped by severity (Critical / Major / Minor)"],
+                    grade(flat.replace("## Findings", f"{line}\n\n## Findings", 1), fx,
+                          self.tmp)[1])
+
+    def test_grader_requires_a_valid_verification_level(self):
+        """SKILL.md makes the level Critical for task and troubleshooting documents, but a runbook
+        without one passed."""
+        fx = load_fixture(SCENARIOS["runbook_write"])
+        good = read("runbook_write", "good.md")
+        bare = re.sub(r"(?m)^\s*(?:Verification level:.*|<!-- UNVERIFIED:[\s\S]*?-->)\n", "", good)
+        for level, problem in (
+                ("", "no command has a verification level"),
+                ("V4 trusted.", "no command has a verification level"),
+                ("Verification level: V2 sourced.", "V2 without the file and line it comes from"),
+                ("验证级别：V2，来自 Makefile。", "V2 without the file and line it comes from"),
+                ("Verification level: V3 unverified.", "V3 without an UNVERIFIED marker"),
+                ("V3 unverified <!-- UNVERIFIED: -->", "V3 without an UNVERIFIED marker"),
+                ("**V2** sourced from `Makefile:12`", None),
+                ("Verification level: V2, `Makefile` line 12.", None),
+                ("验证级别：V2，`Makefile` 第 12-15 行", None),
+                ("Verification level: V1 executed. The chart uses the API of Signature V2.", None),
+                ("V1 executed. Clients of the old API (V2) keep working.", None),
+                ("V1 = executed, V2 = sourced, V3 = unverified. All commands: V1.", None),
+                ("<!-- UNVERIFIED: no cluster access -->", None)):
+            with self.subTest(level=level):
+                doc = bare.replace(DOC_END, f"\n{level}\n{DOC_END}")
+                self.assertEqual([f"verification level: {problem}"] if problem else [],
+                                 grade(doc, fx, self.tmp)[1])
+
+    def test_a_level_in_a_comment_of_the_block_counts(self):
+        self.assertEqual([], level_problems("```bash\n# V1 executed 2026-12-01\nmake deploy\n```\n"))
+        self.assertEqual(1, len(level_problems("```bash\nmake V1\n```\n")))
+
+    def test_a_concept_document_needs_no_level(self):
+        """The scorecard asks a concept document to mark its code as a snippet instead."""
+        fx = load_fixture(SCENARIOS["audience_unknown"])
+        good = read("audience_unknown", "good.md")
+        shown = good.replace(DOC_END, f"\nA snippet:\n\n```bash\nredis-cli get k\n```\n{DOC_END}")
+        self.assertNotEqual(good, shown)
+        self.assertEqual([], grade(shown, fx, self.tmp)[1])
+
     def test_grader_catches_a_bare_scorecard_verdict(self):
         """The N/A denominator fix is only real if the arithmetic is required in output."""
         good = read("runbook_write", "good.md")
@@ -683,7 +814,7 @@ class ScenarioIntegrityTests(unittest.TestCase):
 
     def test_commands_in_good_documents_meet_gate_0(self):
         """The good runbook claimed the Critical command item while no command stated a level and
-        its rollback contained `<REVISION_FROM_STEP_1>`. The grader does not check commands, so
+        its rollback contained `<REVISION_FROM_STEP_1>`. The grader checks only the levels, so
         this pins the documents that show what good looks like."""
         docs = {s: extract_document(read(s, "good.md")) for s in SCENARIOS}
         blocks = 0

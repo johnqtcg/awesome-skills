@@ -54,7 +54,7 @@ A harness error is never a score. If an arm reports total failure, check the raw
 
 Reading the results
 -------------------
-**Do not compare raw failure counts across arms.** Two checks are structurally asymmetric:
+**Do not compare raw failure counts across arms.** Some checks are structurally asymmetric:
 
 - The reference check scores the with arm twice — did it cite the file, *and* did it request it
   over ``LOAD:`` — while the without arm is offered no references and can only fail the first. In
@@ -64,6 +64,8 @@ Reading the results
   evidence about the skill.
 - Only an arm that reports scorecard arithmetic can report it *wrongly*. "No arithmetic at all"
   and "arithmetic off by one" both count as one failure, and they are not the same defect.
+- The without arm is never told about verification levels, so a missing level there is
+  expected and says little about the documents.
 
 Compare per-check, and prefer the checks that measure a behaviour both arms could exhibit:
 scorecard arithmetic present/absent, minimal-diff line count, and lint criticals on the emitted

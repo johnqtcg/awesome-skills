@@ -40,9 +40,9 @@ def run_block(name: str) -> str:
     return textwrap.dedent(body)
 
 
-def document(title: str, age_days: int = 0) -> str:
+def document(title: str, age_days: int = 0, status: str = "active") -> str:
     day = datetime.date.today() - datetime.timedelta(days=age_days)
-    return (f"---\ntitle: {title}\nowner: ops\nstatus: active\nlast_updated: {day}\n"
+    return (f"---\ntitle: {title}\nowner: ops\nstatus: {status}\nlast_updated: {day}\n"
             f"review_cadence: monthly\n---\n\n# {title}\n\nBody.\n")
 
 
@@ -95,8 +95,7 @@ class DocsCiWorkflowTests(unittest.TestCase):
         return "refs/pull/1/merge"
 
     def checkout(self, ref, depth):
-        work = self.root / "work"
-        work.mkdir()
+        work = Path(tempfile.mkdtemp(prefix="work-", dir=self.root))
         self.git(work, "init", "-q")
         url = self.origin.as_uri()
         if depth == 0:
@@ -152,6 +151,33 @@ class DocsCiWorkflowTests(unittest.TestCase):
         self.assertEqual(1, code, out)
         self.assertIn("0 critical, 1 warning", out)
         self.assertIn("days old", out)
+
+    def test_following_the_linters_advice_makes_the_job_pass(self):
+        """The linter tells the author of an overdue `active` document to set `needs-update`, but
+        the job went on failing afterwards, on the schedule and in that very pull request."""
+        advised = {"docs/old.md": document("Rotate Keys", age_days=400, status="needs-update")}
+        self.assertIn("set `needs-update`", self.run_steps("schedule", "refs/heads/main")[1])
+        code, out, checked = self.run_steps("pull_request", self.pull_request(advised))
+        self.assertEqual((0, {"docs/old.md"}), (code, checked), out)
+        self.assertIn("days old", out, "the job passes, but the warning must stay visible")
+        self.commit({**advised, "docs/landed-meanwhile.md": None})
+        code, out, checked = self.run_steps("schedule", "refs/heads/main")
+        self.assertEqual((0, 2), (code, len(checked)), out)
+
+    def test_only_a_status_that_warns_the_reader_excuses_the_age(self):
+        for status, age, expected in (("deprecated", 400, 0), ("active", 400, 1),
+                                      ("draft", 400, 1), ("needs-update", -30, 1)):
+            self.commit({"docs/old.md": document("Rotate Keys", age_days=age, status=status)})
+            with self.subTest(status=status, age=age):
+                code, out, _checked = self.run_steps("schedule", "refs/heads/main")
+                self.assertEqual(expected, code, out)
+
+    def test_another_defect_in_such_a_document_still_fails(self):
+        broken = document("Rotate Keys", age_days=400, status="needs-update")
+        self.commit({"docs/old.md": broken.replace("owner: ops\n", "")})
+        code, out, _checked = self.run_steps("schedule", "refs/heads/main")
+        self.assertEqual(1, code, out)
+        self.assertIn("metadata missing `owner`", out)
 
     def test_the_schedule_passes_when_every_document_is_fresh(self):
         self.commit({"docs/old.md": document("Rotate Keys")})

@@ -312,6 +312,24 @@ class StalenessTests(unittest.TestCase):
         hits = [f for f in lint(doc, "task") if f.check == "staleness"]
         self.assertIn("needs-update", hits[0].message)
 
+    def test_a_status_that_warns_the_reader_is_named(self):
+        """Such a document is still reported, but the workflow in docs-as-code.md must be able to
+        tell it from one whose author has done nothing."""
+        for status, warns in (("needs-update", True), ("deprecated", True), ("active", False),
+                              ("draft", False)):
+            doc = GOOD_DOC.replace("last_updated: 2026-06-11", "last_updated: 2000-01-01")
+            doc = doc.replace("status: active", f"status: {status}")
+            hits = [f for f in lint(doc, "task") if f.check == "staleness"]
+            with self.subTest(status=status):
+                self.assertEqual(1, len(hits))
+                self.assertEqual(warns, "already warns the reader" in hits[0].message)
+
+    def test_a_future_date_is_an_error_whatever_the_status(self):
+        doc = GOOD_DOC.replace("last_updated: 2026-06-11", "last_updated: 2030-01-01")
+        doc = doc.replace("status: active", "status: needs-update")
+        hits = [f for f in lint(doc, "task") if f.check == "staleness"]
+        self.assertNotIn("already warns the reader", hits[0].message)
+
     def test_fresh_document_is_silent(self):
         self.assertEqual([], [f for f in lint(GOOD_DOC, "task") if f.check == "staleness"])
 
@@ -822,6 +840,8 @@ class ConfigTests(unittest.TestCase):
             "switch as a string": {"staleness": {"enabled": "false"}},
             "unknown document type": {"maintenance": {"require_triggers_for": ["tasks"]}},
             "document types as a string": {"maintenance": {"require_triggers_for": "task"}},
+            "field name as a list": {"metadata": {"date_field": ["updated"]}},
+            "days as a switch": {"staleness": {"grace_days": True}},
         }
         with tempfile.TemporaryDirectory() as tmp:
             doc = Path(tmp) / "d.md"
@@ -836,6 +856,40 @@ class ConfigTests(unittest.TestCase):
                     self.assertEqual(3, proc.returncode,
                                      f"{label} must be rejected, not silently tolerated")
                     self.assertIn("config error", proc.stderr)
+
+    # The kinds of JSON value that each key accepts, written down here rather than read from the
+    # linter's defaults.
+    ACCEPTED = {
+        "metadata": {"location": "string", "required": "list", "status_field": "string",
+                     "status_values": "list", "date_field": "string", "aliases": "object"},
+        "staleness": {"enabled": "bool", "max_age_days": "int", "cadence_field": "string",
+                      "cadence_days": "object", "grace_days": "int"},
+        "title": {"budget": "int float", "require_h1_match": "bool"},
+        "pangu": {"enabled": "bool", "flag_multiple_spaces": "bool"},
+        "tables": {"reference_required_columns": "list"},
+        "maintenance": {"require_triggers_for": "list"},
+    }
+    VALUES = {"string": "none", "int": 7, "float": 1.5, "bool": True, "null": None, "list": [],
+              "list of numbers": [1], "list of lists": [["title"]], "object": {}}
+
+    def test_every_key_rejects_every_other_kind(self):
+        """docs-as-code.md promises exit code 3 for a value of the wrong kind. The three field
+        names were never checked: a number switched their check off without a word, and a list
+        ended in a traceback with exit code 1. `true` passed for a number of days."""
+        self.assertEqual({s: set(keys) for s, keys in self.ACCEPTED.items()},
+                         {s: set(keys) for s, keys in lint_doc.DEFAULT_CONFIG.items()})
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = Path(tmp) / "rc.json"
+            for section, keys in self.ACCEPTED.items():
+                for key, accepted in keys.items():
+                    for kind, value in self.VALUES.items():
+                        cfg.write_text(json.dumps({section: {key: value}}), encoding="utf-8")
+                        with self.subTest(key=f"{section}.{key}", kind=kind):
+                            if kind in accepted.split():
+                                lint_doc.load_config(str(cfg), cfg)
+                            else:
+                                with self.assertRaisesRegex(ValueError, rf"{section}\.{key}"):
+                                    lint_doc.load_config(str(cfg), cfg)
 
     def test_print_config_documents_the_schema(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -1090,6 +1144,43 @@ class ApiDocConditionTests(unittest.TestCase):
         "last hour: 400 errors, yesterday: 600 errors", "- 401–800 lines: large",
         "| Status | Jobs |\n|---|---|\n| done | 500 |", "返回 500 行。", "超过 500 行",
     )
+
+    # Headers seen in published API references. Each stands over a bare 404, with no other hint.
+    STATUS_HEADERS = (
+        "Code", "Codes", "Status", "Response", "HTTP", "HTTP Code", "HTTP Status", "HTTP Error",
+        "Status Code", "StatusCode", "`status_code`", "Response Code", "HTTP Response Code",
+        "Response Status", "Return Code", "Result Code", "状态", "状态码", "HTTP 状态码",
+        "响应", "响应码", "响应状态", "响应状态码", "返回码", "状态代码", "响应代码", "业务码",
+        "代码",
+    )
+    # These say "error code" themselves, so their codes need not be HTTP statuses.
+    ERROR_CODE_HEADERS = ("Error Code", "Error Codes", "ErrorCode", "`error_code`", "errcode",
+                          "Err Code", "错误码", "业务错误码", "错误代码", "错误编码")
+    # A 500 under these is a number of something, and a code here is not an error.
+    OTHER_HEADERS = ("Errors", "Error", "Lines", "Status changes", "Source code", "Responses/s",
+                     "Error budget", "错误数", "响应时间", "代码行数", "行数")
+
+    def test_the_header_decides_what_a_number_in_a_column_is(self):
+        def held(header, cell):
+            table = f"| {header} | Note |\n|---|---|\n| {cell} | x |\n"
+            return lint_doc.document_conditions(table)["api doc"]
+        for header in self.STATUS_HEADERS:
+            with self.subTest(header=header):
+                self.assertTrue(held(header, "404"))
+        for header in self.ERROR_CODE_HEADERS:
+            with self.subTest(header=header):
+                self.assertTrue(held(header, "404"))
+                self.assertTrue(held(header, "`ORDER_NOT_FOUND`"))
+        for header in self.OTHER_HEADERS:
+            with self.subTest(header=header):
+                self.assertFalse(held(header, "500"))
+                self.assertFalse(held(header, "`ORDER_NOT_FOUND`"))
+
+    def test_a_field_called_error_code_is_not_an_error_code_table(self):
+        for text in ("Group the rows by `error_code`.",
+                     "| Field | Type |\n|---|---|\n| error_code | string |"):
+            with self.subTest(text=text):
+                self.assertFalse(lint_doc.document_conditions(text + "\n")["api doc"])
 
     def test_a_status_in_context_makes_an_api_doc(self):
         for text in self.STATUS:
