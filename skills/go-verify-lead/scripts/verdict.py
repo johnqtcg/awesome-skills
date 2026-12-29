@@ -30,7 +30,8 @@ STATUSES = ("pass", "fail", "missing", "stale", "waived", "waiver-not-allowed",
 BLOCKING = {"fail", "missing", "stale", "waiver-not-allowed", "kind-mismatch", "review-not-dispatched"}
 # A check routed as `cmd` may be satisfied by a go-test record (stronger evidence),
 # never the other way round.
-ACCEPTS = {"cmd": {"cmd", "go-test"}, "go-test": {"go-test"}, "kill": {"kill"}, "advisory": {"advisory"}}
+ACCEPTS = {"cmd": {"cmd", "go-test"}, "go-test": {"go-test"}, "fuzz": {"fuzz"}, "kill": {"kill"},
+           "advisory": {"advisory"}}
 REQUIRED_FIELDS = ("id", "kind", "status", "fingerprint")
 
 

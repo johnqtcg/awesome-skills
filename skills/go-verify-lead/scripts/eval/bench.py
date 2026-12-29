@@ -67,6 +67,7 @@ ORACLE_MARKERS = ("zz_oracle_test.go", "zz_seeded_test.go", "scripts/eval/cases"
 SKILL_BASE = re.compile(r"Base directory for this skill: ([^\s\"\\]+)")
 STATUS_LINE = re.compile(r"^STATUS: (DONE|NOT DONE(?::\s*(.*))?)\s*$", re.M)
 TOP_LEVEL_RESULT = re.compile(r"^--- (PASS|FAIL|SKIP): (Test\w+)", re.M)
+ANY_RESULT = re.compile(r"^([ \t]*)--- (PASS|FAIL|SKIP): (\S+)", re.MULTILINE)
 BUILD_FAILED = re.compile(r"\[(build|setup) failed\]|^# example\.com/", re.M)
 TEST_FUNC = re.compile(r"^func (Test\w+)\(", re.M)
 
@@ -159,12 +160,17 @@ def parse_go_test(exit_code: int, out: str, expected: list[str]) -> dict:
     """Judge a `go test -v` run against the top-level tests it was supposed to run.
 
     Passes only when every expected test printed `--- PASS` and none printed `--- FAIL`:
-    an expected test that never ran (filtered out, binary crashed first) counts against it.
+    an expected test that never ran (filtered out, binary crashed first) counts against it. So
+    does one whose subtests were all skipped, for which Go prints `--- PASS` all the same.
     """
+    every = ANY_RESULT.findall(out)
+    # A subtest is indented further than its parent (run_check._passed applies the same rule).
+    ran = {name.split("/")[0] for (indent, status, name), (deeper, _, after) in zip(every, every[1:] + [("", "", "")])
+           if status != "SKIP" and not (len(deeper) > len(indent) and after.startswith(name + "/"))}
     results: dict[str, str] = {}
     for status, name in TOP_LEVEL_RESULT.findall(out):
         if results.get(name) != "FAIL":
-            results[name] = status
+            results[name] = status if status != "PASS" or name in ran else "SKIP"
     build_failed = bool(BUILD_FAILED.search(out))
     passed = sorted(n for n in expected if results.get(n) == "PASS")
     failed = sorted(n for n in expected if results.get(n) == "FAIL")

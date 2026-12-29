@@ -149,6 +149,48 @@ class OutcomeTests(VerdictCase):
         self.assertEqual(1, rc)
         self.assertEqual("kind-mismatch", self.status(v, "unit-test:./calc"))
 
+    def test_a_unit_test_run_cannot_stand_in_for_a_fuzz_run(self):
+        self.repo.write("calc/parse.go", "package calc\n\nfunc ParseLimit(s string) int { return len(s) }\n")
+        self.repo.route()
+        self.run_ok("fuzz:./calc", "go-test", *GO_TEST, "./calc")
+        _, v = self.repo.verdict()
+        self.assertEqual("kind-mismatch", self.status(v, "fuzz:./calc"))
+        self.repo.write("calc/parse_test.go", "package calc\n\nimport \"testing\"\n\nfunc FuzzParseLimit(f *testing.F) {\n"
+                        "\tf.Fuzz(func(t *testing.T, s string) { ParseLimit(s) })\n}\n")
+        self.run_ok("fuzz:./calc", "fuzz", "go", "test", "-v", "-run=^$", "-fuzz=^FuzzParseLimit$", "-fuzztime=200x", "./calc")
+        _, v = self.repo.verdict()
+        self.assertEqual("pass", self.status(v, "fuzz:./calc"))
+
+    def test_a_tagged_test_the_change_breaks_is_not_verified(self):
+        self.repo.write("tests/integration/store_test.go", "//go:build integration\n\npackage it\n\nimport (\n\t\"testing\"\n\n"
+                        "\t\"fixture/calc\"\n)\n\nfunc TestStore(t *testing.T) { calc.Clamp(1) }\n")
+        self.repo.route()
+        self.verify_everything()   # vet and every test pass: none of them compiles the file
+        rc, v = self.repo.verdict()
+        self.assertEqual(1, rc)
+        self.assertEqual(["unit-test:./tests/integration: missing — no record", "vet:tags=integration: missing — no record"],
+                         sorted(v["blocking"]))
+        proc = self.repo.run_check("--id", "vet:tags=integration", "--kind", "cmd", "--",
+                                   "go", "vet", "-tags=integration", "./...")
+        self.assertEqual(1, proc.returncode, proc.stdout)
+        self.assertIn("not enough arguments in call to calc.Clamp", proc.stdout)
+        for args in (("./...",), ("-tags=integration", "./calc")):   # both pass, and neither reads the file
+            self.run_ok("vet:tags=integration", "cmd", "go", "vet", *args)
+            _, v = self.repo.verdict()
+            self.assertEqual("fail", self.status(v, "vet:tags=integration"), args)
+
+    def test_alternative_tags_do_not_fail_correct_code(self):
+        """Both drivers define Open, so the two tags on at once redeclare it."""
+        for name, tag, body in (("my", "mysql", "func Open() string { return \"my\" }"),
+                                ("pg", "postgres", "func Open() string { return \"pg\" }"),
+                                ("q", "mysql || postgres", "func Query() string { return Open() }"),
+                                ("none", "!(mysql || postgres)", "func Query() string { return \"\" }")):
+            self.repo.write(f"db/{name}.go", f"//go:build {tag}\n\npackage db\n\n{body}\n")
+        checks = {k: c for k, c in self.repo.checks().items() if c["rule"] == "vet-tags"}
+        self.assertEqual({"vet:tags=mysql", "vet:tags=postgres"}, set(checks))
+        for cid, c in checks.items():
+            self.run_ok(cid, "cmd", *c["suggested_command"].split())
+
     def append_record(self, **rec) -> None:
         with open(self.repo.run_dir / "records.jsonl", "a") as f:
             f.write(json.dumps({"schema_version": 1, **rec}) + "\n")

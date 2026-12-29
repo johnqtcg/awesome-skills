@@ -114,6 +114,79 @@ class SignalTests(RouteTestCase):
         c = self.repo.checks()["fuzz:./calc"]
         self.assertEqual("expected", c["policy"])
         self.assertEqual("fuzzing-test", c["skill"])
+        self.assertEqual("fuzz", c["kind"], "a passing unit test must not stand in for a fuzz run")
+
+    TAGGED = "//go:build {}\n\npackage calc\n\nimport \"testing\"\n\nfunc TestTagged(t *testing.T) {{ Clamp(1, 0, 2) }}\n"
+
+    def vet_tags(self) -> dict:
+        return {k: c for k, c in self.repo.checks().items() if c["rule"] == "vet-tags"}
+
+    def test_a_tagged_test_in_another_package_is_vetted_with_its_tag(self):
+        self.repo.write("tests/integration/store_test.go", self.TAGGED.format("integration && !race"))
+        self.repo.commit("tagged test")
+        self.repo.write("calc/calc.go", T.clamp(upper=True))
+        for makefile in (None, "check-fast:\n\t@true\n"):       # check-fast skips the file as well
+            with self.subTest(makefile=makefile):
+                if makefile:
+                    self.repo.write("Makefile", makefile)
+                [(cid, c)] = self.vet_tags().items()
+                self.assertEqual("vet:tags=integration", cid)
+                self.assertEqual("go vet -tags=integration ./...", c["suggested_command"])
+                self.assertEqual(["-tags=integration", "./..."], c["must_contain"])
+                self.assertEqual("expected", c["policy"])
+        self.repo.git("checkout", "-q", "calc/calc.go")
+        self.assertEqual({}, self.vet_tags(), "a Makefile is not a Go change")
+        self.repo.write("go.mod", "module fixture\n\ngo 1.23\n")
+        self.assertEqual(["vet:tags=integration"], list(self.vet_tags()), "a dependency change reaches it too")
+
+    def test_each_set_of_tags_is_one_check(self):
+        self.repo.write("calc/a_test.go", self.TAGGED.format("integration"))
+        self.repo.write("geo/b_test.go", self.TAGGED.format("integration"))
+        self.repo.write("calc/c_test.go", self.TAGGED.format("(oracle || e2e) && linux"))
+        self.repo.write("calc/d_test.go", self.TAGGED.format("slow && e2e"))
+        self.assertEqual({f"vet:tags={tags}": f"go vet -tags={tags} ./..."
+                          for tags in ("e2e", "e2e,slow", "integration", "oracle")},
+                         {k: c["suggested_command"] for k, c in self.vet_tags().items()})
+
+    def test_tags_are_read_per_module_and_not_from_files_go_skips(self):
+        for path, tag in (("svc/go.mod", None), ("svc/it/a_test.go", "integration"), ("tests/b_test.go", "e2e"),
+                          ("vendor/v/v.go", "vendored"), ("svc/testdata/t.go", "data"), ("svc/_old/o.go", "old")):
+            self.repo.write(path, self.TAGGED.format(tag) if tag else "module svc\n\ngo 1.22\n")
+        self.repo.commit("two modules")
+        self.repo.write("svc/s.go", "package svc\n")
+        [(cid, c)] = self.vet_tags().items()
+        self.assertEqual(("vet:./svc:tags=integration", "go vet -C svc -tags=integration ./..."),
+                         (cid, c["suggested_command"]))
+        self.assertIn("svc", c["must_contain"], "the same command in the root module checks other files")
+        self.repo.write("calc/calc.go", T.clamp(upper=True))
+        self.assertEqual({"vet:./svc:tags=integration", "vet:tags=e2e"}, set(self.vet_tags()))
+
+    def test_constraints_that_need_no_tag_route_nothing(self):
+        for n, term in enumerate(("linux", "darwin && arm64", "go1.21", "!integration", "cgo", "unix", "race",
+                                  "amd64.v3", "ignore", "tools", "ignore && x", "!(a || b)", "!(a && b) || linux")):
+            self.repo.write(f"calc/n{n}_test.go", self.TAGGED.format(term))
+        self.repo.write("calc/gen_test.go", "package calc\n\nconst src = `\n//go:build integration\n`\n")
+        self.repo.write("calc/calc.go", T.clamp(upper=True))
+        self.assertEqual({}, self.vet_tags())
+
+    def test_what_a_constraint_needs(self):
+        cases = {"a": ["a"], "a && b": ["a,b"], "a || b": ["a", "b"], "(a || b) && !c": ["a", "b"],
+                 "!(a && b) && c": ["c"], "(linux || darwin) && a": ["a"], "darwin || a": ["", "a"],
+                 "a || b && c": ["a", "b,c"], "(a && !b) || (b && !a)": ["a", "b"], "ignore || a": ["a"],
+                 "": None, "a b": None, "a &&": None, "(a": None, "a // why": None, "!(!a)": None,
+                 "(a || b) && (c || d) && (e || f) && (g || h)": None}
+        got = json.loads(T.pyeval(
+            "import json, route\n"
+            f"sets = {{e: route.tag_sets(e) for e in {list(cases)!r}}}\n"
+            "print(json.dumps({e: s if s is None else sorted(','.join(sorted(t)) for t in s) for e, s in sets.items()}))"))
+        self.assertEqual(cases, got)
+
+    def test_an_undecided_constraint_is_reported_without_a_ready_command(self):
+        self.repo.write("calc/x_test.go", self.TAGGED.format("!(!a)"))
+        [(cid, c)] = self.vet_tags().items()
+        self.assertEqual("vet:tags", cid)
+        self.assertEqual(["calc/x_test.go: //go:build !(!a) is not decided here: choose the tags yourself"], c["signals"])
+        self.assertEqual("go vet -tags=<tags> ./...", c["suggested_command"])
 
     def test_handler_routes_api_integration_through_the_shared_make_target(self):
         self.repo.write("Makefile", "test-api-integration:\n\t@true\n")

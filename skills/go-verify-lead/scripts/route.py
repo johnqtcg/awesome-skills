@@ -21,6 +21,7 @@ import argparse
 import dataclasses
 import json
 import re
+import shlex
 import sys
 from pathlib import Path
 
@@ -35,7 +36,7 @@ class Rule:
     rid: str
     skill: str
     policy: str        # required | expected
-    kind: str          # go-test | kill | cmd | advisory
+    kind: str          # go-test | fuzz | kill | cmd | advisory
     scope: str         # module | package
     trigger: str       # one line, mirrored in references/routing-rules.md
 
@@ -45,13 +46,15 @@ RULES: tuple[Rule, ...] = (
          "any Go change: `make check-fast` when the Makefile has it, else the race suite over ./..."),
     Rule("vet", "go-makefile-writer", "required", "cmd", "module",
          "any Go change when the Makefile has no `check-fast` (which already runs vet)"),
+    Rule("vet-tags", "go-makefile-writer", "expected", "cmd", "module",
+         "a file in the module of any Go change (go.mod included) is behind a `//go:build` tag, which `go vet ./...` and `make check-fast` skip: one check per set of tags"),
     Rule("unit-test", "unit-test", "required", "go-test", "package",
          "a package with a changed .go file (test files included)"),
     Rule("race", "unit-test", "required", "go-test", "package",
          "added lines use goroutines, channels, select, sync or atomic: that package's unit-test run must use -race"),
     Rule("kill", "unit-test", "expected", "kill", "package",
          "a package with a changed non-test .go file: prove a new test catches an injected defect"),
-    Rule("fuzz", "fuzzing-test", "expected", "go-test", "package",
+    Rule("fuzz", "fuzzing-test", "expected", "fuzz", "package",
          "added Parse/Decode/Unmarshal/Read/Scan-style functions, or encoding/*, bufio or strconv imports"),
     Rule("api-integration", "api-integration-test", "expected", "go-test", "module",
          "HTTP handler/router code, or files under handler(s)/router(s)/api/server/controller(s)/"),
@@ -72,6 +75,7 @@ RULE_BY_ID = {r.rid: r for r in RULES}
 
 # .claude/ holds the agent's own tooling (skills, hooks, settings): never product code.
 EXCLUDED_DIRS = re.compile(r"(^|/)(vendor|testdata|node_modules|\.git|\.claude)/")
+GO_SKIPS = re.compile(r"(^|/)[._]")   # `./...` leaves out files and directories with such a name
 GENERATED = re.compile(rb"^// Code generated .* DO NOT EDIT\.$", re.MULTILINE)
 
 CONCURRENCY = re.compile(r"\bgo\s+func\b|\bsync\.|\batomic\.|\bchan\b|\bselect\s*\{|\berrgroup\.")
@@ -87,6 +91,17 @@ LOAD_PATH = re.compile(r"(^|/)(load|loadtest|k6|perf)/|\.k6\.js$")
 BENCHMARK = re.compile(r"\bfunc\s+Benchmark\w*\s*\(")
 SECURITY_PATH = re.compile(r"(auth|crypto|jwt|token|session|password|secret|permission|oauth|acl|rbac)", re.IGNORECASE)
 SECURITY_IMPORT = re.compile(r'"(crypto/|golang\.org/x/crypto|github\.com/golang-jwt/)')
+
+BUILD_LINE = re.compile(r"^//go:build\s+(.*)$", re.MULTILINE)
+# `go vet` can never load these files: `ignore` marks standalone programs, and a `tools` file
+# imports main packages, which Go refuses to compile.
+NEVER_LOADED = {"ignore", "tools"}
+# Terms that Go sets itself (`go help buildconstraint`, internal/syslist), so there is no tag to pass.
+NOT_A_TAG = re.compile(
+    r"(go1|goexperiment)\..*|unix|gc|gccgo|cgo|race|msan|asan"
+    r"|(aix|android|darwin|dragonfly|freebsd|hurd|illumos|ios|js|linux|nacl|netbsd|openbsd|plan9|solaris|wasip1"
+    r"|windows|zos|386|amd64|amd64p32|arm|armbe|arm64|arm64be|loong64|mips|mipsle|mips64|mips64le|mips64p32"
+    r"|mips64p32le|ppc|ppc64|ppc64le|riscv|riscv64|s390|s390x|sparc|sparc64|wasm)(\..*)?")
 
 MAKE_TARGET = re.compile(r"^([A-Za-z0-9_.-]+)\s*:(?!=)", re.MULTILINE)
 
@@ -123,6 +138,68 @@ def is_generated(repo: Path, rel: str) -> bool:
     with open(p, "rb") as f:
         head = f.read(4096)
     return bool(GENERATED.search(head))
+
+
+def build_constraint(path: Path) -> str:
+    # Go reads the constraint only above the package clause; below it the same text is a string.
+    head = re.split(r"^package\s", path.read_text(errors="replace"), maxsplit=1, flags=re.MULTILINE)[0]
+    m = BUILD_LINE.search(head)
+    return m.group(1).strip() if m else ""
+
+
+def tag_sets(expr: str, limit: int = 8) -> set[frozenset[str]] | None:
+    """The tags to pass so that Go loads a file with this //go:build expression: one set per
+    alternative, because the two sides of `mysql || postgres` can clash when both are on. An empty
+    set needs no tag. None: not decided here (a syntax error, a negation inside a negated group,
+    or more alternatives than `limit`)."""
+    tokens = re.findall(r"\|\||&&|[\w.]+|\S", expr)
+
+    def either():
+        sets = both()
+        while tokens[:1] == ["||"]:
+            tokens.pop(0)
+            sets = sets | both()
+        return sets
+
+    def both():
+        sets = term()
+        while tokens[:1] == ["&&"]:
+            tokens.pop(0)
+            more = term()
+            sets = {a | b for a in sets for b in more}
+            if len(sets) > limit:
+                raise ValueError(expr)
+        return sets
+
+    def term():
+        token = tokens.pop(0)
+        if token == "!":
+            rest = list(tokens)
+            term()
+            if "!" in rest[:len(rest) - len(tokens)]:
+                raise ValueError(expr)
+            return {frozenset()}   # holds as long as its tags are not passed
+        if token == "(":
+            sets = either()
+            if tokens.pop(0) != ")":
+                raise ValueError(expr)
+            return sets
+        if not re.fullmatch(r"[\w.]+", token):
+            raise ValueError(expr)
+        if token in NEVER_LOADED:
+            return set()
+        return {frozenset() if NOT_A_TAG.fullmatch(token) else frozenset([token])}
+
+    try:
+        sets = either()
+    except (IndexError, ValueError, RecursionError):
+        return None
+    return None if tokens or len(sets) > limit else sets
+
+
+def module_of(repo: Path, rel: str) -> str:
+    """The directory of the go.mod that covers this file, relative to the repository."""
+    return next((d.as_posix() for d in Path(rel).parents if (repo / d / "go.mod").is_file()), ".")
 
 
 def package_of(rel: str) -> str:
@@ -184,6 +261,28 @@ def compute(repo: Path, base: str) -> dict:
             # go-test evidence rules (a PASS line), not just an exit status.
             checks["baseline"]["kind"] = "go-test"
             add("vet", "vet", RULE_BY_ID["vet"].trigger, [], "go vet ./...")
+
+    # A new signature or dependency can break a tagged file anywhere in its module, and Go sees
+    # none of them without the tag.
+    modules = {module_of(repo, f) for f in present_go + deleted_go + module_files}
+    every_go = _state.git(repo, "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", "*.go").stdout
+    for f in sorted(set(every_go.decode(errors="surrogateescape").split("\0")) - {""}) if modules else []:
+        if EXCLUDED_DIRS.search(f) or GO_SKIPS.search(f) or not (repo / f).is_file():
+            continue
+        expr = build_constraint(repo / f)
+        if not expr or (mod := module_of(repo, f)) not in modules:
+            continue
+        where, change_dir, scope = ("", "", ["./..."]) if mod == "." else (
+            f"./{mod}:", f"-C {shlex.quote(mod)} ", ["./...", mod])
+        sets = tag_sets(expr)
+        if sets is None:
+            add("vet-tags", f"vet:{where}tags", RULE_BY_ID["vet-tags"].trigger,
+                [f"{f}: //go:build {expr} is not decided here: choose the tags yourself"],
+                f"go vet {change_dir}-tags=<tags> ./...", must_contain=scope)
+            continue
+        for tags in sorted(",".join(sorted(s)) for s in sets if s):
+            add("vet-tags", f"vet:{where}tags={tags}", RULE_BY_ID["vet-tags"].trigger, [f"{f}: //go:build {expr}"],
+                f"go vet {change_dir}-tags={tags} ./...", must_contain=[f"-tags={tags}", *scope])
 
     packages: dict[str, dict[str, list[str]]] = {}
     for f in go_files:

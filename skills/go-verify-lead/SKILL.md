@@ -74,8 +74,8 @@ python3 "$S/route.py" --base origin/release-1.4 --reset   # another base: start 
 The JSON lists `checks`, each with `id`, `policy` (`required` | `expected`), `kind`, the
 `skill` to use, `signals` (why it was routed), `suggested_command`, and `must_contain`
 (flags the command must carry — `-race` when the change adds goroutines, channels or
-locks). Routing rules: `references/routing-rules.md`. The run directory lives inside the
-git dir (`.git/go-verify/`), so it never appears in `git status`.
+locks, `-tags=…` and `./...` for a `vet:tags=…` check). Routing rules: `references/routing-rules.md`. The
+run directory lives inside the git dir (`.git/go-verify/`), so it never appears in `git status`.
 
 ### 2. Write what is missing, then run each check through the recorder
 
@@ -87,9 +87,10 @@ python3 "$S/run_check.py" --id unit-test:./calc --kind go-test -- go test -race 
 python3 "$S/run_check.py" --id baseline --kind cmd -- make check-fast
 ```
 
-`go-test` needs `-v` and a fresh run (`-count=1`): a run whose every test skipped, or a
-`(cached)` result, is recorded as a failure. What each kind accepts:
-`references/check-kinds.md`.
+`go-test` needs `-v` and a fresh run (`-count=1`): a run whose every test or subtest skipped,
+or a `(cached)` result, is recorded as a failure. A `fuzz:` check needs `--kind fuzz`, which
+passes only when more inputs ran than the corpus (seeds and cached inputs) already holds. What each
+kind accepts: `references/check-kinds.md`.
 
 ### 3. Prove the new tests catch something
 

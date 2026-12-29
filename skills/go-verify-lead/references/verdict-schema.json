@@ -50,7 +50,7 @@
           "id": {"type": "string"},
           "skill": {"type": "string"},
           "policy": {"enum": ["required", "expected"]},
-          "kind": {"enum": ["go-test", "kill", "cmd", "advisory"]},
+          "kind": {"enum": ["go-test", "fuzz", "kill", "cmd", "advisory"]},
           "status": {"enum": ["pass", "fail", "missing", "stale", "waived", "waiver-not-allowed",
                               "advisory", "advisory-stale", "kind-mismatch", "review-not-dispatched"]},
           "reason": {"type": "string"},

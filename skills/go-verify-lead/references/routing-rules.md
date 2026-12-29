@@ -14,10 +14,11 @@ difference, so edit `route.py` first and regenerate this table from it.
 |---|---|---|---|---|---|
 | `baseline` | `go-makefile-writer` | required | cmd | module | any Go change: `make check-fast` when the Makefile has it, else the race suite over ./... |
 | `vet` | `go-makefile-writer` | required | cmd | module | any Go change when the Makefile has no `check-fast` (which already runs vet) |
+| `vet-tags` | `go-makefile-writer` | expected | cmd | module | a file in the module of any Go change (go.mod included) is behind a `//go:build` tag, which `go vet ./...` and `make check-fast` skip: one check per set of tags |
 | `unit-test` | `unit-test` | required | go-test | package | a package with a changed .go file (test files included) |
 | `race` | `unit-test` | required | go-test | package | added lines use goroutines, channels, select, sync or atomic: that package's unit-test run must use -race |
 | `kill` | `unit-test` | expected | kill | package | a package with a changed non-test .go file: prove a new test catches an injected defect |
-| `fuzz` | `fuzzing-test` | expected | go-test | package | added Parse/Decode/Unmarshal/Read/Scan-style functions, or encoding/*, bufio or strconv imports |
+| `fuzz` | `fuzzing-test` | expected | fuzz | package | added Parse/Decode/Unmarshal/Read/Scan-style functions, or encoding/*, bufio or strconv imports |
 | `api-integration` | `api-integration-test` | expected | go-test | module | HTTP handler/router code, or files under handler(s)/router(s)/api/server/controller(s)/ |
 | `thirdparty-integration` | `thirdparty-api-integration-test` | expected | go-test | module | vendor SDK imports, or files under thirdparty/external/integration(s)/ — that skill needs explicit user invocation |
 | `e2e` | `e2e-test` | expected | cmd | module | front-end files (.ts .tsx .js .jsx .vue .svelte .html .css .scss) or files under e2e/ or playwright/ |
@@ -35,6 +36,18 @@ difference, so edit `route.py` first and regenerate this table from it.
   compiled — but no `unit-test` or `kill`: nobody writes tests for generated code.
 - **`race` does not add a check.** It adds `-race` to the `must_contain` list of that
   package's `unit-test` check, so a run without `-race` fails that check.
+- **`vet-tags` names its check after the tags**: `vet:tags=integration`, run as
+  `go vet -tags=integration ./...`. The tags come from every `.go` file of the module that holds the
+  change, because a new function signature also breaks a tagged test in another package that was not
+  edited. For a module in a subdirectory the check is `vet:./svc:tags=…`, run with `-C svc`.
+- **One `vet-tags` check per alternative**: `mysql || postgres` gives two, since both tags at once can
+  fail correct code. Negated terms and groups, files marked `ignore` or `tools`, and the terms Go sets
+  itself (operating system, architecture, `cgo`, `race`, `go1.N`, …) ask for no tag. So a file for
+  another operating system stays unchecked: for `linux && integration` run
+  `env GOOS=linux go vet -tags=integration ./...`. A constraint that `route.py` does not decide gives
+  the check `vet:tags`, whose signal quotes it: choose the tags, or waive it with the reason.
+- **`vet-tags` is `expected`, not `required`**, because the tagged code may need a C library or an
+  SDK that this machine lacks.
 - **`kill` matches by prefix**: `kill:./calc:upper-bound` and `kill:./calc:empty-input` both
   answer `kill:./calc`. One uncaught mutant fails the package.
 - **Signals are heuristics.** They decide what must be *considered*; an expected check that

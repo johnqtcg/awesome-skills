@@ -4,9 +4,12 @@
 The record is written by this script, not by the model: it runs the command, keeps
 the full output (with its sha256), and decides the status from the output itself.
 
-  go-test   pass  = exit 0, at least one `--- PASS:` line, no `--- FAIL:`, no `(cached)`.
+  go-test   pass  = exit 0, at least one test that passed itself, no `--- FAIL:`, no `(cached)`.
                     Needs -v: without it a run whose every test skipped looks the same
-                    as a run that passed.
+                    as a run that passed. A parent does not count: Go prints `--- PASS:`
+                    for it even when all its subtests were skipped.
+  fuzz      pass  = the go-test rules, and more executions than the corpus holds: Go counts
+                    the seeds and cached inputs it runs first in `execs: N` as well.
   kill      pass  = the test FAILED on an injected defect: non-zero exit, a `--- FAIL:`
                     line, the package compiled, and the defect came in via -overlay
                     (the file under test is never edited).
@@ -18,7 +21,7 @@ the full output (with its sha256), and decides the status from the output itself
                     required check.
 
 Usage:
-  run_check.py [--repo DIR] [--run-dir DIR] --id ID --kind go-test|kill|cmd [--timeout S] -- CMD...
+  run_check.py [--repo DIR] [--run-dir DIR] --id ID --kind go-test|fuzz|kill|cmd [--timeout S] -- CMD...
   run_check.py [--repo DIR] [--run-dir DIR] --id ID --advisory NOTE
   run_check.py [--repo DIR] [--run-dir DIR] --id ID --waive REASON
 Exit: 0 recorded as pass / advisory / waived; 1 recorded as fail; 2 not recorded
@@ -39,13 +42,15 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import _state  # noqa: E402
 import route  # noqa: E402
 
-KINDS = ("go-test", "kill", "cmd")
+KINDS = ("go-test", "fuzz", "kill", "cmd")
 MIN_REASON = 15
 
 RUN_LINE = re.compile(r"^=== RUN\s", re.MULTILINE)
-PASS_LINE = re.compile(r"^\s*--- PASS: (\S+)", re.MULTILINE)
+RESULT_LINE = re.compile(r"^([ \t]*)--- (PASS|FAIL|SKIP): (\S+)", re.MULTILINE)
 FAIL_LINE = re.compile(r"^\s*--- FAIL: (\S+)", re.MULTILINE)
-SKIP_LINE = re.compile(r"^\s*--- SKIP: (\S+)", re.MULTILINE)
+FUZZ_EXECS = re.compile(r"^fuzz: elapsed: \S+, execs: (\d+)", re.MULTILINE)
+FUZZ_CORPUS = re.compile(r"^fuzz: elapsed: \S+, (?:gathering baseline coverage|testing seed corpus): \d+/(\d+) completed",
+                         re.MULTILINE)
 CACHED = re.compile(r"^ok\s+\S+\s+\(cached\)", re.MULTILINE)
 BUILD_FAILED = re.compile(r"\[build failed\]|\[setup failed\]")
 
@@ -56,24 +61,39 @@ def _tail(text: str, n: int) -> list[str]:
 
 def judge(kind: str, argv: list[str], exit_code: int, out: str) -> tuple[str, str, dict]:
     """(status, reason, evidence) — decided from the output, never from the caller."""
-    passes, fails, skips = PASS_LINE.findall(out), FAIL_LINE.findall(out), SKIP_LINE.findall(out)
-    ev = {"pass_lines": len(passes), "fail_lines": len(fails), "skip_lines": len(skips),
+    results = RESULT_LINE.findall(out)
+    names = {s: [n for _, status, n in results if status == s] for s in ("PASS", "FAIL", "SKIP")}
+    passes, fails, skips = _passed(results), names["FAIL"], names["SKIP"]
+    ev = {"pass_lines": len(names["PASS"]), "fail_lines": len(fails), "skip_lines": len(skips),
           "run_lines": len(RUN_LINE.findall(out))}
     if kind == "cmd":
         ev.update({"strength": "exit-code-only", "tail": _tail(out, 5)})
         return ("pass", "exit 0", ev) if exit_code == 0 else ("fail", f"exit {exit_code}", ev)
 
-    if kind == "go-test":
+    if kind in ("go-test", "fuzz"):
         ev["passed"] = passes[:20]
         if CACHED.search(out):
             return "fail", "a (cached) result is not a run — add -count=1", ev
         if exit_code != 0 or fails:
             ev["first_failure"] = _first_failure(out)
             return "fail", f"exit {exit_code}, {len(fails)} failing test(s)", ev
+        execs, corpus = FUZZ_EXECS.findall(out), FUZZ_CORPUS.findall(out)
+        if kind == "fuzz" and not (execs and corpus):
+            return "fail", ("no `fuzz: … execs:` line after a `… N/N completed` line: nothing was fuzzed (no -fuzz, "
+                            "no fuzz test matched it, or -fuzztime ran out on the corpus)"), ev
+        if kind == "fuzz" and int(execs[-1]) <= int(corpus[-1]):
+            return "fail", (f"{execs[-1]} executions for a corpus of {corpus[-1]}: only the inputs it already "
+                            "holds ran, no new one — raise -fuzztime"), ev
         if not ev["run_lines"]:
             return "fail", "no `=== RUN` lines: run with -v, or no test was selected at all", ev
+        if not passes and names["PASS"]:
+            return "fail", (f"{names['PASS'][0]} passed, but every subtest was skipped ({len(skips)}): make one run (the "
+                            "skip message says what it needs), or move what the parent itself checks into a subtest"), ev
         if not passes:
             return "fail", f"no test passed ({len(skips)} skipped) — a run that verified nothing", ev
+        if kind == "fuzz":
+            return "pass", (f"{int(execs[-1]) - int(corpus[-1])} fuzz executions beyond the {corpus[-1]} corpus inputs, "
+                            "no failure"), ev
         return "pass", f"{len(passes)} test(s) passed, {len(skips)} skipped", ev
 
     # kill: the experiment succeeds when the test FAILS on the injected defect
@@ -88,6 +108,16 @@ def judge(kind: str, argv: list[str], exit_code: int, out: str) -> tuple[str, st
         return "fail", f"exit {exit_code} with no `--- FAIL:` line — not a test catching the defect", ev
     ev["first_failure"] = _first_failure(out)
     return "pass", f"caught: {fails[0]}", ev
+
+
+def _passed(results: list[tuple[str, str, str]]) -> list[str]:
+    """The passing tests that have no subtests. Go prints a parent's result line directly before
+    those of its subtests, which are indented further, and prints PASS for it when every one of
+    them was skipped. The name alone does not tell: `a/b` can be a sibling of `a`.
+    eval/bench.py's parse_go_test applies the same rule."""
+    following = results[1:] + [("", "", "")]
+    return [name for (indent, status, name), (deeper, _, after) in zip(results, following)
+            if status == "PASS" and not (len(deeper) > len(indent) and after.startswith(name + "/"))]
 
 
 def _first_failure(out: str) -> list[str]:

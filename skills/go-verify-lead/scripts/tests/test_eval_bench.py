@@ -82,6 +82,27 @@ class ParseTests(unittest.TestCase):
         r = B.parse_go_test(0, "--- SKIP: TestOracleA (0.00s)\n", ["TestOracleA"])
         self.assertEqual((False, ["TestOracleA"]), (r["pass"], r["missing"]), "a skipped oracle test did not run")
 
+    def test_a_parent_whose_subtests_were_all_skipped_does_not_pass(self):
+        out = "--- PASS: TestOracleA (0.00s)\n    --- {}: TestOracleA/x (0.00s)\n    --- SKIP: TestOracleA/y (0.00s)\nok\n"
+        r = B.parse_go_test(0, out.format("SKIP"), ["TestOracleA"])
+        self.assertEqual((False, ["TestOracleA"]), (r["pass"], r["missing"]))
+        self.assertTrue(B.parse_go_test(0, out.format("PASS"), ["TestOracleA"])["pass"])
+        nested = "--- PASS: TestOracleA (0.00s)\n    --- PASS: TestOracleA/x (0.00s)\n        --- SKIP: TestOracleA/x/y (0.00s)\nok\n"
+        self.assertFalse(B.parse_go_test(0, nested, ["TestOracleA"])["pass"])
+
+    def test_judges_subtests_as_run_check_does(self):
+        """bench.py cannot import run_check (generic module names), so the rule exists twice."""
+        code = "import json, run_check\nprint(json.dumps(run_check.judge('go-test', [], 0, {!r})[0]))"
+        for children, passes in (("    --- PASS: TestA/a (0s)\n    --- SKIP: TestA/a/b (0s)\n", True),    # siblings
+                                 ("    --- PASS: TestA/a (0s)\n        --- SKIP: TestA/a/b (0s)\n", False),  # a child
+                                 ("    --- SKIP: TestA/a (0s)\n    --- PASS: TestA/b (0s)\n", True), ("", True)):
+            out = f"=== RUN   TestA\n--- PASS: TestA (0s)\n{children}ok\n"
+            with self.subTest(children=children):
+                self.assertEqual(passes, B.parse_go_test(0, out, ["TestA"])["pass"])
+                proc = subprocess.run([sys.executable, "-B", "-c", code.format(out)], cwd=B.SCRIPTS,
+                                      capture_output=True, text=True)
+                self.assertEqual("pass" if passes else "fail", json.loads(proc.stdout), proc.stderr)
+
     def test_nothing_expected_is_not_a_pass(self):
         self.assertFalse(B.parse_go_test(0, "ok\n", [])["pass"])
 

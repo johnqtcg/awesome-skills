@@ -64,6 +64,38 @@ class GoTestKindTests(RunCheckCase):
         self.assertEqual("fail", rec["status"], rec["reason"])
         self.assertIn("verified nothing", rec["reason"])
 
+    def test_a_parent_whose_subtests_were_all_skipped_is_not_a_pass(self):
+        """Go prints `--- PASS:` for the parent, and for a skipped grandchild's parent too."""
+        self.repo.write("calc/calc_test.go", "package calc\n\nimport \"testing\"\n\n"
+                        "func TestGroup(t *testing.T) {\n"
+                        "\tt.Run(\"a\", func(t *testing.T) { t.Skip(\"no env\") })\n"
+                        "\tt.Run(\"g\", func(t *testing.T) { t.Run(\"b\", func(t *testing.T) { t.Skip(\"no env\") }) })\n"
+                        "}\n")
+        proc, rec = self.check("unit-test:./calc", "go-test", "go", "test", "-count=1", "-v", "./calc")
+        self.assertIn("--- PASS: TestGroup ", proc.stdout, "precondition: go reports the parent as passed")
+        self.assertEqual("fail", rec["status"], rec["reason"])
+        self.assertIn("TestGroup passed, but every subtest was skipped", rec["reason"])
+
+    def test_a_subtest_with_a_slash_in_its_name_is_not_a_child(self):
+        self.repo.write("calc/calc_test.go", "package calc\n\nimport \"testing\"\n\n"
+                        "func TestGroup(t *testing.T) {\n"
+                        "\tt.Run(\"a\", func(t *testing.T) {})\n"
+                        "\tt.Run(\"a/b\", func(t *testing.T) { t.Skip(\"no env\") })\n"
+                        "}\n")
+        _, rec = self.check("unit-test:./calc", "go-test", "go", "test", "-count=1", "-v", "./calc")
+        self.assertEqual("pass", rec["status"], rec["reason"])
+        self.assertEqual(["TestGroup/a"], rec["evidence"]["passed"])
+
+    def test_one_passing_subtest_among_skipped_ones_is_a_pass(self):
+        self.repo.write("calc/calc_test.go", "package calc\n\nimport \"testing\"\n\n"
+                        "func TestGroup(t *testing.T) {\n"
+                        "\tt.Run(\"a\", func(t *testing.T) { t.Skip(\"no env\") })\n"
+                        "\tt.Run(\"b\", func(t *testing.T) { t.Parallel() })\n"
+                        "}\n")
+        _, rec = self.check("unit-test:./calc", "go-test", "go", "test", "-count=1", "-v", "./calc")
+        self.assertEqual("pass", rec["status"], rec["reason"])
+        self.assertEqual(["TestGroup/b"], rec["evidence"]["passed"])
+
     def test_without_v_a_pass_cannot_be_told_from_an_all_skip(self):
         proc, rec = self.check("unit-test:./calc", "go-test", "go", "test", "-count=1", "./calc")
         self.assertEqual("fail", rec["status"])
@@ -92,6 +124,86 @@ class GoTestKindTests(RunCheckCase):
         _, rec = self.check("unit-test:./calc", "cmd", "bash", str(script))
         self.assertEqual("fail", rec["status"])
         self.assertIn("changed Go sources", rec["reason"])
+
+
+@unittest.skipUnless(T.GO, "requires the go toolchain")
+class FuzzKindTests(RunCheckCase):
+    """Exit 0 and `--- PASS:` do not show that an input was fuzzed; only an `execs:` line does."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.repo.write("calc/fuzz_test.go", "package calc\n\nimport \"testing\"\n\n"
+                        "func FuzzClamp(f *testing.F) {\n\tf.Add(1)\n"
+                        "\tf.Fuzz(func(t *testing.T, v int) { Clamp(v, 0, 3) })\n}\n")
+
+    def fuzz(self, *args: str):
+        proc, rec = self.check("fuzz:./calc", "fuzz", "go", "test", "-v", *args, "./calc")
+        self.assertEqual(0, rec["exit_code"], proc.stdout)
+        return rec
+
+    def test_a_fuzz_run_passes_and_says_how_many_inputs_ran(self):
+        rec = self.fuzz("-run=^$", "-fuzz=^FuzzClamp$", "-fuzztime=200x")
+        self.assertEqual("pass", rec["status"], rec["reason"])
+        self.assertRegex(rec["reason"], r"^[1-9]\d* fuzz executions beyond the [1-9]\d* corpus inputs")
+
+    def test_a_run_that_stops_after_the_corpus_is_not_a_pass(self):
+        rec = self.fuzz("-run=^$", "-fuzz=^FuzzClamp$", "-fuzztime=1x")   # one seed, one execution
+        self.assertEqual("fail", rec["status"], rec["reason"])
+
+    def test_a_pattern_that_matches_no_fuzz_test_is_not_a_pass(self):
+        rec = self.fuzz("-fuzz=^FuzzOther$", "-fuzztime=200x")   # no -run: the unit tests do pass
+        self.assertGreater(rec["evidence"]["pass_lines"], 0, "precondition: something passed")
+        self.assertEqual("fail", rec["status"])
+        self.assertIn("nothing was fuzzed", rec["reason"])
+
+    def test_the_seed_corpus_alone_is_not_a_pass(self):
+        rec = self.fuzz("-count=1", "-run=^FuzzClamp$")
+        self.assertGreater(rec["evidence"]["pass_lines"], 0, "precondition: the seeds passed")
+        self.assertEqual("fail", rec["status"])
+
+
+class JudgeTests(unittest.TestCase):
+    """run_check.judge on output captured from Go 1.26.1, for hosts without a go toolchain."""
+
+    def judge(self, kind: str, out: str) -> list:
+        return json.loads(T.pyeval(f"import json, run_check\nprint(json.dumps(run_check.judge({kind!r}, [], 0, {out!r})))"))
+
+    def test_a_result_line_with_subtests_of_its_own_is_not_counted(self):
+        skipped = ("=== RUN   TestA\n=== RUN   TestA/g\n=== RUN   TestA/g/x\n--- PASS: TestA (0.00s)\n"
+                   "    --- PASS: TestA/g (0.00s)\n        --- SKIP: TestA/g/x (0.00s)\nPASS\nok  \tp\t0.1s\n")
+        status, reason, _ = self.judge("go-test", skipped)
+        self.assertEqual("fail", status)
+        self.assertNotIn("no test passed", reason, "TestA itself did pass")
+        self.assertRegex(reason, "TestA passed, but every subtest was skipped.*move .* into a subtest")
+        self.assertIn("no test passed", self.judge("go-test", "=== RUN   TestB\n--- SKIP: TestB (0.00s)\nok  \tp\t0.1s\n")[1])
+        # TestA2 is another test, not a subtest of TestA; so is the TestA of the next package.
+        for more in ("=== RUN   TestA2\n--- PASS: TestA2 (0.00s)\nPASS\nok  \tq\t0.1s\n",
+                     "=== RUN   TestA\n--- PASS: TestA (0.00s)\nPASS\nok  \tq\t0.1s\n"):
+            status, reason, _ = self.judge("go-test", skipped + more)
+            self.assertEqual(("pass", "1 test(s) passed, 1 skipped"), (status, reason))
+
+    def test_siblings_named_a_and_a_slash_b_are_told_apart_by_indentation(self):
+        out = ("=== RUN   TestA\n--- PASS: TestA (0.00s)\n    --- PASS: TestA/a (0.00s)\n"
+               "    --- SKIP: TestA/a/b (0.00s)\nPASS\nok  \tp\t0.1s\n")
+        status, _, ev = self.judge("go-test", out)
+        self.assertEqual(("pass", ["TestA/a"]), (status, ev["passed"]))
+
+    def test_fuzz_needs_more_executions_than_the_corpus_holds(self):
+        run = "=== RUN   FuzzX\n{}--- PASS: FuzzX (0.01s)\nPASS\nok  \tp\t0.2s\n"
+        baseline = "fuzz: elapsed: 0s, gathering baseline coverage: 2/2 completed, now fuzzing with 10 workers\n"
+        execs = "fuzz: elapsed: 3s, execs: {} (113280/sec), new interesting: 0 (total: 2)\n"
+        self.assertEqual("pass", self.judge("fuzz", run.format(baseline + execs.format(339902)))[0])
+        self.assertEqual("fail", self.judge("fuzz", run.format(baseline))[0])
+        status, reason, _ = self.judge("fuzz", run.format(baseline + execs.format(2)))
+        self.assertEqual("fail", status, "the two seeds are counted in execs")
+        self.assertIn("-fuzztime", reason)
+        self.assertEqual("pass", self.judge("fuzz", run.format(baseline + execs.format(3)))[0])
+        self.assertEqual("fail", self.judge("fuzz", run.format(execs.format(3)))[0], "how many are seeds is unknown")
+        # What Go prints instead when the test binary has no coverage instrumentation.
+        seeds = "fuzz: elapsed: 0s, testing seed corpus: 2/2 completed, now fuzzing with 10 workers\n"
+        for count, expected in ((2, "fail"), (3, "pass")):
+            out = run.format(seeds + f"fuzz: elapsed: 3s, execs: {count} (113280/sec)\n")
+            self.assertEqual(expected, self.judge("fuzz", out)[0])
 
 
 @unittest.skipUnless(T.GO, "requires the go toolchain")
