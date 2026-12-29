@@ -55,6 +55,9 @@ run the same recipe under different shells.
   in the tree and run `GOFLAGS=-json make vet`: it must fail. Under `-json`,
   `go vet` prints the findings as JSON and exits 0, and a `--- PASS:` count sees
   only JSON lines — pin `-json=false` on both.
+- **`vet` and `lint` compile the tagged tests.** Break a call in a test behind a
+  custom tag (`//go:build integration`) and run `make vet` and `make lint`: both
+  must fail. Without `-tags` / `--build-tags` they skip the file and pass.
 - **A status is captured with `|| status=$$?`, not `; status=$$?`.** Under `-e`
   (make 4.x with `.SHELLFLAGS := -euo pipefail -c`) a failing `out=$$(…)` exits
   the shell before the next statement; the target fails with only
@@ -101,7 +104,8 @@ run the same recipe under different shells.
 - `lint` target matches team standard.
 - Coverage target behavior is clear (`cover`, optional `cover-check` threshold).
 - `ci` target combines fmt-check + vet + lint + cover-check (+ generate-check with codegen) and mirrors the actual CI pipeline; it does not also list `test` (cover-check already runs the suite) and does not include `vuln` (network).
-- `test-api-integration` (if present) sets `INTERNAL_API_INTEGRATION=1` and fails when no Integration test passed; `fuzz` (if present) fails on an empty target list.
+- `test-api-integration` (if present) sets `INTERNAL_API_INTEGRATION=1` and fails when no Integration test passed. Go prints `--- PASS` for a parent whose subtests all skipped, so a check that accepts any such line passes a run that contacted nothing.
+- `fuzz` (if present) fails on an empty target list.
 - `generate-check` target verifies generated code is not stale (if applicable).
 - `tidy` target runs `go mod tidy` + `go mod verify` (if present).
 

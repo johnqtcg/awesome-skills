@@ -158,10 +158,11 @@ refuted. With the leg, all three copies went red and were fixed.
 | `generate-check` | rewritten tracked file; rewritten **untracked** file; further change to an already-dirty file; generator deletes a tracked file; generator itself fails | no-op generator; unrelated pre-existing dirt; unrelated pre-existing **deletion** |
 | `cover-check` | real module at 50%, threshold 90 | same module, threshold 10 |
 | `vet` | a copylocks finding; the same finding with **inherited `GOFLAGS=-json`** — under it `go vet` prints JSON and exits 0, and `make vet`/`ci` passed (measured 2026-12-08; all three copies now pass `-json=false`) | vet-clean tree, with and without `GOFLAGS=-json` |
+| `vet` and `lint` in a block whose recipes run `go test -tags=…` | a test file behind that tag does not compile — also with another `TEST_TAGS` exported in the environment. Stand-in tools, so it runs without Go; `vet` again with the real toolchain | the tagged tests compile |
 | `check-fast` | with **inherited `GOFLAGS=-json`** a failing test must still fail **and a green suite must pass** — every line becomes JSON, so no `--- PASS:` line matched and the gate failed on green (2026-12-08); a failing test **next to a passing package** (so the evidence check cannot mask an ignored exit status); **no test ran at all** (`go test` exits 0); a failing test with **inherited `GOFLAGS`** `-run=^$`, `-skip=.` and `-run=^$ -bench=.` (go prints `ok … [no tests to run]`, and with `-bench` not even that marker — the `ok`-line check shipped until 2026-12-07 passed all three); the failure must sit in the **last 40 lines** of output with 60 passing tests in a later package (what the Stop hook shows the agent); a `go vet` finding **outside `go test`'s built-in vet subset** (copylocks — a printf finding fails `go test` too and would hide a lost `go vet` line); an unformatted file (via the `fmt-check` prerequisite) | formatted, vet-clean module whose test passes |
 | `check-tools`, `lint`, `swagger`, `vuln` | the recipe's **own** first guarded tool absent, the rest present | every guarded tool present |
 | `fuzz` | a crash in the **first** package's target while a later target passes (the loop must not forget it); **no Fuzz target at all** — and the output must say "no Fuzz targets found" (without the check an empty list still fails, but by accident, on `go test ""`); a listing failure in a package **other than** the target's (so the list is not empty and only the status check can catch it) | two clean targets, `FUZZTIME=20x` |
-| `test-api-integration` | every Integration test skipped (`go test` exits 0); `-run Integration` selects nothing; a failing Integration test **next to a passing one** (so only the exit-status check can catch it) | a gate-checking Integration test passes — it fails unless the target set `INTERNAL_API_INTEGRATION=1` itself |
+| `test-api-integration` | every Integration test skipped (`go test` exits 0); a **parent whose subtests all skipped** (`go test` prints `--- PASS` for it, and both copies accepted that line until 2026-12-29); `-run Integration` selects nothing; a failing Integration test **next to a passing one** (so only the exit-status check can catch it) | a gate-checking Integration test passes — it fails unless the target set `INTERNAL_API_INTEGRATION=1` itself — also with inherited `GOFLAGS=-json`; one subtest passes next to a skipped one. A stand-in `go` replays recorded result lines, so the cases about subtests also run without Go |
 | any `for x in $(VAR)` loop | first item fails and a later one succeeds; empty list. `tidy-all` is picked up here: its failing module carries an **unresolvable import**, because `go mod tidy` exits 0 on a syntax error (measured) — the fixture's own mutant (mutant 13) proves that file is load-bearing | every item succeeds |
 
 Prerequisites are pulled from the same document, so `cover-check: cover` runs
@@ -196,8 +197,10 @@ repo and must stand alone) — to the same answer on five repo shapes, including
 
 `DuplicatedCapabilityTests` asserts that every copy of a multi-copy recipe still
 contains the construct that decides pass/fail, that every `go build` line uses
-`$(BUILD_FLAGS)` (a copy passing `-ldflags` alone drops `-trimpath`), and that no
-`cover-check` calls `bc` (absent on Alpine; its fallback fails with a false reason).
+`$(BUILD_FLAGS)` (a copy passing `-ldflags` alone drops `-trimpath`), that no
+`cover-check` calls `bc` (absent on Alpine; its fallback fails with a false reason), and that
+`test-api-integration` is the recipe that api-integration-test ships (compared when that skill
+sits alongside).
 For `check-fast` the deciding constructs are the `'^--- PASS: '` count, `-count=1 -v`
 and the `fmt-check` + `vet` prerequisites (read from the prerequisite list, not the text: the
 `##` description also says "fmt-check, vet", so a substring check passed with both deleted); `test_evidence_reader_never_exits_early` also pins
@@ -236,9 +239,9 @@ also requires the "no Fuzz targets found" message).
 | Contract tests (`test_skill_contract.py`) | 69 |
 | Golden-review tests (`test_golden_reviews.py`) | 24 |
 | Executable-asset tests (`test_executable_assets.py`) | 46 |
-| Shipped-recipe contract tests (`test_shipped_recipes.py`) | 74 |
+| Shipped-recipe contract tests (`test_shipped_recipes.py`) | 83 |
 | Behaviour-grader self-tests (`test_behaviour_grader.py`) | 9 |
-| **Total** | **222** |
+| **Total** | **231** |
 
 These counts are checked against live discovery by
 `test_skill_contract.py::TestCoverageCountsAreNotStale`, so a stale figure

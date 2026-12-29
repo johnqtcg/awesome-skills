@@ -212,6 +212,23 @@ def recipes_named(*names: str) -> list[Recipe]:
     return [r for r in ALL_RECIPES if r.name in names]
 
 
+_GO_TEST_TAGS_RE = re.compile(r"(?:\$\(GO\)|\bgo)\s+test\b[^\n]*?\s-tags[= ](\S+)")
+
+
+def tagged_test_copies(name: str) -> list[tuple[Recipe, str]]:
+    """(copy of target `name`, tag) for every block whose own recipes run
+    `go test -tags=<tag>`. Such a block describes a repository with test files
+    behind that tag. A block without one (simple-project.mk) has no tag to pass."""
+    out = []
+    for r in recipes_named(name):
+        tags = {tag
+                for other in ALL_RECIPES if (other.source, other.block) == (r.source, r.block)
+                for m in _GO_TEST_TAGS_RE.finditer(other.text)
+                for tag in m.group(1).split(",")}
+        out.extend((r, tag) for tag in sorted(tags))
+    return out
+
+
 def run_make(project: Path, target: str, env_extra: dict | None = None) -> subprocess.CompletedProcess:
     env = dict(os.environ)
     env.setdefault("GOCACHE", str(project / ".gocache"))
@@ -338,6 +355,17 @@ class _ContractCase(unittest.TestCase):
         shell_dir = tempfile.TemporaryDirectory()
         self.addCleanup(shell_dir.cleanup)
         self.strict_shell = write_strict_shell(Path(shell_dir.name))
+
+    def stand_ins(self, scripts: dict) -> str:
+        """Write executable stand-ins for tools that CI does not have. Returns the PATH to
+        use: the stand-ins, the system directories, and the bash the goldens ask for."""
+        bindir = self.proj / "fakebin"
+        bindir.mkdir()
+        for tool, script in scripts.items():
+            (bindir / tool).write_text(script)
+            (bindir / tool).chmod(0o755)
+        (bindir / "bash").symlink_to(BASH)
+        return f"{bindir}:/usr/bin:/bin"
 
     def _override(self, leg: str) -> str:
         return {"as shipped": "",
@@ -931,7 +959,8 @@ class DuplicatedCapabilityTests(unittest.TestCase):
                        ("-json=false", "inherited GOFLAGS=-json hides every --- PASS line")],
         "vet": [("-json=false", "inherited GOFLAGS=-json makes go vet exit 0 with findings")],
         "test-api-integration": [("INTERNAL_API_INTEGRATION=1", "invoking the target is the opt-in"),
-                                 ("--- PASS: [^ ]*Integration", "exit 0 when every test skipped is not a pass"),
+                                 ("d <= depth) leaf()", "a parent test PASSes although all of its subtests skipped"),
+                                 ("-json=false", "inherited GOFLAGS=-json hides every result line"),
                                  ("-count=1", "a cached PASS is not an integration run")],
         "fuzz": [("no Fuzz targets found", "an empty target list must fail"),
                  ("|| exit 1", "a failing target must stop the loop, not be followed by a passing one"),
@@ -946,6 +975,23 @@ class DuplicatedCapabilityTests(unittest.TestCase):
                 for needle, why in invariants:
                     with self.subTest(origin=r.origin, needle=needle):
                         self.assertIn(needle, r.text, f"{r.origin} is missing {needle!r} — {why}")
+
+    def test_integration_recipe_is_the_one_api_integration_test_ships(self):
+        """A repository can take `test-api-integration` from either skill, so the two
+        publish one recipe under that name. The copies here are always compared with
+        each other, the other skill's copy when that skill sits alongside."""
+        copies = {r.origin: r.text for r in recipes_named("test-api-integration")}
+        self.assertGreaterEqual(len(copies), 2, "expected the complex golden and the guide")
+        expected = next(iter(copies.values()))
+        sibling = SKILL_DIR.parent / "api-integration-test/references/advanced-patterns.md"
+        if sibling.is_file():
+            theirs = [text for block in re.findall(r"```makefile\n(.*?)```", sibling.read_text(), re.S)
+                      for name, text in _split_block(block)[1] if name == "test-api-integration"]
+            self.assertEqual(1, len(theirs), f"{sibling} no longer ships the target once")
+            expected = theirs[0]
+        for origin, text in copies.items():
+            with self.subTest(origin=origin):
+                self.assertEqual(expected, text)
 
     def test_every_go_build_uses_build_flags(self):
         """`-trimpath` lives in BUILD_FLAGS. A copy that passes
@@ -1161,6 +1207,23 @@ class VetContractTests(_ContractCase):
             with self.subTest(origin=r.origin):
                 self.assert_fails(r, "vet", env={"GOFLAGS": "-mod=mod -json"},
                                   why="go vet reports a finding; GOFLAGS=-json must not turn that into exit 0")
+
+    def test_a_test_behind_a_build_tag_is_compiled(self):
+        """`go vet` skips a file whose tag is not passed, so `make ci` passed a
+        tagged test that no longer compiled. `TaggedTestsReachVetAndLintTests`
+        checks the same with stand-ins where there is no Go."""
+        copies = tagged_test_copies("vet")
+        self.assertTrue(copies, "no shipped block with tagged tests has a vet target")
+        for r, tag in copies:
+            tagged = self.proj / "one_tagged_test.go"
+            source = (f"//go:build {tag}\n\npackage fixture\n\nimport \"testing\"\n\n"
+                      "func TestOneIntegration(t *testing.T) {\n\tif One() != 1 {\n\t\tt.Fatal()\n\t}\n}\n")
+            with self.subTest(origin=r.origin, tag=tag, case="compiles"):
+                tagged.write_text(source)
+                self.assert_passes(r, "vet", why=f"the test behind {tag!r} compiles")
+            with self.subTest(origin=r.origin, tag=tag, case="broken"):
+                tagged.write_text(source.replace("One() != 1", "One(\"x\") != 1"))
+                self.assert_fails(r, "vet", why=f"the test behind {tag!r} does not compile")
 
 
 @unittest.skipUnless(GO, "requires the go toolchain")
@@ -1398,7 +1461,8 @@ class ApiIntegrationContractTests(_ContractCase):
     """`test-api-integration` is the one name the Makefile templates, the
     api-integration-test skill and the CI lane share. Invoking it is the opt-in,
     so it must set the run gate itself; and because `go test` exits 0 when every
-    test skipped, it must also see a passing Integration test."""
+    test skipped, it must also see a passing Integration test. Which result lines
+    count as one is tested in IntegrationVerdictTests, without Go."""
 
     TAG = "//go:build integration\n\n"
     GATE_CHECKED = ("package fixture\n\nimport (\n\t\"os\"\n\t\"testing\"\n)\n\n"
@@ -1422,9 +1486,10 @@ class ApiIntegrationContractTests(_ContractCase):
     def test_passing_integration_test_passes(self):
         self._test_file(self.GATE_CHECKED)
         for r in self._copies():
-            with self.subTest(origin=r.origin):
-                self.assert_passes(r, "test-api-integration",
-                                   why="the target sets the gate and the Integration test passes")
+            for goflags in ("-mod=mod", "-mod=mod -json"):
+                with self.subTest(origin=r.origin, goflags=goflags):
+                    self.assert_passes(r, "test-api-integration", env={"GOFLAGS": goflags},
+                                       why="the target sets the gate and the Integration test passes")
 
     def test_all_skipped_fails(self):
         self._test_file("package fixture\n\nimport \"testing\"\n\n"
@@ -1433,6 +1498,15 @@ class ApiIntegrationContractTests(_ContractCase):
             with self.subTest(origin=r.origin):
                 self.assert_fails(r, "test-api-integration",
                                   why="every Integration test skipped; go test still exits 0")
+
+    def test_a_parent_whose_subtests_all_skipped_fails(self):
+        self._test_file("package fixture\n\nimport \"testing\"\n\n"
+                        "func TestHealthIntegration(t *testing.T) {\n"
+                        "\tt.Run(\"live\", func(t *testing.T) { t.Skip(\"target env not configured\") })\n}\n")
+        for r in self._copies():
+            with self.subTest(origin=r.origin):
+                self.assert_fails(r, "test-api-integration",
+                                  why="the only subtest skipped; go test still prints PASS for its parent")
 
     def test_no_integration_test_selected_fails(self):
         self._test_file("package fixture\n\nimport \"testing\"\n\nfunc TestHealth(t *testing.T) {}\n")
@@ -1451,6 +1525,65 @@ class ApiIntegrationContractTests(_ContractCase):
             with self.subTest(origin=r.origin):
                 self.assert_fails(r, "test-api-integration",
                                   why="TestOrdersIntegration fails although TestHealthIntegration passes")
+
+
+class IntegrationVerdictTests(_ContractCase):
+    """Which result lines mean "an Integration test passed". `go test` prints
+    `--- PASS` for a parent test although all of its subtests skipped, so a recipe
+    that accepts any such line reports a run that contacted nothing as a success.
+
+    A stand-in `go` replays the result lines of go 1.26.1, because CI has no Go. Like
+    the real tool it prints JSON events under GOFLAGS=-json unless -json=false is passed.
+    """
+
+    STAND_IN = r"""#!/bin/sh
+case " $* " in *" -json=false "*) GOFLAGS= ;; esac
+case "$GOFLAGS" in
+  *-json*) sed 's/.*/{"Action":"output","Output":"&\\n"}/' "$RESULTS" ;;
+  *) cat "$RESULTS" ;;
+esac
+"""
+    TOP = "--- PASS: TestOrdersIntegration (0.00s)\n"
+    END = "PASS\nok  \texample.com/orders\t0.331s\n"
+    ALL_SKIPPED = (TOP + "    --- SKIP: TestOrdersIntegration/create (0.00s)\n"
+                   "    --- SKIP: TestOrdersIntegration/list (0.00s)\n" + END)
+    NOTHING_CONTACTED = {
+        "every subtest skipped": ALL_SKIPPED,
+        "the only subtest that passed is a parent too": (
+            TOP + "    --- PASS: TestOrdersIntegration/v1 (0.00s)\n"
+            "        --- SKIP: TestOrdersIntegration/v1/GET_/orders (0.00s)\n" + END),
+    }
+    PASSED = {
+        "a test without subtests passed": TOP + END,
+        "one subtest passed, another skipped": (
+            TOP + "    --- SKIP: TestOrdersIntegration/create (0.00s)\n"
+            "    --- PASS: TestOrdersIntegration/list (0.00s)\n" + END),
+        "a test of the same name skipped its subtests in the next package": TOP + END + ALL_SKIPPED,
+        "a subtest passed, a sibling whose name goes on skipped": (
+            TOP + "    --- PASS: TestOrdersIntegration/GET_/orders (0.00s)\n"
+            "    --- SKIP: TestOrdersIntegration/GET_/orders/42 (0.00s)\n" + END),
+        "the test printed text without a final newline": '{"id":1}' + TOP + END,
+    }
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.results = self.proj / "results.txt"
+        self.env = {"PATH": self.stand_ins({"go": self.STAND_IN}), "RESULTS": str(self.results)}
+
+    def test_a_parent_whose_subtests_all_skipped_is_not_a_pass(self):
+        for run, lines in self.NOTHING_CONTACTED.items():
+            self.results.write_text(lines)
+            for r in recipes_named("test-api-integration"):
+                with self.subTest(origin=r.origin, run=run):
+                    self.assert_fails(r, r.name, env=self.env, why=run)
+
+    def test_a_passing_test_or_subtest_is_a_pass(self):
+        for run, lines in self.PASSED.items():
+            self.results.write_text(lines)
+            for r in recipes_named("test-api-integration"):
+                for goflags in ("", "-json"):
+                    with self.subTest(origin=r.origin, run=run, goflags=goflags):
+                        self.assert_passes(r, r.name, env={**self.env, "GOFLAGS": goflags}, why=run)
 
 
 class ToolPresenceGuardContractTests(_ContractCase):
@@ -1516,6 +1649,87 @@ class ToolPresenceGuardContractTests(_ContractCase):
             with self.subTest(origin=r.origin):
                 self.assert_passes(r, r.name, env=self._path_with(self._tools(r)),
                                    why="every guarded tool is on PATH")
+
+
+class TaggedTestsReachVetAndLintTests(_ContractCase):
+    """`go vet` and golangci-lint skip a file whose build tag is not passed. A
+    Makefile with a target for `-tags=integration` tests and a plain `vet` and
+    `lint` therefore passes `make ci` although a tagged test no longer compiles
+    (measured with go 1.26.1 and golangci-lint 2.16.0). go-ci-workflow relies on
+    the two targets to catch it.
+
+    Stand-in tools, because CI has neither Go nor golangci-lint. Each accepts only
+    its own flag, as the real tool does, and reports the broken
+    test exactly when the tag of its file is passed.
+    """
+
+    STAND_IN = r"""#!/bin/sh
+tags=
+while [ $# -gt 0 ]; do
+  case "$1" in
+    @FLAG@=*) tags="${1#*=}" ;;
+    @FLAG@) shift; tags="$1" ;;
+    *tags*) echo "unknown flag: $1" >&2; exit 2 ;;
+  esac
+  shift
+done
+case ",$tags," in
+  *",$BROKEN_TAG,"*) echo "one_tagged_test.go:8: too many arguments in call to One" >&2; exit 1 ;;
+esac
+"""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.path = self.stand_ins({tool: self.STAND_IN.replace("@FLAG@", flag) for tool, flag in
+                                    (("go", "-tags"), ("golangci-lint", "--build-tags"))})
+
+    def _env(self, broken_tag: str, **extra: str) -> dict:
+        return {"PATH": self.path, "BROKEN_TAG": broken_tag, **extra}
+
+    def _copies(self) -> list[tuple[Recipe, str]]:
+        copies = tagged_test_copies("vet") + tagged_test_copies("lint")
+        self.assertGreaterEqual(len(copies), 4, "expected vet and lint in the complex golden and the guide")
+        return copies
+
+    def test_a_broken_tagged_test_fails_both_targets(self):
+        for r, tag in self._copies():
+            with self.subTest(origin=r.origin, tag=tag):
+                self.assert_fails(r, r.name, env=self._env(tag),
+                                  why=f"a test file behind {tag!r} does not compile")
+
+    def test_compiling_tagged_tests_pass(self):
+        for r, tag in self._copies():
+            with self.subTest(origin=r.origin, tag=tag):
+                self.assert_passes(r, r.name, env=self._env("none"), why="every tagged test compiles")
+
+    def test_an_exported_variable_does_not_change_what_is_compiled(self):
+        """The tags are a fact about the repository, not a setting: with `?=` a
+        TEST_TAGS left over in a shell or a CI job would switch the check off."""
+        for r, tag in self._copies():
+            with self.subTest(origin=r.origin, tag=tag):
+                self.assert_fails(r, r.name, env=self._env(tag, TEST_TAGS="other"),
+                                  why=f"a test file behind {tag!r} does not compile")
+
+    def test_the_inline_commands_in_skill_md_work_and_match_the_golden(self):
+        """SKILL.md states the rule with inline commands, which the extractor does
+        not reach. They are run here for every tag of the example list, and have
+        to be the lines complex-project.mk ships."""
+        spans = [s for s in _INLINE_CODE_RE.findall((SKILL_DIR / "SKILL.md").read_text())
+                 if "TEST_TAGS" in s]
+        assignments = [s for s in spans if s.startswith("TEST_TAGS :=")]
+        commands = [s for s in spans if "$(TEST_TAGS)" in s]
+        self.assertEqual(1, len(assignments), f"expected one example assignment, found {assignments}")
+        shipped = {line.strip(): r.name for r in recipes_named("vet", "lint")
+                   if r.source.endswith("complex-project.mk") for line in r.text.split("\n")[1:]}
+        self.assertEqual({"vet", "lint"}, {shipped.get(c, f"not in the golden: {c}") for c in commands})
+        for command in commands:
+            for tag in assignments[0].split(":=")[1].strip().split(","):
+                for broken, ok in ((tag, False), ("none", True)):
+                    with self.subTest(command=command, broken=broken):
+                        (self.proj / "Makefile").write_text(
+                            f"GO := go\n{assignments[0]}\nprobe:\n\t{command}\n")
+                        out = run_make(self.proj, "probe", self._env(broken))
+                        self.assertEqual(ok, out.returncode == 0, out.stdout + out.stderr)
 
 
 @unittest.skipUnless(GO, "requires the go toolchain")

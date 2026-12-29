@@ -6,7 +6,7 @@
 #   go.mod
 #
 # Tools: golangci-lint
-# No code generation, no Docker, no cross-compile.
+# No code generation, no Docker, no cross-compile, no build-tagged tests.
 
 .DEFAULT_GOAL := help
 

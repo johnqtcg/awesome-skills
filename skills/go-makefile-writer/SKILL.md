@@ -48,7 +48,7 @@ Select a mode before starting and state it in the output report.
    - the script emits 5 tab-separated fields — `kind  name  target_name  dir  confidence`. **`confidence` is not decoration.** `confirmed` means `go list` reported the package's name as `main`, and can become a build target directly. `candidate` means the toolchain could not be asked about that subtree and the row is a filename guess — list those to the user for confirmation instead of generating targets from them, and say in your output that they are unconfirmed
    - **read its two other stderr tokens.** `go list` answers for this machine's GOOS/GOARCH only, so the script asks again, per platform, about every directory that declares `package main` and was not found. `# host-excluded: <dir> — builds for: linux` is a confirmed program this host cannot build: its `build-*` target must set that `GOOS` (or `GOARCH`), because a plain `go build` here fails with `build constraints exclude all Go files`. `# excluded: <file> (//go:build …)` is a `package main` file that no platform builds by default: under `ignore` it is a `go run` script, not a build target; under any other tag it is a program that needs `-tags`, so ask before generating a target
    - if the script cannot run at all, fall back to `find cmd -name main.go -type f`, but treat every result as a candidate: a file named `main.go` may declare any package, and a program's file may be named anything
-   - detect quality tools and conventions (`go test`, `golangci-lint`, `swag`)
+   - detect quality tools and conventions (`go test`, `golangci-lint`, `swag`) and the custom build tags of test files (Grep `//go:build` in `*_test.go`)
    - detect code generation usage (`go generate`, protobuf, wire, mockgen, etc.)
    - detect containerization (`Dockerfile`, `docker-compose.yml`)
    - **read `go.mod`** for Go version (`go` directive) and module path
@@ -60,7 +60,7 @@ Select a mode before starting and state it in the output report.
    - version targets (**programs only**): `version` (print embedded version info)
    - CI target: `ci` (fmt-check + vet + lint + cover-check, plus generate-check when codegen exists). Not `vuln`: govulncheck fetches the vulnerability database, so a local `make ci` would need network — CI runs `make vuln` on push and on a schedule. Do not also list `test`: `cover-check` depends on `cover`, which already runs the full `-race` suite, so `test` there runs every test twice
    - agent gate target: `check-fast` (fmt-check + vet + `go test -race -count=1 -v -json=false` that must print at least one top-level `--- PASS:` line). A coding agent's Stop hook runs it before the agent may declare work done, so it drops lint and coverage for speed but never accepts exit 0 alone as proof that a test ran — nor an `ok` line, which go prints as `ok  pkg [no tests to run]` when an inherited `GOFLAGS=-run=^$` selects nothing (and without even that marker once `-bench` is added). Copy it from the golden templates
-   - optional targets: `swagger`, `generate`, `install-tools`, `bench`, `vuln`; `test-api-integration` (internal API integration tests — this exact name, shared with api-integration-test and go-ci-workflow; sets the run gate and fails when no Integration test passed); `fuzz` (only when the repo has `Fuzz*` tests — the scheduled lane; fails on an empty target list)
+   - optional targets: `swagger`, `generate`, `install-tools`, `bench`, `vuln`; `test-api-integration` (internal API integration tests — this exact name, shared with api-integration-test and go-ci-workflow; sets the run gate and fails when no Integration test passed; a parent whose subtests all skipped does not count, although Go prints `--- PASS` for it); `fuzz` (only when the repo has `Fuzz*` tests — the scheduled lane; fails on an empty target list)
    - build targets (**programs only**): `build-all` plus per-binary targets, with `-ldflags` version injection unless the project already has a version mechanism
    - run targets: per-binary `run-*` targets
    - container targets (when Dockerfile present): `docker-build`, `docker-push`
@@ -142,6 +142,13 @@ CI goes green on a broken tree. These are the shapes that leak:
   `-run=^$` `go test` exits 0 having run nothing. Pin the flag a gate depends on
   (`go vet -json=false`, as the templates do) and, where a pass must prove work
   happened, read evidence rather than status alone (see `check-fast`).
+- **[C] `vet` and `lint` must be given the build tags of the tests.** Both skip a
+  file behind a custom tag (`//go:build integration`), so a change that breaks that
+  test still passes `ci`. When the repo has such files, list their tags once,
+  `TEST_TAGS := integration,e2e`, and pass them in both targets (and in `lint-all`):
+  `$(GO) vet -json=false -tags=$(TEST_TAGS) ./...` and
+  `golangci-lint run --build-tags=$(TEST_TAGS)`. go-ci-workflow relies on this.
+  Without such files, add neither the variable nor the flags. Limits: guide §6.
 - **[C] "Nothing found" and "could not look" are different answers.** A check
   that cannot run has not passed. Give the two outcomes different exit codes
   and let the caller branch on them; collapsing them into "exit 0, no output"
@@ -161,7 +168,7 @@ supply:
 | **Program with its own version mechanism** | an existing `version` package, `debug.ReadBuildInfo()`, a generated `version.go`, or a release tool that stamps binaries | Do **not** add a second, competing mechanism. Wire the existing one, or leave version handling alone and say so. `-ldflags -X` is [D], not [C]. |
 | **cgo project** | `import "C"`, `mattn/go-sqlite3`, …; or discovery printed `# host-excluded: <dir> — builds on this host … only with CGO_ENABLED=1` (the shell had cgo off, which hid the program from a plain `go list`) | `CGO_ENABLED=1`; drop the static-build and `CGO_ENABLED=0` cross-compile defaults. |
 | **No `--version` flag** | the binary uses a `version` subcommand, or has none | Validate injection however the program actually exposes it. Do not add a flag to someone's CLI to satisfy a Makefile check. |
-| **Different test strategy** | build-tagged integration suites, a test script, `gotestsum`, no `-race` on this platform | Mirror what CI runs. The `ci` target's job is to match the pipeline, not to impose this template's. |
+| **Different test strategy** | build-tagged integration suites, a test script, `gotestsum`, no `-race` on this platform | Mirror what CI runs. The `ci` target's job is to match the pipeline, not to impose this template's. A tagged suite still has to be compiled by `vet` and `lint` (see Error Propagation). |
 | **Shape not yet known** | `discover_go_entrypoints.sh` **exits 4** — the toolchain could not be asked about some or all of the tree (bad `GOFLAGS`, unreadable build cache, no `go.mod`, a module that will not load) | **Do not classify.** Empty output here means *unknown*, not *library*: a perfectly ordinary program can produce it. Fix the reported toolchain error and re-run, or tell the user what could not be checked and what you assumed. Guessing "library" here silently drops every `build-*` target the repo should have. |
 
 When a project's shape contradicts a [D] rule, follow the project and record the

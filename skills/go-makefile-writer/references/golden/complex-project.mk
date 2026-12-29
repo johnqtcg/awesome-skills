@@ -10,7 +10,7 @@
 #   go.mod, Dockerfile, docker-compose.yml
 #
 # Tools: golangci-lint, swag, mockgen
-# Features: code generation, Docker, cross-compilation
+# Features: code generation, Docker, cross-compilation, build-tagged tests
 
 .DEFAULT_GOAL := help
 
@@ -57,6 +57,13 @@ MOCKGEN_VERSION       ?= v0.5.0
 
 # Coverage threshold
 COVER_MIN ?= 80
+
+# The custom build tags of the test files, comma-separated (`integration,e2e`).
+# `vet` and `lint` pass them: a file whose tag is not passed is skipped, so a
+# change that breaks that test would still pass `ci`. `:=`, not `?=`: a TEST_TAGS
+# in the environment must not change what the gate compiles.
+# No tagged test file in the repo: leave out the variable and both flags.
+TEST_TAGS := integration
 
 # ---------- build ----------
 
@@ -146,13 +153,15 @@ test-short: ## Run only quick tests (skips testing.Short()-gated cases; NOT a ra
 
 # Invoking this target IS the opt-in, so it sets the run gate itself; the target
 # environment (API_BASE_URL, TEST_TENANT_ALLOWLIST, ...) comes from the caller.
-# `go test` exits 0 when every test skipped, so a passing Integration test is required.
+# Success needs a passing LEAF test under an Integration test: a parent PASSes when
+# all of its subtests skip. -json=false: an inherited GOFLAGS=-json hides every result.
 test-api-integration: ## Run internal API integration tests; fails if no Integration test passed
-	@status=0; out=$$(INTERNAL_API_INTEGRATION=1 $(GO) test -tags=integration -run Integration -v -count=1 -timeout=300s ./... 2>&1) || status=$$?; \
-	echo "$$out"; \
+	@status=0; out=$$(INTERNAL_API_INTEGRATION=1 $(GO) test -json=false -tags=integration -run Integration -v -count=1 -timeout=300s ./... 2>&1) || status=$$?; \
+	printf '%s\n' "$$out"; \
 	if [ $$status -ne 0 ]; then exit $$status; fi; \
-	if ! printf '%s\n' "$$out" | grep -E -- '--- PASS: [^ ]*Integration' >/dev/null; then \
-		echo "test-api-integration: go test exited 0 but no Integration test passed"; exit 1; \
+	verdict=$$(printf '%s\n' "$$out" | LC_ALL=C awk 'function leaf() { split(name, s, "/"); if (s[1] ~ /Integration/) { r = "ok" } else if (r == "none") { r = "other" } } BEGIN { r = "none" } /--- (PASS|FAIL|SKIP): [^ ]+ \([0-9.]+s\)$$/ { sub(/^.*[^ ] *--- /, "--- "); match($$0, /^ */); d = RLENGTH; if (name != "" && d <= depth) leaf(); depth = d; name = ($$2 == "PASS:") ? $$3 : "" } END { if (name != "") leaf(); print r }'); \
+	if [ "$$verdict" != ok ]; then \
+		echo "test-api-integration: go test exited 0 but no Integration test passed (every test or subtest skipped, or none ran)"; exit 1; \
 	fi
 
 bench: ## Run benchmarks (no race detector — intentionally excluded for performance accuracy)
@@ -185,12 +194,12 @@ cover-check: cover ## Fail if coverage below threshold
 # `-json=false` overrides an inherited GOFLAGS=-json (a CI job that wants JSON
 # test reports): under it `go vet` prints findings as JSON and exits 0.
 vet: ## Run go vet (analyzers beyond the subset `go test` already runs)
-	$(GO) vet -json=false ./...
+	$(GO) vet -json=false -tags=$(TEST_TAGS) ./...
 
 lint: ## Run golangci-lint
 	@command -v golangci-lint >/dev/null || \
 		(echo "golangci-lint not found on PATH; run 'make install-tools' and put $$(go env GOPATH)/bin on PATH" && exit 1)
-	golangci-lint run
+	golangci-lint run --build-tags=$(TEST_TAGS)
 
 # Not part of `ci`: govulncheck downloads the vulnerability database, so a local
 # `make ci` would need network. CI runs it on push and on a schedule.
