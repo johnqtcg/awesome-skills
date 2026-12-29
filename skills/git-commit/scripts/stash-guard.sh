@@ -9,9 +9,10 @@
 #
 # Exit code = the gate command's exit code (restore happens first). An
 # interrupt exits 130 (SIGINT) / 143 (SIGTERM) — never 0. A gate "pass" whose
-# restore failed exits 1. Exit 2 = the gate NEVER RAN because the staged
-# snapshot could not be fully isolated (e.g. dirty submodule content, which
-# stash cannot carry) — fail-closed, never a gate against a mixed tree.
+# restore failed exits 1. The gate NEVER RAN if `git stash` itself fails (exit
+# 1) or if the staged snapshot could not be fully isolated (exit 2, e.g. dirty
+# submodule content or files marked assume-unchanged, which stash cannot carry) — fail-closed, never a gate
+# against a mixed tree.
 # On a restore conflict or a stash-OID mismatch it aborts loudly and PRESERVES
 # the exact stash — the data is never lost, but `git stash pop` can leave a
 # PARTIAL application in the worktree, so the printed recovery instructions
@@ -51,8 +52,9 @@ restore() {
   fi
   # Reset is safe: the entire change set lives in the stash. Applying onto a clean
   # HEAD (the stash's base) avoids the classic --keep-index + pop double-apply.
-  git reset -q --hard
-  if ! git stash pop --index -q 2>/dev/null; then
+  # submodule.recurse=true would reset the submodules too, and no stash holds their edits.
+  git -c submodule.recurse=false reset -q --hard
+  if ! git -c submodule.recurse=false stash pop --index -q 2>/dev/null; then
     echo "stash-guard: CONFLICT restoring your changes — they are safe in stash $STASH" >&2
     echo "stash-guard: the working tree may hold a PARTIAL restore; do not assume it is clean" >&2
     echo "stash-guard: resolve, then finish with: git stash apply --index $STASH" >&2
@@ -78,11 +80,19 @@ trap 'finish 130' INT
 trap 'finish 143' TERM
 
 if [ "$CHANGED" = 1 ]; then
+  # git does not look at files marked assume-unchanged: the stash would leave their edits out,
+  # and the reset in restore() would overwrite them.
+  HIDDEN=$(git ls-files -v -- ':/' | LC_ALL=C grep '^[a-z]')
+  if [ -n "$HIDDEN" ]; then
+    printf 'stash-guard: these files are marked assume-unchanged, so git cannot stash their edits:\n%s\n' "$HIDDEN" >&2
+    echo "stash-guard: refusing to run the gate; clear the mark with: git update-index --no-assume-unchanged <file>" >&2
+    exit 2
+  fi
   # Record the pre-push top: `git stash push` can exit 0 WITHOUT creating an
   # entry (e.g. the only dirt is inside a submodule, which stash cannot carry).
   # Blindly claiming stash@{0} would then pop a PRE-EXISTING user stash.
   BEFORE=$(git rev-parse -q --verify 'stash@{0}' 2>/dev/null)
-  if ! git stash push --keep-index --include-untracked -q -m "pre-commit gate $$"; then
+  if ! git -c submodule.recurse=false stash push --keep-index --include-untracked -q -m "pre-commit gate $$"; then
     echo "stash-guard: git stash failed; aborting before running the gate" >&2
     CHANGED=0   # nothing was stashed → restore() is a no-op
     exit 1

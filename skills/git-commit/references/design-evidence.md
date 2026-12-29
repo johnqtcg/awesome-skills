@@ -34,6 +34,25 @@ because the agent shows those paths to the user and feeds them back to `git add`
 (an extra candidate), which is the safe direction for a scanner and for scope
 (extra candidates omit the scope rather than invent one).
 
+The scoping snippets in `quality-gate-*.md` read their lists the same way since
+2026-12-29. Before that a module named `支付` mapped to no directory and dropped
+out: staged next to an ASCII-named module, only the ASCII one was tested, and
+nothing said so. What else decided their form, all run on macOS:
+
+- An unquoted `$LIST` splits at spaces in bash and not at all in zsh. The lists
+  are arrays, expanded as `"${LIST[@]}"` (same result in bash 3.2, bash 5.3 and
+  zsh 5.9).
+- BSD `paste -sd,` needs an operand. Without the `-` it prints its usage, the
+  Maven list came out empty, and every stage ran the full `mvn test`.
+- A `for` loop returns the status of its last round, so a failing crate followed
+  by a passing one exited 0. Each round now ends in `|| exit`.
+- Maven 3.9.12 accepts `-pl "core,支付,my mod"`. Go 1.26 refuses an import path
+  with a non-ASCII letter or a space, but not such a file name: `api/配置.go` is a
+  legal package, which the old snippet passed on as `./"api`.
+
+`GateReferenceSnippetTests` runs the snippets out of the reference files with stub
+build tools.
+
 ## Deletions select their gate
 
 `--diff-filter=d` once excluded them, so `git rm helper.py` alongside a
@@ -161,6 +180,27 @@ way, that pattern approved ANY file of that name — the target repository's own
 `${CLAUDE_SKILL_DIR}`, which Claude Code substitutes in SKILL.md and in `allowed-tools`
 alike, so only the bundled files match; `NEVER_AUTO_APPROVED` carries those three
 commands. The wrapped-command limit above is unchanged.
+
+Since 2026-12-29 a gate command without a variable argument is granted exactly as the
+reference words it (`golangci-lint run`, `npm run lint`, `npx nx affected --target=test
+--base=HEAD`). The patterns with a `*` had also approved `golangci-lint run --fix`,
+`npm run lint:fix`, `go vet -fix ./...` (Go 1.26 rewrites the files), `mvn test -pl core
+deploy` and `npx nx affected --target=deploy`. Where an argument varies the `*` stays, and
+with it `mvn test -pl core deploy -am -q`, `./gradlew :app:publish :app:test`, `go test ./...
+-update` and `npm test -- -u` stay approved; for these, as for wrapped commands, the Hard
+Rule is all there is. Two details of the matching:
+
+- §1, §2 and §7 run `git -c core.quotePath=false status|diff|show …`. No `git status*` rule
+  matches that text, so each of the three forms has its own.
+- The space in `git diff *` keeps longer words out: `git diff*` also covered `git difftool -x
+  <program>`, which runs the program. The bare command stays covered (Claude Code 2.1.331).
+
+An exact grant is lost with any rewording, so the contract tests read the commands out of
+SKILL.md and the references. And a command that is granted literally has to be right first:
+`npm exec tsc --noEmit` hands `tsc` no option (npm 10.9.3, and likewise Yarn 1.22.22), and a real `tsc` then
+wrote `a.js` next to `a.ts`; with `--` npm, Yarn 1, Yarn 4 and pnpm all pass it on. An
+unquoted `--filter=...[HEAD]` never reaches turborepo in zsh, which stops at "no matches
+found".
 
 ## Verified environments
 

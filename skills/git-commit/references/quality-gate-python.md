@@ -15,8 +15,9 @@ Run `mypy` or `pyright` if either is installed or listed in dev dependencies.
 Determine scope by counting changed Python files:
 
 ```bash
-CHANGED_PY=$(git diff --cached --name-only -- '*.py')
-CHANGED_COUNT=$(echo "$CHANGED_PY" | grep -c '.' || true)
+CHANGED_PY=()   # -z reads names unescaped; the quoted array keeps each path in one piece
+while IFS= read -r -d '' f; do CHANGED_PY+=("$f"); done < <(git diff --cached --name-only -z -- '*.py')
+CHANGED_COUNT=${#CHANGED_PY[@]}
 ```
 
 - **<= 30 changed files**: `pytest`.
@@ -28,10 +29,10 @@ CHANGED_COUNT=$(echo "$CHANGED_PY" | grep -c '.' || true)
   - **Without pytest-testmon**: discover matching test files from changed source files, then run:
     ```bash
     # Map source files to their test counterparts
-    TEST_FILES=""
-    for src in $CHANGED_PY; do
+    TEST_FILES=()
+    for src in "${CHANGED_PY[@]}"; do
       # Skip files already in test directories
-      echo "$src" | grep -qE '(^|/)tests?/' && TEST_FILES="$TEST_FILES $src" && continue
+      echo "$src" | grep -qE '(^|/)tests?/' && TEST_FILES+=("$src") && continue
       # Convert src/foo/bar.py → tests/foo/test_bar.py or tests/test_bar.py
       base=$(basename "$src" .py)
       dir=$(dirname "$src")
@@ -42,11 +43,11 @@ CHANGED_COUNT=$(echo "$CHANGED_PY" | grep -c '.' || true)
         "tests/test_${base}.py" \
         "tests/${dir}/test_${base}.py" \
         "tests/${stripped_dir}/test_${base}.py"; do
-        [ -f "$candidate" ] && TEST_FILES="$TEST_FILES $candidate" && break
+        [ -f "$candidate" ] && TEST_FILES+=("$candidate") && break
       done
     done
-    if [ -n "$TEST_FILES" ]; then
-      pytest $TEST_FILES
+    if [ "${#TEST_FILES[@]}" -gt 0 ]; then
+      pytest "${TEST_FILES[@]}"
     else
       pytest  # fallback to full suite if no test files found
     fi

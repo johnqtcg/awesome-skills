@@ -25,7 +25,7 @@
 #      repo where both are canonical is a mixed commit, so scope is omitted
 #      rather than silently labelled with whichever is more frequent. A staged
 #      path that matches no canonical scope (CHANGELOG.md) does not block.
-#   4. Fewer than 10 conventional commits total => the convention is not
+#   4. Fewer than 10 conventional commits in those 50 => the convention is not
 #      established yet: BOOTSTRAP the scope from staged directories, dropping
 #      generic containers. One stable directory => use it; otherwise omit.
 #   5. Anything else omits. A scope is never invented from filenames or text.

@@ -4,7 +4,7 @@ Marker: `package.json` in the repo root (Bun uses it too); `deno.json` / `deno.j
 
 ## Package Manager Detection
 
-Pick the first match: `bun.lock` or `bun.lockb` → bun, `pnpm-lock.yaml` → pnpm, `yarn.lock` → yarn, `package-lock.json` or none → npm. Abbreviate as `<pm>` below (for bun, "exec" is `bunx`).
+Pick the first match: `bun.lock` or `bun.lockb` → bun, `pnpm-lock.yaml` → pnpm, `yarn.lock` → yarn, `package-lock.json` or none → npm. Abbreviate as `<pm>` below (for bun, `<pm> exec --` is `bunx`).
 
 ## Lint
 
@@ -12,7 +12,7 @@ If `package.json` has a `"lint"` script: `<pm> run lint`.
 
 ## Type Check
 
-If `tsconfig.json` exists: `<pm> exec tsc --noEmit`, or `<pm> run typecheck` if a `"typecheck"` script is defined. (Note: use `exec` not `run` for direct binary invocation — `run` executes named scripts, and npm `run` swallows flags after the script name.)
+If `tsconfig.json` exists: `<pm> exec -- tsc --noEmit`, or `<pm> run typecheck` if a `"typecheck"` script is defined. **Keep the `--`**: without it npm and Yarn 1 take `--noEmit` for themselves, and `tsc` writes `.js` files into the repository. (Use `exec` not `run` for direct binary invocation — `run` executes named scripts.)
 
 ## Tests
 
@@ -26,17 +26,19 @@ FILE_COUNT=$(git diff --cached --name-only -- '*.js' '*.ts' '*.jsx' '*.tsx' | wc
 - **> 50 changed files OR workspace monorepo detected** (`workspaces` field in `package.json`, or `nx.json`, `turbo.json`, `lerna.json` exists):
   - **Workspace-aware tools (preferred)**:
     - nx: `npx nx affected --target=test --base=HEAD` (compares staged changes against current HEAD)
-    - turborepo: `npx turbo run test --filter=...[HEAD]`
+    - turborepo: `npx turbo run test --filter='...[HEAD]'` (unquoted, zsh reads the brackets as a file pattern and stops)
     - lerna: `npx lerna run test --since=HEAD`
   - **Manual path filtering** (if no workspace tool):
     ```bash
-    CHANGED_DIRS=$(git diff --cached --name-only -- '*.js' '*.ts' '*.jsx' '*.tsx' \
-      | while read -r f; do dirname "$f"; done \
-      | sort -u)
+    CHANGED_DIRS=()   # -z reads names unescaped; the quoted array keeps each path in one piece
+    while IFS= read -r d; do CHANGED_DIRS+=("$d"); done < <(
+      git diff --cached --name-only -z -- '*.js' '*.ts' '*.jsx' '*.tsx' \
+        | while IFS= read -r -d '' f; do dirname "$f"; done \
+        | LC_ALL=C sort -u)
     # Jest
-    <pm> test -- $CHANGED_DIRS
+    <pm> test -- "${CHANGED_DIRS[@]}"
     # Vitest
-    <pm> exec vitest run $CHANGED_DIRS
+    <pm> exec -- vitest run "${CHANGED_DIRS[@]}"
     ```
 - If no `"test"` script exists in `package.json`, skip and note it.
 

@@ -19,6 +19,7 @@ import shutil
 import signal
 import subprocess
 import tempfile
+import textwrap
 import time
 import unittest
 from pathlib import Path
@@ -300,6 +301,8 @@ class StashGuardTests(_RepoTestCase):
         out = self.script("stash-guard.sh", "sh", "-c", "exit 3")
         self.assertEqual(3, out.returncode, "gate's exit code must propagate")
         self._assert_restored()
+        self.assertEqual("", self.git("stash", "list").stdout,
+                         "restored means popped: only a failed restore keeps the stash")
 
     def test_gate_sees_staged_only_snapshot(self):
         self._dirty()
@@ -358,8 +361,8 @@ class StashGuardTests(_RepoTestCase):
         # The gate recreates a file that was stashed as untracked → pop conflicts.
         self._dirty()
         out = self.script("stash-guard.sh", "sh", "-c", "echo gate-made > untracked.txt")
-        self.assertNotEqual(0, out.returncode,
-                            "a gate 'pass' with a failed restore must not exit 0")
+        self.assertEqual(1, out.returncode,
+                         "a gate 'pass' with a failed restore must not exit 0")
         self.assertIn("CONFLICT", out.stderr)
         self.assertIn("git stash apply --index", out.stderr)
         self.assertIn("pre-commit gate", self.git("stash", "list").stdout,
@@ -370,7 +373,7 @@ class StashGuardTests(_RepoTestCase):
         self._dirty()
         gate = "echo x > extra.txt && git stash push -q --include-untracked -m interloper -- extra.txt"
         out = self.script("stash-guard.sh", "sh", "-c", gate)
-        self.assertNotEqual(0, out.returncode)
+        self.assertEqual(1, out.returncode)
         self.assertIn("no longer on top", out.stderr)
         stashes = self.git("stash", "list").stdout
         self.assertIn("interloper", stashes)
@@ -389,6 +392,33 @@ class StashGuardTests(_RepoTestCase):
         self.git("-c", "protocol.file.allow=always", "submodule", "add", str(subsrc), "sub")
         self.git("commit", "-qm", "chore: add submodule")
         (self.repo / "sub" / "s.txt").write_text("dirt\n")
+
+    def test_edits_that_git_does_not_see_are_kept_and_the_gate_is_refused(self):
+        """An edit in a file marked assume-unchanged was missing from the stash, and the reset
+        overwrote it with exit 0."""
+        (self.repo / "local.cfg").write_text("base\n")
+        self.git("add", "local.cfg")
+        self.git("commit", "-qm", "add local.cfg")
+        self.git("update-index", "--assume-unchanged", "local.cfg")
+        (self.repo / "local.cfg").write_text("mine\n")
+        self._dirty()
+        out = self.script("stash-guard.sh", "true")
+        self.assertEqual(2, out.returncode, out.stderr)
+        self.assertIn("local.cfg", out.stderr)
+        self.assertEqual("mine\n", (self.repo / "local.cfg").read_text())
+        self._assert_restored()
+
+    def test_submodule_edits_survive_submodule_recurse(self):
+        """With submodule.recurse=true the stash and the reset went into the submodule."""
+        self._add_dirty_submodule()
+        before = self.git("-C", "sub", "diff").stdout
+        self.assertNotEqual("", before, "precondition: the submodule holds an edit")
+        self.git("config", "submodule.recurse", "true")
+        (self.repo / "file.txt").write_text("unstaged\n")
+        out = self.script("stash-guard.sh", "true")
+        self.assertEqual(2, out.returncode, out.stderr)
+        self.assertEqual(before, self.git("-C", "sub", "diff").stdout)
+        self.assertEqual("unstaged\n", (self.repo / "file.txt").read_text())
 
     def test_preexisting_stash_never_adopted_and_gate_refused(self):
         # P0 regression: `git stash push` exits 0 WITHOUT creating an entry when
@@ -427,14 +457,24 @@ class StashGuardTests(_RepoTestCase):
         self.assertEqual("", self.git("stash", "list").stdout)
         self.assertEqual("dirt\n", (self.repo / "sub" / "s.txt").read_text())
 
+    def test_failing_git_stash_stops_before_the_gate(self):
+        # Without a first commit there is nothing to stash against, so `git stash` fails.
+        self.git("update-ref", "-d", "HEAD")
+        self._dirty()
+        marker = self.repo / "gate-ran"
+        out = self.script("stash-guard.sh", "sh", "-c", f'touch "{marker}"')
+        self.assertEqual(1, out.returncode, out.stderr)
+        self.assertFalse(marker.exists(), "the gate must not run against a mixed tree")
+        self._assert_restored()
+
     def test_gate_side_effects_refuse_destructive_reset(self):
         # A tracked file changed while the gate ran (formatter, `go mod tidy`,
         # or a concurrent IDE edit). Those edits are NOT in the stash — a blind
         # `reset --hard` would destroy them silently.
         self._dirty()
         out = self.script("stash-guard.sh", "sh", "-c", "echo gatedrift > file.txt")
-        self.assertNotEqual(0, out.returncode,
-                            "a gate pass with an unrestorable tree must not exit 0")
+        self.assertEqual(1, out.returncode,
+                         "a gate pass with an unrestorable tree must not exit 0")
         self.assertIn("changed while the gate ran", out.stderr)
         self.assertIn("git stash apply --index", out.stderr)
         self.assertEqual("gatedrift\n", (self.repo / "file.txt").read_text(),
@@ -764,6 +804,150 @@ class NonAsciiPathTests(_RepoTestCase):
         out = self.script("resolve-scope.sh")
         self.assertEqual(0, out.returncode)
         self.assertIn("SCOPE: 源码", out.stdout)
+
+
+REFERENCES = SKILL_DIR / "references"
+# The agent's shell is the user's login shell: bash 3.2 or zsh on macOS, bash 5 on Linux.
+# They disagree on word splitting and on arrays, so each snippet runs in every one present.
+SHELLS = [s for s in dict.fromkeys([shutil.which("bash"), "/bin/bash", shutil.which("zsh")])
+          if s and os.path.exists(s)]
+
+
+def _reference_block(name: str, *needles: str) -> str:
+    """The one bash block of references/<name> with every needle. Most sit in list items, so
+    the fence and the code are indented; textwrap takes the indentation off again."""
+    text = (REFERENCES / name).read_text(encoding="utf-8")
+    found = [textwrap.dedent(b)
+             for b in re.findall(r"^ *```bash\n(.*?)^ *```", text, re.DOTALL | re.MULTILINE)
+             if all(n in b for n in needles)]
+    if len(found) != 1:
+        raise AssertionError(f"{name}: expected one block with {needles}, found {len(found)}")
+    return found[0]
+
+
+@unittest.skipUnless(GIT, "git not installed")
+class GateReferenceSnippetTests(_RepoTestCase):
+    """The scoping snippets of quality-gate-*.md, run as an agent runs them.
+
+    They read `git diff --cached --name-only` without `-z`, so a module named 支付 arrived as
+    `"\\346\\224…"`, mapped to no directory, and vanished from the list. Staged next to an ASCII
+    module, only the ASCII one was tested, without a word. A name with a space fell apart one
+    step later, in the unquoted list. Stub build tools record the exact arguments they get."""
+
+    STUB = """#!/bin/sh
+{ printf '%s' "${0##*/}"; for a in "$@"; do printf '\\037%s' "$a"; done; echo; } >> "$STUB_LOG"
+[ "$*" != "$STUB_FAIL" ] || exit 7
+"""
+
+    def _stage(self, files):
+        for name in files:
+            path = self.repo / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("x\n")
+        self.assertEqual(0, self.git("add", "--", *files).returncode)
+
+    def _calls(self, script, files, fail=""):
+        """Stage `files`, run `script` in every shell; return {shell: (exit code, tool calls)}."""
+        self._stage(files)
+        with tempfile.TemporaryDirectory() as tools:
+            for name in ("cargo", "go", "mvn", "npm", "pytest"):
+                self._stub(Path(tools) / name)
+            self._stub(self.repo / "gradlew")
+            results = {}
+            for shell in SHELLS:
+                log = Path(tools) / "calls.log"
+                log.write_text("")
+                out = subprocess.run(
+                    [shell, "-fc" if shell.endswith("zsh") else "-c", script], cwd=self.repo,
+                    env=_env({"PATH": f"{tools}:{os.environ['PATH']}", "STUB_LOG": str(log),
+                              "STUB_FAIL": fail}),
+                    capture_output=True, text=True, timeout=60)
+                results[shell] = (out.returncode, [
+                    line.split("\x1f") for line in log.read_text(encoding="utf-8").splitlines()])
+        return results
+
+    def _stub(self, path):
+        path.write_text(self.STUB)
+        path.chmod(0o755)
+
+    def _assert_calls(self, results, expected, code=0):
+        self.assertTrue(results, "no shell was exercised")
+        for shell, got in results.items():
+            with self.subTest(shell=shell):
+                self.assertEqual((code, expected), got)
+
+    def test_maven_selects_every_staged_module(self):
+        script = _reference_block("quality-gate-java.md", "mvn test -pl")
+        out = self._calls(script, ["core/pom.xml", "core/src/A.java", "支付/pom.xml",
+                                   "支付/src/B.java", "my mod/pom.xml", "my mod/src/C.kt"])
+        self._assert_calls(out, [["mvn", "test", "-pl", "core,my mod,支付", "-am", "-q"]])
+
+    def test_gradle_tests_every_staged_project(self):
+        script = _reference_block("quality-gate-java.md", "./gradlew")
+        out = self._calls(script, ["core/build.gradle", "core/src/A.java", "lib/支付/build.gradle.kts",
+                                   "lib/支付/src/B.java", "my mod/build.gradle", "my mod/src/C.kt"])
+        self._assert_calls(out, [["gradlew", ":core:test"], ["gradlew", ":lib:支付:test"],
+                                 ["gradlew", ":my mod:test"]])
+
+    def test_rust_tests_every_staged_crate(self):
+        script = _reference_block("quality-gate-rust.md", "CHANGED_CRATES")
+        out = self._calls(script, ["core/Cargo.toml", "core/src/lib.rs", "支付/Cargo.toml",
+                                   "支付/src/lib.rs", "my crate/Cargo.toml", "my crate/src/lib.rs"])
+        self._assert_calls(out, [["cargo", "test", "--manifest-path", f"{crate}/Cargo.toml"]
+                                 for crate in ("core", "my crate", "支付")])
+
+    def test_go_checks_every_staged_package(self):
+        # The scoped forms are inline code in the "> 20 packages" bullets; run them as written.
+        scoped = re.findall(r"\*\*> 20 packages\*\*: `(go .+?)`",
+                            (REFERENCES / "quality-gate-go.md").read_text(encoding="utf-8"))
+        self.assertEqual(["build", "vet"], [c.split()[1] for c in scoped if "./..." not in c])
+        script = "\n".join([_reference_block("quality-gate-go.md", "CHANGED_PKGS"),
+                            *(c for c in scoped if "./..." not in c)])
+        # Go refuses an import path with a non-ASCII letter or a space, but not such a FILE name:
+        # `api/配置.go` is a legal package that used to be checked as `./"api`, no such directory.
+        out = self._calls(script, ["api/配置.go", "core/a.go", "支付/b.go", "my pkg/c.go"])
+        packages = ["./api", "./core", "./my pkg", "./支付"]
+        self._assert_calls(out, [["go", "list", "./..."], ["go", "build", *packages],
+                                 ["go", "vet", *packages]])
+
+    def test_node_passes_every_staged_directory(self):
+        script = _reference_block("quality-gate-node.md", "CHANGED_DIRS").replace("<pm>", "npm")
+        out = self._calls(script, ["core/a.ts", "支付/b.ts", "my dir/c.jsx"])
+        dirs = ["core", "my dir", "支付"]
+        self._assert_calls(out, [["npm", "test", "--", *dirs],
+                                 ["npm", "exec", "--", "vitest", "run", *dirs]])
+
+    def test_python_finds_the_test_file_of_every_staged_source(self):
+        script = (_reference_block("quality-gate-python.md", "CHANGED_COUNT")
+                  + _reference_block("quality-gate-python.md", "TEST_FILES")
+                  + 'pytest "counted $CHANGED_COUNT"\n')
+        self._stage(["tests/test_core.py", "tests/test_支付.py", "tests/test_my mod.py"])
+        self.git("commit", "-qm", "test: add tests")
+        out = self._calls(script, ["src/core.py", "src/支付.py", "src/my mod.py"])
+        self._assert_calls(out, [
+            ["pytest", "tests/test_core.py", "tests/test_my mod.py", "tests/test_支付.py"],
+            ["pytest", "counted 3"]])
+
+    def test_a_failing_project_or_crate_is_not_hidden_by_a_later_pass(self):
+        """A `for` loop reports the status of its LAST round only."""
+        for name, needle, files, fail in (
+                ("quality-gate-java.md", "./gradlew", ("build.gradle", "A.java"), ":core:test"),
+                ("quality-gate-rust.md", "CHANGED_CRATES", ("Cargo.toml", "lib.rs"),
+                 "test --manifest-path core/Cargo.toml")):
+            results = self._calls(_reference_block(name, needle),
+                                  [f"{d}/{f}" for d in ("core", "zeta") for f in files], fail=fail)
+            for shell, (code, calls) in results.items():
+                with self.subTest(name=name, shell=shell):
+                    self.assertEqual(7, code, f"core failed, zeta passed: {calls}")
+
+    def test_a_stage_no_module_owns_runs_the_full_gate(self):
+        """An empty selection must never read as "no tests to run"."""
+        for name, needle, file, expected in (
+                ("quality-gate-java.md", "mvn test -pl", "src/A.java", ["mvn", "test", "-q"]),
+                ("quality-gate-java.md", "./gradlew", "src/A.java", ["gradlew", "test"]),
+                ("quality-gate-rust.md", "CHANGED_CRATES", "src/lib.rs",
+                 ["cargo", "test", "--workspace"])):
+            self._assert_calls(self._calls(_reference_block(name, needle), [file]), [expected])
 
 
 @unittest.skipUnless(GIT, "git not installed")
@@ -1422,6 +1606,33 @@ class RunGateKillEscalationTests(_RepoTestCase):
             time.sleep(0.1)
         os.kill(pid, signal.SIGKILL)
         self.fail("a TERM-ignoring gate survived its timeout")
+
+
+@unittest.skipUnless(GIT, "git not installed")
+class CrossEnvProbeTests(_RepoTestCase):
+    """The probe is the evidence for hosts that cannot run this suite, so a broken contract it
+    waves through is recorded as a pass for that host."""
+
+    def test_an_unnormalised_timeout_code_fails_the_probe(self):
+        # run-gate.sh promises one code, 124. This copy kills the gate too, but hands on the
+        # tool's raw 137, which a caller that follows the contract reads as a failed gate.
+        scripts = self.repo / "skill" / "scripts"
+        scripts.mkdir(parents=True)
+        for name in ("run_cross_env_probe.sh", "secret-scan.sh", "detect-ecosystems.sh",
+                     "resolve-scope.sh", "stash-guard.sh"):
+            shutil.copy(SCRIPTS / name, scripts / name)
+        (scripts / "run-gate.sh").write_text(
+            "#!/usr/bin/env bash\n"
+            f'bash "{SCRIPTS / "run-gate.sh"}" "$@"; rc=$?\n'
+            '[ "$rc" -ne 124 ] || exit 137\nexit "$rc"\n')
+        out = subprocess.run(["bash", str(scripts / "run_cross_env_probe.sh")], cwd=self.repo,
+                             env=_env({"PROBE_WORK": str(self.repo / "work")}),
+                             capture_output=True, text=True, timeout=180)
+        if "SKIP  TERM-ignoring" in out.stdout:
+            self.skipTest("no tool on this host can force-kill")
+        self.assertIn("rc=137 still_alive=no", out.stdout, out.stdout + out.stderr)
+        self.assertIn("| failed 1 |", out.stdout, "every other check must still pass")
+        self.assertNotEqual(0, out.returncode)
 
 
 @unittest.skipUnless(GIT, "git not installed")

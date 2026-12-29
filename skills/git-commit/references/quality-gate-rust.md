@@ -30,16 +30,18 @@ IS_WORKSPACE=$(grep -c '^\[workspace\]' Cargo.toml 2>/dev/null || true); IS_WORK
 - **Single-crate** (`IS_WORKSPACE` = 0): `cargo test`
 - **Workspace** (`IS_WORKSPACE` > 0): test only affected crates.
   ```bash
-  CHANGED_CRATES=$(git diff --cached --name-only -- '*.rs' | while read -r f; do
-    d=$(dirname "$f")
-    while [ "$d" != "." ]; do
-      [ -f "$d/Cargo.toml" ] && echo "$d" && break
-      d=$(dirname "$d")
-    done
-  done | sort -u)
-  if [ -n "$CHANGED_CRATES" ]; then
-    for crate in $CHANGED_CRATES; do
-      cargo test --manifest-path "$crate/Cargo.toml"
+  CHANGED_CRATES=()   # -z reads names unescaped; the quoted array keeps each path in one piece
+  while IFS= read -r crate; do CHANGED_CRATES+=("$crate"); done < <(
+    git diff --cached --name-only -z -- '*.rs' | while IFS= read -r -d '' f; do
+      d=$(dirname "$f")
+      while [ "$d" != "." ]; do
+        [ -f "$d/Cargo.toml" ] && echo "$d" && break
+        d=$(dirname "$d")
+      done
+    done | LC_ALL=C sort -u)
+  if [ "${#CHANGED_CRATES[@]}" -gt 0 ]; then
+    for crate in "${CHANGED_CRATES[@]}"; do
+      cargo test --manifest-path "$crate/Cargo.toml" || exit   # or the last crate's pass would hide this failure
     done
   else
     cargo test --workspace   # empty-set rule: unmapped/root sources → full run, never a no-op

@@ -2,30 +2,33 @@
 title: git-commit skill design rationale
 owner: awesome-skills maintainers
 status: active
-last_updated: 2026-04-10
+last_updated: 2026-12-29
 applicable_versions: current repository version
 ---
 
 # git-commit Skill Design Rationale
 
-`git-commit` is a safety workflow that turns the act of committing into an engineering process. Its core idea is: **a commit is a quality gate that should pass preflight checks, staging review, secret scanning, quality verification, and result reporting before it goes through.** That is why it uses a seven-step serial workflow instead of a bare `git add` + `git commit`.
+`git-commit` is a safety workflow that turns the act of committing into an engineering process. Its core idea is: **a commit is a quality gate that should pass preflight checks, staging review, secret scanning, quality verification, and result reporting before it goes through.** That is why it uses a seven-step serial workflow instead of a bare `git add` + `git commit`. A gate that could not finish its check counts as failed, never as passed.
 
 ## 1. Definition
 
-`git-commit` is a safety-enhanced commit skill. Before executing a commit, it validates repository state, identifies the staging scope, scans for secrets, runs an ecosystem-matched quality gate, generates an Angular / Conventional Commits message in English, and outputs a structured post-commit report.
+`git-commit` is a safety-enhanced commit skill. Before executing a commit, it validates repository state, identifies the staging scope, scans for secrets, runs the quality gate of every ecosystem in the staged change, and writes a Conventional Commits message. The message follows the repository's own convention when there is one, and an English Angular default when there is not. After the commit, it outputs a structured report.
+
+Only the user can start it. The frontmatter sets `disable-model-invocation: true`, because a commit is an operation with side effects.
 
 ## 2. Background and Problems
 
 The skill is not solving "developers don't know how to write a commit message." It is solving "teams treat committing as a throwaway action."
 
-Without guardrails, failures tend to cluster into five categories:
+Without guardrails, failures tend to cluster into six categories:
 
 | Problem | Typical consequence |
 |---------|---------------------|
-| Committing while the repository is in a bad state | Conflicts, a rebase mid-state, or a detached HEAD end up in the commit |
+| Committing while the repository is in a bad state | Unresolved conflicts, or a half-finished rebase or merge, end up in the commit |
 | Staging scope out of control | Unrelated changes, temp files, and submodule pointer updates sneak into the commit |
 | Secrets not caught | API keys, private keys, and database URIs land in version history |
 | No quality checks before committing | Broken changes reach the main branch without tests, lint, or vet ever running |
+| A check that could not run is taken for a check that passed | A broken scanner prints nothing, and the commit goes through as if the scan were clean |
 | Message looks correct but the semantics are wrong | Invented scopes, overly long subjects, multiple intents packed into one commit |
 
 The design philosophy is to move these common failure points forward as mandatory gates, each with clearly defined inputs, pass/fail conditions, and a clean failure exit.
@@ -55,21 +58,22 @@ The main workflow is:
 ```mermaid
 flowchart LR
   A[Preflight] --> B[Staging]
-  B --> C[Secret Gate]
-  C --> D[Quality Gate]
-  D --> E[Compose Message]
+  B --> C[Secret/sensitive-content gate]
+  C --> D[Quality gate]
+  D --> E[Compose commit message]
   E --> F[Commit]
-  F --> G[Post-commit Report]
+  F --> G[Post-commit report]
 ```
 
 The order is not arbitrary. It follows a strict principle: the cheaper, the more foundational, the earlier it runs.
 
 1. `Preflight` checks whether the repository is in a committable state.
 2. `Staging` clarifies what is actually going into this commit.
-3. `Secret Gate` intercepts high-risk content before any quality checks run.
-4. `Quality Gate` validates only the content that is already confirmed for commit.
-5. `Compose Message` runs last, because the message must be grounded in known scope, known intent, and known check results.
-6. `Post-commit Report` ensures the workflow has a complete ending, not just a silent success.
+3. `Secret/sensitive-content gate` intercepts high-risk content before any quality checks run.
+4. `Quality gate` validates only the content that is already confirmed for commit.
+5. `Compose commit message` comes after all the gates, because the message must be grounded in known scope, known intent, and known check results.
+6. `Commit` checks the exact subject line that is about to be committed, and commits only if it passes.
+7. `Post-commit report` ensures the workflow has a complete ending, not just a silent success.
 
 This ordering solves two practical problems:
 
@@ -78,7 +82,7 @@ This ordering solves two practical problems:
 
 ### 4.2 Preflight Is a Hard Gate
 
-`git-commit` checks for conflicts, detached HEAD, and mid-operation states (rebase, merge, cherry-pick, revert) right at the start. The underlying insight is: **most commit accidents are not caused by bad code content — they are caused by bad repository context.**
+`git-commit` checks for unresolved conflicts and for unfinished operations (rebase, merge, cherry-pick, revert) right at the start, and stops if it finds either. The underlying insight is: **many commit accidents are not caused by bad code content — they are caused by bad repository context.**
 
 The value of these checks is threefold:
 
@@ -88,37 +92,60 @@ The value of these checks is threefold:
 
 Preflight is not a nice-to-have. It is a commit eligibility check.
 
+A detached `HEAD` is not a stop condition. Stopping there was a false positive, so the skill proceeds and notes the detached state in the report.
+
+Two details keep the checks reliable:
+
+- The state files are located with `git rev-parse --git-path` instead of being read under `.git/`, so the check also works in a linked worktree.
+- The conflict check (`--diff-filter=U`) is judged by what it prints, not by its exit code, because the command exits 0 with or without conflicts.
+
 ### 4.3 Staging Is Its Own Layer
 
-Most commit tools assume the user has already staged the right things. `git-commit` rejects this assumption and treats staging analysis as a distinct, non-trivial problem.
+Many commit tools assume the user has already staged the right things. `git-commit` rejects this assumption and treats staging analysis as a distinct, non-trivial problem.
 
-Four important design decisions here:
+Five important design decisions here:
 
 | Decision | Reasoning |
 |----------|-----------|
-| More than 8 changed files → always list all files and ask for confirmation | The more files there are, the easier it is to miss details and accidentally include the wrong ones |
+| Files that are already staged, but that the user did not ask to commit → stop and ask | Otherwise they would slip into this commit without the user noticing |
+| More than 8 changed files → list all files and ask for confirmation, unless the user has already authorized that exact set | The more files there are, the easier it is to miss details and accidentally include the wrong ones; a question the user has already answered is not asked again |
 | Group changes by logical intent, not by file list | A good commit unit is "one logical intent," not "a set of files" |
 | Use `git add -p` when a single file contains multiple intents | Prevents staging granularity from being too coarse |
-| Stash unstaged changes with `--keep-index` before running the quality gate | Ensures the gate validates what will actually be committed, without discarding local work |
+| Put unstaged and untracked changes aside with `stash-guard.sh` while the quality gate runs | Ensures the gate validates what will actually be committed, without discarding local work |
 
-**On the eight-file threshold:** the number is not arbitrary. Cognitive science research on working memory (Miller's Law) shows that error rates rise significantly when a person tracks more than 7±2 objects simultaneously. Past eight changed files, reliably reviewing each file's intent by hand becomes difficult. Fixing the threshold at 8 gives the confirmation prompt a clear, predictable trigger — it becomes a reliable safety net rather than something the model decides on a case-by-case basis.
+**On the eight-file threshold:** a fixed number makes it predictable when the skill asks for confirmation. With more than 8 changed files it asks, apart from the exception in the table; with 8 or fewer it goes straight to reading the diffs. The model does not decide case by case whether to ask.
 
-The standout detail here is `stash --keep-index`. It reflects mature engineering judgment: **pre-commit tests should validate what is about to be committed, not a working tree that still contains unstaged changes mixed in.**
+The standout detail here is the isolation around the gate. It reflects mature engineering judgment: **pre-commit tests should validate what is about to be committed, not a working tree that still contains unstaged changes mixed in.** `stash-guard.sh` stashes the other changes with `--keep-index --include-untracked`, runs the gate, and restores them on every exit path, whether the gate passed, failed, timed out, or was interrupted.
+
+When it cannot isolate or restore cleanly, it stops instead of guessing:
+
+- Some changes cannot go into a stash, such as edits inside a submodule or in a file marked `assume-unchanged`, which git does not look at. The gate then does not run, and the script exits 2.
+- If tracked files changed while the gate ran, for example because a formatter rewrote them, the script does not reset the working tree, because that would destroy those edits. It keeps the stash and prints how to restore it.
+- If restoring causes a conflict, the stash is also kept. The working tree may then hold only part of the changes, so the printed instructions have to be followed.
 
 ### 4.4 Secret Scanning Uses Regex Plus Layered Triage
 
-Manual diff review misses tokens, private keys, and connection strings. Broad regexes catch everything but generate too many false positives. `git-commit` does not choose between these two approaches — it combines them:
+Manual diff review misses tokens, private keys, and connection strings. Broad regexes alone generate too many false positives. `git-commit` does not choose between these two approaches — it combines them:
 
-1. Cast a wide net using filename and content regexes to capture as many suspicious matches as possible.
-2. Filter through four ordered rule layers: allowlist, test data files, documentation, comments.
-3. Only matches that survive all four filters actually block the commit.
+1. `secret-scan.sh` casts a wide net. It runs `gitleaks` when that is installed, and always runs its own rules, which look for filenames such as `.env` or `*.pem`, known credential shapes, and sensitive key names followed by `:` or `=`.
+2. Each match is then checked against four rule layers: allowlist, test data files, documentation, comments. Only an entry in the committed `.commit-secret-allowlist` dismisses a match. The other three lower its confidence, and the match is still reported.
+3. High-confidence matches block the commit. Downgraded matches wait for a human decision and are never dropped silently.
+
+Test data, documentation, and comments do not clear a match by themselves, because real keys do get committed into tests and docs.
 
 This design balances security against usability:
 
 - Scanning without triage buries users in false positives and they stop trusting the tool.
 - Triage without scanning lets genuinely dangerous content slip through unnoticed.
 
-The filter order is fixed as "first hit decides." Results are deterministic — they do not vary based on how the model interprets each specific situation.
+Four details of the script matter here:
+
+- Exit 0 means that the scan completed. Exit 2 means that it could not, for example because `gitleaks` crashed or because this host's awk cannot match the patterns. The skill treats exit 2 as a failed gate, never as a clean scan.
+- The allowlist is read from `HEAD`. An entry that is only staged is ignored, so a commit cannot authorize the secret that it introduces.
+- Only added lines are scanned, so removing a leaked secret is never blocked.
+- Matches and the lines around them are cut before they are printed. A short secret with no sensitive key name next to it still prints, so the output helps with triage but is not safe to paste into a public channel.
+
+Binary files and high-entropy strings are outside the script's own rules. They need `gitleaks` or `detect-secrets`.
 
 ### 4.5 Quality Gates Are Split into Reference Files
 
@@ -129,17 +156,25 @@ This is a deliberate tradeoff with three benefits:
 | Goal | Benefit |
 |------|---------|
 | Keep the main skill small | The main file stays focused on the universal commit workflow |
-| Load on demand | Only the gate for the current ecosystem gets loaded |
+| Load on demand | Only the gates for the ecosystems in the staged change get loaded |
 | Independent maintenance | Each language gate can evolve without touching the main workflow |
 
-More importantly, the decision of *which gate to run* is not left to the model's judgment. The skill provides deterministic rules: check the extension distribution of staged files, count staged files per ecosystem — deletions included, since a removed file still changes what compiles — and run every detected gate, largest first. The goal is not cleverness — it is reproducibility.
+More importantly, the decision of *which gate to run* is not left to the model's judgment. `detect-ecosystems.sh` applies deterministic rules: look at the extensions and dependency manifests of the staged files, count staged files per ecosystem — deletions included, since a removed file still changes what compiles — and list every ecosystem found, largest first. The skill runs the gate for each of them, so one TypeScript file among five Go files still gets its Node checks. The goal is not cleverness — it is reproducibility.
+
+Judgment comes in only when the script finds nothing. Its marker list is not exhaustive, so if the change clearly belongs to an ecosystem, the model picks that gate and says so in the report. Otherwise the skill tries `make test` or `make check`, and if that is not possible either, it reports `quality gate: not detected`. Exit 2 is not the same as an empty list: it means that the script could not tell, and it is never treated as "nothing to gate." Where the repository wraps its checks in a Makefile, the wrapper takes precedence over the raw commands.
+
+The Go, Java, and Rust gate files avoid a similar trap when they narrow down which tests to run. If only a manifest such as `pom.xml` or `Cargo.toml` is staged, selecting tests by changed source files selects nothing, and the gate would pass without testing anything. In that case they run the full suite.
+
+These snippets also read the staged paths unescaped and keep each path in one piece. A file that cannot be traced to a module drops out of the list, and with git's escaped paths that would happen to every module with a Chinese name: staged together with an English-named module, only the English one would be tested, and nothing would say so.
 
 ### 4.6 Message Generation Is Strictly Constrained
 
-The skill enforces two hard constraints on the commit message:
+The first step is to look for the repository's own convention: a commitlint configuration, a `.gitmessage` template, or commit rules in `CONTRIBUTING` or `AGENTS.md`. If there is one, its types, language, and subject length replace the defaults, which are Angular types, English, and 50 characters.
+
+The skill then enforces two hard constraints on the commit message:
 
 - Total subject length must fit the repository's own limit, defaulting to ≤ 50 characters when the repository declares none.
-- A scope may only appear if it has already been established in the commit history — otherwise, omit it entirely.
+- A scope may only appear if it has already been established in the commit history — otherwise, omit it entirely. The one exception is a repository that has no established convention yet, described below.
 
 Each constraint addresses a distinct common failure:
 
@@ -148,12 +183,14 @@ Each constraint addresses a distinct common failure:
 | ≤ 50 characters by default | Prevents the subject from becoming a compressed summary paragraph, while still deferring to a commitlint/`CONTRIBUTING` limit when the repository sets one |
 | No invented scopes | Prevents messages that look structured but actually introduce incorrect taxonomy |
 
-The no-invented-scope rule deserves emphasis. Many tools encourage the model to always fill in a scope. `git-commit` requires the model to mine scope frequency from recent history before deciding whether to use one at all. This is a deliberate rejection of fake-structured output.
+The no-invented-scope rule deserves emphasis. Many tools encourage the model to always fill in a scope. `git-commit` runs `resolve-scope.sh` instead. A scope counts as established when it was used at least 3 times in the last 50 commits, and it is used only if it also matches a staged path. If the change touches two established scopes, none is used. This is a deliberate rejection of fake-structured output.
 
 The April 2026 revision tightens this further in two places:
 
-- **Bootstrap scope only for young repositories**: if the repository has fewer than 10 conventional commits total, the skill may infer a scope from the deepest stable staged directory after stripping generic path segments such as `src`, `pkg`, `internal`, `service`, `services`, `module`, `package`, `component`, and `testdata`. This fixes the "new repo can never establish a scope" failure mode without allowing free-form scope invention in mature repositories.
-- **Executable subject guard**: the skill now requires a shell-level length and trailing-period check before `git commit` runs. The 50-character limit is therefore enforced by a concrete command path, not by model self-discipline alone.
+- **Bootstrap scope only before a convention is established**: if fewer than 10 of the last 50 commits are conventional commits, the skill may infer a scope from the deepest stable staged directory after stripping generic path segments such as `src`, `pkg`, `internal`, `service`, `services`, `module`, `package`, `component`, and `testdata`. This fixes the "new repo can never establish a scope" failure mode without allowing free-form scope invention in repositories that already have a convention.
+- **Executable subject guard**: the skill now requires a shell-level length and trailing-period check before `git commit` runs, so the limit is enforced by a concrete command path, not by model self-discipline alone. Two later changes improved the check: since July 2026 it uses the repository's own limit when there is one, and since December 2026 it counts characters, not bytes, so a Chinese subject gets the same result in every locale.
+
+The rest of this section records, round by round, how the bundled scripts were hardened in September 2026. It covers all of the scripts, not only the message; the other sections describe how they behave today.
 
 The September 2026 revision came out of an external review that reproduced four
 defects in the shipped scripts. Each fix is pinned by a test that fails against
@@ -167,7 +204,7 @@ the previous version:
   git read produced empty output and exit 0 from both the secret scanner and the
   ecosystem detector — indistinguishable from "no secrets" and "no ecosystem".
   Both now check each read and exit 2, because *unknown* is not *none*.
-- **Keyed secrets are recognised in every serialisation.** The old pattern
+- **Keyed secrets are also recognised after `:` and in upper case.** The old pattern
   required a literal lowercase key followed by `=`, so `"password": "x"` in JSON
   and `PASSWORD =` in a properties file were invisible — and, being undetected,
   were also printed verbatim in the context lines around a neighbouring finding.
@@ -178,7 +215,7 @@ the previous version:
   124 while a TERM-ignoring command keeps running — the coreutils manual
   demonstrates exactly this. The enforcer now probes for `-k` and passes it, so
   a timeout means the process group is genuinely dead. GNU reports 137 in that
-  case, which SKILL.md now documents alongside 124.
+  case; since the fourth round, the enforcer turns it into 124.
 
 The same revision moved scope resolution out of prose and into
 `scripts/resolve-scope.sh`. The rules were purely mechanical — count, threshold,
@@ -255,7 +292,7 @@ Two things generalise from it:
 The same round closed two verification gaps rather than adding rules.
 `scripts/run_portability_matrix.sh` re-runs the suite once per available awk and
 reports absent implementations as UNVERIFIED, exiting non-zero if nothing could be
-exercised — an empty matrix is not a green one. That mattered immediately: twelve
+exercised — an empty matrix is not a green one. That mattered immediately: most
 credential patterns are length-anchored by regex intervals (`AKIA[0-9A-Z]{16}`,
 the 20+ blob rule), and an awk without interval support treats `{16}` as literal
 braces, matches nothing, and prints a confident clean result. `secret-scan.sh` now
@@ -289,9 +326,9 @@ Three findings came out of it that no amount of single-host testing would have
 produced:
 
 - **Debian 12's default awk cannot match the patterns.** `mawk 1.3.4 20200120`
-  has no regex interval support, so `AKIA[0-9A-Z]{16}` and eleven siblings match
-  nothing. The capability probe added this round refuses to run there instead of
-  printing a confident clean result. Ubuntu 24.04's `mawk 1.3.4 20240123` — the
+  has no regex interval support, so `AKIA[0-9A-Z]{16}` and the other
+  length-anchored patterns match nothing. The capability probe refuses to run
+  there instead of printing a confident clean result. Ubuntu 24.04's `mawk 1.3.4 20240123` — the
   same nominal version — does support intervals, which is why a version
   comparison would have been the wrong test and a behavioural probe is the right
   one.
@@ -307,7 +344,7 @@ produced:
   tests assumed a capable awk. They now gate on the capability and skip with a
   reason that names the awk and the fix, so an operator on Debian reads
   "unsupported awk" instead of "broken skill". Installing gawk lifts the gate and
-  all 172 run — proving it is a capability gate, not a blanket disable.
+  the whole suite runs — proving it is a capability gate, not a blanket disable.
 
 A real `gitleaks` was also exercised for the first time, and corrected two
 things. The exit-code design was confirmed from the binary's own `--help`
@@ -332,7 +369,7 @@ Finally, the instruction was shortened. `SKILL.md` had accumulated the reasoning
 behind each contract inline, which an agent re-reads on every invocation and
 which duplicated the design documents. The measured evidence moved to
 `references/design-evidence.md`, loaded only when maintaining the skill, and the
-guard against regrowth is a **character** budget rather than a line count —
+guard against regrowth is a **character** budget on top of the line limit —
 because the bloat had arrived as long sentences inside existing bullets, moving
 the line count not at all.
 
@@ -437,11 +474,13 @@ cannot be reached from a test. It is pinned structurally and labelled as such.
 
 The original 120-second timeout rule was intentionally conservative, but it was too rigid for large Java and multi-module builds. The skill now treats timeout as a deterministic setting with a default and an override chain:
 
-- Default: 120 seconds with no output.
-- Override sources: repository wrapper configuration (`COMMIT_TEST_TIMEOUT`) or environment (`QUALITY_GATE_TIMEOUT_SECONDS`, `SKILL_QUALITY_GATE_TIMEOUT_SECONDS`).
+- Default: 120 seconds for each gate command, whether or not it is still printing output.
+- Override order: a timeout that the repository's own wrapper declares comes first, passed as `-t`; then the environment variables `QUALITY_GATE_TIMEOUT_SECONDS`, `SKILL_QUALITY_GATE_TIMEOUT_SECONDS`, and `COMMIT_TEST_TIMEOUT`.
 - Operational rule: report the chosen timeout before starting the long-running quality gate.
 
-This keeps the safety property ("do not hang forever") while removing the false-negative failure mode where a healthy but slow build looks like a gate failure.
+`run-gate.sh` enforces the limit, so it does not depend on the model. When a gate runs past it, the script kills the gate together with the processes it started, and exits 124 on every host. If the host has no tool that can force-kill the gate, the script exits 2 and does not run it, because reporting a timeout it cannot deliver would tell the caller that the gate is dead while it may still hold locks and ports. Both codes block the commit.
+
+This keeps the safety property ("do not hang forever") while removing the false failures where a healthy but slow build looks like a gate failure.
 
 ### 4.7 There Is a Post-Commit Report
 
@@ -453,11 +492,13 @@ This adds three concrete values:
 - Quality gate outcomes are recorded, not just shown in passing during the run.
 - The report provides consistent input for subsequent PR creation, review, and audit.
 
+Exceptions are written down there as well: a detached `HEAD`, a gate that was picked by judgment or skipped by the user, or an empty commit.
+
 The skill cares not just about executing the commit, but about whether the whole workflow reached a proper conclusion.
 
 ### 4.8 `--no-verify` Is Disallowed After a Hook Rejection
 
-Step 6 has an explicit rule: if a Git hook (commitlint, pre-commit, husky, lefthook, etc.) rejects the commit, the message must be read and adapted to satisfy the hook. Using `--no-verify` to bypass it is not an option unless the user explicitly requests it.
+Step 6 has an explicit rule: if a Git hook (commitlint, pre-commit, husky, lefthook, etc.) rejects the commit, the error must be read and the message adapted to satisfy the hook. Using `--no-verify` to bypass it is not an option unless the user explicitly requests it.
 
 The reasoning: **hooks are the team's compliance layer, not noise in an individual workflow.**
 
@@ -465,7 +506,20 @@ The reasoning: **hooks are the team's compliance layer, not noise in an individu
 - A hook rejection is information: it tells you the message does not meet the agreed convention. The correct response is to fix the message, not to silence the feedback.
 - Allowing AI tools to default to `--no-verify` creates a destructive cycle: the team spends effort configuring compliance hooks, and the AI tool quietly bypasses them.
 
-The skill's response to a rejection is to report the hook name and error, adapt the message accordingly, and log what was changed. This resolves the immediate problem while keeping the hook's enforcement intact. The only exception is an explicit user instruction to skip — at that point, the skip is logged and the decision is returned to the user rather than made by the tool.
+The skill's response to a rejection is to report the hook name and error, adapt the message accordingly, and log what was changed. This resolves the immediate problem while keeping the hook's enforcement intact. The only exception is an explicit user instruction to skip: the decision then belongs to the user and is not made by the tool.
+
+This is a written rule, not a technical barrier. Section 4.9 explains why.
+
+### 4.9 The List of Pre-Approved Commands Is Kept Narrow
+
+The skill runs many commands. Those listed under `allowed-tools` in its frontmatter run without asking the user. The list only grants approval; it does not forbid anything. The design therefore has to make sure that it approves no more than the workflow needs:
+
+- Gate commands are approved in the exact form that the gate files give, such as `npm run lint` or `golangci-lint run`. A looser pattern would approve more than a check: `npm run lint*` also covers `npm run lint:fix`, and `make*` covers `make deploy`. A `*` is used only where the arguments vary, such as test files or module names.
+- The Git commands that pass `-c core.quotePath=false` have entries of their own, one per subcommand, because a pattern for `git status` does not match them.
+- The bundled scripts are approved by their full path, which starts with `${CLAUDE_SKILL_DIR}`. A pattern that looks only at the file name would also approve a script of the same name in the target repository, including one that a pull request has just added.
+- The contract tests check both directions. Every Git command that `SKILL.md` tells the model to run, and every gate command in the gate files, must be approved. No command on a list of destructive, publishing, and file-changing commands may be, such as `git push`, `npm publish`, or `golangci-lint run --fix`.
+
+One limit remains: a pattern cannot exclude an argument that its `*` covers. The approval for `git commit` also covers `--amend` and `--no-verify`. The approvals for `run-gate.sh` and `stash-guard.sh` cover whatever command they wrap. The approval for `mvn test -pl <modules> -am -q` still covers the same command with `deploy` after the modules. Here the skill relies on written rules: the two flags need an explicit request from the user, the two scripts may wrap only gate commands, and a gate command never gets an option that fixes files, deploys, or publishes.
 
 ## 5. Problems This Design Addresses
 
@@ -473,15 +527,21 @@ Cross-referencing `SKILL.md` and the evaluation report, the skill targets these 
 
 | Problem | Corresponding design | Practical effect |
 |---------|----------------------|------------------|
-| Bad repository state | Preflight hard gates | Stops on conflict, rebase, or detached HEAD before anything else runs |
-| Staging scope drift | Intent-based grouping, 8-file threshold, `git add -p` | Reduces mixed-intent and accidental commits |
-| Secret exposure | Filename scan + content scan + triage | Higher detection rate with fewer false positives |
-| Skipped quality checks | Ecosystem-aware quality gate | Tests, lint, and vet run before every commit |
-| Distorted commit messages | History-based scope discovery, length limit, imperative mood | More consistent and readable commit history |
+| Bad repository state | Preflight hard gates | Stops on conflicts or an unfinished rebase, merge, cherry-pick, or revert before anything else runs |
+| Staging scope drift | Check of what is already staged, intent-based grouping, 8-file threshold, `git add -p` | Reduces mixed-intent and accidental commits |
+| Secret exposure | Filename scan + content scan + triage | Every match is reported, and none is dismissed without a committed allowlist entry or a human decision |
+| Skipped quality checks | Ecosystem-aware quality gate | The tests, lint, and vet checks that the repository supports run before the commit; a gate that was skipped or not detected is named in the report |
+| A check that could not run looks like a pass | The scan and gate scripts exit with an error, in most cases code 2, when they cannot do their check | The commit stops instead of going through unchecked |
+| Distorted commit messages | Repository convention first, history-based scope discovery, length limit, imperative mood | More consistent and readable commit history |
 | Bypassing team standards | Refusing default `--no-verify`, requiring error-based adjustment | Keeps hook compliance layer fully effective |
 | No audit trail | Post-commit report | Every commit leaves a structured receipt |
 
-The evaluation data backs this up: `git-commit` passed all 35 assertions across 3 test scenarios (100%), while the same scenarios without the skill had a strict pass rate of only 23%. The April 2026 regression expansion adds 7 golden fixtures for message composition, scope bootstrap, and timeout override behavior. The value is not prettier formatting — it is a significant reduction in steps that get skipped in real workflows.
+The March 2026 evaluation backs up part of this. Its 3 test scenarios were each run once with and once without the skill: `git-commit` passed all 35 assertions (100%), while the same scenarios without the skill had a strict pass rate of only 23%. The largest gap was in skipped steps: without the skill, no test or lint tool ran in any of the three scenarios. The hardcoded API key, on the other hand, was found and blocked in both cases, so this evaluation does not show that the scan finds more secrets. The measured value is not prettier formatting — it is fewer skipped steps.
+
+Two limits apply:
+
+- The scenarios were not re-run after the later hardening of the skill, so these numbers say nothing about the current scripts. The scripts are covered by regression tests that run them against real temporary repositories.
+- In the September 2026 decision eval, each situation was run once, and the model only had to state its decision, not carry it out. In all six situations that were tested both ways, the decisions with and without the skill were both acceptable, so no benefit to its decisions has been measured.
 
 ## 6. Key Highlights
 
@@ -495,8 +555,10 @@ The skill's critical decisions are not "let the model guess." They follow a patt
 
 - Repository state is determined by Git commands, not inference.
 - Commit content is read from the staged diff, not guessed from the working tree.
-- The quality gate is selected by extension count and marker file, not by judgment.
-- Scope eligibility is decided by commit frequency in history, not by what sounds right.
+- The quality gates are selected by `detect-ecosystems.sh` from extensions and manifest files. Judgment is used only when the script finds nothing.
+- Scope eligibility is decided by `resolve-scope.sh` from commit frequency in history, not by what sounds right.
+
+The scripts that read the staged change also keep "found nothing" apart from "could not tell," and the second case is always exit 2. If both only produced empty output, a broken tool would read as a clean scan, or as a change that needs no gate.
 
 The design goal is not to make the model look smart. It is to make the workflow reliably consistent.
 
@@ -517,7 +579,9 @@ The result is a skill that holds its safety line without becoming a workflow bur
 - Empty commits are only allowed when the user explicitly requests one.
 - Submodule pointer changes must be confirmed again after staging.
 - Hook rejections require an adapted message, not `--no-verify`.
-- Quality gate commands that produce no output for more than 120 seconds are interrupted and reported.
+- `--amend` is used only when the user explicitly asks for it, with a warning about force push if the commit is already pushed.
+- Quality gate commands that run past their timeout, 120 seconds by default, are killed and reported.
+- A leftover `SQUASH_MSG` file triggers a warning that the repository may still be in a squash-merge state.
 
 The value of these rules is that they cover not the happy path, but the edge cases that tend to be overlooked in real engineering work.
 
@@ -543,6 +607,7 @@ This document should be updated when:
 
 - The workflow, hard rules, or failure handling in `skills/git-commit/SKILL.md` changes.
 - The gate policies in `skills/git-commit/references/quality-gate-*.md` change.
+- The behavior or exit codes of the bundled scripts in `skills/git-commit/scripts/` change, or `references/design-evidence.md` records new evidence.
 - Key data in `evaluate/git-commit-skill-eval-report.md` that supports conclusions in this document changes.
 - The project's team conventions around Conventional Commits, scope usage, or the commit workflow change.
 
@@ -551,10 +616,16 @@ Review quarterly; review immediately if the `git-commit` skill undergoes signifi
 ## 10. Further Reading
 
 - `skills/git-commit/SKILL.md`
+- `skills/git-commit/references/design-evidence.md`
 - `skills/git-commit/references/quality-gate-go.md`
 - `skills/git-commit/references/quality-gate-node.md`
 - `skills/git-commit/references/quality-gate-python.md`
 - `skills/git-commit/references/quality-gate-java.md`
 - `skills/git-commit/references/quality-gate-rust.md`
+- `skills/git-commit/scripts/secret-scan.sh`
+- `skills/git-commit/scripts/stash-guard.sh`
+- `skills/git-commit/scripts/detect-ecosystems.sh`
+- `skills/git-commit/scripts/run-gate.sh`
 - `skills/git-commit/scripts/resolve-scope.sh`
+- `skills/git-commit/scripts/eval/README.md`
 - `evaluate/git-commit-skill-eval-report.md`

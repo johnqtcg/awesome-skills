@@ -29,14 +29,14 @@ MODULE_COUNT=$(grep -c '<module>' pom.xml 2>/dev/null || true); MODULE_COUNT=${M
 - **Single-module** (`MODULE_COUNT` = 0): `mvn test -q`
 - **Multi-module** (`MODULE_COUNT` > 0): test only affected modules.
   ```bash
-  # Find the nearest pom.xml ancestor for each staged Java/Kotlin file
-  CHANGED_MODULES=$(git diff --cached --name-only -- '*.java' '*.kt' '*.kts' | while read -r f; do
+  # Find the nearest pom.xml ancestor for each staged Java/Kotlin file (-z: names unescaped)
+  CHANGED_MODULES=$(git diff --cached --name-only -z -- '*.java' '*.kt' '*.kts' | while IFS= read -r -d '' f; do
     d=$(dirname "$f")
     while [ "$d" != "." ]; do
       [ -f "$d/pom.xml" ] && echo "$d" && break
       d=$(dirname "$d")
     done
-  done | sort -u | paste -sd,)
+  done | LC_ALL=C sort -u | paste -sd, -)
   if [ -n "$CHANGED_MODULES" ]; then
     mvn test -pl "$CHANGED_MODULES" -am -q
   else
@@ -50,16 +50,18 @@ MODULE_COUNT=$(grep -c '<module>' pom.xml 2>/dev/null || true); MODULE_COUNT=${M
 - **Single-module**: `./gradlew test`
 - **Multi-module**: identify changed subprojects and test each:
   ```bash
-  CHANGED_PROJECTS=$(git diff --cached --name-only -- '*.java' '*.kt' '*.kts' | while read -r f; do
-    d=$(dirname "$f")
-    while [ "$d" != "." ]; do
-      [ -f "$d/build.gradle" ] || [ -f "$d/build.gradle.kts" ] && echo "$d" && break
-      d=$(dirname "$d")
-    done
-  done | sort -u | sed 's|/|:|g; s|^|:|')
-  if [ -n "$CHANGED_PROJECTS" ]; then
-    for proj in $CHANGED_PROJECTS; do
-      ./gradlew "${proj}:test"
+  CHANGED_PROJECTS=()   # -z reads names unescaped; the quoted array keeps each path in one piece
+  while IFS= read -r proj; do CHANGED_PROJECTS+=("$proj"); done < <(
+    git diff --cached --name-only -z -- '*.java' '*.kt' '*.kts' | while IFS= read -r -d '' f; do
+      d=$(dirname "$f")
+      while [ "$d" != "." ]; do
+        [ -f "$d/build.gradle" ] || [ -f "$d/build.gradle.kts" ] && echo "$d" && break
+        d=$(dirname "$d")
+      done
+    done | LC_ALL=C sort -u | sed 's|/|:|g; s|^|:|')
+  if [ "${#CHANGED_PROJECTS[@]}" -gt 0 ]; then
+    for proj in "${CHANGED_PROJECTS[@]}"; do
+      ./gradlew "${proj}:test" || exit   # or the last project's pass would hide this failure
     done
   else
     ./gradlew test   # empty-set rule: unmapped/root sources → full run, never a no-op

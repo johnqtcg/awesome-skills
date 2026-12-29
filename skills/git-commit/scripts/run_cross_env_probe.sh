@@ -177,7 +177,8 @@ EOF
       alive=yes; n=$((n+1)); sleep 1
     done
   fi
-  if { [ "$rc" -eq 124 ] || [ "$rc" -eq 137 ]; } && [ "$alive" = no ]; then
+  # 124 only: run-gate.sh promises that one code, whichever tool did the killing.
+  if [ "$rc" -eq 124 ] && [ "$alive" = no ]; then
     ok "TERM-ignoring gate killed via '$KILLER' (exit $rc)"
   else
     bad "TERM-ignoring gate killed" "rc=$rc still_alive=$alive killer=$KILLER"

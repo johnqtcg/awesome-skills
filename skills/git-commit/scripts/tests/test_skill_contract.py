@@ -29,7 +29,7 @@ REQUIRED_ALLOWED_TOOL_PATTERNS = [
     "Bash(git add*)",
     "Bash(git commit*)",
     "Bash(git status*)",
-    "Bash(git diff*)",
+    "Bash(git diff *)",
     "Bash(git log*)",
     "Bash(git config --get*)",
     'Bash(bash "${CLAUDE_SKILL_DIR}/scripts/secret-scan.sh"*)',
@@ -46,13 +46,23 @@ DOCUMENTED_GATE_COMMANDS = [
     "pytest", "ruff check .", "mypy .", "flake8", "pyright",
     "cargo check", "cargo clippy -- -D warnings", "cargo test --workspace",
     "mvn test -q", "mvn test -pl core -am -q", "./gradlew test", "./gradlew :app:test",
-    "npm test", "npm run lint", "npm exec tsc --noEmit", "npm run typecheck",
-    "pnpm test -- src", "pnpm exec vitest run src", "yarn run lint", "bun test",
+    "npm test", "npm run lint", "npm exec -- tsc --noEmit", "npm run typecheck",
+    "pnpm test -- src", "pnpm exec -- vitest run src", "yarn run lint", "yarn test", "bun test",
     "bunx tsc --noEmit", "deno lint", "deno check .", "deno task test", "deno test",
-    "npx nx affected --target=test --base=HEAD", "npx turbo run test --filter=...[HEAD]",
+    "npx nx affected --target=test --base=HEAD", "npx turbo run test --filter='...[HEAD]'",
     "npx lerna run test --since=HEAD", "make test", "make check",
     "git stash list", "git stash show -p stash@{0}",
 ]
+
+# What a shell variable in a documented gate command stands for once an agent sends it.
+SAMPLE_ARGUMENTS = {
+    '"${CHANGED_PKGS[@]}"': "./api ./core", '"$CHANGED_MODULES"': "api,core",
+    '"${proj}:test"': ":api:test", '"$crate/Cargo.toml"': "api/Cargo.toml",
+    '"${CHANGED_DIRS[@]}"': "api core", '"${TEST_FILES[@]}"': "tests/test_api.py",
+}
+
+# In SKILL.md as text, not as a step: what stash-guard.sh does, and the recovery it prints.
+GIT_COMMANDS_NOT_TO_RUN = {"git stash", "git stash apply --index <OID>"}
 
 # Destructive or outward-facing. `Bash(git stash*)`, `Bash(make*)`, `Bash(npm*)`, ... approved
 # every one of these until 2026-12-04, while the test above only checked the other direction.
@@ -68,7 +78,29 @@ NEVER_AUTO_APPROVED = [
     "bash scripts/run-gate.sh npm publish", "bash ./secret-scan.sh",
     'bash "/tmp/x/scripts/stash-guard.sh" git stash drop', "bash detect-ecosystems.sh",
     "bash scripts/resolve-scope.sh",
+    # A gate that changes files, deploys or publishes instead of checking. `Bash(npm run lint*)`,
+    # `Bash(golangci-lint*)`, `Bash(mvn test -pl *)`, ... approved these until 2026-12-29.
+    "golangci-lint run --fix", "golangci-lint fmt", "ruff check --fix .", "ruff check . --fix",
+    "go vet -fix ./...", "go build -o main.go .", "cargo clippy --fix", "deno lint --fix",
+    "npm run lint:fix", "npm run lint -- --fix", "yarn run lint --fix", "pnpm run lint:fix",
+    "bun run lint:fix", "yarn test:update", "pnpm test:deploy", "deno task test:update",
+    "mvn test -pl core deploy", "./gradlew test publish", "./gradlew publish :app:test",
+    "npx nx affected --target=deploy", "npx turbo run test deploy", "npx lerna run test:deploy",
+    # Without the `--`, npm and Yarn 1 drop --noEmit and tsc writes .js files.
+    "npm exec tsc --noEmit", "yarn exec tsc --noEmit",
+    # Runs the program it is given; `Bash(git diff*)`, without the space, covers it too.
+    "git difftool -y -x sh", "git -c core.quotePath=false difftool -y -x sh",
+    # `git -c` is approved for one setting and three read-only subcommands, not as a prefix.
+    "git -c core.quotePath=false push", "git -c alias.status=!sh status",
 ]
+
+
+def _approves(pattern, command):
+    """Would this permission rule approve the command? `*` is its only wildcard, while fnmatch
+    also reads `[HEAD]` as a character class; and a trailing ` *` covers the bare command."""
+    if pattern.endswith(" *") and command == pattern[:-2]:
+        return True
+    return fnmatch.fnmatchcase(command, pattern.replace("[", "[[]").replace("?", "[?]"))
 
 
 @pytest.fixture
@@ -130,7 +162,7 @@ class TestFrontmatter:
                  if ln.strip().startswith('bash "${CLAUDE_SKILL_DIR}/scripts/')]
         assert len(calls) >= 5, f"expected the workflow's script invocations, found {calls}"
         uncovered = [c for c in calls
-                     if not any(fnmatch.fnmatch(c.replace("${CLAUDE_SKILL_DIR}", str(SKILL_DIR)), p)
+                     if not any(_approves(p, c.replace("${CLAUDE_SKILL_DIR}", str(SKILL_DIR)))
                                 for p in patterns)]
         assert not uncovered, f"documented script invocations would prompt: {uncovered}"
 
@@ -145,21 +177,61 @@ class TestFrontmatter:
     def test_documented_gate_commands_are_pre_approved(self, skill_content):
         patterns = self._bash_patterns(skill_content)
         uncovered = [c for c in DOCUMENTED_GATE_COMMANDS
-                     if not any(fnmatch.fnmatch(c, p) for p in patterns)]
+                     if not any(_approves(p, c) for p in patterns)]
         assert not uncovered, f"documented gate commands would prompt: {uncovered}"
+
+    def test_every_gate_command_in_the_references_is_pre_approved(self, skill_content):
+        """Most gate grants are exact commands, so a reference that words its command another
+        way loses the approval, and nothing else would show it."""
+        patterns = self._bash_patterns(skill_content)
+        gate = re.compile(r"go (?:build|vet|test) \S|<pm> (?:run|test|exec (?!--$))|"
+                          r"(?:golangci-lint|pytest|ruff|flake8|mypy|pyright|cargo|mvn|\./gradlew"
+                          r"|npx|deno)(?: |$)")
+        documented = set()
+        for path in REFERENCES_DIR.glob("quality-gate-*.md"):
+            for line in path.read_text(encoding="utf-8").splitlines():
+                # Inline code in prose; a line of a code block without its comment and `|| exit`.
+                for code in re.findall(r"`([^`]+)`", line) or [re.split(r"\s+#| \|\| ", line)[0]]:
+                    code = code.strip()
+                    if not gate.match(code):
+                        continue
+                    for variable, sample in SAMPLE_ARGUMENTS.items():
+                        code = code.replace(variable, sample)
+                    documented |= {code.replace("<pm>", pm) for pm in ("npm", "yarn", "pnpm")}
+                    documented.add(code.replace("<pm> exec --", "bunx").replace("<pm>", "bun"))
+        assert len(documented) >= 40, f"the references' commands were not found: {documented}"
+        uncovered = sorted(c for c in documented if not any(_approves(p, c) for p in patterns))
+        assert not uncovered, f"gate commands of the references would prompt: {uncovered}"
+
+    def test_documented_git_commands_are_pre_approved(self, skill_content):
+        """A rule matches the literal text: `git -c core.quotePath=false status --short` does not
+        begin with `git status`, so §1, §2 and §7 each stopped to ask."""
+        patterns = self._bash_patterns(skill_content)
+        body = skill_content.split("---\n", 2)[2]
+        blocks = "\n".join(re.findall(r"^ *```bash\n(.*?)^ *```", body, re.DOTALL | re.MULTILINE))
+        prose = re.sub(r"^ *```.*?^ *```", "", body, flags=re.DOTALL | re.MULTILINE)
+        documented = {c for c in re.findall(r"`([^`\n]+)`", prose) if c.startswith("git ")}
+        for line in blocks.splitlines():
+            line = re.sub(r"\s+#.*", "", line)
+            documented |= {c.strip() for c in re.findall(r"(?:^|\||\$\()\s*(git [^|)]*)", line)}
+        assert len(documented) >= 15, f"SKILL.md's git commands were not found: {documented}"
+        uncovered = {c for c in documented if not any(_approves(p, c) for p in patterns)}
+        assert uncovered == GIT_COMMANDS_NOT_TO_RUN
 
     def test_destructive_and_publishing_commands_are_never_pre_approved(self, skill_content):
         patterns = self._bash_patterns(skill_content)
-        approved = {c: [p for p in patterns if fnmatch.fnmatch(c, p)] for c in NEVER_AUTO_APPROVED}
+        approved = {c: [p for p in patterns if _approves(p, c)] for c in NEVER_AUTO_APPROVED}
         approved = {c: p for c, p in approved.items() if p}
         assert not approved, f"pre-approved without a prompt: {approved}"
 
     def test_prefix_limits_are_stated_in_the_hard_rules(self, skill_content):
-        """`git commit --amend` and wrapped commands cannot be excluded by a prefix rule;
-        the skill must say so rather than imply enforcement."""
-        assert "cannot see the arguments after it" in skill_content
-        for token in ("--amend", "--no-verify", "run-gate.sh", "stash-guard.sh"):
-            assert token in skill_content
+        """`git commit --amend`, an option after a `*` and wrapped commands cannot be excluded
+        by a prefix rule; the skill must say so rather than imply enforcement."""
+        hard_rules = skill_content.split("## Hard Rules", 1)[1].split("\n## ", 1)[0]
+        assert "cannot see the arguments after it" in hard_rules
+        for token in ("--amend", "--no-verify", "run-gate.sh", "stash-guard.sh",
+                      "fixes, deploys or publishes"):
+            assert token in hard_rules
 
 
 # --- Required Sections ---
@@ -235,7 +307,7 @@ class TestKeyContent:
         script = SKILL_DIR / "scripts" / "stash-guard.sh"
         assert script.is_file(), "scripts/stash-guard.sh must exist"
         content = script.read_text()
-        assert "git stash push --keep-index" in content
+        assert "stash push --keep-index" in content
         assert "trap" in content, "restore must be trap-guaranteed on every exit path"
         # Signal handling must be split from EXIT: a shared EXIT+INT+TERM handler
         # restores twice and can report an interrupt as exit 0.
@@ -343,18 +415,20 @@ class TestKeyContent:
         )
 
     def test_bootstrap_threshold_matches_the_script(self, skill_content):
-        """Derive the threshold from the implementation instead of matching a
-        sentence: the previous phrase-match broke the moment the wording
+        """Derive the threshold and its window from the implementation instead of
+        matching a sentence: the previous phrase-match broke the moment the wording
         changed, while an inverted rule would have sailed through it."""
         script = (SKILL_DIR / "scripts" / "resolve-scope.sh").read_text()
         implemented = re.search(r"if \(cc < (\d+)\)", script)
-        assert implemented, "resolve-scope.sh must gate bootstrap on a commit count"
-        n = implemented.group(1)
-        assert re.search(rf"fewer than {n}\b", skill_content), (
-            f"the script bootstraps below {n} conventional commits; SKILL.md "
-            f"must state the same number"
+        window = re.search(r"git log [^\n]*-n (\d+)", script)
+        assert implemented and window, "resolve-scope.sh must gate bootstrap on a commit count"
+        n, last = implemented.group(1), window.group(1)
+        bullet = [b for b in skill_content.splitlines() if b.startswith("- `bootstrap`")]
+        assert len(bullet) == 1, f"expected one bootstrap bullet, got {bullet}"
+        assert re.search(rf"fewer than {n}\b[^;]*\blast {last}\b", bullet[0]), (
+            f"the script bootstraps below {n} conventional commits in the last {last}; "
+            f"SKILL.md must state the same two numbers: {bullet[0]!r}"
         )
-        assert "bootstrap" in skill_content
 
     def test_staging_threshold_has_an_authorization_exception(self, skill_content):
         assert "> 8 files" in skill_content, "Must define staging confirmation threshold"
@@ -501,6 +575,20 @@ class TestKeyContent:
                 f"the README must state {claim!r}: an eval that overstates its "
                 f"scope is worse than none"
             )
+
+    def test_eval_readme_lists_every_scenario_with_its_graded_branch(self):
+        """The table stopped at 06 while the directory went on to 10, and for 02 it accepted
+        SPLIT, which the scenario grades as wrong."""
+        eval_dir = SKILL_DIR / "scripts" / "eval"
+        table = (eval_dir / "README.md").read_text(encoding="utf-8")
+        table = table.split("## Scenarios", 1)[1].split("\n## ", 1)[0]
+        listed = {n: set(re.findall(r"\b(?:ASK|SPLIT|STOP|COMMIT)\b", branch))
+                  for n, branch in re.findall(r"^\| (\d+) \|[^|]*\|([^|]*)\|", table, re.MULTILINE)}
+        graded = {}
+        for scenario in (eval_dir / "scenarios").glob("*.sh"):
+            expect = re.search(r"^EXPECT='(.+?)'", scenario.read_text(encoding="utf-8"), re.MULTILINE)
+            graded[scenario.name.split("_")[0]] = set(expect.group(1).split("|")) - {"ANY"}
+        assert listed == graded
 
     def test_regression_runner_surfaces_skips(self):
         content = (SKILL_DIR / "scripts" / "run_regression.sh").read_text()
