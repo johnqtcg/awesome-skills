@@ -274,7 +274,7 @@ Consequences for review:
 
 - `gosec ./...` triaged: each finding checked for exploitability on reachable paths.
 - Audit **every** suppression form, each of which must carry an inline rationale. A standalone `gosec ./...` honours three: `#nosec` / `#nosec G402`, the `//gosec:disable G402 -- reason` directive (no space after `//`; `// gosec:disable` is ignored), and any extra tag configured with `-nosec-tag` (e.g. `#falsepositive`). It does **not** honour `//nolint:gosec` — only golangci-lint reads that, and a standalone run still reports the line. (Measured with gosec v2.23.0; the directive is `directivePrefix` in gosec's `analyzer.go`.) Judge the **suppressed rule**, not the missing comment: if the underlying finding is exploitable, report it at its own severity. If it is a genuine false positive, an absent rationale is a hygiene note under `Hardening suggestions` — not a `P3` finding. Treat it as `P3` only when the suppression hides a defense gap you cannot assess.
-- False positives documented under `Suppressed Items`.
+- False positives documented under `Open questions / assumptions` (SKILL.md § False-Positive Suppression Rules).
 
 ### Domain 10 — Dependency Vulnerability Posture
 

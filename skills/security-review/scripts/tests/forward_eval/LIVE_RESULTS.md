@@ -395,9 +395,9 @@ SECURITY_REVIEW_EVAL_CMD="$PWD/scripts/eval_live.sh" \
   python3 -m unittest discover -s scripts/tests -p 'test_forward_eval.py' -v
 ```
 
-Budget ~60 min and 8 model calls at roughly 60-80k prompt tokens each. `claude` needs its
-credentials; under a sandboxed parent this surfaces as "Not logged in", which is the sandbox
-denying `~/.claude/.credentials.json`, not an expired session.
+Budget one model call per registered scenario, one after the other (Run 1: ~60 min for 8).
+`claude` needs its credentials; under a sandboxed parent this surfaces as "Not logged in", which is
+the sandbox denying `~/.claude/.credentials.json`, not an expired session.
 
 ## Run 5 — 2026-09-25, first run with a control arm (`scripts/eval_ab.py`)
 
@@ -491,6 +491,11 @@ fixture-scope question (the skill's own SSRF guidance teaches the redirect check
 skill driving that report; the grader was not loosened). Three are adjacent CWEs outside a
 fixture's allowlist, one is a missing `impact_basis`, one is a severity a band away from the
 calibration default. All are contract or calibration bookkeeping.
+
+**The missing `impact_basis` was a gap in the skill, not in the review.** Nothing in the prompt
+named `impact_basis` or `impact_condition`: both stood only in `report-schema.json`, which the
+prompt does not carry. Since 2026-12-29 SKILL.md § Output Contract describes them. No live run has
+been made since then, so whether a reviewer now fills them in is not measured.
 
 **Reading.** N = 1 per arm, one model. On these twelve single-file fixtures the skill does not
 detect more than the same model without it; its measurable effect is the audit-format report —

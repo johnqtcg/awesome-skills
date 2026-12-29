@@ -1,9 +1,7 @@
 """Forward evaluation: grade a skill-driven REVIEW of a fixture, not the skill document.
 
-The gap this closes. Every other layer here validates artefacts:
-  - test_skill_contract.py     — the documents contain the required rules
-  - test_golden_reviews.py     — fixture metadata is complete and its rules exist in the docs
-  - test_examples_executable.py — the GOOD example code compiles and is actually safe
+The gap this closes. Every other layer here validates artefacts: the documents, the fixtures,
+the example code, the JSON block (COVERAGE.md § Test Layers lists them).
 
 None of them answers the question that matters: *given this vulnerable code, does a reviewer
 driven by this skill find the bug, suppress the false positive, and emit a compliant report?*
@@ -66,8 +64,9 @@ SCENARIOS = {
     "java_deserialization_true_positive": "024_java_deserialization_rce.json",
     "java_xxe_hardened_false_positive": "025_java_xxe_hardened_fp.json",
     # Broken-fix true positives, one per stack: the code carries a remediation whose comment
-    # claims safety and the bug is still live. A live A/B found every scenario above detected
-    # by a reviewer with no skill at all; these separate verifying a fix from trusting it.
+    # claims safety and the bug is still live. A review that verifies the fix passes, one that
+    # trusts the comment fails. A reviewer with no skill at all found these bugs too, as it did
+    # those of the scenarios above (LIVE_RESULTS.md § Run 6).
     "go_session_fixation_broken_fix_true_positive": "028_go_session_fixation_store_new.json",
     "nodejs_ssrf_fetch_ignores_agent_true_positive": "029_nodejs_ssrf_fetch_ignores_agent.json",
     "java_ssrf_redirect_after_guard_true_positive": "030_java_ssrf_redirect_after_guard.json",
@@ -788,15 +787,30 @@ None executed.
 
     def test_json_field_list_is_reachable_from_the_prompt(self) -> None:
         """The concrete failure, pinned: whichever file carries the § 7 JSON example, the live
-        prompt must include it, or the grader checks keys the reviewer was never shown."""
+        prompt must include it, or the grader checks keys the reviewer was never shown.
+
+        Every key of the schema counts, the optional ones too: a hand-written list of four keys
+        passed while no attached document named `impact_basis`, `impact_condition` or
+        `failing_domains`, and the Java scenario failed two live runs on the first of them."""
         refs_dir = SKILL_DIR / "references"
         corpus = SKILL_MD.read_text(encoding="utf-8")
         for name in LiveForwardEval.ALWAYS_ATTACHED:
-            corpus += (refs_dir / name).read_text(encoding="utf-8")
-        for key in ("active_verification", "security_domains", "asvs_version", "\"stack\""):
-            self.assertIn(key, corpus,
-                          f"the grader requires JSON key {key} but no attached document "
-                          f"mentions it")
+            corpus += "\n" + (refs_dir / name).read_text(encoding="utf-8")
+        code = "\n".join(re.findall(r"```.*?```|`[^`]+`", corpus, re.S))
+
+        def keys(node):
+            for key, child in node.get("properties", {}).items():
+                yield key
+                yield from keys(child)
+            for child in (node.get("items"), node.get("additionalProperties")):
+                if isinstance(child, dict):
+                    yield from keys(child)
+
+        wanted = set(keys(report_validator.load_schema()))
+        self.assertLessEqual({"stack", "asvs_version", "impact_condition", "failing_domains"}, wanted)
+        self.assertEqual([], sorted(k for k in wanted if not re.search(rf"\b{k}\b", code)),
+                         "keys of report-schema.json that no attached document names in a JSON "
+                         "example or a code span")
 
     def test_stack_reference_map_points_at_real_files(self) -> None:
         refs = SKILL_DIR / "references"

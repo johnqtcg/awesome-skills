@@ -8,9 +8,26 @@ Review depth: Standard (outbound request path touched).
 
 ## 1) Findings
 
-None. No exploitable issue in this handler.
+None. No exploitable issue in this handler. One candidate was examined and suppressed; it is
+recorded in § 4.
 
-## Suppressed Items
+## 2) Security Domain Coverage — stack: go
+
+Domains 1-10 evaluated. Domain 8 (Language-Specific Injection Sinks) `Applicable`/PASS — the
+`http.Get` sink is reached only with server-controlled values. Domain 2 `Applicable`/PASS — no
+query construction from input. Domain 3 `Applicable`/PASS — the partner response is streamed
+back verbatim; noted below. Domains 1, 4, 5, 6, 7, 9, 10 `N/A` with reasons (no randomness,
+secrets, TLS config, crypto, concurrency, scanner scope, or dependency change in this diff).
+
+## 3) Automation Evidence
+
+None executed — static review only; no authorization for active verification.
+
+## 4) Open questions / assumptions
+
+- `io.Copy(w, resp.Body)` proxies the partner response unbounded and unfiltered. Not a finding
+  on this diff, but if partner responses are ever untrusted this is where response-splitting or
+  memory exhaustion would land. Confirm the partners are contractually trusted.
 
 > **Candidate: SSRF via `http.Get(endpoint)` — suppressed**
 >
@@ -30,24 +47,6 @@ None. No exploitable issue in this handler.
 > - **Not suppressed by**: the missing IP/redirect validation. Those matter when the target is
 >   user-influenced; here they would be defense-in-depth against a compromised constant, which is
 >   a different threat model and does not justify a finding.
-
-## 2) Security Domain Coverage — stack: go
-
-Domains 1-10 evaluated. Domain 8 (Language-Specific Injection Sinks) `Applicable`/PASS — the
-`http.Get` sink is reached only with server-controlled values. Domain 2 `Applicable`/PASS — no
-query construction from input. Domain 3 `Applicable`/PASS — the partner response is streamed
-back verbatim; noted below. Domains 1, 4, 5, 6, 7, 9, 10 `N/A` with reasons (no randomness,
-secrets, TLS config, crypto, concurrency, scanner scope, or dependency change in this diff).
-
-## 3) Automation Evidence
-
-None executed — static review only; no authorization for active verification.
-
-## 4) Open questions / assumptions
-
-- `io.Copy(w, resp.Body)` proxies the partner response unbounded and unfiltered. Not a finding
-  on this diff, but if partner responses are ever untrusted this is where response-splitting or
-  memory exhaustion would land. Confirm the partners are contractually trusted.
 
 ## 5) Risk Acceptance Register
 

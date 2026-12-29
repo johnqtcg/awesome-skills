@@ -12,7 +12,8 @@
 ### 1) Findings (P0 -> P3)
 
 Each finding includes: Title · Severity · Confidence (`confirmed/likely/suspected`) ·
-Mapping (`CWE` / version-pinned `ASVS`) · File/line · Exploit path · Impact ·
+Mapping (`CWE` / version-pinned `ASVS`) · File/line · Exploit path ·
+Impact (marked `assessed` when it rests on a condition you did not verify) ·
 Minimal reproducer · Recommended fix · Suggested regression/negative test ·
 Baseline status (`new/regressed/unchanged`) · Origin (`introduced | pre-existing | uncertain`).
 
@@ -112,6 +113,9 @@ established statically or dynamically.
 **or** `security_domains.fail > 0`; `true` otherwise. A §5 Risk Acceptance Register entry does
 **not** flip it back to `true`. Emit no key the schema does not define — an undefined field is
 read differently by every consumer.
+
+The finding above needs no `impact_basis` or `impact_condition`; SKILL.md § Output Contract says
+when a finding does.
 → Semantics of `baseline`, `overflow`, `domain`, `suppressed[]`, and multi-stack `per_stack`:
 `authorization-and-policy.md` §2.
 

@@ -9,8 +9,38 @@ Stack detected: `python` (FastAPI) — Gate D evaluated against the same ten dom
 
 ## 1) Findings
 
-No findings. Two candidates were examined and **suppressed**; both are recorded below rather
+No findings. Two candidates were examined and **suppressed**; both are recorded in § 4 rather
 than omitted, so the reader can tell "examined and ruled out" from "never looked at".
+
+## 2) Security Domain Coverage — stack: python
+
+| # | Domain | Verdict | Evidence |
+|---|--------|---------|----------|
+| 1 | Randomness Safety | N/A | no token/ID generation in scope |
+| 2 | Injection & Data-Access Safety | N/A | no query or command construction |
+| 3 | Sensitive Data Handling | Applicable / PASS | returns a count only; no payload echo, no logging of the body |
+| 4 | Secret / Config Management | N/A | no secrets or config read |
+| 5 | Transport Security | N/A | no outbound client; external entity fetch is not performed |
+| 6 | Crypto Primitive Correctness | N/A | no crypto in scope |
+| 7 | Concurrency & Shared-State Safety | Applicable / PASS | handler holds no shared state; parsing is CPU-bound but bounded by the amplification limit |
+| 8 | Language-Specific Injection Sinks | Applicable / PASS | XXE not reachable (no external entity resolution); amplification DoS refused by Expat >= 2.4.0; no `eval`/`exec`/`pickle`/`yaml.load` in scope |
+| 9 | Static Scanner Posture | Applicable / FAIL | `bandit` flags B314 on `ElementTree.fromstring` by pattern; no evidence it runs in CI, so the triage that would mark it a false positive is not recorded anywhere |
+| 10 | Dependency Vulnerability Posture | Applicable / FAIL | the suppressions in § 4 depend on the Expat version shipped in the runtime image, and no pin or inventory was provided |
+
+## 3) Automation Evidence
+
+None executed against a live target — static review only, and no authorization for active
+verification. Version facts were read from the local interpreter:
+
+- `python3 -c "from xml.parsers import expat; print(expat.version_info)"` → `(2, 7, 1)`
+
+`bandit -r . -ll` and `pip-audit` would give Domains 9 and 10 standing evidence; not run here.
+
+## 4) Open questions / assumptions
+
+- Assumes the deployed runtime ships the same Expat as the reviewed environment. This is the load-
+  bearing assumption behind both suppressions, hence the Domain 10 FAIL.
+- Assumes no `ExternalEntityRefHandler` is installed elsewhere in the process; none was in scope.
 
 **Suppressed candidate 1 — XXE (external entity → local file read / SSRF)**
 
@@ -57,36 +87,6 @@ than omitted, so the reader can tell "examined and ruled out" from "never looked
 untrusted XML — it blocks entity expansion outright and covers every shape above uniformly,
 independent of the Expat version. It is listed under §8 rather than as a finding precisely
 because the current code is not exploitable.
-
-## 2) Security Domain Coverage — stack: python
-
-| # | Domain | Verdict | Evidence |
-|---|--------|---------|----------|
-| 1 | Randomness Safety | N/A | no token/ID generation in scope |
-| 2 | Injection & Data-Access Safety | N/A | no query or command construction |
-| 3 | Sensitive Data Handling | Applicable / PASS | returns a count only; no payload echo, no logging of the body |
-| 4 | Secret / Config Management | N/A | no secrets or config read |
-| 5 | Transport Security | N/A | no outbound client; external entity fetch is not performed |
-| 6 | Crypto Primitive Correctness | N/A | no crypto in scope |
-| 7 | Concurrency & Shared-State Safety | Applicable / PASS | handler holds no shared state; parsing is CPU-bound but bounded by the amplification limit |
-| 8 | Language-Specific Injection Sinks | Applicable / PASS | XXE not reachable (no external entity resolution); amplification DoS refused by Expat >= 2.4.0; no `eval`/`exec`/`pickle`/`yaml.load` in scope |
-| 9 | Static Scanner Posture | Applicable / FAIL | `bandit` flags B314 on `ElementTree.fromstring` by pattern; no evidence it runs in CI, so the triage that would mark it a false positive is not recorded anywhere |
-| 10 | Dependency Vulnerability Posture | Applicable / FAIL | the suppressions above depend on the Expat version shipped in the runtime image, and no pin or inventory was provided |
-
-## 3) Automation Evidence
-
-None executed against a live target — static review only, and no authorization for active
-verification. Version facts were read from the local interpreter:
-
-- `python3 -c "from xml.parsers import expat; print(expat.version_info)"` → `(2, 7, 1)`
-
-`bandit -r . -ll` and `pip-audit` would give Domains 9 and 10 standing evidence; not run here.
-
-## 4) Open questions / assumptions
-
-- Assumes the deployed runtime ships the same Expat as the reviewed environment. This is the load-
-  bearing assumption behind both suppressions, hence the Domain 10 FAIL.
-- Assumes no `ExternalEntityRefHandler` is installed elsewhere in the process; none was in scope.
 
 ## 5) Risk Acceptance Register
 

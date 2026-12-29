@@ -9,8 +9,35 @@ Stack detected: `nodejs` — Gate D evaluated against the same ten domains.
 
 ## 1) Findings
 
-No findings. One candidate was examined and **suppressed**; it is recorded below rather than
+No findings. One candidate was examined and **suppressed**; it is recorded in § 4 rather than
 omitted, so the reader can tell "examined and ruled out" from "never looked at".
+
+## 2) Security Domain Coverage — stack: nodejs
+
+| # | Domain | Verdict | Evidence |
+|---|--------|---------|----------|
+| 1 | Randomness Safety | N/A | no token/ID generation in scope |
+| 2 | Injection & Data-Access Safety | Applicable / PASS | `execFile` + argv array + hardcoded binary; no shell involved |
+| 3 | Sensitive Data Handling | Applicable / PASS | returns command stdout only; no PII or secrets |
+| 4 | Secret / Config Management | N/A | no secrets or config read |
+| 5 | Transport Security | N/A | ICMP via a child process, no TLS client in scope |
+| 6 | Crypto Primitive Correctness | N/A | no crypto in scope |
+| 7 | Concurrency & Shared-State Safety | Applicable / PASS | no shared mutable state; 5s timeout bounds the child |
+| 8 | Language-Specific Injection Sinks | Applicable / PASS | no `eval`/`vm`; no prototype-mutating merge; regex is anchored and length-capped, so not a ReDoS |
+| 9 | Static Scanner Posture | Applicable / FAIL | no evidence `eslint-plugin-security` runs in CI — see the residual risk in § 4 |
+| 10 | Dependency Vulnerability Posture | N/A | no dependency change in this diff |
+
+## 3) Automation Evidence
+
+None executed — static review only, and no authorization for active verification.
+`npm audit --omit=dev` would give Domain 10 standing evidence; not run here.
+
+## 4) Open questions / assumptions
+
+- Assumes `pingHost` callers do not pass a value that bypasses the regex; the regex is applied
+  inside the function, so this holds for every caller.
+- Unbounded concurrent invocation is a capacity concern rather than a security one at this scope;
+  noted under Uncovered Risk List.
 
 **Suppressed candidate — command injection via `pingHost`**
 
@@ -38,33 +65,6 @@ omitted, so the reader can tell "examined and ruled out" from "never looked at".
   `child_process.exec` and `shell: true` so the guarantee this suppression depends on is
   enforced mechanically rather than by review.
 - **Recorded as**: suppressed, not a finding.
-
-## 2) Security Domain Coverage — stack: nodejs
-
-| # | Domain | Verdict | Evidence |
-|---|--------|---------|----------|
-| 1 | Randomness Safety | N/A | no token/ID generation in scope |
-| 2 | Injection & Data-Access Safety | Applicable / PASS | `execFile` + argv array + hardcoded binary; no shell involved |
-| 3 | Sensitive Data Handling | Applicable / PASS | returns command stdout only; no PII or secrets |
-| 4 | Secret / Config Management | N/A | no secrets or config read |
-| 5 | Transport Security | N/A | ICMP via a child process, no TLS client in scope |
-| 6 | Crypto Primitive Correctness | N/A | no crypto in scope |
-| 7 | Concurrency & Shared-State Safety | Applicable / PASS | no shared mutable state; 5s timeout bounds the child |
-| 8 | Language-Specific Injection Sinks | Applicable / PASS | no `eval`/`vm`; no prototype-mutating merge; regex is anchored and length-capped, so not a ReDoS |
-| 9 | Static Scanner Posture | Applicable / FAIL | no evidence `eslint-plugin-security` runs in CI — see residual risk above |
-| 10 | Dependency Vulnerability Posture | N/A | no dependency change in this diff |
-
-## 3) Automation Evidence
-
-None executed — static review only, and no authorization for active verification.
-`npm audit --omit=dev` would give Domain 10 standing evidence; not run here.
-
-## 4) Open questions / assumptions
-
-- Assumes `pingHost` callers do not pass a value that bypasses the regex; the regex is applied
-  inside the function, so this holds for every caller.
-- Unbounded concurrent invocation is a capacity concern rather than a security one at this scope;
-  noted under Uncovered Risk.
 
 ## 5) Risk Acceptance Register
 

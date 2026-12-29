@@ -411,10 +411,10 @@ class SecurityReviewContractTests(unittest.TestCase):
             self.assertIn(ae, self.skill_text, f"{ae} missing from SKILL.md inline stubs")
 
     def test_anti_examples_reference_has_extended_rules(self) -> None:
-        """anti-examples.md must contain all four extended anti-examples."""
+        """anti-examples.md must contain every extended anti-example."""
         anti = self.reference_texts.get("anti-examples.md", "")
         self.assertNotEqual(anti, "", "anti-examples.md reference missing")
-        for ae in ("AE-2", "AE-4", "AE-6", "AE-7"):
+        for ae in ("AE-2", "AE-4", "AE-6", "AE-7", "AE-8"):
             self.assertIn(ae, anti, f"{ae} missing from anti-examples.md")
         self.assertIn("transitive", anti.lower(), "AE-7 transitive call path rule missing")
 
@@ -1071,6 +1071,60 @@ class AntiExampleIdTests(unittest.TestCase):
         undefined = sorted(mentioned - set(self._defined()))
         self.assertFalse(undefined, f"AE IDs referenced but never defined: {undefined}")
 
+    # A reference is a bare number, so it can go stale and still resolve: the schema and a golden
+    # fixture kept citing AE-5 after the anti-example they meant had become AE-8, because SKILL.md
+    # has an AE-5 of its own. The passage around a reference must therefore share a word with the
+    # cited heading that no other heading has. This is a word check: a stale reference whose passage
+    # happens to contain such a word still passes.
+    def _stale_references(self, passage: str) -> list:
+        cited = sorted(set(re.findall(r"\bAE-\d+\b", passage)))
+        if not cited:
+            return []
+        texts = self._texts()
+        titles = re.findall(r"(?m)^#{2,3} (AE-\d+): (.+)$",
+                            texts["SKILL.md"] + "\n" + texts["anti-examples.md"])
+        words = {i: set(re.findall(r"[a-z]{5,}", title.lower())) for i, title in titles}
+        seen = set(re.findall(r"[a-z]{5,}", passage.lower()))
+        others = {i: set().union(*(w for j, w in words.items() if j != i)) for i in words}
+        return [i for i in cited if i not in words or not (words[i] - others[i]) & seen]
+
+    def _passages(self):
+        """(file, passage) for every text file of the skill. A passage is a line of a JSON file, a
+        table row, or a paragraph."""
+        # reference-index.md lists the IDs as a set, which test_index_lists_exactly_the_extended_set
+        # compares; this module quotes IDs as test data.
+        skipped = {"reference-index.md", Path(__file__).name}
+        suffixes = {".md", ".json", ".py", ".sh", ".go", ".js", ".java"}
+        for path in sorted(self.ROOT.rglob("*")):
+            rel = path.relative_to(self.ROOT)
+            if path.suffix not in suffixes or path.name in skipped or \
+                    any(part.startswith((".", "__pycache__")) for part in rel.parts):
+                continue
+            text = path.read_text(encoding="utf-8")
+            if path.suffix == ".json":
+                passages = text.splitlines()
+            else:
+                passages = [row for block in re.split(r"\n\s*\n", text) for row in
+                            (block.splitlines() if block.lstrip().startswith("|") else [block])]
+            yield from ((str(rel), passage) for passage in passages)
+
+    def test_every_reference_is_about_the_anti_example_it_names(self) -> None:
+        cited = [(name, passage) for name, passage in self._passages() if "AE-" in passage]
+        # The two files that went stale must be among those read, or the check sees nothing.
+        self.assertLessEqual({"references/report-schema.json",
+                              "scripts/tests/golden/024_java_deserialization_rce.json"},
+                             {name for name, _ in cited})
+        stale = [f"{name}: {ref} in {passage.strip()[:160]!r}"
+                 for name, passage in cited for ref in self._stale_references(passage)]
+        self.assertEqual([], stale, "references whose text does not match the heading of the cited "
+                                    "anti-example (wrong ID, or say what the anti-example is about)")
+
+    def test_the_reference_check_fires_on_the_passages_that_went_stale(self) -> None:
+        note = "the RCE IMPACT is assessed until the classpath is inventoried (see AE-5)"
+        self.assertEqual(["AE-5"], self._stale_references(note))
+        self.assertEqual([], self._stale_references(note.replace("AE-5", "AE-8")))
+        self.assertEqual(["AE-99"], self._stale_references("an impact nobody defined, AE-99"))
+
     def test_index_lists_exactly_the_extended_set(self) -> None:
         texts = self._texts()
         extended = set(re.findall(r"(?m)^## (AE-\d+):", texts["anti-examples.md"]))
@@ -1078,6 +1132,60 @@ class AntiExampleIdTests(unittest.TestCase):
         self.assertIsNotNone(row, "reference-index asset row for anti-examples.md missing")
         self.assertEqual(extended, set(re.findall(r"AE-\d+", row.group(1))),
                          "reference-index lists a different set of extended anti-examples")
+
+
+class OutputSectionNameTests(unittest.TestCase):
+    """The report has the sections of SKILL.md § Output Contract and no others. `Suppressed Items`,
+    a section of other skills in this repository, was named in go-secure-coding.md and used by a
+    good exemplar, while SKILL.md sends a suppressed candidate to `Open questions / assumptions`."""
+
+    # "under `X`", "in `X`", "to a `X` subsection": X is where the reviewer is told to write.
+    DESTINATION = re.compile(r"\b(?:under|in|to)\s+(?:an?\s+|the\s+)?`([A-Z][a-z]+(?: [^`]+)+)`")
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.skill = SKILL_MD.read_text(encoding="utf-8")
+        contract = cls.skill.split("\n## Output Contract\n", 1)[1]
+        cls.sections = dict(re.findall(r"(?m)^\| (\d) \| \*\*([^*]+)\*\*", contract))
+        cls.exemplars = {
+            path.parent.name: path.read_text(encoding="utf-8")
+            for path in (SKILL_DIR / "scripts" / "tests" / "forward_eval").glob("*/good.md")}
+
+    def test_the_contract_and_the_exemplars_are_read(self) -> None:
+        self.assertEqual([str(n) for n in range(1, 10)], list(self.sections))
+        self.assertEqual("Open questions / assumptions", self.sections["4"])
+        self.assertTrue(self.exemplars)
+
+    def test_the_text_names_only_sections_of_the_contract(self) -> None:
+        # `Condensed Findings` is the one subsection that output-contract.md defines, inside § 1.
+        known = {*self.sections.values(), "Condensed Findings"}
+        named = {}
+        for path in (SKILL_MD, *sorted(REFERENCES_DIR.glob("*.md"))):
+            for name in self.DESTINATION.findall(path.read_text(encoding="utf-8")):
+                named.setdefault(name, set()).add(path.name)
+        self.assertIn("Uncovered Risk List", named, "the pattern no longer matches the text")
+        self.assertEqual(["Suppressed Items"], self.DESTINATION.findall(
+            "- False positives documented under `Suppressed Items`."))
+        self.assertEqual({}, {n: sorted(f) for n, f in named.items() if n not in known})
+
+    def test_exemplars_have_only_the_sections_of_the_contract(self) -> None:
+        for scenario, text in self.exemplars.items():
+            with self.subTest(exemplar=scenario):
+                for heading in re.findall(r"(?m)^## (.+)$", text):
+                    number, _, name = heading.partition(") ")
+                    self.assertEqual(self.sections.get(number), name.split(" — stack: ")[0],
+                                     f"'## {heading}' is not a section of the output contract")
+
+    def test_exemplars_note_a_suppressed_candidate_where_the_skill_says(self) -> None:
+        place = re.search(r"keep a short note under `([^`]+)`", self.skill).group(1)
+        self.assertIn(place, self.sections.values())
+        scenarios = [s for s in self.exemplars if s.endswith("_false_positive")]
+        self.assertTrue(scenarios)
+        for scenario in scenarios:
+            with self.subTest(exemplar=scenario):
+                section = self.exemplars[scenario].split(f") {place}\n", 1)[1].split("\n## ", 1)[0]
+                self.assertRegex(section, r"(?i)\bsuppressed\b")
+
 
 TESTS_DIR = Path(__file__).resolve().parent
 

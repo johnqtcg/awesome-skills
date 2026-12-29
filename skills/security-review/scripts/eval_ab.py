@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Live A/B: the same reviewer with and without this skill, on the eight forward-eval fixtures.
+"""Live A/B: the same reviewer with and without this skill, on every forward-eval scenario.
 
     SECURITY_REVIEW_EVAL_CMD="$PWD/scripts/eval_live.sh" \\
       python3 scripts/eval_ab.py --out /path/to/run-dir [--workers 4] [--arms skill,control]

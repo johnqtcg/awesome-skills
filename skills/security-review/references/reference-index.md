@@ -57,7 +57,7 @@ When severity or confidence decisions feel ambiguous, or before publishing findi
 → Load `references/severity-calibration.md` for the exploitability-first governing rule, the reachability (confidence downgrade) rules, a calibration table of common Go findings, root-cause vs delivery-mechanism grouping, and when CSRF applies. It has no CVSS guidance.
 
 When the report needs additional anti-examples for quality validation or reviewer training:
-→ Load `references/anti-examples.md` for the extended anti-examples (AE-2, AE-4, AE-6, AE-7, AE-8): N/A abuse, confirmed without a reproducer, P0 acceptance without escalation, transitive call paths, and demonstrated impact asserted from an unverified condition. AE-1, AE-3 and AE-5 are inline in SKILL.md.
+→ Load `references/anti-examples.md` for the extended anti-examples: N/A abuse, confirmed without a reproducer, P0 acceptance without escalation, transitive call paths, and demonstrated impact asserted from an unverified condition. The others are inline in SKILL.md.
 
 When seeding trust-boundary analysis, writing the suggested regression/negative test for a finding, or mapping findings to CWE/OWASP ASVS:
 → Load `references/security-review.md` for the quick threat prompts, minimal negative-test matrix, and CWE/ASVS mapping lookup table.

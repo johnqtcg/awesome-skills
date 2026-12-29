@@ -43,6 +43,8 @@ SCHEMA_PATH = SKILL_DIR / "references" / "report-schema.json"
 # statuses) lives in this reference since the contract was split out of SKILL.md to free line
 # budget. Both files are normative and both are loaded when writing a report.
 OUTPUT_CONTRACT = SKILL_DIR / "references" / "output-contract.md"
+# § 2 of the policy file defines the fields the main example leaves out.
+POLICY = SKILL_DIR / "references" / "authorization-and-policy.md"
 EVAL_DIR = TESTS_DIR / "forward_eval"
 
 try:
@@ -277,6 +279,35 @@ class DocumentedExampleTests(unittest.TestCase):
         expected = not (counts["p0"] > 0 or counts["p1"] > 0 or dom["fail"] > 0)
         self.assertEqual(expected, data["summary"]["pass"],
                          "summary.pass in the example contradicts the documented computation")
+
+    # Keys that only some reports need are documented by a short inline example instead. Each one
+    # is put where it belongs in the main example: it must validate, and it must stop validating
+    # without the key the text calls required.
+
+    @staticmethod
+    def _inline_json(path: Path, start: str) -> str:
+        spans = re.findall(rf"`({re.escape(start)}[^`]*)`", path.read_text(encoding="utf-8"))
+        assert len(spans) == 1, f"{path.name}: {len(spans)} inline examples start with {start}"
+        return spans[0]
+
+    def test_the_impact_example_is_the_pair_the_schema_requires(self) -> None:
+        pair = json.loads("{" + self._inline_json(SKILL_MD, '"impact_basis"') + "}")
+        self.assertEqual({"impact_basis", "impact_condition"}, set(pair))
+        report = documented_example()
+        report["findings"][0].update(pair)
+        self.assertEqual([], validate(report))
+        del report["findings"][0]["impact_condition"]
+        self.assertTrue(any("impact_condition" in e for e in validate(report)),
+                        "an assessed impact without its condition must be rejected")
+
+    def test_the_per_stack_example_validates(self) -> None:
+        per_stack = json.loads(self._inline_json(POLICY, '{"go"'))
+        report = documented_example()
+        report.update(stack=",".join(per_stack), per_stack=per_stack)
+        self.assertEqual([], validate(report))
+        del per_stack["go"]["failing_domains"]
+        self.assertTrue(any("failing_domains" in e for e in validate(report)),
+                        "a multi-stack entry without failing_domains must be rejected")
 
 
 class ExemplarConformanceTests(unittest.TestCase):

@@ -299,11 +299,11 @@
               "demonstrated",
               "assessed"
             ],
-            "description": "How well the finding's MAXIMUM impact is established, which is a different axis from `confidence` (the vulnerable path) and from `severity` (the disposition owed). `assessed` means the worst case depends on a condition this review did not verify — a gadget library on the classpath, a flag being on, a peer service's behaviour. Required whenever the stated impact rests on such a condition; see SKILL.md § Evidence Confidence and references/anti-examples.md AE-5. Omitting it while stating a maximum impact in the indicative is the AE-5 defect. Read by VALUE, never by matching prose: a finding whose `impact_condition` merely contains the word \"assessed\" while `impact_basis` says `demonstrated` is claiming a demonstrated impact."
+            "description": "How well the finding's MAXIMUM impact is established, which is a different axis from `confidence` (the vulnerable path) and from `severity` (the disposition owed). `assessed` means the worst case depends on a condition this review did not verify — a gadget library on the classpath, a flag being on, a peer service's behaviour. Required whenever the stated impact rests on such a condition; see SKILL.md § Evidence Confidence. Omitting it while stating a maximum impact in the indicative is the mistake shown in references/anti-examples.md AE-8. Read by VALUE, never by matching prose: a finding whose `impact_condition` merely contains the word \"assessed\" while `impact_basis` says `demonstrated` is claiming a demonstrated impact."
           },
           "impact_condition": {
             "type": "string",
-            "description": "The unverified condition the maximum impact depends on, plus the check that would settle it. REQUIRED when `impact_basis` is `assessed` — enforced by this schema's allOf/if-then rule and by report_validator's semantic check, not merely stated here: an assessed impact whose condition is not named cannot be acted on or re-checked."
+            "description": "The unverified condition the maximum impact depends on, plus the check that would settle it. REQUIRED when `impact_basis` is `assessed` — enforced by this schema's allOf/if-then rule, not merely stated here: an assessed impact whose condition is not named cannot be acted on or re-checked."
           }
         },
         "allOf": [

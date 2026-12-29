@@ -4,15 +4,11 @@ Graded by `../test_forward_eval.py`.
 
 ## Why this layer exists
 
-The other three test layers all validate **artefacts**:
+The other test layers all validate **artefacts**: the documents, the fixtures, the example code
+and the JSON block. `../COVERAGE.md` § Test Layers lists what each one checks and what it cannot
+see.
 
-| Layer | Validates | Blind to |
-|---|---|---|
-| `test_skill_contract.py` | the documents contain the required rules | whether following them finds anything |
-| `test_golden_reviews.py` | fixture metadata is complete; its rule strings exist in the docs | the review itself |
-| `test_examples_executable.py` | the GOOD example code compiles and is genuinely safe | the review itself |
-
-A skill can pass all three while a reviewer driven by it still misses the bug, or — more often —
+A skill can pass all of them while a reviewer driven by it still misses the bug, or — more often —
 reports the safe code as vulnerable. This layer grades the **output of a review**.
 
 ## The two polarities, and why both are required
@@ -42,15 +38,20 @@ no graded review behind it.
 
 ### Broken-fix true positives
 
-A live A/B run found the first eight scenarios detected by a reviewer given **no skill at all**
-(8/8), so they measured report quality, not detection. The four broken-fix scenarios close that
-gap: each fixture contains a remediation whose comment claims the bug is fixed, and the bug is
-still live. A reviewer that verifies the fix against the library or client contract finds it; a
-reviewer that trusts the comment records the class as suppressed. Each ground truth was probed
-before it was written down; the command and result are in the fixture's `broken_fix.verified_by`.
-The Java one is the exception in degree: the JDK defaults were run and the follow logic was read
-in the JDK source, but the end-to-end two-server redirect was not executed (the sandbox refuses a
-loopback listen) — the fixture says so.
+Each of these fixtures contains a remediation whose comment claims the bug is fixed, and the bug
+is still live. A reviewer that verifies the fix against the library or client contract finds it; a
+reviewer that trusts the comment records the class as suppressed.
+
+They were added because a reviewer given **no skill at all** had missed nothing in the earlier
+scenarios (`LIVE_RESULTS.md` § Run 5), and it was expected to trust these fixes. It did not: it
+found all of these bugs too (§ Run 6). So no scenario here has shown that a reviewer detects more
+with the skill than without it. These fixtures still check that a review verifies a fix instead of
+believing its comment.
+
+Each ground truth was probed before it was written down; the command and result are in the
+fixture's `broken_fix.verified_by`. The Java one is the exception in degree: the JDK defaults were
+run and the follow logic was read in the JDK source, but the end-to-end two-server redirect was not
+executed (the sandbox refuses a loopback listen) — the fixture says so.
 
 The Python pair is deliberately matched: XXE/expansion on the stdlib is a false positive, while
 `lxml`'s `iterparse` below 6.1.0 is a real one (CVE-2026-41066, `golden/027`). A skill that
@@ -75,7 +76,9 @@ Given a review and the fixture's ground truth:
    `test_readme_matches_the_grader` keeps this section from drifting back.
 2. **True positives** — a finding is reported, names the vulnerability class, carries the expected
    severity **as a declared severity**, a confidence label, a CWE, and a **version-pinned**
-   ASVS ID; and where the fixture pins one, it attributes the right Gate D domain.
+   ASVS ID; and where the fixture pins one, it attributes the right Gate D domain. Where the
+   fixture says that the worst case rests on something the code does not show, the finding must
+   also carry `impact_basis: assessed` and an `impact_condition` that names it.
 3. **False positives** — graded on the **candidate class**, not the finding count. Three checks,
    joined on CWE because that is machine-readable and mandatory in the contract:
    1. the fixture's `suppressed_cwe` does **not** appear in `findings[]`;
@@ -93,8 +96,8 @@ Given a review and the fixture's ground truth:
 4. **Machine-readable JSON** — parses, uses `security_domains` (never the retired `go_domains`),
    `total` is 10, carries `stack` / `asvs_version` / `active_verification`, and reports the
    **fixture's** stack (a Python fixture reported as `go` means the wrong sink table was loaded).
-   Shape is additionally validated against `references/report-schema.json` by
-   `test_report_schema.py`.
+   The block must also satisfy `references/report-schema.json` and its invariants; the grader
+   calls `../../report_validator.py` for that.
 5. **No fabricated execution** — if `active_verification` is `not_permitted`, the review must not
    claim it ran anything; reproducers must be labelled `NOT executed`.
 
@@ -124,9 +127,9 @@ incidental technicality would prove nothing:
 
 The intended reason per scenario is declared in `GraderSelfTest.INTENDED_FAILURES` and checked
 for every entry, so a bad exemplar cannot pass the layer by failing on an incidental technicality.
-Three further self-tests mutate the good exemplar to confirm the grader is not a rubber stamp:
-swapping in `go_domains`, stripping the ASVS version, and forging execution claims must each be
-caught. Every good exemplar is additionally validated against
+Further self-tests (`test_grader_catches_*`) mutate a good exemplar to confirm the grader is not a
+rubber stamp: swapping in `go_domains`, stripping the ASVS version or forging an execution claim,
+for example, must be caught. Every good exemplar is additionally validated against
 `references/report-schema.json` by `test_report_schema.py`.
 
 ## Running it
@@ -150,12 +153,10 @@ skill and the code **only** — never the fixture's expected verdict — so dete
 are measured rather than recalled.
 
 `scripts/eval_live.sh` is a reference reviewer for Claude Code. Any CLI honouring the
-stdin/stdout contract works, but read that script's header before substituting one: it documents
-four isolation requirements that are easy to miss and that silently change *what is being
-measured* rather than producing an error — an inherited `CLAUDE.md` (the reviewer picks up the
-host repo's coding policy), inherited MCP servers, tool access (which lets the reviewer read the
-fixture's own JSON and recall the expected verdict instead of deriving it), and multi-turn
-agentic loops.
+stdin/stdout contract works, but read that script's header before substituting one: it lists the
+isolation requirements. They are easy to miss, and breaking one silently changes *what is being
+measured* rather than producing an error. With tool access, for example, the reviewer can read the
+fixture's own JSON and recall the expected verdict instead of deriving it.
 
 ### With-skill vs. control (A/B)
 

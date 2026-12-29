@@ -159,16 +159,18 @@ that is a coverage failure, not an exemption.
 ### JSON field semantics
 
 The machine-checkable shape is `references/report-schema.json` (JSON Schema 2020-12). Validate
-against it; do not copy the SKILL.md example by eye. The fields whose meaning a consumer cannot
-infer:
+against it; do not copy the example in `output-contract.md` by eye. The fields whose meaning a
+consumer cannot infer:
 
 | Field | Rule |
 |---|---|
 | `summary.pass` | Computed, not judged: `false` when `counts.p0 > 0` or `counts.p1 > 0` or `security_domains.fail > 0`. A §5 Risk Acceptance Register entry does **not** flip it back to `true` — acceptance is tracked separately so a CI gate cannot be silenced by a register row |
-| `summary.baseline` | `present` or `absent`. `absent` is the machine form of `Baseline not found` and requires every finding to carry `status: "new"` and every `changes` counter except `new` to be `0` |
+| `summary.baseline` | `present` or `absent`. `present` requires the `changes` object. `absent` is the machine form of `Baseline not found` and requires every finding to carry `status: "new"` and every `changes` counter except `new` to be `0` |
 | `counts.overflow` | Findings identified but not itemised because the report hit its per-severity cap. Non-zero means `findings[]` is **incomplete** and must not be read as the full set. **Never applies to P0/P1** — both drive `summary.pass` directly, so every P0/P1 finding must be itemised; only `counts.p2`/`counts.p3` may exceed their itemised count |
 | `findings[].domain` | The Gate D domain, `1`-`10`. Legitimately **absent** for findings that come from a scenario checklist rather than Gate D — authentication, authorization/IDOR and input validation are Scenario Checklists 1 and 2, not one of the ten domains |
 | `stack` | The detected stack(s), comma-joined for a multi-stack repo. `"none"` — alone, never in a list — for a change with no detectable language stack (IaC-only, shell scripts, design docs); Domain 8 is then judged without a sink table and that gap goes in §9 |
+| `per_stack` | Required when `stack` lists more than one stack: one entry per stack, each with `pass`, `fail`, `na`, and `failing_domains` (the numbers of the domains that fail there). `security_domains.fail` counts a domain that fails in two stacks once. Example, for `security_domains.fail` of `2`: `{"go": {"pass": 8, "fail": 1, "na": 1, "failing_domains": [7]}, "nodejs": {"pass": 7, "fail": 2, "na": 1, "failing_domains": [7, 9]}}` |
+| `findings[].impact_basis` | `demonstrated` or `assessed`: whether this review established the finding's maximum impact, which `confidence` does not say. When it is required, and its partner `impact_condition`: SKILL.md § Output Contract |
 | `findings[].file` | `path:line` preferred; `path:symbol` accepted where the line is not stable across the diff |
 | `suppressed[]` | Candidates examined and ruled out, one object per candidate with exactly three keys: `candidate` (the vulnerability class, as a string — **not** `class`), `rule` (the numbered suppression rule that justified it, an integer), and `residual_risk` (the assumption it rests on — **not** `residual`). Present so a consumer can tell "examined and ruled out" from "never looked at" — an empty `findings[]` alone cannot convey that. Example: `{"candidate": "SSRF via http.Get", "rule": 2, "residual_risk": "holds while the allowlist stays a compile-time constant"}` |
 

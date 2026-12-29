@@ -25,7 +25,7 @@ Maps each core rule/gate in SKILL.md to its golden fixture and contract test. Us
 | Go-specific sinks | `test_go_specific_sinks_in_checklist` | ✅ |
 | Container security | `test_container_security_in_checklist` | ✅ |
 | Concurrency security | `test_concurrency_security_in_checklist` | ✅ |
-| Go secure-coding reference | `test_go_secure_coding_*` (3 tests) | ✅ |
+| Go secure-coding reference | `test_go_secure_coding_*`, `test_go_resource_inventory_table` | ✅ |
 | Language extension references | `test_lang_references_*` (4 tests) | ✅ |
 | 9 output sections | `test_output_contract_sections` | ✅ |
 | Finding example | `test_finding_example_exists` | ✅ |
@@ -35,8 +35,8 @@ Maps each core rule/gate in SKILL.md to its golden fixture and contract test. Us
 | Tool interpretation rules | `test_tool_interpretation_rules` | ✅ |
 | Standards mapping | `test_standards_mapping_present` | ✅ |
 | SKILL.md line budget (≤ 500) | `test_skill_md_stays_within_line_budget` | ✅ |
-| Anti-examples inline stubs (AE-1, AE-3, AE-5) | `test_anti_examples_inline_stubs_exist` | ✅ |
-| Anti-examples reference (AE-2, AE-4, AE-6, AE-7) | `test_anti_examples_reference_has_extended_rules` | ✅ |
+| Anti-examples inline in SKILL.md | `test_anti_examples_inline_stubs_exist` | ✅ |
+| Extended anti-examples in `references/anti-examples.md` | `test_anti_examples_reference_has_extended_rules` | ✅ |
 | N/A judgment examples section | `test_na_judgment_examples_section_exists` | ✅ |
 | Finding volume cap (P0/P1 never dropped; P2/P3 soft cap) | `test_finding_volume_cap_documented` | ✅ |
 | Change Origin Classification (introduced/pre-existing/uncertain) | `test_change_origin_classification_documented` | ✅ |
@@ -106,13 +106,13 @@ direction — see `../../references/lang-python.md § Python XML` and the execut
 | False positives | 8 |
 | Categories covered | auth, secrets, injection, concurrency, resource_lifecycle, session, container, endpoint, ssrf, crypto, deserialization, prototype_pollution, xxe |
 | Stacks with both polarities | go, python, nodejs, java (enforced by `test_every_supported_stack_has_a_behavioural_fixture`) |
-| Contract tests | 103 |
+| Contract tests | 109 |
 | Golden-fixture tests | 41 |
 | Executable-example tests | 65 |
 | Forward-eval tests | 76 |
-| Report-schema tests | 82 |
-| **Total tests** | **367** |
-| SKILL.md lines | 462 (budget: ≤ 500, 38 lines headroom) |
+| Report-schema tests | 84 |
+| **Total tests** | **375** |
+| SKILL.md lines | 469 (budget: ≤ 500, 31 lines headroom) |
 
 These counts are **self-checking** — `test_skill_contract.py::TestCoverageDocAccuracy` recomputes
 them from disk and fails if this table drifts. They previously read 46 tests / 494 lines while the
@@ -130,7 +130,7 @@ skills/security-review` collects them directly.
 | `examples/python/jinja_ssti_facts_test.py` adds 10 more: | **no** — all 10 skip: jinja2 is not installed and no package index is reachable, so § SSTI is documentation-verified here and execution-verified wherever Jinja exists. `run_regression.sh` reports it as a named skip |
 | `examples/python/security_examples_test.py` adds 18 more: | partly — 13 run (sqlite3 parameterisation, pickle, `ssl` contexts over an in-memory handshake, SHA-256 lookup, the Expat fix list); 5 skip where itsdangerous / passlib / jinja2 are missing — those bound regions are still compiled |
 
-`pytest` collects it directly and reports 421. Both numbers are correct for what they count;
+`pytest` collects it directly and reports 429. Both numbers are correct for what they count;
 neither is the other's error.
 
 ## Test Layers
@@ -181,7 +181,7 @@ places, every one in a code block or claim no test executed. Guards added:
 | `GoLibraryExampleTests`, `JavaExampleTests` | session fixation "fix" that kept the attacker's ID; JWT `exp` optional; chi bypass that was really a panic; Java guard passing ULA/CGNAT; FSP/DTD and TLS-name lore |
 | `SecretSweepTests` (4) | five divergent sweeps → one; the old private-key pattern matched only PKCS#8; run as written with `rg`, mirrored in Python `re`, fixtures assembled at run time (GH013) |
 | `RetiredClaimTests` (2) | 15 removed claims, each paired with the text it replaced so the guard is proven able to match |
-| `AntiExampleIdTests` (3) | two different AE-5s; index listing a different AE set |
+| `AntiExampleIdTests` | two different anti-examples with the same ID; index listing a different set of IDs |
 | `test_stack_none_*` (2) | IaC-only reviews could not produce a schema-valid summary |
 | `test_runner_names_each_skip_cause_once` | lxml / jinja2 gaps counted twice; a missing PyYAML aborted the whole run |
 
@@ -214,6 +214,15 @@ attaches it to every Go fixture (all are HTTP handlers).
 Still unbound, each named in the doc: bluemonday (`go-patterns.md`), the Jackson and BCrypt GOOD
 blocks and the first SSRF block (`lang-java.md` — jars / Java 11 / Spring 6.1 not on the harness
 classpath), `===` timing, bcrypt and `express.json()` (`lang-nodejs.md`).
+
+## Round 7 — statements that disagreed between files (2026-12-29)
+
+| Guard | Defect it pins |
+|---|---|
+| `AntiExampleIdTests.test_every_reference_is_about_the_anti_example_it_names` | the schema and golden `024` cited an ID that, after a renumbering, belonged to a different anti-example, so the reference still resolved |
+| `test_json_field_list_is_reachable_from_the_prompt` (keys now derived from the schema) | no document in the review prompt named `impact_basis`, `impact_condition` or `failing_domains` |
+| `test_the_impact_example_is_the_pair_the_schema_requires`, `test_the_per_stack_example_validates` | the inline examples of keys that only some reports need are validated inside the main example, with and without the required key |
+| `OutputSectionNameTests` | `go-secure-coding.md` and a good exemplar used a `Suppressed Items` section that the output contract does not have |
 
 ## Gap Analysis
 

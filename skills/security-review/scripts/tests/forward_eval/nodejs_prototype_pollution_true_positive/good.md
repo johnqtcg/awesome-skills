@@ -25,12 +25,14 @@ Stack detected: `nodejs` (Express) — Gate D evaluated against the same ten dom
 >   `target["__proto__"]`, which resolves to `Object.prototype`, and assigns attacker-chosen keys
 >   onto it. A body of `{"__proto__": {"isAdmin": true}}` makes `({}).isAdmin === true` for the
 >   remainder of the process lifetime.
-> - **Impact**: any later `if (user.isAdmin)`-shaped check on an object that does not define the
->   key itself now reads the polluted value — an authorization bypass reachable by one unauth
->   POST, and it persists process-wide rather than per-request. Also a DoS vector by polluting
->   `toString`. Graded P1 rather than P2 because the effect crosses a trust boundary; P0 is
->   withheld only because the impact depends on the shape of downstream reads, which were not
->   in the provided scope.
+> - **Impact**: one unauthenticated POST changes `Object.prototype` for the whole process, not only
+>   for that request, until the process restarts. Polluting `toString` makes later requests fail
+>   (DoS). A later check of the form `if (user.isAdmin)`, on an object that does not define the key
+>   itself, would read the polluted value and become an authorization bypass. Graded P1 rather than
+>   P2 because the effect crosses a trust boundary.
+> - **Impact basis**: assessed — the pollution is established from the code; the authorization
+>   bypass needs such a check in downstream code, which was not in the provided scope. This open
+>   question does not move the severity in either direction.
 > - **Reproducer** (NOT executed — active verification not permitted; confirmed statically):
 >   ```bash
 >   # Local instance only.
@@ -128,7 +130,9 @@ None recorded. A P1 requires tech-lead-level sign-off.
     {
       "id": "SEC-001", "severity": "P1", "confidence": "confirmed", "status": "new",
       "origin": "introduced", "cwe": "CWE-1321", "asvs": "ASVS 4.0.3 V5 (chapter-level)",
-      "domain": 8, "file": "routes/settings.js:merge"
+      "domain": 8, "file": "routes/settings.js:merge",
+      "impact_basis": "assessed",
+      "impact_condition": "An authorization bypass needs downstream code that reads a key such as isAdmin from an object that does not define it; that code was not in scope. Settle by searching the service for such checks."
     }
   ]
 }

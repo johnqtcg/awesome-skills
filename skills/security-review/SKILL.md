@@ -75,7 +75,8 @@ So uncertainty moves a different axis depending on *what* is uncertain:
 - Uncertain **aggravating** condition — a gadget on the classpath, a flag being on, a peer
   service's behaviour → severity does **not** move, in either direction. Absence of a known
   exploit today is not a control; nor is it evidence for a higher rating. What moves is the
-  **impact basis**: record the consequence as `assessed`, name the condition, list the check.
+  **impact basis**: record the consequence as `assessed`, name the condition, list the check
+  (JSON keys: § Output Contract).
 
 Do not reinterpret `confirmed` to keep a conclusion. If the path is proven and the worst-case
 impact is not, that is `confirmed` + `assessed` — not a downgraded confidence, and not a
@@ -447,8 +448,8 @@ Return outputs in this order. Fields are graded MUST / SHOULD / MAY per review d
 | 9 | **Uncovered Risk List** | MUST | MUST | MUST |
 
 Section-by-section field detail: `references/output-contract.md`. Load it when writing the
-report. Two rules are restated here because getting them wrong invalidates the report rather
-than merely trimming it:
+report. The rules below are stated here because getting them wrong invalidates the report
+rather than merely trimming it:
 
 - **§1 caps detail, never disclosure.** P0/P1 findings are never dropped or folded into another
   section; the P2/P3 soft cap limits how much is written about each, not whether it is reported.
@@ -456,6 +457,12 @@ than merely trimming it:
   `counts.p1 > 0` or `security_domains.fail > 0`. A §5 Risk Acceptance Register entry does not
   flip it back to `true`. Validate the block against `references/report-schema.json`; emit no
   key the schema does not define.
+- **§7 records the impact basis as two keys of the finding.** When the worst-case impact rests on
+  a condition you did not verify (§ Evidence Confidence), the `findings[]` entry must have
+  `impact_basis` set to `assessed`, and `impact_condition` naming that condition and the check that
+  would settle it; saying so only in prose is not enough. When this review established the worst
+  case, set `impact_basis` to `demonstrated` or leave both keys out. Example:
+  `"impact_basis": "assessed", "impact_condition": "Reading other schemas needs a broader DB role; not verified, check its grants"`
 
 ## Load References Selectively / Bundled Assets
 → See `references/reference-index.md` for the loading guide by depth and stack, and the full
