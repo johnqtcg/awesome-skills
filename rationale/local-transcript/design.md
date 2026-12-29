@@ -254,9 +254,14 @@ The measurement above used an earlier prompt that asked for as many corrections
 as possible; the current one has not been measured.
 
 When the pass is turned on, its output is still checked before it is used. The
-script first cuts off short opening lines that look like commentary, such as
-`以下是校对后的文本：`. Speakers also begin with `好的，…` or `这是…`, so a line
-stays if the source text opens in nearly the same way. The script then rejects
+script first cuts off a remark in front of the text, such as `以下是校对后的文本：`,
+whether it stands on its own line or on the same line as the text. Speakers also
+begin with `好的，…` or `以下是…`, and a lost sentence is worse than a remark that
+stays. So a remark is cut only if the first words behind it are the first words of
+the source, each at its place, and the source does not open with the remark or
+something close to it. Behind a separate line that only a model writes, such as the
+one above, a roughly equal opening is enough. Otherwise the remark stays, and the
+checks below decide. The script then rejects
 the answer if it is much shorter or longer than the source, still opens with
 commentary or does not open like the source, collapses the line structure, loops on one line, introduces a number
 the source does not contain, or echoes a label from the prompt. On both backends,

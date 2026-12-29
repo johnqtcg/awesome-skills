@@ -1542,6 +1542,28 @@ def test_a_mark_between_two_lines_stays_the_only_one(length, before, after):
     assert module.paragraphize(module.join_lines(lines, "zh"), "zh") == "".join(lines) + "。\n"
 
 
+@pytest.mark.parametrize("language", ["zh", "ja"])
+@pytest.mark.parametrize("ending,added", [
+    ("走吧。”", ""), ("走！”", ""), ("走？”", ""), ("走……”", ""), ("OK.”", ""), ("OK.", ""),
+    ("走。」", ""), ("走。』", ""), ("走。）", ""), ("走。’”", ""),
+    # A quote or bracket ends nothing on its own.
+    ("走”", "。"), ("走」", "。"), ("（笑）", "。"), ("走，”", "。"),
+])
+def test_the_last_sentence_gets_one_full_stop(language, ending, added):
+    module = load_module()
+    text = "他说了这句话" + ending
+    assert module.paragraphize(module.join_lines([text], language), language) == text + added + "\n"
+
+
+@pytest.mark.parametrize("language,line", [
+    ("zh", "他说：“这是一句说完了的话。”"), ("en", 'He said: "This sentence is complete."'),
+])
+def test_a_quoted_sentence_ends_where_the_quote_closes(language, line):
+    """Every line was glued to the next one until the length limit cut them somewhere."""
+    module = load_module()
+    assert module.join_lines([line] * 3, language) == [line] * 3
+
+
 # -- Whole runs around a fake ffmpeg and a fake ASR --------------------------
 
 def _wav_bytes(seconds):
@@ -1807,6 +1829,29 @@ def test_a_chunk_that_fails_is_tried_once_more(monkeypatch, backend, failure):
     ("Sure, let's start", "Sure, let's start.", "Sure, let's start."),
     ("好的，大家好", "好的，以下是校对后的文本：\n好的，大家好", "好的，大家好"),
     ("大家好", "以下是校对后的文本：\n大家好", "大家好"),
+    # On the same line as the text. The line was kept with the remark, or, when it was as
+    # short as here, thrown away with it.
+    ("大家好", "以下是：大家好", "大家好"),
+    ("大家好，欢迎收听今天的节目", "以下是：大家好，欢迎收听今天的节目", "大家好，欢迎收听今天的节目"),
+    ("大家好，欢迎收听今天的节木", "以下是：大家好，欢迎收听今天的节目", "大家好，欢迎收听今天的节目"),
+    ("大家好，欢迎收听", "好的，以下是校对后的文本：大家好，欢迎收听", "大家好，欢迎收听"),
+    ("大家好，欢迎收听", "好的，大家好，欢迎收听", "大家好，欢迎收听"),
+    ("Hello and welcome", "Corrected: Hello and welcome", "Hello and welcome"),
+    # The speaker said it, also where the recognition got a word of it wrong.
+    ("以下是大家的问题", "以下是：大家的问题", "以下是：大家的问题"),
+    ("一下是大家的问题", "以下是：大家的问题", "以下是：大家的问题"),
+    ("好的好的大家好", "好的，好的，大家好", "好的，好的，大家好"),
+    ("好滴好的好的好的好的", "好的：好的好的好的好的", "好的：好的好的好的好的"),
+    ("以下是以下是大家的问题", "以下是：以下是大家的问题", "以下是：以下是大家的问题"),
+    ("主持人大家好", "主持人：大家好", "主持人：大家好"),
+    # Repeated words hide that a spoken word is gone.
+    ("老是\n对对对对对对对对对", "老师：对对对对对对对对对", "老师：对对对对对对对对对"),
+    ("掌生\n哈哈哈哈哈哈哈哈", "掌声\n哈哈哈哈哈哈哈哈", "掌声\n哈哈哈哈哈哈哈哈"),
+    # Marks around the remark go with it.
+    ("大家好，欢迎收听", "**校对后的文本：**\n\n大家好，欢迎收听", "大家好，欢迎收听"),
+    # A word that the proofread put in shifts the rest. Behind a line that only a model
+    # writes, that is no reason to give up the whole proofread.
+    ("大家欢迎收听今天的节目", "以下是校对后的文本：\n大家好，欢迎收听今天的节目", "大家好，欢迎收听今天的节目"),
 ])
 def test_an_opening_is_kept_and_commentary_before_it_is_not(
     monkeypatch, backend, opening, answered, expected
@@ -1843,15 +1888,25 @@ def test_commentary_on_the_same_line_as_the_text_is_rejected(opening, commentary
     "",                                                        # the first line is missing
 ])
 def test_the_first_line_of_the_transcript_is_never_lost(monkeypatch, backend, answer):
-    """The line with the remark was cut off, and the check then saw nothing wrong.
-
-    A short remark such as 以下是： may stay in front of the line; that loses no text.
-    """
+    """The line with the remark was cut off, and the check then saw nothing wrong."""
     module = load_module()
     source = f"大家好，欢迎收听今天的节目\n{_REST}"
     result = _proofread_one_chunk(
         module, monkeypatch, backend, source, lambda: answer + _REST)
     assert "大家好，欢迎收听今天的节目\n" in result
+
+
+@pytest.mark.parametrize("opening,answered", [
+    ("好滴\n今天我们来聊一本书", "好的，\n今天我们来聊一本书"),
+    ("一下是\n三个要点我们一个一个说", "以下是：\n三个要点我们一个一个说"),
+    ("alright\nlets talk about go today my friends", "All right.\nLet's talk about Go today, my friends"),
+])
+def test_a_misheard_opening_is_not_taken_for_a_remark(monkeypatch, opening, answered):
+    """The proofread turned the misheard words into a phrase that models open with too."""
+    module = load_module()
+    result = _proofread_one_chunk(
+        module, monkeypatch, "local", f"{opening}\n{_REST}", lambda: f"{answered}\n{_REST}")
+    assert result.startswith((opening, answered))
 
 
 # -- The proofreading prompt and flag ----------------------------------------

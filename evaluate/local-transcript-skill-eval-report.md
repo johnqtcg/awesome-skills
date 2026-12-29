@@ -233,11 +233,13 @@ The replacement table and LLM proofreading complement each other. The replacemen
 
 | Metric | local-transcript | go-makefile-writer | git-commit |
 |--------|-----------------:|-------------------:|-----------:|
-| SKILL.md tokens | ~2,135 | ~1,960 | ~1,120 |
-| Typical total loaded tokens | ~2,135 | ~4,100-4,600 | ~1,120 |
+| SKILL.md tokens | ~2,135 | ~1,960 | ~1,150 |
+| Typical total loaded tokens | ~2,135 | ~4,100-4,600 | ~1,150 |
 | Pass-rate improvement | **+94.1%** | +31.0% | +22.7% |
 | Tokens per 1% improvement (SKILL.md) | **~23 tok** | ~63 tok | ~51 tok |
 | Tokens per 1% improvement (full) | **~23 tok** | ~149 tok | ~51 tok |
+
+> Correction (2026-12-29): the `git-commit` column gave ~1,120 tokens, which does not fit ~51 tokens per 1%. The pass-rate gain and the ~51 come from the `git-commit` report of 2026-03-11, which gives ~1,150 tokens (1,150 / 22.7 ≈ 51).
 
 `local-transcript` is significantly more token-efficient than the comparison skills. The reasons are straightforward:
 (1) it externalizes ~1,120 lines of execution logic into a script, so `SKILL.md` mainly serves as an orchestration layer;

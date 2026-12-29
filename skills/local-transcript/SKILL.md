@@ -121,6 +121,7 @@ and covered by regression tests. Do not cite it as evidence against the model.
   - Splits text into ~2500-char chunks with 400-char context overlap from the previous chunk
   - Short tail chunks (<500 chars) are automatically merged into the previous chunk to avoid validation failures
   - Video/audio title is passed to the LLM as domain context for better proper-noun correction
+  - A remark that the model puts before the text (`以下是：…`) is removed only if the source opens with the text behind it and not with the remark; otherwise it stays, because the speaker may have said it
   - Output validation: rejects a response that is too short/long, opens with meta-commentary, collapses the line structure, loops on one line, invents a number, or **echoes one of the prompt's own field labels** (`待校对文本`, …) anywhere in the body — the label check ignores labels the source text already contained
   - Retry: on both backends, a chunk that fails or is rejected is tried once more before falling back to the original text
   - Chunks that kept their original text are counted in the run log; pass that count on to the user

@@ -892,19 +892,43 @@ def _opens_like(source: str, line: str) -> bool:
     return SequenceMatcher(None, words, start, autojunk=False).ratio() > 0.6
 
 
-def _strip_llm_meta(text: str, source: str) -> str:
-    """Strip meta-commentary lines that the LLM may prepend.
+# Where a remark in front of the text can end.
+_REMARK_END_RE = re.compile(r"\A(?:好的|sure|certainly)[，,]|[：:\n]", re.IGNORECASE)
 
-    Speakers open with "好的" and "这是" too, so a line that `source` begins with stays.
+
+def _strip_llm_meta(text: str, source: str) -> str:
+    """Cut off a remark that the LLM put before the text, on its own line or on the same one.
+
+    Losing a spoken word is worse than keeping a remark, and speakers say "好的" and
+    "以下是" too. So a remark is cut only when both of these hold:
+    - `source` does not open with the remark: neither exactly, as in "好的，好的，好的", nor
+      nearly, as when the proofread turned "alright" into "All right."
+    - The text behind it has the first words of `source`, each at its place, and more of them
+      than the answer has with the remark. A corrected word keeps its place; if a spoken word
+      had been cut, the others would be shifted. Repeated words hide a shift, which is why
+      the two counts are compared. Behind a line that only a model writes ("以下是校对后的
+      文本："), an opening that is roughly the same is enough.
     """
-    lines = text.strip().split("\n")
-    meta_prefixes = ("以下是", "校对后", "修正后", "纠正后", "这是", "好的", "以下为", "校对结果")
-    while (
-        lines and any(lines[0].strip().startswith(p) for p in meta_prefixes)
-        and len(lines[0].strip()) < 40 and not _opens_like(source, lines[0])
-    ):
-        lines.pop(0)
-    return "\n".join(lines).strip()
+    text = text.strip()
+    opening = _WORD_RE.findall(source.lower())[:20]
+    spoken = "".join(opening)
+
+    def in_place(words: list[str]) -> int:
+        return sum(word == said for word, said in zip(words[:8], opening))
+
+    for end in _REMARK_END_RE.finditer(text[:80]):
+        remark, rest = text[:end.end()].lower(), text[end.end():].lstrip("* \n")
+        said = "".join(_WORD_RE.findall(remark))
+        if said in spoken or SequenceMatcher(None, said, spoken[:len(said)], autojunk=False).ratio() > 0.6:
+            continue
+        words = _WORD_RE.findall(rest.lower())[:8]
+        if (
+            end.group() == "\n" and remark.lstrip("*# ").startswith(_LLM_META_LINES) and _opens_like(source, rest)
+            or in_place(words) >= 0.75 * max(len(words), len(opening[:8]))
+            and in_place(words) > in_place(_WORD_RE.findall(text.lower()))
+        ):
+            return rest.strip()
+    return text
 
 
 def _clean_llm_punctuation(text: str) -> str:
@@ -920,11 +944,11 @@ def _clean_llm_punctuation(text: str) -> str:
 
 # Openers an instruction-tuned model emits when it answers *about* the task
 # instead of performing it. Their presence means the chunk was not proofread.
-_LLM_META_PREFIXES = (
+_LLM_META_LINES = (
     "以下是校对", "以下是修正", "以下为校对", "校对后的", "修正后的",
     "here is the corrected", "here's the corrected", "corrected text:",
-    "sure,", "certainly,", "好的，",
 )
+_LLM_META_PREFIXES = _LLM_META_LINES + ("sure,", "certainly,", "好的，")
 
 _NUMBER_RE = re.compile(r"\d+(?:[.,]\d+)*")
 
@@ -967,7 +991,7 @@ def _validate_llm_output(original: str, corrected: str) -> tuple[bool, str]:
         if first_line.lower().startswith(prefix) and not _opens_like(original, first_line):
             return False, f"model answered about the task instead of doing it: {prefix!r}"
 
-    # A remark on the same line as the text is cut off with the first line of the transcript.
+    # The model left out the first line, or put a longer remark in front that was not cut off.
     if not _opens_like(original, corrected):
         return False, "the answer does not open like the source text"
 
@@ -1259,18 +1283,22 @@ def normalize_zh_punctuation(text: str) -> str:
     return text
 
 
+# A closing quote or bracket may stand after a mark: 他说：“走吧。”
+CLOSING_MARKS = "”’」』）》)\"'"
+
+
 def sentence_end_re(language: str) -> re.Pattern[str]:
-    if language in UNSPACED_LANGUAGES:
-        return re.compile(r"[。！？!?…]$")
-    # Includes the Arabic/Urdu and Hindi marks.
-    return re.compile(r"[.!?…؟۔।]$")
+    # "." ends a Chinese or Japanese line after a Latin word or a number. The rest of the
+    # second set are the Arabic/Urdu and Hindi marks.
+    marks = "。！？.!?…" if language in UNSPACED_LANGUAGES else ".!?…؟۔।"
+    return re.compile(rf"[{marks}][{CLOSING_MARKS}]*$")
 
 
 # Halfwidth marks count as punctuation too: without them a line ending in "," was
 # treated as unpunctuated and got a second, full-width comma appended — the ",，"
-# artifact. A closing quote or bracket may stand after the mark.
+# artifact.
 SEPARATING_MARKS = "，。！？；：、…—,.!?;:"
-ENDS_WITH_MARK_RE = re.compile(rf"[{SEPARATING_MARKS}][”’」』）》)\"']*$")
+ENDS_WITH_MARK_RE = re.compile(rf"[{SEPARATING_MARKS}][{CLOSING_MARKS}]*$")
 
 
 def join_pieces(pieces: list[str], language: str) -> str:
