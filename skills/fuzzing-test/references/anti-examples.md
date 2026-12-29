@@ -45,9 +45,9 @@ f.Fuzz(func(t *testing.T, data []byte) {
 
 **A no-panic / robustness harness is NOT this mistake.** If the declared oracle is "no
 panic, hang, or OOM for any input", the runtime is the assertion and no `t.Fatal` is
-required — state it in a one-line comment so the omission reads as deliberate. `No t.Fatal
-is required` is the same wording SKILL.md `C2` and `applicability-checklist.md` use, on
-purpose: this rule must read identically wherever an agent loads it.
+required — state it in a one-line comment so the omission reads as deliberate.
+`applicability-checklist.md` uses the same words, and SKILL.md `C2` states the same rule as
+"needs no assertion".
 
 ```go
 // OK: declared oracle is no-panic robustness; the fuzzer fails the target on any panic.

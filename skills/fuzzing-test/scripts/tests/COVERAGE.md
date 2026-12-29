@@ -92,8 +92,11 @@ The tables below explain tests; they do not list all of them. Every test they na
 | ExecutableCommandTests | test_every_documented_fuzz_step_checks_that_it_fuzzed | Every fuzz command in the CI and Make recipes keeps its output and checks it |
 | MutationSweepIntegrityTests | test_every_mutation_still_applies_exactly_as_declared | Each sweep mutation still matches its file the declared number of times |
 | MutationSweepIntegrityTests | test_every_expected_killer_is_a_real_test | Each mutation names a test that exists |
+| RegressionRunnerTests | test_missing_pyyaml_skips_the_validator_and_runs_the_tests | `run_regression.sh` without PyYAML skips the external validator, says so, and runs the tests |
+| RegressionRunnerTests | test_a_failing_validator_still_stops_the_run | A validator that rejects the skill or crashes still fails the run |
+| RegressionRunnerTests | test_an_accepting_validator_is_run_and_not_reported_as_skipped | With PyYAML the validator runs and nothing is reported as skipped |
 
-**Contract test count: 104**
+**Contract test count: 107**
 
 ## Golden Fixture Tests (test_golden_scenarios.py)
 
@@ -361,7 +364,7 @@ hand and its test failed as expected.
 | Behavioral: harness compiles | 5 | 5 | 100% |
 | Behavioral: harness kills a real defect | 5 | 5 | 100% |
 
-**Total tests: 188** (104 contract + 42 golden + 16 template + 26 behavioral)
+**Total tests: 191** (107 contract + 42 golden + 16 template + 26 behavioral)
 
 Runtime is ~40s; the `go` build cache is shared across the session, since a per-module
 `GOCACHE` forced a cold stdlib recompile per invocation and doubled the wall clock.

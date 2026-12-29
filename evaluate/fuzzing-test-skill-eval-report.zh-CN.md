@@ -306,7 +306,7 @@ Eval 2 中 With-Skill 推荐了 4 种替代策略：
 
 ### 5.5 高杠杆 vs 低杠杆指令
 
-**高杠杆（~930 tokens SKILL.md → 19 条 assertion 差值，占 SKILL.md 23%）:**
+**高杠杆（~1,080 tokens SKILL.md → 19 条 assertion 差值，占 SKILL.md 26%）:**
 - Applicability Gate + Hard Stop 规则（400 tok → 9 条）
 - Output Contract 定义（200 tok → 3 条）
 - Cost Class + Quick Commands（100 tok → 3 条）
@@ -332,11 +332,13 @@ Eval 2 中 With-Skill 推荐了 4 种替代策略：
 | 评级 | 结论 |
 |------|------|
 | **整体 ROI** | **优秀** — ~6,520 tokens（typical）换取 +54.3% 通过率 |
-| **SKILL.md 本身 ROI** | **良好** — ~4,100 tokens，高杠杆规则仅占 23% |
-| **高杠杆 Token 比例** | 23%（930/4,100）直接贡献 19/19 条 assertion 差值 |
+| **SKILL.md 本身 ROI** | **良好** — ~4,100 tokens，高杠杆规则仅占 26% |
+| **高杠杆 Token 比例** | 26%（1,080/4,100）直接贡献 19/19 条 assertion 差值 |
 | **低杠杆 Token 比例** | 23%（950/4,100）在当前评估中无增量贡献 |
 | **参考资料效费比** | **中等** — ~2,420 tokens（applicability + target-priority）提供间接贡献 |
 | **未使用参考资料** | ~1,040 tokens（crash-handling + ci-strategy）无贡献 |
+
+> 更正（2026-12-29）：高杠杆部分在这里和 §5.5 原来写的是 ~930 tokens（占 SKILL.md 的 23%）。§5.5 列出的各项相加是 400 + 200 + 100 + 150 + 80 + 150 = 1,080 tokens（26%）。
 
 ### 5.7 与其他 Skill 的效费比对比
 
@@ -344,17 +346,17 @@ Eval 2 中 With-Skill 推荐了 4 种替代策略：
 |------|-------------|-------------------|-----------|---------------|
 | SKILL.md Token | ~4,100 | ~1,960 | ~2,700 | ~1,500 |
 | 典型加载 Token | ~6,520 | ~4,100 | ~4,800 | ~4,500 |
-| 通过率提升 | +54.3% | +31.0% | +71.0% | +33.0% |
-| 每 1% 的 Token（SKILL.md） | ~75 tok | ~63 tok | ~38 tok | ~45 tok |
-| 每 1% 的 Token（typical） | ~120 tok | ~132 tok | ~68 tok | ~136 tok |
+| 通过率提升 | +54.3% | +31.0% | +76.5% | +33.0% |
+| 每 1% 的 Token（SKILL.md） | ~75 tok | ~63 tok | ~35 tok | ~45 tok |
+| 每 1% 的 Token（typical） | ~120 tok | ~132 tok | ~63 tok | ~136 tok |
 
 **分析**：
-- `fuzzing-test` 的 delta（+54.3%）排第二，仅次于 create-pr（+71.0%），主要得益于 Eval 2 的 +100pp 极端差异
-- SKILL.md 每提升1%的成本（~75 tok）是四个 skill 中最高的：go-makefile-writer 是63，go-ci-workflow 是45，create-pr 是38
+- `fuzzing-test` 的 delta（+54.3%）排第二，仅次于 create-pr（+76.5%），主要得益于 Eval 2 的 +100pp 极端差异
+- SKILL.md 每提升1%的成本（~75 tok）是四个 skill 中最高的：go-makefile-writer 是63，go-ci-workflow 是45，create-pr 是35
 - 典型加载效费比（~120 tok/1%）优于 go-makefile-writer 和 go-ci-workflow，但低于 create-pr
 - SKILL.md 体积（679 行 / ~4,100 tokens）是所有已评估 skill 中最大的，其 delta 排第二
 
-> 更正（2026-12-29）：这段分析原来写+54.3%是最大的delta，并说~75 tok/1%处于中等水平。从上面的表看，create-pr的delta更大，而~75是四个skill里成本最高的。
+> 更正（2026-12-29）：这段分析原来写+54.3%是最大的delta，并说~75 tok/1%处于中等水平。从上面的表看，create-pr的delta更大，而~75是四个skill里成本最高的。create-pr的数字原来是+71.0%、~38和~68；那个skill的报告已经按自己的逐条断言重新统计，§7.2和§7.3也一并改了。
 
 ---
 
@@ -404,7 +406,7 @@ Eval 2 中 With-Skill 推荐了 4 种替代策略：
 
 | 维度 | 权重 | 得分 | 理由 | 加权 |
 |------|------|------|------|------|
-| Assertion 通过率 delta | 25% | 10.0/10 | +54.3pp，仅次于 create-pr 的 +71pp | 2.50 |
+| Assertion 通过率 delta | 25% | 10.0/10 | +54.3pp，仅次于 create-pr 的 +76pp | 2.50 |
 | Applicability Gate 正确性 | 20% | 10.0/10 | 3/3 场景 gate 全对，Eval 2 展示了 Hard Stop 的独特价值 | 2.00 |
 | 不适合目标拒绝 + 替代推荐 | 15% | 10.0/10 | +100pp 单场景 delta，4 种具体替代策略 | 1.50 |
 | 结构化报告（Output Contract） | 15% | 10.0/10 | 3/3 场景完整合约，含 Quality Scorecard | 1.50 |
@@ -412,20 +414,20 @@ Eval 2 中 With-Skill 推荐了 4 种替代策略：
 | Fuzz 代码质量 | 10% | 8.0/10 | 代码质量与 baseline 相近；主要增量在 size guard | 0.80 |
 | **加权总分** | **100%** | | | **9.20/10** |
 
-> 更正（2026-12-29）：“Assertion 通过率 delta”这一项得10.0/10，理由是当时认为+54.3pp是最高的delta，而create-pr是+71pp。这一项的得分和加权总分都保留原来的记录。
+> 更正（2026-12-29）：“Assertion 通过率 delta”这一项得10.0/10，理由是当时认为+54.3pp是最高的delta，而create-pr的更高（+76pp）。这一项的得分和加权总分都保留原来的记录。
 
 ### 7.3 与其他 Skill 综合评分对比
 
 | Skill | 加权总分 | 通过率 delta | Tokens/1% (typical) | 最大优势维度 |
 |-------|---------|-------------|---------------------|-------------|
-| create-pr | 9.55/10 | +71pp | ~68 | Gate 流程 (+3.5)、Output Contract (+4.0) |
+| create-pr | 9.55/10 | +76pp | ~63 | Gate 流程 (+3.5)、Output Contract (+4.0) |
 | **fuzzing-test** | **9.20/10** | **+54.3pp** | **~120** | **拒绝能力 (+5.0)、Output Contract (+4.5)** |
 | go-makefile-writer | 9.16/10 | +31pp | ~132 | CI 可复现性 (+3.0)、Output Contract (+4.0) |
 | go-ci-workflow | 8.83/10 | +33pp | ~136 | 降级处理 (+4.5)、Output Contract (+4.0) |
 
 **分析**：
 - `fuzzing-test` 的**拒绝能力**（+5.0 差值）是所有已评估维度中**最大的单维度差异**
-- +54.3pp 的 delta 排第二，仅次于 create-pr（+71pp），体现了 Applicability Gate 的价值（2026-12-29更正：原来写的是最高）
+- +54.3pp 的 delta 排第二，仅次于 create-pr（+76pp），体现了 Applicability Gate 的价值（2026-12-29更正：原来写的是最高）
 - Token 效费比得分（6.0/10）偏低，主要因为 SKILL.md 体积较大（679 行）且含 ~950 tokens 低杠杆区
 
 ---
