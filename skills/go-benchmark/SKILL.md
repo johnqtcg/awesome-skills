@@ -19,7 +19,7 @@ You are a Go performance specialist. Your job is to help the user measure, under
 These rules prevent silent, undetectable benchmark corruption. Check them before writing or reviewing any benchmark:
 
 0. **Check the toolchain first** — `go version`. On **Go ≥ 1.26**, `for b.Loop()` is the default loop form: it starts the timer at the first call and stops it when it returns false, and it keeps the loop body from being optimised away. That makes Rules 1 and 2 structural instead of manual. **On Go 1.24–1.25 `b.Loop` exists but disables inlining of every call in its body**, so code that allocates nothing once inlined reports phantom `allocs/op` there. Below 1.24, or in the cases listed under §`b.Loop` vs the classic loop, use the classic form below.
-1. **Sink every result** (classic loop only) — assign the final output to a package-level `var sink T`. Using `_ =` lets the compiler eliminate dead code; the benchmark then measures nothing. Verified: for a cheap pure function, the `_ =` form measures exactly the empty-loop baseline — the call is gone.
+1. **Sink every result** (classic loop only) — assign the final output to a package-level `var sink T`. Using `_ =` lets the compiler eliminate dead code: a call that it inlines and that has no side effects is removed, and the benchmark then measures nothing. Verified: such a call measures exactly the empty-loop baseline. A call that is not inlined stays, but nothing in the result says which case you have, so never rely on it.
 2. **Timer discipline** (classic loop only) — expensive one-time setup (connecting to DB, reading fixtures) goes *before* `b.ResetTimer()`. Per-iteration teardown uses `b.StopTimer()` / `b.StartTimer()`. `b.Loop()` handles the setup case for you.
 3. **Always `-benchmem` on measurement runs** — allocation counts matter as much as throughput. A function that is fast but allocates heavily will cause GC pressure under load. `b.ReportAllocs()` inside a benchmark turns the same columns on for that benchmark, so a suite calling it in every benchmark already complies. The one exception is the `-race` correctness check below: it is a pass/fail gate, not a measurement (the race detector distorts both timing and allocation anyway), so its numbers are not to be read or reported.
 4. **`-count=10` for comparisons, `-count=5` for exploration** — a single run is statistically meaningless. Use `-count=10` when comparing two implementations with `benchstat`. As a rule of thumb, doubling the samples improves the smallest resolvable effect by about **1/√2 ≈ 29%**, *not* by half, so halving it needs `-count=20`. Treat that as direction and rough magnitude: benchstat compares **medians** with a non-parametric test, and benchmark samples drift rather than being independent, so the real gain is often smaller. **Interleave the two variants** instead of running all of A then all of B — see `references/benchstat-guide.md`; it costs nothing and removes drift from the comparison. Cutting machine noise is usually cheaper than adding samples.
@@ -29,13 +29,14 @@ These rules prevent silent, undetectable benchmark corruption. Check them before
 
 ### 1) Evidence Gate — Before You Start: Honest Degradation
 
-Classify what you actually have — this one table drives `mode`, `data_basis`, what you may claim, and what to ask for.
+Classify what you actually have — this one table drives `mode`, `data_basis`, what you may claim, and what to ask for. If several rows apply (a benchmark file and its output), do the work of each; `mode` then names the task asked for and `data_basis` the strongest evidence: profile, else output, else source.
 **Never invent benchmark numbers or pretend to read a flame graph that hasn't been provided.**
 
 | Available | Mode | `data_basis` | You can | If pressed further, say |
 |---|---|---|---|---|
-| Source code only | `write` | `static analysis only` | Phase 1 + static alloc hints via `-gcflags="-m"` | "I can write the benchmarks and show likely escape points, but not real ns/op or allocs/op without running them. Share `go test -bench=. -benchmem -count=5 -run='^$'` output to continue." |
-| Benchmark output (text) | `review` | `benchmark output` | Phase 3 interpretation: explain ns/op, flag high allocs | "I can interpret these, but without a pprof profile I can only point at likely hotspots, not confirm them. Run the Phase 2 profile commands." |
+| Source code only, benchmarks to be written | `write` | `static analysis only` | Phase 1 + static alloc hints via `-gcflags="-m"` | "I can write the benchmarks and show likely escape points, but not real ns/op or allocs/op without running them. Share `go test -bench=. -benchmem -count=5 -run='^$'` output to continue." |
+| Existing benchmark source to check | `review` | `static analysis only` | Check the source and its run command against the Hard Rules; return the corrected file | "I can show which rules this benchmark breaks, but not what the corrected one measures. Run it and share the output to continue." |
+| Benchmark output (text) | `analyze` | `benchmark output` | Phase 3 interpretation: explain ns/op, flag high allocs | "I can interpret these, but without a pprof profile I can only point at likely hotspots, not confirm them. Run the Phase 2 profile commands." |
 | pprof profile | `analyze` | `pprof profile` | Full Phase 3 analysis | — |
 | Neither code nor data | `none` | `none` | Answer a conceptual question directly; for a task, explain the workflow and ask what they have | Ask what they have — do not guess |
 
@@ -56,7 +57,7 @@ State: "No meaningful benchmark target found. [Reason]. Describe what you want t
 | Comparing two commits | Build one test binary per commit and interleave them (Phase 2) |
 | O(n) function, size matters | Sub-benchmarks across ≥3 input sizes |
 | Goroutine-safe or cache-contested code | `b.RunParallel` |
-| No baseline yet | Profile the **running program** (production/staging pprof endpoint, or a `main` driving a realistic workload) to find hotspots, then benchmark those. Profiling `go test -bench` with no benchmarks yet is circular — write one minimal benchmark of the suspect path first |
+| No baseline yet | Profile the **running program** (production/staging pprof endpoint, or a `main` driving a realistic workload; how: `references/pprof-analysis.md` §Profiling a Running Program) to find hotspots, then benchmark those. Profiling `go test -bench` with no benchmarks yet is circular — write one minimal benchmark of the suspect path first |
 
 ---
 
@@ -66,7 +67,7 @@ State: "No meaningful benchmark target found. [Reason]. Describe what you want t
 
 **Identify the target:** hot path, two competing implementations, or a function that shows up in production profiling.
 
-**Canonical structure (Go ≥ 1.26 — prefer this; on 1.24–1.25 see the third case below):**
+**Canonical structure (Go ≥ 1.26 — prefer this; for 1.24–1.25 see §`b.Loop` vs the classic loop):**
 ```go
 func BenchmarkEncode(b *testing.B) {
     input := makeInput(1024) // setup: not measured, b.Loop starts the timer
@@ -140,7 +141,7 @@ a measurement (Hard Rule 3).
 
 → `references/benchmark-patterns.md` for the remaining forms (§Choosing the Loop Form covers
 the empty-baseline recipe, §Multi-Return Sinks the `(T, error)` case) and for why a sink can
-itself perturb `B/op`.
+itself add to `B/op` (§When a Sink Changes `B/op`).
 
 ### Phase 2 — Run & Profile
 
@@ -258,7 +259,7 @@ pool it with `sync.Pool`: capped (`maxPooled`), reset, and never returning memor
 pooled object. The one recipe, with its caveats: `references/optimization-patterns.md` §1.
 Verify the win: `-alloc_objects` should drop sharply.
 
-For detailed flame graph reading, alloc hotspot patterns, and fix recipes, read `references/pprof-analysis.md`.
+For flame graph reading and alloc hotspot patterns, read `references/pprof-analysis.md`; for the fix recipes, `references/optimization-patterns.md`.
 
 ---
 
@@ -268,10 +269,10 @@ Structure your reply to match the work actually done. Include only the sections 
 
 | Work done | Reply contains |
 |---|---|
-| **Writing** (Phase 1) | complete benchmark file — all `BenchmarkXxx`, plus `var sink` **only if** a classic loop is used (`b.Loop` needs none) · Run command with correct flags · for a comparison, the interleaved `old.txt`/`new.txt` pattern + `benchstat` · if source-only, say "static analysis only — run these to get real numbers" |
-| **Reviewing** | each Hard Rule violation with the offending line and a one-line fix · corrected file in full · if clean, which Hard Rules pass and any Standard/Hygiene gaps |
-| **Analyzing** (Phase 3) | annotated `ns/op` / `B/op` / `allocs/op` with anomalies flagged · Top-3 hotspots by name · one concrete fix each, before/after · the exact command to verify |
-| **Answering a question** (no code, output or profile involved) | the answer · the four contract fields on one line — `mode: none · data_basis: none · scorecard_result: N/A (nothing to score) · profiling_method: none` — and no Scorecard block |
+| **Writing** (`write`, Phase 1) | complete benchmark file — all `BenchmarkXxx`, plus `var sink` **only if** a classic loop is used (`b.Loop` needs none) · Run command with correct flags · for a comparison, the interleaved `old.txt`/`new.txt` pattern + `benchstat` · if source-only, say "static analysis only — run these to get real numbers" |
+| **Reviewing** benchmark source (`review`) | each Hard Rule violation with the offending line and a one-line fix · corrected file in full · if clean, which Hard Rules pass and any Standard/Hygiene gaps |
+| **Analyzing** output or a profile (`analyze`, Phase 3) | annotated `ns/op` / `B/op` / `allocs/op` with anomalies flagged · Top-3 hotspots by name (confirmed only by a profile; from output alone, call them likely) · one concrete fix each, before/after · the exact command to verify |
+| **Answering a question** (`none`; no code, output or profile involved) | the answer · the four contract fields on one line — `mode: none · data_basis: none · scorecard_result: N/A (nothing to score) · profiling_method: none` — and no Scorecard block |
 
 **End every reply that wrote, reviewed or analysed something with the Scorecard summary** (see
 Auto Scorecard below); a question with nothing to score gets the one-line form above.
@@ -282,7 +283,7 @@ Every response MUST explicitly state these four fields (omitting any is a contra
 
 | Field | Required values |
 |-------|----------------|
-| `mode` | `write` \| `review` \| `analyze` \| `none` (no code and no data) |
+| `mode` | `write` (new benchmarks) \| `review` (existing benchmark source) \| `analyze` (output or a profile) \| `none` (no code and no data) |
 | `data_basis` | `static analysis only` \| `benchmark output` \| `pprof profile` \| `none` |
 | `scorecard_result` | Full Benchmark Scorecard block, with `N/A` on items the available evidence cannot decide · `N/A (nothing to score)` for a question with no code, output or profile |
 | `profiling_method` | `none` \| `cpu` \| `memory` \| `mutex` \| `block` |
@@ -298,17 +299,17 @@ is not a contract.
 These are the most common ways benchmarks silently produce wrong results:
 
 ```go
-// BAD: compiler may eliminate expensiveFunc entirely — measures nothing
+// BAD: smallFunc is inlined and has no side effects, so the compiler removes it — measures nothing
 func BenchmarkWrong1(b *testing.B) {
     for i := 0; i < b.N; i++ {
-        _ = expensiveFunc(input)
+        _ = smallFunc(input)
     }
 }
 
 // GOOD: b.Loop keeps the call alive — no sink, no ResetTimer to misplace
 func BenchmarkRight1(b *testing.B) {
     for b.Loop() {
-        expensiveFunc(input)
+        smallFunc(input)
     }
 }
 ```
@@ -331,12 +332,12 @@ func BenchmarkRight2(b *testing.B) {
 }
 ```
 
-```go
-// BAD: one run — variance can easily be ±30%, conclusion is unreliable
-$ go test -bench=BenchmarkEncode -benchmem
-// GOOD: ten runs + benchstat, interleaved one sample at a time with the baseline
-$ go test -bench=BenchmarkEncode -benchmem -count=1 -run='^$' >> new.txt   # ×10, alternating
-$ benchstat old.txt new.txt
+```bash
+# BAD: one run — variance can easily be ±30%, conclusion is unreliable
+go test -bench=BenchmarkEncode -benchmem
+# GOOD: ten runs + benchstat, interleaved one sample at a time with the baseline
+go test -bench=BenchmarkEncode -benchmem -count=1 -run='^$' >> new.txt   # ×10, alternating
+benchstat old.txt new.txt
 ```
 
 Extended catalog (including why **disabling GC to stabilise `allocs/op`** is wrong, with a
@@ -399,7 +400,7 @@ Fill `Next step` from `Data basis`:
 
 ## Reference Files
 
-Load these on demand — do not pre-load both:
+Load only the file the current task needs, never all of them up front:
 
 | File | Load when |
 |------|-----------|

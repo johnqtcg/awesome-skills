@@ -1,6 +1,6 @@
 {
   "id": "BENCH-001",
-  "title": "Missing sink — _ = discards result, compiler may eliminate the entire call",
+  "title": "Missing sink — _ = discards the result, so the compiler removes the call if it inlines it",
   "type": "defect",
   "severity": "critical",
   "benchmark_snippet": "func BenchmarkEncode(b *testing.B) {\n    input := makeInput(1024)\n    b.ResetTimer()\n    for i := 0; i < b.N; i++ {\n        _ = encode(input)\n    }\n}",

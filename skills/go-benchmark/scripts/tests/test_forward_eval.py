@@ -1,9 +1,9 @@
 """Forward evaluation: hand a task to a model, grade the answer.
 
-Every other layer checks the skill's text. None of them shows that a model answering *with* the
-skill does better than one answering without it. The scenarios in forward_eval/ are each built on
-a fact this skill had wrong until 2026-12-07 and that a model's prior may still get wrong, so they
-can tell the two arms apart:
+The other layers check the skill itself: its text, its examples and its commands. None of them
+shows that a model answering *with* the skill does better than one answering without it. The
+scenarios in forward_eval/ are each built on a fact this skill had wrong until 2026-12-07 and that
+a model's prior may still get wrong, so they can tell the two arms apart:
 
   FE-01  profile flags take one package          FE-04  -blockprofilerate is nanoseconds
   FE-02  b.Loop on Go 1.25 hides inlining        FE-05  pprof's flame graph is root-at-top

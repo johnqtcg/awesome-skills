@@ -2,11 +2,15 @@
 
 Extended catalog of benchmark mistakes. The three core patterns are in SKILL.md; these cover edge cases.
 
-> **On Go ≥ 1.24, AP-1 and AP-2 both disappear if you use `for b.Loop()`** — it starts the
-> timer itself and keeps the body alive, so there is no ResetTimer to misplace and no sink to
-> forget. The classic-loop fixes below still apply on older toolchains and to sub-nanosecond
-> benchmarks (see `benchmark-patterns.md` §Choosing the Loop Form). On 1.24–1.25 read that
-> section's third case before trusting `allocs/op` from a `b.Loop` benchmark.
+> **On Go ≥ 1.24, `for b.Loop()` takes care of two mistakes: the forgotten sink (SKILL.md, Hard
+> Rule 1) and AP-2 (b.ResetTimer inside the loop)** — it starts the timer itself and keeps the
+> body alive, so you need neither a sink nor a `b.ResetTimer()`. When you convert a loop, delete
+> the `b.ResetTimer()` in its body: left there, it sets the elapsed time back on every iteration,
+> and a run with a time-based `-benchtime` goes on far beyond it. `b.Loop` does not help with
+> AP-1 (silently ignoring an error return). The classic-loop fixes below still apply on older
+> toolchains and to sub-nanosecond benchmarks (see `benchmark-patterns.md` §Choosing the Loop
+> Form). On 1.24–1.25 read that section's third case before trusting `allocs/op` from a `b.Loop`
+> benchmark.
 
 ## AP-1: Silently ignoring an error return
 
@@ -47,7 +51,7 @@ func BenchmarkWrong(b *testing.B) {
     }
 }
 
-// GOOD (Go >= 1.24): b.Loop handles the timer; the mistake becomes unexpressible
+// GOOD (Go >= 1.24): b.Loop handles the timer, no ResetTimer call needed
 func BenchmarkRight(b *testing.B) {
     setup()
     for b.Loop() {
@@ -79,8 +83,9 @@ operation in hot loop". Measured on go1.26.1 darwin/arm64 (Apple M4), 5 runs eac
 <!-- measured: go1.26.1 darwin/arm64, Apple M4, 2026-09-18 -->
 
 The two ranges overlap almost completely; the difference is below the run-to-run noise this
-document tells you to distrust in AP-7. Citing a cost you have not measured is the mistake
-this skill exists to prevent, so the real reasons are below.
+document tells you to distrust in AP-7 (interpreting noisy benchmarks as meaningful). Citing a
+cost you have not measured is the mistake this skill exists to prevent, so the real reasons are
+below.
 
 **What actually goes wrong**, and it is about *what you are measuring*, not arithmetic:
 

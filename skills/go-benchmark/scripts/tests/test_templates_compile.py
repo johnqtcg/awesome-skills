@@ -1,9 +1,9 @@
-"""Behavioral tests for the SKILL.md benchmark templates.
+"""Behavioral tests for the skill's Go examples and shipped scripts.
 
-The benchmark templates are this skill's most-copied artifacts, yet nothing
-verified they were valid Go. These tests extract every GOOD ``func Benchmark``
-block from SKILL.md (including blocks nested in blockquotes), pair them with
-a minimal stub package, and run ``go vet``.
+The examples are this skill's most-copied artifacts, yet nothing verified they were valid Go.
+These tests take every Go example of SKILL.md and references/ that is not labelled a
+counter-example, put each one into a package of its own next to the stubs it needs, compile
+them all, and run every benchmark among them under ``-race``.
 
 Also guards the frontmatter↔workflow tool contract: every command family the
 Phase 2 workflow tells the user to run must be pre-approved in allowed-tools
@@ -12,6 +12,7 @@ prompt on every single command).
 """
 
 import json
+import os
 import re
 import shutil
 import sys
@@ -27,84 +28,190 @@ SKILL_DIR = Path(__file__).resolve().parents[2]
 SKILL_MD = SKILL_DIR / "SKILL.md"
 REF_DIR = SKILL_DIR / "references"
 
-_is_counter_example = gobench_docs.is_counter_example
-
-STUBS = '''package btpl
-
-import "fmt"
-
+# What the examples use without declaring it: one declaration per paragraph, methods next to their
+# type. An example gets only the paragraphs it needs, so one that declares `sinkBytes` itself does
+# not collide with the stub of that name.
+STUBS = """
 type Result struct{}
+
 type DB struct{}
+func (*DB) Exec(string, ...any) error { return nil }
 
-var sink Result
+type Obj struct{}
 
-func makeInput(n int) string         { return fmt.Sprintf("in-%d", n) }
-func encode(s string) string         { return s }
-func expensiveFunc(string) Result    { return Result{} }
-func connectDB() *DB                 { return &DB{} }
-func queryDB(*DB) Result             { return Result{} }
-func buildInput() any                { return map[string]int{"a": 1} }
+type Item struct{ Name string }
+
+type Cache struct {
+	mu sync.Mutex
+	m  map[string]string
+}
+func (c *Cache) Get(k string) (string, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	v, ok := c.m[k]
+	return v, ok
+}
+func (c *Cache) Set(k, v string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.m[k] = v
+}
+
+func NewCache(n int) *Cache { return &Cache{m: make(map[string]string, n)} }
+
+func populateCache(c *Cache) { c.Set("key-42", "value") }
+
+func Encode(b []byte) []byte { return b }
+
+func add(a, b int) int { return a + b }
+
+func buildInput() any { return map[string]int{"a": 1} }
+
+func compress(b []byte) ([]byte, error) { return b, nil }
+
+func connectDB() *DB { return &DB{} }
+
+func createObject() (Obj, error) { return Obj{}, nil }
+
+func doWork() int { return 1 }
+
+func encode(s string) string { return s }
+
+func generateData(n int) [][]byte {
+	out := make([][]byte, n)
+	for i := range out {
+		out[i] = []byte{byte(i)}
+	}
+	return out
+}
+
+func generateRow() any { return 1 }
+
+func makeData(n int) []byte { return make([]byte, n) }
+
+func makeInput(n int) string { return fmt.Sprintf("in-%d", n) }
+
+func makePayload(n int) []byte { return make([]byte, n) }
+
+func openTestDB(*testing.B) *DB { return &DB{} }
+
+func queryDB(*DB) Result { return Result{} }
+
+func search(b []byte) []byte { return b }
+
+func setup() {}
+
+func smallFunc(string) Result { return Result{} }
+
+var b []byte
 
 var input = "x"
-'''
+
+var item = Item{Name: "x"}
+
+var n = 1
+
+var result int
+
+var sinkBytes []byte
+
+var sinkErr error
+
+var sinkInt int
+
+var sinkObj Obj
+
+var sinkResult []byte
+
+var sinkString string
+
+var value = "v"
+"""
+
+IMPORTS = {"atomic": "sync/atomic", "fnv": "hash/fnv", "http": "net/http", "json": "encoding/json",
+           **{name: name for name in ("bytes", "fmt", "log", "runtime", "strconv", "strings",
+                                      "sync", "testing")}}
 
 
-def _go_blocks(path: Path) -> list[str]:
-    text = re.sub(r"(?m)^> ?", "", path.read_text(encoding="utf-8"))
-    return re.findall(r"```go\n(.*?)```", text, re.DOTALL)
+def recommended_examples() -> list[gobench_docs.GoSegment]:
+    """Every Go example a reader may copy: all of them except the labelled counter-examples."""
+    return [s for doc in gobench_docs.COMMAND_DOCS for s in gobench_docs.go_segments(doc)
+            if not s.counter_example]
 
 
-def reference_good_blocks() -> list[str]:
-    """GOOD benchmark templates living in references/.
-
-    The compile harness originally read SKILL.md only. That is precisely how
-    `references/benchmark-antipatterns.md` came to ship
-    `defer debug.SetGCPercent(debug.SetGCPercent(-1))()` — a snippet that cannot compile
-    (`int is not a function`), sitting in a file no test ever fed to the toolchain. A
-    reference template is copied just as readily as an inline one.
-    """
-    out = []
-    for f in sorted(REF_DIR.glob("*.md")):
-        for b in _go_blocks(f):
-            # The sync.Pool recipe moved here from SKILL.md on 2026-12-07; it is not a benchmark
-            # but it is the most-copied optimisation, so it stays in the compile set.
-            if (("func Benchmark" in b or "sync.Pool{" in b)
-                    and "BAD" not in b and "ANTI" not in b):
-                out.append(b)
-    return out
+def skill_benchmarks() -> list[str]:
+    return [s.code for s in recommended_examples()
+            if s.doc == SKILL_MD and "func Benchmark" in s.code]
 
 
-def good_go_blocks() -> list[str]:
-    text = SKILL_MD.read_text(encoding="utf-8")
-    # Fenced blocks inside blockquotes carry a leading "> " on every line.
-    text = re.sub(r"(?m)^> ?", "", text)
-    blocks = re.findall(r"```go\n(.*?)```", text, re.DOTALL)
-    return [b for b in blocks
-            if ("func Benchmark" in b or "sync.Pool" in b) and "BAD" not in b]
+def as_go_file(code: str) -> str:
+    """Put top-level statements into a function: an example may show only the lines that matter,
+    and Go accepts those only inside a function."""
+    decls, stmts = [], []
+    for line in code.splitlines():
+        statement = re.match(r"[^\s/})]", line) and not re.match(
+            r"(func|type|var|const|import)\b", line)
+        (stmts if statement else decls).append(line)
+    if stmts:
+        used = [f"_ = {m.group(1)}" for m in (re.match(r"(\w+) :=", s) for s in stmts) if m]
+        decls += ["func example() {", *stmts, *used, "}"]
+    return "\n".join(decls) + "\n"
 
 
-def clean(block: str) -> str:
-    """Strip package/import decls from blocks that are complete files."""
-    block = re.sub(r"(?m)^package .*$", "", block)
-    block = re.sub(r"import \(.*?\)\n", "", block, flags=re.DOTALL)
-    block = re.sub(r'(?m)^import ".*$', "", block)
-    return block
+def stubs_for(code: str) -> str:
+    """The stub paragraphs `code` uses, directly or through another stub."""
+    declared = set(re.findall(r"(?m)^(?:func|type|var|const) (\w+)", code))
+    rest = {re.match(r"(?:func|type|var) (\w+)", p).group(1): p
+            for p in STUBS.strip().split("\n\n")}
+    chosen: list[str] = []
+    while True:
+        more = [name for name in rest if name not in declared
+                and re.search(rf"\b{name}\b", code)]
+        if not more:
+            return "\n\n".join(chosen) + "\n"
+        code = "\n".join(rest.pop(name) for name in more)
+        chosen.append(code)
+
+
+def go_source(package: str, code: str) -> str:
+    bare = re.sub(r"//.*", "", code)
+    imports = [f'import "{path}"\n' for name, path in sorted(IMPORTS.items())
+               if re.search(rf"\b{name}\.[A-Z]", bare)]
+    return f"package {package}\n\n{''.join(imports)}\n{code}"
 
 
 class TemplateShapeTests(unittest.TestCase):
-    def test_templates_found(self) -> None:
-        # 4 since the sync.Pool recipe moved to optimization-patterns.md (compiled there by
-        # ReferenceTemplateCompileTests and executed by test_doc_execution.PoolRecipeTests).
-        self.assertGreaterEqual(len(good_go_blocks()), 4)
+    def test_no_example_hides_behind_a_counter_example(self) -> None:
+        """Counter-examples are the only examples that are not compiled. A recommended version
+        whose label the reader does not recognise would end up inside the BAD one before it."""
+        for doc in gobench_docs.COMMAND_DOCS:
+            segments = gobench_docs.go_segments(doc)
+            fences = re.findall(r"(?m)^(?:> ?)?```go\s*$", doc.read_text(encoding="utf-8"))
+            with self.subTest(doc=doc.name):
+                self.assertGreaterEqual(len(segments), len(fences))
+                for s in segments:
+                    if s.counter_example:
+                        self.assertLessEqual(
+                            len(re.findall(r"(?m)^func ", s.code)), 1,
+                            f"{doc.name}:{s.line}: a {s.label} example with several functions; "
+                            "is one of them a GOOD version without a `// GOOD` label?")
+
+    def test_a_good_version_is_split_from_the_bad_one(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            doc = Path(tmp) / "doc.md"
+            doc.write_text("```go\n// BAD: wrong\nfunc A() {}\n\n// GOOD: right\nfunc B() {}\n```\n"
+                           "> ```go\n> func C() {}\n> ```\n```text\n// GOOD: not Go\n```\n",
+                           encoding="utf-8")
+            got = [(s.line, s.counter_example, re.findall(r"func (\w)", s.code))
+                   for s in gobench_docs.go_segments(doc)]
+        self.assertEqual([(2, True, ["A"]), (5, False, ["B"]), (9, False, ["C"])], got)
 
     def test_every_good_benchmark_prevents_elision(self) -> None:
         """Hard Rule 1, mechanized. The *property* is "the body cannot be optimised away",
         satisfied two ways: `for b.Loop()` (Go 1.24+, needs no sink) or a classic loop with a
         sink. The earlier version of this test demanded a sink identifier unconditionally,
         which would have rejected a correct b.Loop template."""
-        for block in good_go_blocks():
-            if "func Benchmark" not in block:
-                continue
+        for block in skill_benchmarks():
             name = re.search(r"func (Benchmark\w*)", block).group(1)
             self.assertNotRegex(block, r"(?m)^\s*_ = ",
                                 f"{name}: GOOD template discards its result")
@@ -120,8 +227,8 @@ class TemplateShapeTests(unittest.TestCase):
     def test_parallel_templates_never_write_a_shared_sink_in_the_loop(self) -> None:
         """A package-level sink inside b.RunParallel is a data race that fails under -race.
         The loop body must not assign a package-level identifier."""
-        for block in good_go_blocks():
-            if "RunParallel" not in block or "BAD" in block:
+        for block in skill_benchmarks():
+            if "RunParallel" not in block:
                 continue
             name = re.search(r"func (Benchmark\w*)", block).group(1)
             body = block[block.index("RunParallel"):]
@@ -139,45 +246,36 @@ _go_env = gobench_docs.go_env
 
 @unittest.skipUnless(shutil.which("go"), "go toolchain not installed")
 class TemplateCompileTests(unittest.TestCase):
-    def _build_module(self, tmp: str) -> Path:
-        """Materialise every GOOD template into one compilable module."""
-        blocks = good_go_blocks()
-        seen: set[str] = set()
-        parts = []
-        for block in blocks:
-            m = re.search(r"func (\w+)", block)
-            # SKILL.md shows alternative versions of the same example under
-            # one name — keep the first, skip same-name duplicates.
-            if m and m.group(1) in seen:
-                continue
-            if m:
-                seen.add(m.group(1))
-            parts.append(clean(block))
+    """Compile every recommended example and run every recommended benchmark.
 
-        src = ("package btpl\n\nimport (\n"
-               '\t"bytes"\n\t"encoding/json"\n\t"fmt"\n\t"runtime"\n'
-               '\t"sync"\n\t"sync/atomic"\n\t"testing"\n)\n\n'
-               # Keep-alives: which imports survive depends on which template
-               # variant wins same-name dedup — pin them all as used.
-               "var (\n"
-               "\t_ = bytes.MinRead\n"
-               "\t_ = json.Marshal\n"
-               "\t_ = fmt.Sprintf\n"
-               "\t_ sync.Once\n"
-               "\t_ atomic.Int64\n"
-               ")\n\n"
-               "func init() { runtime.KeepAlive(0) }\n\n"
-               + "\n".join(parts))
-        mod = Path(tmp)
+    The harness originally read SKILL.md only, which is how references/benchmark-antipatterns.md
+    came to ship `defer debug.SetGCPercent(debug.SetGCPercent(-1))()`, a line that cannot compile.
+    It then still skipped every fence that shared its place with a BAD version, and the second
+    example of a name. One package per example removes both reasons to skip anything.
+    """
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls._tmp = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(cls._tmp.cleanup)
+        cls.mod = Path(cls._tmp.name)
         # go 1.24: b.Loop() is the documented default loop form and must compile here.
-        (mod / "go.mod").write_text("module btpl\n\ngo 1.24\n", encoding="utf-8")
-        (mod / "stubs.go").write_text(STUBS, encoding="utf-8")
-        (mod / "bench_test.go").write_text(src, encoding="utf-8")
-        return mod
+        (cls.mod / "go.mod").write_text("module btpl\n\ngo 1.24\n", encoding="utf-8")
+        cls.examples = {}
+        for s in recommended_examples():
+            package = f"{s.doc.stem.lower().replace('-', '_')}_{s.line}"
+            code = as_go_file(s.code)
+            suffix = "_test" if "func Benchmark" in code else ""
+            pkg = cls.mod / package
+            pkg.mkdir()
+            for name, source in (("example", code), ("stubs", stubs_for(code))):
+                (pkg / f"{name}{suffix}.go").write_text(go_source(package, source),
+                                                        encoding="utf-8")
+            cls.examples[package] = s
 
-    def _run(self, mod: Path, *args: str, timeout: int = 240):
+    def _run(self, *args: str, timeout: int = 600):
         try:
-            return subprocess.run(["go", *args], cwd=mod, env=_go_env(mod),
+            return subprocess.run(["go", *args], cwd=self.mod, env=_go_env(self.mod),
                                   capture_output=True, text=True, timeout=timeout,
                                   errors="replace")
         except subprocess.TimeoutExpired:
@@ -186,107 +284,35 @@ class TemplateCompileTests(unittest.TestCase):
             self.skipTest(f"cannot exec go: {exc}")
 
     def test_all_templates_compile_with_stubs(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            mod = self._build_module(tmp)
-            proc = self._run(mod, "vet", "./...")
-            self.assertEqual(0, proc.returncode,
-                             f"templates do not compile:\n{proc.stderr}")
+        listed = self._run("list", "./...")
+        self.assertEqual({f"btpl/{p}" for p in self.examples}, set(listed.stdout.split()),
+                         f"an example is not part of the module: {listed.stderr}")
+        proc = self._run("vet", "./...")
+        self.assertEqual(0, proc.returncode,
+                         "examples do not compile (package = file and line):\n" + proc.stderr)
 
     def test_all_templates_actually_run_race_free(self) -> None:
         """`go vet` type-checks but never executes — which is exactly how a data race in the
         RunParallel template shipped green. Running the templates under `-race` is what
         catches it: the old parallel template failed here with WARNING: DATA RACE."""
-        with tempfile.TemporaryDirectory() as tmp:
-            mod = self._build_module(tmp)
-            proc = self._run(mod, "test", "-race", "-bench=.", "-benchtime=10x",
-                             "-run=^$", "./...")
-            self.assertEqual(
-                0, proc.returncode,
-                "templates fail when actually executed under -race:\n"
-                f"{proc.stdout[-3000:]}\n{proc.stderr[-1500:]}",
-            )
-            self.assertNotIn("DATA RACE", proc.stdout,
-                             "a template contains a data race")
-
-
-@unittest.skipUnless(shutil.which("go"), "go toolchain not installed")
-class ReferenceTemplateCompileTests(TemplateCompileTests):
-    """Same treatment for references/ templates — the files the SKILL.md-only harness
-    never looked at."""
-
-    # Only identifiers the reference blocks do NOT declare themselves — `sinkBytes` and
-    # `sinkInt` come from the blocks, and stubbing them too is a redeclaration error.
-    EXTRA_STUBS = '''package btpl
-
-import "testing"
-
-type Obj struct{}
-
-var (
-	sinkObj    Obj
-	sinkResult []byte
-	sinkString string
-)
-
-func createObject() (Obj, error) { return Obj{}, nil }
-func allocHeavyFunc() []byte     { return make([]byte, 8) }
-func resetObject(Obj)            {}
-func makeData(n int) []byte      { return make([]byte, n) }
-func Encode(b []byte) []byte     { return b }
-func Decode(b []byte) []byte     { return b }
-func add(a, b int) int           { return a + b }
-func openTestDB(*testing.B) *DB  { return &DB{} }
-func makePayload(n int) []byte   { return make([]byte, n) }
-func compress([]byte) ([]byte, error) { return nil, nil }
-func generateRow() any           { return 1 }
-func (d *DB) Exec(string, ...any) error { return nil }
-
-// AP-3's templates entered the compile set on 2026-09-18. The entry used to be one
-// BAD-marked fence, which the GOOD-block filter skipped wholesale; rewritten into labelled
-// examples, they must type-check like every other shipped template.
-func generateData(n int) [][]byte {
-	out := make([][]byte, n)
-	for i := range out {
-		out[i] = []byte{byte(i)}
-	}
-	return out
-}
-func search(b []byte) []byte { return b }
-
-var sinkErr error
-'''
-
-    def _build_module(self, tmp: str) -> Path:
-        blocks, seen, parts = reference_good_blocks(), set(), []
-        for block in blocks:
-            m = re.search(r"func (\w+)", block)
-            if m and m.group(1) in seen:
-                continue
-            if m:
-                seen.add(m.group(1))
-            parts.append(clean(block))
-        src = ("package btpl\n\nimport (\n"
-               '\t"bytes"\n\t"encoding/json"\n\t"fmt"\n\t"runtime"\n'
-               '\t"strings"\n\t"sync"\n\t"sync/atomic"\n\t"testing"\n)\n\n'
-               "var (\n\t_ = bytes.MinRead\n\t_ = json.Marshal\n\t_ = fmt.Sprintf\n"
-               "\t_ = strings.Builder{}\n\t_ sync.Once\n\tsinkTotal atomic.Int64\n)\n\n"
-               "func init() { runtime.KeepAlive(0) }\n\n" + "\n".join(parts))
-        mod = Path(tmp)
-        (mod / "go.mod").write_text("module btpl\n\ngo 1.24\n", encoding="utf-8")
-        (mod / "stubs.go").write_text(STUBS, encoding="utf-8")
-        (mod / "stubs_ref.go").write_text(self.EXTRA_STUBS, encoding="utf-8")
-        (mod / "bench_test.go").write_text(src, encoding="utf-8")
-        return mod
-
-    def test_reference_templates_found(self) -> None:
-        self.assertGreaterEqual(len(reference_good_blocks()), 5,
-                                "reference template extraction found almost nothing — "
-                                "the compile tests below would pass vacuously")
+        proc = self._run("test", "-race", "-bench=.", "-benchtime=10x", "-run=^$", "./...")
+        self.assertEqual(
+            0, proc.returncode,
+            "templates fail when actually executed under -race:\n"
+            f"{proc.stdout[-3000:]}\n{proc.stderr[-1500:]}",
+        )
+        self.assertNotIn("DATA RACE", proc.stdout, "a template contains a data race")
+        expected = {(package, name) for package, s in self.examples.items()
+                    for name in re.findall(r"(?m)^func (Benchmark\w+)", s.code)}
+        ran = {(package, name) for package, body
+               in re.findall(r"(?ms)^pkg: btpl/(\w+)\n(.*?)^(?:PASS|ok)\b", proc.stdout)
+               for name in re.findall(r"(?m)^(Benchmark\w+)", body)}
+        self.assertEqual(expected, ran, "a recommended benchmark did not run")
 
 
 @unittest.skipUnless(shutil.which("go"), "go toolchain not installed")
 class AntiPatternClaimsAreVerifiedTests(unittest.TestCase):
-    """When a doc says "this does not compile", compile it and check.
+    """When a doc says "this does not compile" or "the compiler removes it", compile it and check.
 
     AP-5 asserted a GC-disabling idiom as a recommended PATTERN for a full release. It was
     rewritten as an anti-example whose first claim is that it does not build; that claim is
@@ -325,6 +351,57 @@ class AntiPatternClaimsAreVerifiedTests(unittest.TestCase):
         proc = self._vet(fixed)
         self.assertEqual(0, proc.returncode,
                          f"the form AP-5 calls valid does not build:\n{proc.stderr}")
+
+    def _listing(self, directive: str) -> dict[str, str]:
+        """Compiler output for both halves of SKILL.md's first anti-example, per function."""
+        halves = [s.code for s in gobench_docs.go_segments(SKILL_MD) if "smallFunc(" in s.code]
+        self.assertEqual(2, len(halves), "the BAD and GOOD halves no longer both call smallFunc")
+        with tempfile.TemporaryDirectory() as tmp:
+            mod = Path(tmp)
+            (mod / "go.mod").write_text("module ap\n\ngo 1.24\n", encoding="utf-8")
+            (mod / "x_test.go").write_text(
+                'package ap\n\nimport "testing"\n\nvar input = 7\n\n'
+                f"{directive}\nfunc smallFunc(n int) int {{ return n*31 + 5 }}\n\n"
+                + "\n".join(halves), encoding="utf-8")
+            proc = subprocess.run(["go", "test", "-c", "-o", os.devnull, "-gcflags=-S", "."],
+                                  cwd=mod, env=_go_env(mod), capture_output=True, text=True,
+                                  timeout=600, errors="replace")
+        self.assertEqual(0, proc.returncode, proc.stderr[-1500:])
+        return dict(re.findall(r"(?ms)^\S*\.(Benchmark\w+) STEXT(.*?)(?=^\S+ S[A-Z]+ |\Z)",
+                               proc.stderr))
+
+    def test_only_an_inlined_call_disappears(self) -> None:
+        """The first anti-example used to say this of any function, under the name
+        `expensiveFunc`. The compiler removes a call only after inlining it."""
+        inlined = self._listing("")
+        self.assertNotIn(".input(SB)", inlined["BenchmarkWrong1"],
+                         "the discarded call still reads its input, so it was not removed")
+        self.assertIn(".input(SB)", inlined["BenchmarkRight1"],
+                      "b.Loop did not keep the call alive")
+        called = self._listing("//go:noinline")
+        for name in ("BenchmarkWrong1", "BenchmarkRight1"):
+            with self.subTest(benchmark=name):
+                self.assertRegex(called[name], r"CALL\s+\S*\.smallFunc\(SB\)")
+
+    def test_a_reset_left_in_a_b_loop_body_still_ruins_the_figure(self) -> None:
+        """AP-2's cure is to convert the loop *and* delete the call: only the last iteration is
+        timed when it stays, and the total is still divided by all of them."""
+        loop = "func Benchmark%s(b *testing.B) {\n\tfor b.Loop() {\n%s\t\twork()\n\t}\n}\n"
+        with tempfile.TemporaryDirectory() as tmp:
+            mod = Path(tmp)
+            (mod / "go.mod").write_text("module ap\n\ngo 1.24\n", encoding="utf-8")
+            (mod / "x_test.go").write_text(
+                'package ap\n\nimport (\n\t"testing"\n\t"time"\n)\n\n'
+                "func work() { time.Sleep(time.Millisecond) }\n\n"
+                + loop % ("Clean", "") + loop % ("Reset", "\t\tb.ResetTimer()\n"),
+                encoding="utf-8")
+            proc = subprocess.run(["go", "test", "-run=^$", "-bench=.", "-benchtime=100x", "."],
+                                  cwd=mod, env=_go_env(mod), capture_output=True, text=True,
+                                  timeout=600, errors="replace")
+        ns = {name: float(value) for name, value in
+              re.findall(r"(?m)^Benchmark(\w+)(?:-\d+)?\s+\d+\s+([\d.]+) ns/op", proc.stdout)}
+        self.assertEqual({"Clean", "Reset"}, set(ns), proc.stdout + proc.stderr[-1500:])
+        self.assertLess(ns["Reset"], ns["Clean"] / 2)
 
     def test_ap5_is_no_longer_recommended(self) -> None:
         text = self.AP5.read_text(encoding="utf-8")

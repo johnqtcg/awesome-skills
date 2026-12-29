@@ -239,6 +239,26 @@ Under `b.Loop()` no sink is required at all; keep one only if you also want the 
 
 ---
 
+## When a Sink Changes `B/op`
+
+A value stored in a package-level variable has to live on the heap. When the call is inlined and
+its result could have stayed on the stack, that allocation comes from the sink and not from the
+function. Measured in a classic loop, with `newT` from the probe in §Choosing the Loop Form:
+
+| Loop body | `newT` inlined | `newT` marked `//go:noinline` |
+|---|---|---|
+| `sinkT = newT(i)` | 32 B/op, 1 allocs/op | 32 B/op, 1 allocs/op |
+| `sinkInt = newT(i).a[0]` | 0 B/op, 0 allocs/op | 32 B/op, 1 allocs/op |
+
+<!-- measured: go1.25.10, go1.26.1, go1.27.4 darwin/arm64, Apple M4, 2026-12-29 -->
+
+Sink the whole value only if real callers keep it. If they use it locally, call the function in
+`b.Loop()` without a sink (Go ≥ 1.26), or sink one field of it in a classic loop and read only
+`B/op` and `allocs/op` from that run: the compiler can drop the work that does not feed the
+field, so `ns/op` may cover only part of the function.
+
+---
+
 ## Parallel Benchmarks
 
 **The ordinary package-level sink becomes a data race here.** Inside `b.RunParallel`, the body

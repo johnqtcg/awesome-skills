@@ -1,5 +1,5 @@
-"""Shared readers for the skill's Markdown: which command blocks are recommendations, and the
-commands inside them.
+"""Shared readers for the skill's Markdown: which command and Go blocks are recommendations, and
+the commands and examples inside them.
 
 One copy, imported by every test module that needs it. The segmenter used to live inside
 test_templates_compile.py; the command-execution tests need the same notion of "recommended"
@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import re
 from pathlib import Path
+from typing import NamedTuple
 
 SKILL_DIR = Path(__file__).resolve().parents[2]
 SKILL_MD = SKILL_DIR / "SKILL.md"
@@ -74,6 +75,50 @@ def bash_segments(text: str) -> list[tuple[bool, str]]:
             seg.append(line)
         if seg:
             out.append((is_counter_example(seg_label, seg), "\n".join(seg)))
+    return out
+
+
+class GoSegment(NamedTuple):
+    """One labelled example of a ```go fence, or the whole fence when it has no labels."""
+
+    doc: Path
+    line: int       # of its first line, counted from 1
+    label: str      # "GOOD", "BAD", "AMBIGUOUS", ... or "" without a label
+    code: str
+
+    @property
+    def counter_example(self) -> bool:
+        return is_counter_example(self.label)
+
+
+def go_segments(doc: Path) -> list[GoSegment]:
+    """Every ```go fence of `doc`, split at its column-0 labels (`// BAD: ...`, `// GOOD: ...`).
+
+    A fence that shows the wrong version next to the right one cannot be compiled as a whole, and
+    skipping it as a whole leaves the right version unchecked while it looks checked.
+    """
+    out: list[GoSegment] = []
+    fenced = go = False
+    start, label, body = 0, "", []
+
+    def close() -> None:
+        if any(line.strip() for line in body):
+            out.append(GoSegment(doc, start, label, "\n".join(body) + "\n"))
+
+    for number, raw in enumerate(doc.read_text(encoding="utf-8").splitlines(), 1):
+        line = re.sub(r"^> ?", "", raw)       # fences inside blockquotes
+        if line.startswith("```"):
+            if go:
+                close()
+            go = not fenced and line.rstrip() == "```go"
+            fenced = not fenced
+            start, label, body = number + 1, "", []
+        elif go:
+            m = re.match(r"// ([A-Z]{3,})\b", line)
+            if m:
+                close()
+                start, label, body = number, m.group(1), []
+            body.append(line)
     return out
 
 

@@ -128,7 +128,9 @@ allocations", "find the bottleneck", or "profile this Go code".
 | N7 | 「my Go service has high memory usage, help」 | ⚠️ 可能触发 | 中（"memory"+"Go" 可触发；但触发合理，可通过 Applicability Gate 二次过滤） |
 | N8 | 「compare these two Go sorting algorithms」（无性能测量上下文） | ⚠️ 可能触发 | 中（"compare"+"Go"可能误触发；Applicability Gate 可托底） |
 
-**触发准确率估算：F1 ≈ 88%**（should-trigger 10/10 覆盖；should-not-trigger 6/8 精准拒绝，N7/N8 属于合理触发边界）
+**触发准确率估算：F1 ≈ 91%**（should-trigger 10/10 覆盖；should-not-trigger 6/8 精准拒绝，N7/N8 属于合理触发边界）
+
+> 更正（2026-12-29）：这一行原来写的是 F1 ≈ 88%。把 N7、N8 算作误触发，按上面两张表计算，精确率是 10/12，召回率是 10/10，F1 约为 91%。
 
 ---
 
@@ -147,11 +149,13 @@ allocations", "find the bottleneck", or "profile this Go code".
 
 | 场景 | With-Skill | Without-Skill | 差值 |
 |------|:----------:|:-------------:|:----:|
-| 1. Phase 1 — 从源码写基准（9 项） | 9/9 (100%) | 2/9 (22%) | +78pp |
-| 2. Phase 1+2 — 审查有缺陷基准（7 项） | 7/7 (100%) | 3/7 (43%) | +57pp |
+| 1. Phase 1 — 从源码写基准（9 项） | 9/9 (100%) | 3/9 (33%) | +67pp |
+| 2. Phase 1+2 — 审查有缺陷基准（7 项） | 7/7 (100%) | 2/7 (29%) | +71pp |
 | 3. Phase 3 — 分析 benchstat 数据（8 项） | 8/8 (100%) | 6/8 (75%) | +25pp |
 
-**重要发现**：场景 3 的 Without-Skill 得分（75%）显著高于场景 1（22%）和场景 2（43%）。这揭示了一个非对称价值分布：基线 Claude 在统计概念理解（p 值、CV 阈值）方面已相当能干，skill 对「分析型任务」的增量价值有限（+25pp）；真正的杠杆在于「代码写作/审查型任务」，这是基线最容易犯隐性错误的领域（+57–78pp）。
+> 更正（2026-12-29）：这张表原来把 Without-Skill 在场景 1 的结果写成 2/9（22%，+78pp），场景 2 写成 3/7（43%，+57pp）。按 2.2 的断言表逐项数，场景 1 通过 3 项（A2、A3、A5），场景 2 通过 2 项（B1、B3）。总数 11/24 不变。由这两行算出的数字在下文以及 5.4、6.2 和第 7 节中一并改正；第 6 节的评分是在更正之前给出的，没有改动。
+
+**重要发现**：场景 3 的 Without-Skill 得分（75%）显著高于场景 1（33%）和场景 2（29%）。这揭示了一个非对称价值分布：基线 Claude 在统计概念理解（p 值、CV 阈值）方面已相当能干，skill 对「分析型任务」的增量价值有限（+25pp）；真正的杠杆在于「代码写作/审查型任务」，这是基线最容易犯隐性错误的领域（+67–71pp）。
 
 ### 3.3 实质性维度（去除结构性流程断言，12 项）
 
@@ -170,7 +174,9 @@ allocations", "find the bottleneck", or "profile this Go code".
 | S11 | 场景 3：正确区分 time/op（不显著）vs allocs/op（已确认） | PASS | PASS |
 | S12 | 场景 3：提供精确的 next-step 命令 | PASS | PASS |
 
-**实质性通过率（严格）**：With-Skill **12/12 (100%)** vs Without-Skill **7/12 (58%)**，提升 **+42pp**。
+**实质性通过率（严格）**：With-Skill **12/12 (100%)** vs Without-Skill **8/12 (67%)**，提升 **+33pp**。
+
+> 更正（2026-12-29）：这一行原来写的是 7/12（58%，+42pp）。上表中 Without-Skill 通过的是 8 项（S2、S3、S4、S7、S8、S10、S11、S12）。5.3 也已改正。
 
 ---
 
@@ -185,6 +191,8 @@ allocations", "find the bottleneck", or "profile this Go code".
 | **Output Contract 4 字段** | 场景 1/2/3 均在回复顶部或末尾声明 mode / data_basis / profiling_method；Without-Skill 三个场景均未出现任何 Output Contract 输出 |
 | **Auto Scorecard 块** | 场景 1/2/3 均在回复末尾输出 Critical/Standard/Hygiene 三层门禁状态；Without-Skill 三个场景均无 Scorecard |
 | **`_ = data` 编译器消除风险识别** | 场景 2：With-Skill 明确列为 Violation 1（Critical Hard Rule）并解释「compiler is permitted to optimize away the entire json.Marshal call」；Without-Skill 说「safe here」（技术上对于 json.Marshal 无自定义类型确实不会消除，但错误示范了原则） |
+
+> 更正（2026-12-29）：只有当编译器内联了一次调用，并且确认它没有副作用时，才会删掉这次结果被丢弃的调用。编译器不会内联 `json.Marshal`，所以这次调用会保留（在 go1.25.10、go1.26.1 和 go1.27.4 上检查过），场景 2 丢弃结果并没有让那个基准失真。PASS 和 FAIL 不变：它们记录的是回复有没有指出违反了 Hard Rule。
 
 ### 4.2 Without-Skill 能做到但质量较低的行为
 
@@ -247,7 +255,7 @@ allocations", "find the bottleneck", or "profile this Go code".
 | 指标 | 值 |
 |------|-----|
 | 通过率提升（严格） | +54pp |
-| 实质性通过率提升 | +42pp |
+| 实质性通过率提升 | +33pp |
 | Skill 上下文成本（仅 SKILL.md） | ~2,380 tokens |
 | Skill 上下文成本（典型，含 1 ref） | ~3,130–3,330 tokens |
 | 运行时额外 token 开销（实测均值） | +9,550 tokens/eval（+46%） |
@@ -268,7 +276,7 @@ allocations", "find the bottleneck", or "profile this Go code".
 2. **通过率提升绝对值较小（+54pp vs +77pp）**：场景 3 的 Without-Skill 已达 75%，大幅拉低了整体提升幅度
 3. **运行时开销更高（+46% tokens，+81% 时间）**：3 个 Gates 的执行、4 字段 Output Contract 的声明、详细 Scorecard 输出均增加了 token 消耗
 
-**重要上下文**：如果仅看 go-benchmark 真正擅长的场景（Phase 1 + Phase 2），对应提升为 +78pp 和 +57pp，效费比将接近 git-commit 水平。+54pp 的整体数字被场景 3 的低增量（+25pp）稀释。
+**重要上下文**：如果仅看 go-benchmark 真正擅长的场景（Phase 1 + Phase 2），对应提升为 +67pp 和 +71pp，效费比会更接近 git-commit 的水平。+54pp 的整体数字被场景 3 的低增量（+25pp）稀释。
 
 ---
 
@@ -290,7 +298,7 @@ allocations", "find the bottleneck", or "profile this Go code".
 
 | 维度 | 权重 | 得分 | 理由 | 加权 |
 |------|------|:----:|------|:----:|
-| Assertion 通过率（delta） | 25% | 8.5/10 | +54pp 严格；若仅计 Phase 1+2 则 +68pp；受场景 3 低增量稀释 | 2.13 |
+| Assertion 通过率（delta） | 25% | 8.5/10 | +54pp 严格；若仅计 Phase 1+2 则 +69pp；受场景 3 低增量稀释 | 2.13 |
 | 静默腐化防护 | 20% | 9.5/10 | `_ = data` 识别是 Baseline 高频错误（场景 1 完全未 sink；场景 2 说"safe"）；skill 唯一可靠防线 | 1.90 |
 | 数据分类与诚实降级 | 20% | 10.0/10 | Evidence Gate 在三个场景均正确执行；防止无数据时伪造 ns/op（golden fixture BENCH-009 验证） | 2.00 |
 | 输出结构一致性 | 15% | 10.0/10 | Without-Skill 三场景均无 Output Contract 或 Scorecard（0/3）；With-Skill 三场景全覆盖（3/3） | 1.50 |
@@ -305,18 +313,18 @@ allocations", "find the bottleneck", or "profile this Go code".
 `go-benchmark` 在三个场景共 24 项断言中实现 100% 通过，与 Without-Skill（46%）相比提升 **+54pp**。评估揭示了一个非对称价值分布：
 
 **高价值区（Phase 1 + Phase 2，代码写作/审查）**：
-- Phase 1 提升 +78pp：Without-Skill 在实际 benchmark 代码中完全未使用 sink 变量，或将其标注为可选后备手段；sink 的系统性缺失是静默的、无法从运行结果直接发现的错误
-- Phase 2 提升 +57pp：Without-Skill 对 `_ = data` 的判断（「safe here」）在技术上具体而言并非完全错误，但导致整个修正文件的 sink 问题未被根治——展示了原则性理解 vs 场景性判断的差距
+- Phase 1 提升 +67pp：Without-Skill 在实际 benchmark 代码中完全未使用 sink 变量，或将其标注为可选后备手段；sink 的系统性缺失是静默的、无法从运行结果直接发现的错误
+- Phase 2 提升 +71pp：Without-Skill 对 `_ = data` 的判断（「safe here」）在技术上具体而言并非完全错误，但导致整个修正文件的 sink 问题未被根治——展示了原则性理解 vs 场景性判断的差距
 
 **低价值区（Phase 3，统计分析）**：
 - Phase 3 提升 +25pp：Without-Skill 在 p 值、CV 阈值、显著性判断方面表现相当，skill 主要增量来自 Scorecard 和 Output Contract 结构化输出，而非实质性分析能力
 
 **核心价值点**:
-1. **静默腐化防护**：`_ = encode(input)` 看起来合法、编译通过、无报错，但编译器在特定优化 pass 可以完全消除该调用，benchmark 则变成测量循环开销。这是 Baseline 在高频易犯、难以自检的盲区，Hard Rule #1 是唯一可靠保障
+1. **静默腐化防护**：`_ = encode(input)` 看起来合法、编译通过、无报错，但如果编译器内联了 `encode`，就可以完全消除该调用，benchmark 则变成测量循环开销。这是 Baseline 在高频易犯、难以自检的盲区，Hard Rule #1 是唯一可靠保障
 2. **Evidence Gate**：在用户「什么都没提供」时（golden fixture BENCH-009），强制触发降级路径，阻止推测性分析
 3. **输出一致性**：Output Contract + Auto Scorecard 确保跨用户、跨会话的输出格式可预期，是 Baseline 完全缺失的结构化质量报告机制
 
 **改进建议**:
 1. **提高场景 3 增量价值**：benchstat-guide.md 可增加「超线性分配增长」（allocs 与输入尺寸比例分析）和 pprof diff 工作流，使统计分析输出超出 Baseline 的自然上限
 2. **Auto Scorecard 可精简**：将模板（约 40 行）移入 reference file，SKILL.md 保留指针，预计节省 ~200 tokens 改善效费比
-3. **触发准确率**：当前 F1≈88%，主要短板在隐式触发词（「my Go service has high memory usage」）的边界。可考虑在 description 中增加一条负向示例（「not for general Go debugging or unit testing」）以降低误触发
+3. **触发准确率**：当前 F1≈91%，主要短板在隐式触发词（「my Go service has high memory usage」）的边界。可考虑在 description 中增加一条负向示例（「not for general Go debugging or unit testing」）以降低误触发

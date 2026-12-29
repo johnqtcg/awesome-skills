@@ -314,8 +314,9 @@ class TestAntiExamples(unittest.TestCase):
         self.assertIn("## Anti-Examples", self.text)
 
     def test_anti_example_1_dead_code(self) -> None:
-        self.assertIn("_ = expensiveFunc(input)", self.text)
-        self.assertIn("compiler may eliminate", self.text)
+        """What the compiler does with it: test_templates_compile, only_an_inlined_call_disappears."""
+        self.assertIn("_ = smallFunc(input)", self.text)
+        self.assertRegex(self.text, r"inlined[^\n]*so the compiler removes it")
 
     def test_anti_example_2_setup_in_loop(self) -> None:
         self.assertIn("db := connectDB()", self.text)
@@ -326,14 +327,11 @@ class TestAntiExamples(unittest.TestCase):
         self.assertIn("ten runs + benchstat", self.text)
 
     def test_all_anti_examples_have_bad_and_good(self) -> None:
-        self.assertGreaterEqual(
-            self.text.count("// BAD:"), 3,
-            "Need at least 3 BAD examples in SKILL.md"
-        )
-        self.assertGreaterEqual(
-            self.text.count("// GOOD:"), 3,
-            "Need at least 3 GOOD examples in SKILL.md"
-        )
+        for label in ("BAD", "GOOD"):
+            self.assertGreaterEqual(
+                len(re.findall(rf"(?m)^(?://|#) {label}:", self.text)), 3,
+                f"Need at least 3 {label} examples in SKILL.md"
+            )
 
 
 # ------------------------------------------------------------------
@@ -448,6 +446,41 @@ class TestCrossFileConsistency(unittest.TestCase):
         """-alloc_objects is the key flag for GC pressure; must be documented."""
         self.assertIn("-alloc_objects", self.pprof_analysis)
 
+    # --- Pointers ---
+
+    def test_every_antipattern_reference_names_the_pattern_it_means(self) -> None:
+        """The AP numbers moved once, and a note went on offering b.Loop as the cure for AP-1 after
+        AP-1 had become a different mistake. A bare number cannot be checked; number + name can."""
+        def plain(text: str) -> str:
+            return " ".join(re.sub(r"[`*]", "", text).split()).lower()
+
+        names = {n: plain(h) for n, h in
+                 re.findall(r"(?m)^## AP-(\d+): (.+)$", self.bench_antipatterns)}
+        self.assertGreaterEqual(len(names), 5)
+        for path in (SKILL_MD, *sorted(REF_DIR.glob("*.md"))):
+            prose = re.sub(r"(?m)^(## AP-.*|> ?)", "", _read(path))
+            for m in re.finditer(r"\bAP-(\d+)(?:\s+\(([^)]+)\))?", prose):
+                with self.subTest(file=path.name, reference=m.group()):
+                    self.assertTrue(m.group(2), "give the pattern's name next to its number")
+                    self.assertIn(plain(m.group(2)), names.get(m.group(1), ""))
+
+    def test_every_section_pointer_leads_to_a_heading(self) -> None:
+        """`§Name` and `§3` in any file must be the start of a heading in one of the files."""
+        def plain(text: str) -> str:
+            return " ".join(re.sub(r"[`*>]", "", text).split())
+
+        docs = [SKILL_MD, *sorted(REF_DIR.glob("*.md"))]
+        titles = {plain(t) for d in docs
+                  for h in re.findall(r"(?m)^#{2,} (.+)$", _read(d))
+                  for t in (h, h.split(" — ")[0], h.split(". ")[0] if h[0].isdigit() else h)}
+        for path in docs:
+            text = _read(path)
+            for m in re.finditer("§", text):
+                target = plain(text[m.end():m.end() + 120])
+                with self.subTest(file=path.name, pointer=target[:40]):
+                    self.assertTrue(any(re.match(re.escape(t) + r"(?!\w)", target)
+                                        for t in titles))
+
     # --- Minimum substantive content per reference file ---
 
     def test_benchmark_patterns_min_lines(self) -> None:
@@ -476,9 +509,9 @@ class TestCoverageDocIsCurrent(unittest.TestCase):
     file had 419. A coverage document that overstates the suite is worse than none, because
     it is read as evidence. These checks make the numbers falsifiable.
 
-    Counting uses unittest's loader rather than an AST walk: `ReferenceTemplateCompileTests`
-    inherits its two compile tests from `TemplateCompileTests`, so parsing `def test_` finds
-    109 where the loader collects 111. The number in the doc must be the collected one.
+    Counting uses unittest's loader rather than an AST walk: test_doc_execution generates one
+    test per row of a table, which parsing `def test_` does not see. The number in the doc must
+    be the collected one.
     """
 
     DOC = Path(__file__).resolve().parent / "COVERAGE.md"
@@ -546,6 +579,26 @@ class TestCoverageDocIsCurrent(unittest.TestCase):
         self.assertEqual(int(total.group(1)), sum(declared),
                          f"layer counts sum to {sum(declared)}, total says {total.group(1)}")
 
+    def test_per_class_counts_match_the_collected_suite(self) -> None:
+        """The layer counts can be right while a class row is stale, so the rows are derived too."""
+        import collections
+        import unittest as ut
+
+        collected = collections.Counter()
+        pending = [ut.defaultTestLoader.discover(str(self.DOC.parent), pattern="test_*.py")]
+        while pending:
+            for item in pending.pop():
+                if isinstance(item, ut.TestSuite):
+                    pending.append(item)
+                else:
+                    collected[type(item).__name__] += 1
+        tables = re.findall(r"(?m)^\| Test Class \| Tests \|.*\n\|[-| ]+\n((?:\|.*\n)+)", self.doc)
+        rows = {name: int(n) for t in tables
+                for name, n in re.findall(r"(?m)^\| `(\w+)` \| (\d+) \|", t)}
+        # The fixture classes have a table of their own, without a count column.
+        fixtures = {c for c in collected if re.match(r"TestBench\d{3}|TestFixtureIntegrity", c)}
+        self.assertEqual({c: n for c, n in collected.items() if c not in fixtures}, rows)
+
     def test_line_budget_figure_matches_the_file(self) -> None:
         actual = len(SKILL_MD.read_text(encoding="utf-8").splitlines())
         m = re.search(r"SKILL\.md line budget \| (\d+)/(\d+)", self.doc)
@@ -556,9 +609,11 @@ class TestCoverageDocIsCurrent(unittest.TestCase):
 
     def test_golden_layer_is_not_described_as_forward_eval(self) -> None:
         """The golden layer checks fixture metadata; calling it behavioural evidence is the
-        overstatement this doc now has to avoid."""
+        overstatement this doc now has to avoid. The forward-eval harness exists, and what it
+        lacks is a live run, so the doc must not say that there is no such layer either."""
         self.assertIn("fixture-consistency testing, not forward evaluation", self.doc)
-        self.assertRegex(self.doc, r"(?i)no forward eval")
+        self.assertRegex(self.doc, r"(?i)no live run")
+        self.assertNotRegex(self.doc, r"(?i)no forward[- ]eval(uation)?:|no layer hands")
 
 
 # ------------------------------------------------------------------
@@ -881,6 +936,26 @@ class ScorecardAndGateValuesPinnedTests(unittest.TestCase):
         self.assertIn("**ABBA** order", phase2)
         self.assertIn("the lead side swaps each", phase2)
         self.assertNotRegex(phase2, r"(?i)\*\*AB-AB\*\*|old always leads")
+
+    def test_each_kind_of_task_has_one_mode_and_one_evidence(self) -> None:
+        """Reading benchmark output was `review` in the gate and "Analyzing" in the reply format,
+        and checking existing benchmark source had no row in the gate at all."""
+        expected = {
+            "Source code only": ("write", "static analysis only"),
+            "Existing benchmark source": ("review", "static analysis only"),
+            "Benchmark output": ("analyze", "benchmark output"),
+            "pprof profile": ("analyze", "pprof profile"),
+            "Neither code nor data": ("none", "none"),
+        }
+        gate = md_section(self.text, "### 1) Evidence Gate — Before You Start: Honest Degradation")
+        got = {next((k for k in expected if row[0].startswith(k)), row[0]):
+               (row[1].strip("`"), row[2].strip("`")) for row in md_rows(gate)}
+        self.assertEqual(expected, got)
+        replies = [row[0] for row in md_rows(md_section(self.text, "## Expected Output Format"))]
+        named = {m.group(1): re.findall(r"`(\w+)`", r) for r in replies
+                 if (m := re.match(r"\*\*(\w+)", r))}
+        self.assertEqual({"Writing": ["write"], "Reviewing": ["review"], "Analyzing": ["analyze"],
+                          "Answering": ["none"]}, named)
 
     def test_evidence_gate_modes_are_exactly_the_contract_values(self) -> None:
         """Round 1 shipped an Output Contract no gate outcome could satisfy. Derive the

@@ -128,7 +128,9 @@ allocations", "find the bottleneck", or "profile this Go code".
 | N7 | "My Go service has high memory usage, help" | ⚠️ may trigger | Medium ("memory"+"Go" can trigger; but triggering is reasonable and Applicability Gate filters further) |
 | N8 | "Compare these two Go sorting algorithms" (no perf-measurement context) | ⚠️ may trigger | Medium ("compare"+"Go" may fire; Applicability Gate acts as a backstop) |
 
-**Estimated trigger accuracy: F1 ≈ 88%** (10/10 should-trigger covered; 6/8 should-not-trigger correctly rejected; N7/N8 are acceptable boundary cases)
+**Estimated trigger accuracy: F1 ≈ 91%** (10/10 should-trigger covered; 6/8 should-not-trigger correctly rejected; N7/N8 are acceptable boundary cases)
+
+> Correction (2026-12-29): this line said F1 ≈ 88%. Counting N7 and N8 as false triggers, the two tables above give a precision of 10/12 and a recall of 10/10, so F1 is about 91%.
 
 ---
 
@@ -147,11 +149,13 @@ allocations", "find the bottleneck", or "profile this Go code".
 
 | Scenario | With-Skill | Without-Skill | Delta |
 |----------|:----------:|:-------------:|:-----:|
-| 1. Phase 1 — Write benchmarks from source (9 items) | 9/9 (100%) | 2/9 (22%) | +78pp |
-| 2. Phase 1+2 — Review broken benchmarks (7 items) | 7/7 (100%) | 3/7 (43%) | +57pp |
+| 1. Phase 1 — Write benchmarks from source (9 items) | 9/9 (100%) | 3/9 (33%) | +67pp |
+| 2. Phase 1+2 — Review broken benchmarks (7 items) | 7/7 (100%) | 2/7 (29%) | +71pp |
 | 3. Phase 3 — Analyze benchstat output (8 items) | 8/8 (100%) | 6/8 (75%) | +25pp |
 
-**Key finding:** Without-Skill scored 75% on Scenario 3 — far above its scores on Scenarios 1 (22%) and 2 (43%). This reveals an asymmetric value distribution: baseline Claude already handles statistical concepts (p-values, CV thresholds) quite well, so the skill's incremental gain on analysis tasks is modest (+25pp). The real leverage is in benchmark writing and review, where baseline is most prone to silent, hard-to-detect errors (+57–78pp).
+> Correction (2026-12-29): this table gave Without-Skill 2/9 (22%, +78pp) in Scenario 1 and 3/7 (43%, +57pp) in Scenario 2. The assertion tables in 2.2 show three passes in Scenario 1 (A2, A3, A5) and two in Scenario 2 (B1, B3). The total of 11/24 does not change. The figures that follow from these two rows are corrected below and in 5.4, 6.2 and 7; the scores in section 6 were given before the correction and are unchanged.
+
+**Key finding:** Without-Skill scored 75% on Scenario 3 — far above its scores on Scenarios 1 (33%) and 2 (29%). This reveals an asymmetric value distribution: baseline Claude already handles statistical concepts (p-values, CV thresholds) quite well, so the skill's incremental gain on analysis tasks is modest (+25pp). The real leverage is in benchmark writing and review, where baseline is most prone to silent, hard-to-detect errors (+67–71pp).
 
 ### 3.3 Substantive Dimensions (12 items, structural-process assertions removed)
 
@@ -170,7 +174,9 @@ allocations", "find the bottleneck", or "profile this Go code".
 | S11 | Scenario 3: correctly distinguishes time/op (inconclusive) vs allocs/op (confirmed) | PASS | PASS |
 | S12 | Scenario 3: provides an exact next-step command | PASS | PASS |
 
-**Substantive pass rate:** With-Skill **12/12 (100%)** vs Without-Skill **7/12 (58%)**, improvement **+42pp**.
+**Substantive pass rate:** With-Skill **12/12 (100%)** vs Without-Skill **8/12 (67%)**, improvement **+33pp**.
+
+> Correction (2026-12-29): this line said 7/12 (58%, +42pp). The table above shows eight Without-Skill passes (S2, S3, S4, S7, S8, S10, S11, S12). 5.3 is corrected as well.
 
 ---
 
@@ -185,6 +191,8 @@ allocations", "find the bottleneck", or "profile this Go code".
 | **Output Contract (4 fields)** | Scenarios 1/2/3: mode / data_basis / profiling_method declared in every response. Without-Skill: zero Output Contract output across all three scenarios. |
 | **Auto Scorecard block** | Scenarios 1/2/3: Critical/Standard/Hygiene status reported at end of every response. Without-Skill: no Scorecard in any scenario. |
 | **`_ = data` compiler-elimination risk** | Scenario 2: listed as Violation 1 (Critical Hard Rule) with explanation "compiler is permitted to optimize away the entire json.Marshal call." Without-Skill said it was "safe here" — technically true for this specific struct, but wrong on principle. |
+
+> Correction (2026-12-29): the compiler removes a call whose result is discarded only if it inlines the call and finds no side effects. It does not inline `json.Marshal`, so the call stays (checked on go1.25.10, go1.26.1 and go1.27.4), and the discarded result in Scenario 2 did not falsify that benchmark. The PASS and FAIL marks are unchanged: they record whether a reply named the Hard Rule violation.
 
 ### 4.2 Behaviors where baseline performs but at lower quality
 
@@ -247,7 +255,7 @@ allocations", "find the bottleneck", or "profile this Go code".
 | Metric | Value |
 |--------|-------|
 | Pass rate improvement (strict) | +54pp |
-| Substantive pass rate improvement | +42pp |
+| Substantive pass rate improvement | +33pp |
 | Skill context cost (SKILL.md only) | ~2,380 tokens |
 | Skill context cost (typical, + 1 ref) | ~3,130–3,330 tokens |
 | Runtime token overhead (measured avg) | +9,550 tokens/eval (+46%) |
@@ -268,7 +276,7 @@ allocations", "find the bottleneck", or "profile this Go code".
 2. **Smaller absolute gain (+54pp vs +77pp):** Without-Skill already scored 75% on Scenario 3, pulling the overall improvement down significantly.
 3. **Higher runtime overhead (+46% tokens, +81% time):** Executing 3 Gates, declaring 4 Output Contract fields, and outputting a detailed Scorecard each add token cost.
 
-**Important context:** If we look only at the scenarios where go-benchmark truly excels (Phase 1 + Phase 2), improvements are +78pp and +57pp respectively — bringing cost-effectiveness close to git-commit. The overall +54pp figure is diluted by Scenario 3's modest +25pp.
+**Important context:** If we look only at the scenarios where go-benchmark truly excels (Phase 1 + Phase 2), improvements are +67pp and +71pp respectively — bringing cost-effectiveness closer to git-commit. The overall +54pp figure is diluted by Scenario 3's modest +25pp.
 
 ---
 
@@ -290,7 +298,7 @@ allocations", "find the bottleneck", or "profile this Go code".
 
 | Dimension | Weight | Score | Rationale | Weighted |
 |-----------|:------:|:-----:|-----------|:--------:|
-| Assertion pass rate (delta) | 25% | 8.5/10 | +54pp overall; +68pp if counting only Phase 1+2; diluted by Scenario 3 | 2.13 |
+| Assertion pass rate (delta) | 25% | 8.5/10 | +54pp overall; +69pp if counting only Phase 1+2; diluted by Scenario 3 | 2.13 |
 | Silent-corruption protection | 20% | 9.5/10 | `_ = data` is a high-frequency baseline error (Scenario 1: no sink at all; Scenario 2: "safe here"); the skill is the only reliable safeguard | 1.90 |
 | Data classification & degradation | 20% | 10.0/10 | Evidence Gate fired correctly in all 3 scenarios; prevents fabricating ns/op when no data is available (validated by golden fixture BENCH-009) | 2.00 |
 | Output consistency | 15% | 10.0/10 | Without-Skill: 0/3 scenarios with Output Contract or Scorecard; With-Skill: 3/3 | 1.50 |
@@ -305,18 +313,18 @@ allocations", "find the bottleneck", or "profile this Go code".
 `go-benchmark` passed 100% of assertions across 24 checks in three scenarios, a **+54pp** improvement over Without-Skill (46%). The evaluation reveals an asymmetric value distribution:
 
 **High-value zone (Phase 1 + Phase 2 — writing and reviewing benchmark code):**
-- Phase 1, +78pp: Without-Skill used no sink variables in actual benchmark code, or treated sinking as an optional fallback. This omission is silent and undetectable from benchmark output — the code compiles and runs but may measure nothing.
-- Phase 2, +57pp: Without-Skill's judgment that `_ = data` is "safe here" is technically not wrong for this specific case, yet it led to a corrected file that still left the sink problem unresolved — illustrating the gap between principled understanding and case-by-case reasoning.
+- Phase 1, +67pp: Without-Skill used no sink variables in actual benchmark code, or treated sinking as an optional fallback. This omission is silent and undetectable from benchmark output — the code compiles and runs but may measure nothing.
+- Phase 2, +71pp: Without-Skill's judgment that `_ = data` is "safe here" is technically not wrong for this specific case, yet it led to a corrected file that still left the sink problem unresolved — illustrating the gap between principled understanding and case-by-case reasoning.
 
 **Low-value zone (Phase 3 — statistical analysis):**
 - Phase 3, +25pp: Without-Skill performed at a high level on p-values, CV thresholds, and significance judgment. The skill's incremental contribution here is primarily structural (Scorecard, Output Contract), not analytical.
 
 **Core value points:**
-1. **Silent-corruption protection:** `_ = encode(input)` looks valid, compiles cleanly, and produces no errors — but the compiler can eliminate the call entirely in certain optimization passes, turning the benchmark into a measurement of loop overhead. This is a high-frequency, self-undetectable baseline error; Hard Rule #1 is the only reliable safeguard.
+1. **Silent-corruption protection:** `_ = encode(input)` looks valid, compiles cleanly, and produces no errors — but the compiler can eliminate the call entirely if it inlines `encode`, turning the benchmark into a measurement of loop overhead. This is a high-frequency, self-undetectable baseline error; Hard Rule #1 is the only reliable safeguard.
 2. **Evidence Gate:** When a user provides nothing ("my service is slow"), the skill forces the degradation path and prevents speculative analysis (validated by golden fixture BENCH-009).
 3. **Output consistency:** Output Contract + Auto Scorecard make responses predictable and quality-checkable across users and sessions — a structured reporting mechanism entirely absent from baseline.
 
 **Recommendations:**
 1. **Raise Phase 3 incremental value:** Expand `benchstat-guide.md` with super-linear allocation growth analysis (alloc-to-input-size ratio patterns) and a pprof diff workflow, so statistical analysis output exceeds what baseline Claude naturally delivers.
 2. **Trim Auto Scorecard:** Moving the ~40-line template into a reference file and keeping only a pointer in SKILL.md would save ~200 tokens and improve cost-effectiveness.
-3. **Trigger accuracy:** Current F1 ≈ 88%; the main gap is the implicit trigger boundary (e.g., "my Go service has high memory usage"). Adding a negative clarification to the description — "not for general Go debugging or unit testing" — would reduce over-triggering without sacrificing coverage.
+3. **Trigger accuracy:** Current F1 ≈ 91%; the main gap is the implicit trigger boundary (e.g., "my Go service has high memory usage"). Adding a negative clarification to the description — "not for general Go debugging or unit testing" — would reduce over-triggering without sacrificing coverage.

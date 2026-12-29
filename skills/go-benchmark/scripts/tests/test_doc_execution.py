@@ -361,6 +361,22 @@ ROW = re.compile(r"^\| (go1\.\d+\.\d+) \| (\d+) B/op, (\d+) allocs/op \| (\d+) B
                  r"(\d+) allocs/op \|$", re.MULTILINE)
 
 
+def measure_allocs(test_file: str, version: str | None = None) -> dict[str, tuple[int, int]]:
+    """(B/op, allocs/op) of every benchmark in `test_file`, on the local toolchain or `version`."""
+    with tempfile.TemporaryDirectory() as tmp:
+        mod = Path(tmp)
+        (mod / "go.mod").write_text("module probe\n\ngo 1.24\n")
+        (mod / "probe_test.go").write_text(test_file)
+        env = docs.go_env(mod)
+        if version:
+            env.update(GOTOOLCHAIN=version, GOMODCACHE=_real_go_env("GOMODCACHE"))
+        proc = _run(["go", "test", "-run=^$", "-bench=.", "-benchmem", "-benchtime=100000x", "."],
+                    mod, env)
+    if proc.returncode:
+        raise AssertionError(proc.stdout[-1500:] + proc.stderr[-1500:])
+    return {m.group(1): (int(m.group(2)), int(m.group(3))) for m in ALLOCS.finditer(proc.stdout)}
+
+
 @unittest.skipUnless(HAVE_GO, "go toolchain not installed")
 class BLoopInliningTableTests(unittest.TestCase):
     """benchmark-patterns.md §Choosing the Loop Form, case 3: re-run the documented probe.
@@ -379,19 +395,8 @@ class BLoopInliningTableTests(unittest.TestCase):
         cls.local = _real_go_env("GOVERSION")
 
     def _measure(self, version: str | None) -> dict[str, tuple[int, int]]:
-        with tempfile.TemporaryDirectory() as tmp:
-            mod = Path(tmp)
-            (mod / "go.mod").write_text("module probe\n\ngo 1.24\n")
-            (mod / "probe_test.go").write_text(
-                'package probe\n\nimport "testing"\n\nvar sinkInt int\n\n' + self.probe)
-            env = docs.go_env(mod)
-            if version:
-                env.update(GOTOOLCHAIN=version, GOMODCACHE=_real_go_env("GOMODCACHE"))
-            proc = _run(["go", "test", "-run=^$", "-bench=Inline", "-benchmem",
-                         "-benchtime=100000x", "."], mod, env)
-        self.assertEqual(0, proc.returncode, proc.stderr[-1500:])
-        return {m.group(1): (int(m.group(2)), int(m.group(3)))
-                for m in ALLOCS.finditer(proc.stdout)}
+        return measure_allocs('package probe\n\nimport "testing"\n\nvar sinkInt int\n\n'
+                              + self.probe, version)
 
     def _check(self, got: dict, expected: tuple[int, int, int, int], label: str) -> None:
         self.assertEqual(expected[:2], got.get("BenchmarkInlineLoop"),
@@ -428,6 +433,66 @@ for _version in sorted(m.group(1) for m in ROW.finditer(BENCH_PATTERNS.read_text
     setattr(BLoopInliningTableTests,
             f"test_row_{_version.replace('.', '_')}",
             lambda self, v=_version: self._check_cached(v))
+
+
+@unittest.skipUnless(HAVE_GO, "go toolchain not installed")
+class SinkAllocationTableTests(unittest.TestCase):
+    """benchmark-patterns.md §When a Sink Changes `B/op`: run the loop bodies of its table.
+
+    Both columns use the `newT` of the documented probe; the second only adds `//go:noinline`.
+    """
+
+    ROW = re.compile(r"^\| `(sink\w+ = newT\(i\)\S*)` \| (\d+) B/op, (\d+) allocs/op \| (\d+) B/op, "
+                     r"(\d+) allocs/op \|$", re.MULTILINE)
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        text = BENCH_PATTERNS.read_text(encoding="utf-8")
+        cls.rows = [(m.group(1), *(int(x) for x in m.groups()[1:]))
+                    for m in cls.ROW.finditer(text)]
+        probe = docs.go_fence_after_marker(text, "bloop-inlining")
+        newt = re.search(r"(?ms)^func newT\(.*?^\}\n", probe).group()
+        source = ['package probe\n\nimport "testing"\n\nvar (\n\tsinkT   *T\n\tsinkInt int\n)\n',
+                  re.search(r"(?m)^type T .*\n", probe).group(), newt,
+                  "//go:noinline\n" + newt.replace("func newT(", "func newTCalled(")]
+        loop = "func Benchmark%s(b *testing.B) {\n\tfor i := 0; i < b.N; i++ {\n\t\t%s\n\t}\n}\n"
+        for n, (body, *_) in enumerate(cls.rows):
+            source.append(loop % (f"Inlined{n}", body))
+            source.append(loop % (f"Called{n}", body.replace("newT(", "newTCalled(")))
+        source.append("func BenchmarkLoopNoSink(b *testing.B) {\n\ti := 0\n\tfor b.Loop() {\n"
+                      "\t\tnewT(i)\n\t\ti++\n\t}\n}\n")
+        cls.source = "\n".join(source)
+
+    def _check(self, version: str | None) -> None:
+        got = measure_allocs(self.source, version)
+        for n, (body, *figures) in enumerate(self.rows):
+            with self.subTest(body=body):
+                self.assertEqual((tuple(figures[:2]), tuple(figures[2:])),
+                                 (got.get(f"BenchmarkInlined{n}"), got.get(f"BenchmarkCalled{n}")))
+        minor = int(re.match(r"go1\.(\d+)", version or _real_go_env("GOVERSION")).group(1))
+        if minor >= 26:
+            self.assertEqual((0, 0), got.get("BenchmarkLoopNoSink"),
+                             "`b.Loop()` without a sink no longer shows the local figure")
+
+    def test_the_table_shows_a_sink_that_adds_an_allocation(self) -> None:
+        inlined, called = {r[1:3] for r in self.rows}, {r[3:5] for r in self.rows}
+        self.assertEqual(2, len(inlined), "the sinks no longer differ for the inlined call")
+        self.assertEqual(1, len(called), "the sinks must agree for a call that is not inlined")
+
+    def test_local_toolchain(self) -> None:
+        self._check(None)
+
+    def test_the_other_stamped_toolchains(self) -> None:
+        section = BENCH_PATTERNS.read_text(encoding="utf-8").split("## When a Sink Changes", 1)[1]
+        stamped = re.findall(r"go1\.\d+\.\d+", re.search(r"<!-- measured: (.*?) -->",
+                                                         section).group(1))
+        self.assertTrue(stamped)
+        others = [v for v in stamped if v != _real_go_env("GOVERSION") and cached_toolchain(v)]
+        if not others:
+            self.skipTest(f"none of {stamped} besides the local one is in the module cache")
+        for version in others:
+            with self.subTest(toolchain=version):
+                self._check(version)
 
 
 @unittest.skipUnless(HAVE_GO, "go toolchain not installed")
