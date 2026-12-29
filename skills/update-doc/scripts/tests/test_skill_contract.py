@@ -308,6 +308,74 @@ class TestEvidenceCommandCorrectness(unittest.TestCase):
         self.assertIn("does **not** mean", body)
 
 
+class TestCiDriftExamples(unittest.TestCase):
+    """The examples in ci-drift.md are copied into the user's repository, so they
+    have to work there: without scripts that only this repository has, and with
+    the history that the drift check compares against."""
+
+    def setUp(self):
+        self.text = read(REFERENCES_DIR / "ci-drift.md")
+
+    def test_examples_run_no_script_of_this_repository(self):
+        code = "".join(fenced_blocks(self.text, r"\w+"))
+        self.assertIn("markdownlint", code)
+        scripts = re.findall(r"[\w./-]+\.(?:sh|py)\b", code)
+        self.assertEqual(scripts, [], "the user's repository does not have these scripts")
+
+    def test_drift_check_works_in_the_checkout_it_documents(self):
+        """Run the documented step in a clone of the documented depth. A clone
+        without the base commit exits 128 whether or not the docs changed."""
+        import yaml
+
+        steps = yaml.safe_load(fenced_blocks(self.text, "yaml")[0])
+        # actions/checkout fetches one commit unless `fetch-depth` says otherwise.
+        depth = next(
+            (s.get("with", {}).get("fetch-depth", 1) for s in steps
+             if s.get("uses", "").startswith("actions/checkout@")), 1,
+        )
+        script = next(s["run"] for s in steps if "run" in s)
+        config, doc = "internal/config/config.go", "docs/config.md"
+        for changed, expected in (([config], 1), ([config, doc], 0), (["main.go"], 0)):
+            with self.subTest(changed=changed):
+                proc = self.run_on_pull_request(script, depth, changed)
+                self.assertEqual(proc.returncode, expected, proc.stdout + proc.stderr)
+                self.assertEqual("no doc updated" in proc.stdout, expected == 1)
+
+    def run_on_pull_request(self, script, depth, changed):
+        with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR") or None) as tmp:
+            origin, clone = Path(tmp) / "origin", Path(tmp) / "clone"
+
+            def git(*args):
+                return subprocess.run(
+                    ["git", "-c", "user.name=t", "-c", "user.email=t@example.com",
+                     "-c", "commit.gpgsign=false", *args],
+                    cwd=origin, check=True, capture_output=True, text=True,
+                ).stdout.strip()
+
+            def commit(paths, content):
+                for rel in paths:
+                    (origin / rel).parent.mkdir(parents=True, exist_ok=True)
+                    (origin / rel).write_text(content, encoding="utf-8")
+                git("add", "-A")
+                git("commit", "-q", "-m", content)
+
+            origin.mkdir()
+            git("init", "-q", "-b", "main")
+            commit(["README.md", "main.go", "internal/config/config.go", "docs/config.md"], "before")
+            base = git("rev-parse", "HEAD")
+            git("checkout", "-q", "-b", "feature")
+            commit(changed, "after")
+            # On pull_request, HEAD is the merge of the branch into its base.
+            git("checkout", "-q", "main")
+            git("merge", "-q", "--no-ff", "-m", "merge", "feature")
+            shallow = ["--depth", str(depth)] if depth else []
+            git("clone", "-q", *shallow, origin.as_uri(), str(clone))
+
+            script = script.replace("${{ github.event.pull_request.base.sha }}", base)
+            self.assertNotIn("${{", script)
+            return subprocess.run(["bash", "-e", "-c", script], cwd=clone, capture_output=True, text=True)
+
+
 class TestReferenceIntegrity(unittest.TestCase):
     def test_every_reference_on_disk_is_linked(self):
         body = read(SKILL_MD)

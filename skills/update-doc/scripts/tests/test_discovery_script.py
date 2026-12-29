@@ -7,6 +7,7 @@ degraded modes, and the report contract itself.
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -988,6 +989,56 @@ class TestScopeEdges(unittest.TestCase):
             listing(out, "MODULE_DOCS"),
             ["apps/new/README.md", "packages/a/README.md", "services/b/readme.md"],
         )
+
+
+@unittest.skipIf(GIT is None, "git not available")
+class TestSkillExamplesQuoteRealOutput(unittest.TestCase):
+    """SKILL.md quotes report lines in its examples, and an example is followed
+    as readily as a rule. Each example is rebuilt here as a repository, and every
+    line it quotes must be a line the script prints for that repository."""
+
+    def setUp(self):
+        self.skill = (SKILL_DIR / "SKILL.md").read_text(encoding="utf-8")
+
+    def assert_quotes_are_printed(self, heading, repo):
+        example = self.skill.split(f"### {heading}\n", 1)[1].split("\n## ", 1)[0].split("\n### ", 1)[0]
+        quoted = re.findall(r"`((?:[A-Z_]{4,}|build|test|lint|run|install): [^`]+)`", example)
+        self.assertGreaterEqual(len(quoted), 4, f"found almost no quoted report lines: {quoted}")
+        printed = {line.strip() for line in run("--repo", str(repo.path)).stdout.splitlines()}
+        self.assertEqual([q for q in quoted if q not in printed], [], "quoted, but the script does not print it")
+
+    def test_lightweight_output_example(self):
+        with TempRepo() as repo:
+            repo.write("go.mod", "module example.com/cli\n\ngo 1.22\n")
+            repo.write("cmd/root.go", "package cmd\n")
+            repo.commit()
+            repo.write("cmd/root.go", "package cmd\n\nvar timeout = 5\n")
+            self.assert_quotes_are_printed("Lightweight Output Example", repo)
+
+    def test_full_output_example(self):
+        """`run-worker` is not one of the names the script resolves, so it is
+        never printed as the run command."""
+        with TempRepo() as repo:
+            repo.write("go.mod", "module example.com/app\n\ngo 1.22\n")
+            repo.write("Makefile", "run:\n\tgo run ./cmd/api\n")
+            repo.write("cmd/api/main.go", "package main\n\nfunc main() {}\n")
+            repo.write("internal/queue/client.go", "package queue\n")
+            repo.commit()
+            repo.write("go.mod", "module example.com/app\n\ngo 1.22\n\nrequire github.com/redis/go-redis/v9 v9.7.0\n")
+            repo.write("Makefile", "run:\n\tgo run ./cmd/api\n\nrun-worker:\n\tgo run ./cmd/worker\n")
+            repo.write("internal/queue/client.go", 'package queue\n\nimport "os"\n\nvar url = os.Getenv("REDIS_URL")\n')
+            repo.write("cmd/worker/main.go", "package main\n\nfunc main() {}\n")
+            self.assert_quotes_are_printed("Full Output Example", repo)
+
+    def test_resolved_block_leaves_no_line_out(self):
+        block = re.search(r"```\n(PRIMARY: makefile\nRESOLVED:\n.*?)```", self.skill, re.DOTALL).group(1)
+        with TempRepo() as repo:
+            repo.write("Makefile", "lint:\n\tnpx eslint .\n")
+            repo.write("package.json", '{"scripts": {"build": "vite build", "test": "vitest"}}\n')
+            repo.write("package-lock.json", "{}\n")
+            repo.commit()
+            out = run("--repo", str(repo.path)).stdout
+        self.assertIn(block + "MODULES:", out)
 
 
 if __name__ == "__main__":

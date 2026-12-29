@@ -137,6 +137,7 @@ RESOLVED:
   build: package-scripts (npm run build)
   test: package-scripts (npm run test)
   lint: makefile (make lint)
+  run: NOT_FOUND
   install: native (npm install)
 ```
 
@@ -147,6 +148,8 @@ root command for a module it does not apply to is the same defect one level down
 `RESOLVED:` is parsed from manifests, and a parser can be wrong. Before printing a command,
 open the file it names and find the target or script there. If the file disagrees (a
 missed script, a `make` "target" that is a variable), the file wins; say so in the response.
+`RESOLVED:` also gives only one command per kind: a second one, such as `make run-worker`
+beside `make run`, is found only by opening the file.
 
 The ladder each kind is resolved against:
 
@@ -162,7 +165,7 @@ Rules:
 
 - When a wrapper exists **for that command**, document the wrapper. `make test` surviving an internal refactor is the entire point of the wrapper.
 - When only CI defines a command, document it and cite the workflow file so readers can see where it is authoritative.
-- When a kind resolves to `NOT_FOUND`, mark it `Not found in repo`. Do not fill the gap with a conventional default, and do not borrow the command from a different kind that did resolve.
+- When a kind resolves to `NOT_FOUND`, open the Makefile or the package scripts first: the script knows only common names (for a run command `run`, `start`, `dev`, `serve` and `server`), so a target such as `run-api` is missed. Only when there is no other name either, mark it `Not found in repo`. Do not fill the gap with a conventional default, and do not borrow the command from a different kind that did resolve.
 
 ### 5) Command Verifiability Gate
 
@@ -380,7 +383,7 @@ The examples below show the expected shape of each output mode. Adapt field valu
 **Command verification**
 - `scripts/discover_doc_scope.sh` — executed; `TOTAL_UNIQUE: 4`, `NEW_SOURCE: 1`, `DELETED_SOURCE: 0`; `cmd/worker/main.go` appeared only in the untracked set
 - `rg -n "os\.Getenv" --glob '*.go'` — executed; found `REDIS_URL`, `DATABASE_URL`
-- Worker startup command — not executed; `RESOLVED` gives `run: makefile (make run-worker)`, sourced from `Makefile:run-worker`
+- Worker startup command — not executed; `RESOLVED` gives `run: makefile (make run)`, which starts the API, so `make run-worker` was taken from `Makefile:run-worker`
 
 **Scorecard**
 

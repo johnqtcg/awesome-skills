@@ -56,13 +56,15 @@ This evaluation reviews the `update-doc` skill along two dimensions: **actual ta
 | **Assertion pass rate** | **42/42 (100%)** | 18/42 (42.9%) | **+57.1 percentage points** |
 | **Project-type routing** | 3/3 correct | 0/3 | Skill-only |
 | **Output mode selection** | 3/3 correct | 0/3 | Skill-only |
-| **Structured reporting (Evidence Map / Scorecard)** | 6/6 | 0/6 | Skill-only |
+| **Structured reporting (Evidence Map / Scorecard)** | 4/4 | 0/4 | Skill-only |
 | **CI drift guardrails** | 2/2 | 0/2 | Skill-only |
 | **Diff-scope discipline** | 2/2 | 0/2 | Largest quality gap |
 | **Codemap structure completeness** | 2/2 | 0/2 | Skill-only |
 | **Skill token overhead (SKILL.md only)** | ~2,100 tokens | 0 | - |
 | **Skill token overhead (including references)** | ~2,640 tokens | 0 | - |
 | **Token cost per 1% pass-rate gain** | ~46 tokens (full) | - | - |
+
+> Correction (2026-12-29): the structured-reporting row said 6/6 and 0/6. §3.2 records four assertions for these two blocks: Evidence Map in Eval 1/2, Scorecard in Eval 2/3.
 
 ---
 
@@ -349,11 +351,13 @@ Both configurations performed well on **factual accuracy**:
 | **No explicit project-type routing** | No classification in 3/3 scenarios | High - leads to inconsistent strategies |
 | **No output mode control** | No mode concept in 3/3 scenarios | High - over-rewrite in Eval 1, missing reports in Eval 2/3 |
 | **No diff-scope discipline** | Added unnecessary sections in Eval 1 | Medium - increases maintenance cost |
-| **No structured evidence traceability** | No Evidence Map in 3/3 scenarios | Medium - PR review lacks an audit trail |
-| **No Quality Scorecard** | No Scorecard in 3/3 scenarios | Medium - no systematic quality check |
+| **No structured evidence traceability** | No Evidence Map in 2 scenarios (Eval 1/2) | Medium - PR review lacks an audit trail |
+| **No Quality Scorecard** | No Scorecard in 2 scenarios (Eval 2/3) | Medium - no systematic quality check |
 | **No awareness of CI drift** | Never mentioned in 2/2 relevant scenarios | High - docs will fall behind again |
 | **Non-standard codemap structure** | Eval 3 produced flat files without required fields | Medium - architecture docs become hard to maintain |
 | **Directory-tree dump anti-pattern** | Full directory tree embedded in Eval 3 | Low - hurts readability |
+
+> Correction (2026-12-29): the Evidence Map and Scorecard rows said 3/3 scenarios. §3.2 records a failure in two scenarios for each of them, and none for the remaining scenario.
 
 ### 6.3 Boundary Summary
 

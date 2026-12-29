@@ -46,13 +46,15 @@
 | **Assertion 通过率** | **42/42 (100%)** | 18/42 (42.9%) | **+57.1 百分点** |
 | **项目类型路由** | 3/3 全对 | 0/3 | Skill 独有 |
 | **输出模式选择** | 3/3 全对 | 0/3 | Skill 独有 |
-| **结构化报告（Evidence Map/Scorecard）** | 6/6 | 0/6 | Skill 独有 |
+| **结构化报告（Evidence Map/Scorecard）** | 4/4 | 0/4 | Skill 独有 |
 | **CI Drift Guardrails** | 2/2 | 0/2 | Skill 独有 |
 | **Diff 作用域纪律** | 2/2 | 0/2 | 最大质量差异 |
 | **Codemap 结构完整性** | 2/2 | 0/2 | Skill 独有 |
 | **Skill Token 开销（SKILL.md 单文件）** | ~2,100 tokens | 0 | — |
 | **Skill Token 开销（含参考资料）** | ~2,640 tokens | 0 | — |
 | **每 1% 通过率提升的 Token 成本** | ~46 tokens（full） | — | — |
+
+> 更正（2026-12-29）：结构化报告这一行原来写的是 6/6 和 0/6。按 3.2 的明细，这两项一共是 4 条断言：Evidence Map 在 Eval 1/2，Scorecard 在 Eval 2/3。
 
 ---
 
@@ -339,11 +341,13 @@
 | **无显式项目类型路由** | 3/3 场景无分类 | 高 — 导致策略不一致 |
 | **无输出模式控制** | 3/3 场景无模式概念 | 高 — Eval 1 过度重写，Eval 2/3 缺少报告 |
 | **无 diff 作用域纪律** | Eval 1 添加不必要段落 | 中 — 维护成本增加 |
-| **无结构化 Evidence 追溯** | 3/3 场景无 Evidence Map | 中 — PR review 缺少审计线索 |
-| **无 Quality Scorecard** | 3/3 场景无 Scorecard | 中 — 缺少系统性质量检查 |
+| **无结构化 Evidence 追溯** | 2 个场景无 Evidence Map（Eval 1/2） | 中 — PR review 缺少审计线索 |
+| **无 Quality Scorecard** | 2 个场景无 Scorecard（Eval 2/3） | 中 — 缺少系统性质量检查 |
 | **无 CI Drift 意识** | 2/2 相关场景未提及 | 高 — 文档会再次落后 |
 | **Codemap 结构不规范** | Eval 3 扁平文件无必需字段 | 中 — 架构文档不可维护 |
 | **目录树 dump 反模式** | Eval 3 嵌入完整目录树 | 低 — 影响可读性 |
+
+> 更正（2026-12-29）：Evidence Map 和 Scorecard 这两行原来写的是 3/3 场景。3.2 的明细里，这两项各在两个场景中失败，剩下的那个场景没有失败记录。
 
 ### 6.3 能力边界总结
 
