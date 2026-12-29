@@ -95,6 +95,28 @@ index 111..222 100644
         self.assertEqual("配置.go", create_pr.unquote_git_path('"\\351\\205\\215\\347\\275\\256.go"'))
         self.assertEqual("b/配置.go", create_pr.unquote_git_path('"b/\\351\\205\\215\\347\\275\\256.go"'))
 
+    def test_no_part_of_an_added_line_is_dropped(self):
+        """A secret behind a form feed or a lone CR, or in a line that starts with `++ `, was
+        not in the list that the secret scan reads."""
+        diff_text = (
+            "diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n@@ -0,0 +1,4 @@\n"
+            "+one\x0ctoken-1\n+two\rtoken-2\n+++ token-3\n+four\r\n"
+            "diff --git a/b.txt b/b.txt\n--- a/b.txt\n+++ b/b.txt\n@@ -1 +1 @@\n-x\n+token-5\n"
+        )
+        entries = create_pr.parse_diff_added_lines(diff_text)
+        self.assertEqual(
+            [("a.txt", 1, "one\x0ctoken-1"), ("a.txt", 2, "two\rtoken-2"), ("a.txt", 3, "++ token-3"),
+             ("a.txt", 4, "four"), ("b.txt", 1, "token-5")],
+            [(e.path, e.line_no, e.text) for e in entries],
+        )
+
+    def test_output_that_is_not_utf_8_does_not_stop_the_gates(self):
+        """The diff of a GBK file ended the script with UnicodeDecodeError."""
+        code = "import sys; sys.stdout.buffer.write(b'+\\xd6\\xd0 token')"
+        result = create_pr.run_cmd([sys.executable, "-c", code], Path.cwd())
+        self.assertEqual(0, result.rc)
+        self.assertTrue(result.stdout.endswith(" token"), result.stdout)
+
     def test_parse_diff_added_lines_decodes_quoted_patch_headers(self):
         """A quoted `+++` header must resolve to the real path, or the file is skipped."""
         diff_text = (
@@ -532,6 +554,7 @@ index 111..222 100644
             self.assertEqual(1, len(identity_lines), result.details)
             for label in ("fetch=acme/service", "push[0]=acme/service", "gh=acme/service"):
                 self.assertIn(label, identity_lines[0])
+                self.assertIn(label, result.evidence, "the evidence line names every compared source")
 
     def test_dedupe_added_lines_prefers_the_net_diff_entry(self):
         net = create_pr.AddedLine(path="a.go", line_no=9, text="secret = x")
@@ -672,6 +695,27 @@ index 111..222 100644
 
             self.assertEqual(create_pr.PASS, result.status, result.evidence)
 
+    def test_gate_a_records_a_switched_off_protection_check(self):
+        """Not looking is not the same as finding the branch protected."""
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            ctx = create_pr.Context(repo=repo, base="main", branch="feature/x")
+            settings = create_pr.resolve_settings(
+                self.make_args(no_config=True, branch_protection=False), repo, "feature/x"
+            )
+            url = "https://github.com/acme/service.git"
+            with patch.object(create_pr, "run_cmd", side_effect=self._gate_a_fakes(url, url)):
+                result = create_pr.gate_a_preflight(ctx, settings)
+
+        self.assertEqual(create_pr.SUPPRESSED, result.status, result.evidence)
+        self.assertEqual(
+            [("branch protection", "disabled by configuration/flags")],
+            [(u["area"], u["why"]) for u in ctx.uncovered_risks],
+        )
+        # The same outcome as protection rules that cannot be read.
+        self.assertEqual("likely", create_pr.determine_confidence([result]))
+        self.assertEqual("ready", create_pr.determine_pr_mode([result]))
+
     # --- review finding 3: per-dimension quality coverage ---------------------
 
     def _quality_ctx(self, repo, **overrides):
@@ -686,7 +730,7 @@ index 111..222 100644
     def test_gate_d_records_lint_gap_when_linter_is_not_installed(self):
         with tempfile.TemporaryDirectory() as tmp:
             repo = Path(tmp)
-            (repo / "go.mod").write_text("module example.com/x\n\ngo 1.22\n")
+            self._go_modules(repo, ".")
             ctx, settings = self._quality_ctx(repo)
 
             real_which = create_pr.shutil.which
@@ -712,7 +756,7 @@ index 111..222 100644
     def test_gate_d_passes_only_when_every_dimension_has_evidence(self):
         with tempfile.TemporaryDirectory() as tmp:
             repo = Path(tmp)
-            (repo / "go.mod").write_text("module example.com/x\n\ngo 1.22\n")
+            self._go_modules(repo, ".")
             ctx, settings = self._quality_ctx(repo)
 
             real_which = create_pr.shutil.which
@@ -969,8 +1013,72 @@ index 111..222 100644
 
             self.assertEqual(create_pr.FAIL, result.status)
             self.assertIn("golangci-lint run", result.evidence)
-            self.assertIn("FAILED", ctx.quality_coverage["lint"])
+            self.assertEqual("FAILED: golangci-lint run", ctx.quality_coverage["lint"])
             self.assertFalse(any("quality: lint" == u["area"] for u in ctx.uncovered_risks))
+
+    def test_gate_d_one_failed_command_decides_the_dimension(self):
+        """Two commands cover test; the coverage table named only the one that passed."""
+        with tempfile.TemporaryDirectory() as tmp:
+            for commands in (["true", "false"], ["false", "true"], ["false", "exit 3"]):
+                with self.subTest(commands=commands):
+                    ctx, settings = self._quality_ctx(
+                        Path(tmp), test_cmd=commands, quality_na=["lint", "build"]
+                    )
+                    result = create_pr.gate_d_quality(ctx, settings)
+                    self.assertEqual(create_pr.FAIL, result.status, result.evidence)
+                    self.assertEqual("FAILED: false", ctx.quality_coverage["test"])
+
+    # --- 2026-12-29: Go modules that are not at the repository root ---
+
+    def _go_modules(self, repo, *modules):
+        for module in modules:
+            (repo / module).mkdir(exist_ok=True)
+            (repo / module / "go.mod").write_text("module example.com/x\n\ngo 1.22\n")
+            (repo / module / "x.go").write_text("package x\n")
+
+    def test_discovery_reads_the_changed_modules_not_the_root(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            self._go_modules(repo, "svc", "a b", "untouched", "emptied")
+            (repo / "emptied/x.go").unlink()
+            changed = [Path("svc/x.go"), Path("a b/x.go"), Path("emptied/x.go"), Path("README.md")]
+            found = [c.cmd for c in create_pr.discover_quality_checks(repo, changed) if c.dimensions != ["lint"]]
+            nothing = create_pr.discover_quality_checks(repo, [Path("README.md")])
+            self._go_modules(repo, ".")
+            empty_commit = [c.cmd for c in create_pr.discover_quality_checks(repo, [])]
+        self.assertEqual(
+            ["cd 'a b' && go build ./...", "cd 'a b' && go test ./...",
+             "cd svc && go build ./...", "cd svc && go test ./..."],
+            sorted(found),
+        )
+        self.assertEqual([], nothing, "no Go module is touched, so there is no Go check to run")
+        self.assertIn("go test ./...", empty_commit, "without changed files the root module stands in")
+
+    def test_a_module_without_tests_keeps_the_test_dimension_uncovered(self):
+        """The tests of one module are no evidence for another module of the same change."""
+        def shell(cmd, cwd, timeout=0):
+            if cmd == "cd svc && go test ./...":
+                return create_pr.CommandResult(cmd, 0, "?   \texample.com/svc\t[no test files]", "")
+            return passing_shell(cmd, cwd, timeout)
+
+        real_which = create_pr.shutil.which
+        no_linter = patch.object(
+            create_pr.shutil, "which",
+            side_effect=lambda name: None if name == "golangci-lint" else real_which(name),
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            self._go_modules(repo, "api", "svc")
+            ctx, settings = self._quality_ctx(repo)
+            ctx.changed_files = [Path("api/x.go"), Path("svc/x.go")]
+            with no_linter, patch.object(create_pr, "run_shell", side_effect=shell):
+                result = create_pr.gate_d_quality(ctx, settings)
+
+        self.assertEqual(create_pr.SUPPRESSED, result.status, result.evidence)
+        self.assertTrue(result.blocks_ready)
+        self.assertTrue(ctx.quality_coverage["test"].startswith("uncovered: cd svc && go test"), ctx.quality_coverage)
+        self.assertTrue(ctx.quality_coverage["build"].startswith("executed"), ctx.quality_coverage)
+        self.assertIn("golangci-lint not installed", ctx.quality_coverage["lint"])
 
     def test_quality_classifier_reads_argv_not_command_text(self):
         """A command that merely PRINTS tool names must earn no dimension.
@@ -1533,6 +1641,24 @@ index 111..222 100644
             self.assertIn("| test | executed: go test ./... |", body)
             self.assertIn("| build | N/A (declared by quality.not_applicable) |", body)
 
+    def test_body_table_rows_keep_their_cells_whatever_the_text(self):
+        """A bare `|` starts a new cell and `<type>` disappears as an HTML tag."""
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            settings = create_pr.resolve_settings(self.make_args(no_config=True), repo, "feature/x")
+            ctx = create_pr.Context(repo=repo, base="main", branch="feature/x")
+            ctx.test_results = [create_pr.CommandResult("make a | tee log", 1, "one\ntwo <x>", "")]
+            ctx.quality_coverage = {"test": "FAILED: make a | tee log"}
+            gates = [create_pr.GateResult("Gate B", create_pr.PASS, "use <type>/<name> | see\nabove")]
+            body = create_pr.build_body(settings, ctx, gates, confidence="likely")
+        rows = {
+            cells[0].strip(): [cell.strip() for cell in cells]
+            for cells in (re.split(r"(?<!\\)\|", line)[1:-1] for line in body.splitlines() if line.startswith("|"))
+        }
+        self.assertEqual(["Gate B", "PASS", r"use &lt;type>/&lt;name> \| see above"], rows["Gate B"])
+        self.assertEqual([r"`make a \| tee log`", "FAIL", r"one \| two &lt;x>"], rows[r"`make a \| tee log`"])
+        self.assertEqual(["test", r"FAILED: make a \| tee log"], rows["test"])
+
     def test_gate_h_updates_existing_pr(self):
         with tempfile.TemporaryDirectory() as tmp:
             repo = Path(tmp)
@@ -1759,6 +1885,15 @@ index 111..222 100644
         self.assertEqual("ready", create_pr.determine_pr_mode(low_risk_suppression))
         self.assertEqual("draft", create_pr.determine_pr_mode(ready_blocking_suppression))
 
+    def test_several_unverified_gates_are_suspected_and_never_ready(self):
+        """SKILL.md: `likely` is one gate that could not run, `suspected` is several."""
+        gap = [create_pr.GateResult(f"Gate {x}", create_pr.SUPPRESSED, "not verified") for x in "AB"]
+        passed = create_pr.GateResult("Gate C", create_pr.PASS, "ok")
+        self.assertEqual("likely", create_pr.determine_confidence([gap[0], passed]))
+        self.assertEqual("ready", create_pr.determine_pr_mode([gap[0], passed]))
+        self.assertEqual("suspected", create_pr.determine_confidence([*gap, passed]))
+        self.assertEqual("draft", create_pr.determine_pr_mode([*gap, passed]))
+
     def test_gate_f_requires_real_narrative_and_breaking_migration_notes(self):
         with tempfile.TemporaryDirectory() as tmp:
             repo = Path(tmp)
@@ -1820,7 +1955,7 @@ index 111..222 100644
 
     # --- 2026-12-16 review ---
 
-    def run_gate_h_with_listed_prs(self, listed):
+    def run_gate_h_with_listed_prs(self, listed, **overrides):
         """Run Gate H's update path against a `gh pr list` result; return the commands run."""
         calls = []
         with tempfile.TemporaryDirectory() as tmp:
@@ -1828,7 +1963,7 @@ index 111..222 100644
             ctx = create_pr.Context(repo=repo, base="main", branch="fix/typo")
             ctx.pr_title = "fix: correct typo"
             settings = create_pr.resolve_settings(
-                self.make_args(create_pr=True, title="fix: correct typo"), repo, "fix/typo"
+                self.make_args(create_pr=True, title="fix: correct typo", **overrides), repo, "fix/typo"
             )
             body_path = repo / "body.md"
             body_path.write_text("body\n")
@@ -1842,6 +1977,8 @@ index 111..222 100644
                     return create_pr.CommandResult("gh pr list", 0, json.dumps(listed), "")
                 if key[:3] == ("gh", "pr", "create"):
                     return create_pr.CommandResult("gh pr create", 0, "https://github.com/o/r/pull/13\n", "")
+                if "--add-label" in key:
+                    return create_pr.CommandResult("gh pr edit", 1, "", "'bug' not found")
                 if key[:3] in {("gh", "pr", "edit"), ("gh", "pr", "ready")}:
                     return create_pr.CommandResult(" ".join(key[:3]), 0, "", "")
                 if key[:3] == ("gh", "pr", "view"):
@@ -1880,6 +2017,11 @@ index 111..222 100644
         self.assertTrue(any(c[:4] == ("gh", "pr", "edit", "12") for c in calls), calls)
         self.assertFalse([c for c in calls if "99" in c], "the fork PR must not be touched")
         self.assertFalse(any(c[:3] == ("gh", "pr", "create") for c in calls))
+
+    def test_labels_that_were_not_added_are_named_in_the_evidence(self):
+        result, _ = self.run_gate_h_with_listed_prs([self.OWN_PR], labels="bug")
+        self.assertEqual(create_pr.PASS, result.status, result.details)
+        self.assertIn("labels not added ('bug' not found)", result.evidence)
 
     def test_default_body_path_is_a_fresh_file_under_tmpdir(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -269,10 +269,14 @@ def run_cmd(cmd: Sequence[str], cwd: Path, timeout: int = 1200) -> CommandResult
             cwd=str(cwd),
             capture_output=True,
             text=True,
+            errors="replace",  # a changed file may be in GBK or Latin-1, and its diff with it
             timeout=timeout,
             check=False,
         )
-        return CommandResult(" ".join(shlex.quote(x) for x in cmd), proc.returncode, proc.stdout.strip(), proc.stderr.strip())
+        # NUL-separated output is a list of paths, and a path may begin with a space:
+        # stripping it renamed that file, which dropped it from the secret scan.
+        stdout = proc.stdout if "\0" in proc.stdout else proc.stdout.strip()
+        return CommandResult(" ".join(shlex.quote(x) for x in cmd), proc.returncode, stdout, proc.stderr.strip())
     except FileNotFoundError as exc:
         return CommandResult(" ".join(shlex.quote(x) for x in cmd), 127, "", str(exc))
     except subprocess.TimeoutExpired:
@@ -309,10 +313,19 @@ def split_nul(payload: str) -> List[str]:
 
 def short_output(result: CommandResult, limit: int = 220) -> str:
     text = result.stdout if result.stdout else result.stderr
-    text = text.replace("\n", " | ").strip()
+    text = text.replace("\n", " | ").replace("\0", " ").strip()
     if len(text) <= limit:
         return text
     return text[:limit] + "..."
+
+
+def listed(items: Sequence[str], limit: int = 3) -> str:
+    """The first *limit* findings for an evidence line, and how many more there are.
+
+    Of a gate's result the report and the PR body print that line; ``details`` go to --json-out.
+    """
+    more = f", and {len(items) - limit} more" if len(items) > limit else ""
+    return ", ".join(items[:limit]).replace("\n", " ") + more
 
 
 def add_uncovered(ctx: Context, area: str, reason: str, impact: str, action: str, owner: str) -> None:
@@ -435,13 +448,13 @@ def base_revision_secret_scan(
     parse_errors = (ValueError, RuntimeError) + ((yaml.YAMLError,) if yaml is not None else ())
     if shown.rc != 0:
         base_section: Dict[str, Any] = {}
-        where = f"{rel} is not on origin/{base}"
+        where = f"the base branch (origin/{base} has no {rel})"
     else:
         try:
             base_section = parse_config_text(shown.stdout, config_path.suffix).get("secret_scan", {}) or {}
             where = f"origin/{base}:{rel}"
         except parse_errors as exc:
-            base_section, where = {}, f"origin/{base}:{rel} could not be parsed ({exc})"
+            base_section, where = {}, f"origin/{base}:{rel}, which could not be parsed ({exc})"
     if base_section == branch_section:
         return base_section, ""
     applied = f"the settings in {where}" if base_section else "built-in defaults"
@@ -788,18 +801,34 @@ def parse_required_status_checks(payload: Dict[str, Any]) -> List[str]:
 
 
 def parse_diff_added_lines(diff_text: str) -> List[AddedLine]:
+    """Added lines of a patch that was produced with ``--dst-prefix=b/``.
+
+    Without that option ``diff.noprefix`` or ``diff.dstPrefix`` in the user's git config
+    changes the ``+++`` path, which then matches no listed file and leaves the secret scan.
+    """
     entries: List[AddedLine] = []
     current_file: Optional[str] = None
     current_line: int = 0
+    added_left: int = 0  # added lines of the current hunk that are still to come
 
-    for line in diff_text.splitlines():
+    # Not splitlines(): it also cuts at a form feed or a lone CR inside a line, and the
+    # second part, which has no `+`, left the secret scan.
+    for line in diff_text.split("\n"):
+        # Before the header check: an added line `++ x` reads `+++ x` in the patch.
+        if current_file is not None and line.startswith("+") and (added_left > 0 or not line.startswith("+++")):
+            entries.append(AddedLine(path=current_file, line_no=current_line, text=line[1:].rstrip("\r")))
+            current_line += 1
+            added_left -= 1
+            continue
+
         if line.startswith("diff --git "):
             current_file = None
             current_line = 0
             continue
 
         if line.startswith("+++ "):
-            path_part = line[4:].strip()
+            # git appends a tab when the path contains a space; the path may end in one.
+            path_part = line[4:].rstrip("\t")
             if path_part == "/dev/null":
                 current_file = None
             else:
@@ -813,14 +842,10 @@ def parse_diff_added_lines(diff_text: str) -> List[AddedLine]:
             m = re.search(r"\+(\d+)(?:,(\d+))?", line)
             if m:
                 current_line = int(m.group(1))
+                added_left = int(m.group(2) or 1)
             continue
 
         if current_file is None:
-            continue
-
-        if line.startswith("+") and not line.startswith("+++"):
-            entries.append(AddedLine(path=current_file, line_no=current_line, text=line[1:]))
-            current_line += 1
             continue
 
         if line.startswith("-") and not line.startswith("---"):
@@ -932,7 +957,7 @@ def collect_pushed_range_evidence(
                 paths.append(normalized)
 
         show = run_cmd(
-            git_paths_cmd("show", "--format=", "--unified=0", "--no-color", sha),
+            git_paths_cmd("show", "--format=", "--unified=0", "--no-color", "--dst-prefix=b/", sha),
             repo,
             timeout,
         )
@@ -1058,6 +1083,14 @@ def scan_secrets_in_added_lines(
     return findings
 
 
+def finding_locations(findings: Sequence[str]) -> List[str]:
+    """``path:line [kind]`` of each secret finding, without the matched text.
+
+    Evidence lines are printed and copied into the PR body, so the credential stays out.
+    """
+    return [finding.split("] ", 1)[0] + "]" for finding in findings]
+
+
 def gate_a_preflight(ctx: Context, settings: Settings) -> GateResult:
     details: List[str] = []
     blockers: List[str] = []
@@ -1139,17 +1172,28 @@ def gate_a_preflight(ctx: Context, settings: Settings) -> GateResult:
             "repository identity mismatch: "
             + ", ".join(f"{label}={slug}" for label, slug in sorted(known.items()))
         )
-    details.append(
-        "repository identity: "
-        + ", ".join(f"{label}={slug or '(unresolved)'}" for label, slug in identities.items())
+    compared = "repository identity: " + ", ".join(
+        f"{label}={slug or '(unresolved)'}" for label, slug in identities.items()
     )
+    details.append(compared)
 
     r = run_cmd(["git", "ls-remote", "--heads", "origin", ctx.base], ctx.repo, settings.timeout)
     details.append(f"{r.cmd}: rc={r.rc} ({short_output(r)})")
     if r.rc != 0 or not r.stdout:
         blockers.append(f"remote branch '{ctx.base}' not found")
 
-    if settings.branch_protection_enabled and not blockers:
+    if not settings.branch_protection_enabled:
+        suppressed = True
+        details.append("branch protection check disabled by configuration or --no-branch-protection")
+        add_uncovered(
+            ctx,
+            "branch protection",
+            "disabled by configuration/flags",
+            "required checks/reviews on base branch are not verified",
+            "re-enable branch_protection, or verify the rules on GitHub before merging",
+            "repo owner",
+        )
+    elif not blockers:
         owner, repo_name = classify_repo_slug(repo_meta)
         if not owner or not repo_name:
             suppressed = True
@@ -1249,13 +1293,15 @@ def gate_a_preflight(ctx: Context, settings: Settings) -> GateResult:
             blocks_publish=True,
         )
     if suppressed:
-        return GateResult("Gate A", SUPPRESSED, "preflight passed with uncovered branch protection risks", details)
-    return GateResult("Gate A", PASS, "repo/auth/base preflight passed", details)
+        evidence = f"preflight passed with uncovered branch protection risks; {compared}"
+        return GateResult("Gate A", SUPPRESSED, evidence, details)
+    return GateResult("Gate A", PASS, f"repo/auth/base preflight passed; {compared}", details)
 
 
 def gate_b_branch_sync(ctx: Context, settings: Settings) -> GateResult:
     details: List[str] = []
     blockers: List[str] = []
+    notes: List[str] = []  # shown in the evidence line whatever the verdict
 
     actual_branch = run_cmd(["git", "rev-parse", "--abbrev-ref", "HEAD"], ctx.repo, settings.timeout)
     details.append(f"{actual_branch.cmd}: rc={actual_branch.rc} ({short_output(actual_branch)})")
@@ -1271,9 +1317,9 @@ def gate_b_branch_sync(ctx: Context, settings: Settings) -> GateResult:
     if ctx.branch in {ctx.base, "main"}:
         blockers.append(f"head branch is {ctx.branch}")
     elif not BRANCH_NAME_RE.fullmatch(ctx.branch):
-        details.append(
-            "warning: branch name does not match <type>/<short-description>; "
-            "consider renaming before publication"
+        notes.append(
+            "warning: branch name does not match <type>/<short-description>, "
+            "consider git branch -m <new-name>"
         )
 
     r = run_cmd(["git", "status", "--porcelain"], ctx.repo, settings.timeout)
@@ -1321,14 +1367,15 @@ def gate_b_branch_sync(ctx: Context, settings: Settings) -> GateResult:
         return GateResult(
             "Gate B",
             FAIL,
-            "; ".join(blockers + ready_blockers),
+            "; ".join(blockers + ready_blockers + notes),
             details,
             blocks_ready=True,
             blocks_publish=bool(blockers),
         )
     if not settings.conflict_scan_enabled:
-        return GateResult("Gate B", SUPPRESSED, "conflict-marker scan disabled", details, blocks_ready=True)
-    return GateResult("Gate B", PASS, "branch hygiene and sync passed", details)
+        evidence = "; ".join(["conflict-marker scan disabled", *notes])
+        return GateResult("Gate B", SUPPRESSED, evidence, details, blocks_ready=True)
+    return GateResult("Gate B", PASS, "; ".join(["branch hygiene and sync passed", *notes]), details)
 
 
 def scan_branch_conflict_markers(ctx: Context, settings: Settings, details: List[str]) -> List[str]:
@@ -1360,13 +1407,16 @@ def scan_branch_conflict_markers(ctx: Context, settings: Settings, details: List
     if not hits:
         return []
     details.extend(f"{path}:{line}: {text}" for path, line, text in hits[:8])
-    return [f"conflict markers detected in {len(hits)} line(s)"]
+    places = [f"{path}:{line}" for path, line, _ in hits]
+    return [f"conflict markers detected in {len(hits)} line(s): {listed(places)}"]
 
 
 def gate_c_change_risk(ctx: Context, settings: Settings) -> GateResult:
     details: List[str] = []
 
-    r1 = run_cmd(["git", "diff", "--name-status", f"origin/{ctx.base}...HEAD"], ctx.repo, settings.timeout)
+    r1 = run_cmd(
+        git_paths_cmd("diff", "--name-status", "-z", f"origin/{ctx.base}...HEAD"), ctx.repo, settings.timeout
+    )
     details.append(f"{r1.cmd}: rc={r1.rc} ({short_output(r1, limit=280)})")
     if r1.rc != 0:
         return GateResult(
@@ -1381,11 +1431,16 @@ def gate_c_change_risk(ctx: Context, settings: Settings) -> GateResult:
     r2 = run_cmd(["git", "diff", "--stat", f"origin/{ctx.base}...HEAD"], ctx.repo, settings.timeout)
     details.append(f"{r2.cmd}: rc={r2.rc} ({short_output(r2, limit=280)})")
 
+    # -z prints `status, path`, or `status, old path, new path` for a rename or a copy. A
+    # rename changes both places, which may belong to different Go modules; a copy does not.
     changed = []
-    for line in r1.stdout.splitlines():
-        parts = line.split("\t")
-        if len(parts) >= 2:
-            changed.append(Path(parts[-1]))
+    fields = iter(split_nul(r1.stdout))
+    for status in fields:
+        if status[0] in "RC":
+            old_path = next(fields)
+            if status[0] == "R":
+                changed.append(Path(old_path))
+        changed.append(Path(next(fields)))
     ctx.changed_files = changed
     ctx.high_risk_areas = detect_high_risk_areas(changed)
 
@@ -1424,20 +1479,31 @@ def detect_affected_go_modules(repo: Path, changed_files: Sequence[Path]) -> Lis
     Returns a list of directory paths (relative to *repo*) where each path
     contains a ``go.mod``.  For a single-module repo this returns ``[Path(".")]``.
     For a monorepo it returns only the modules that were actually touched.
+
+    Gates D and E rely on this alone to decide whether Go checks apply. Asking for a
+    ``go.mod`` at the repository root instead let a repository whose modules all live in
+    subdirectories pass Gate E without gosec or govulncheck. With no changed file, the
+    root module stands in when there is one.
+
+    A module that holds no Go file, for example after its last one moved away, is left
+    out: nothing is there to check, and gosec, ``go test`` and golangci-lint all fail on it.
+    A ``go.mod`` below ``testdata`` belongs to a fixture; the go tool ignores that directory.
     """
     module_dirs: set[Path] = set()
+    if not changed_files and (repo / "go.mod").exists():
+        module_dirs.add(Path("."))
     for cf in changed_files:
         candidate = repo / cf
         # Walk up from the changed file's parent until we find go.mod or reach repo root.
         current = candidate.parent if candidate.is_file() or not candidate.exists() else candidate
         while True:
-            if (current / "go.mod").exists():
+            if (current / "go.mod").exists() and "testdata" not in current.relative_to(repo).parts:
                 module_dirs.add(current.relative_to(repo))
                 break
             if current == repo:
                 break
             current = current.parent
-    return sorted(module_dirs)
+    return sorted(module for module in module_dirs if any((repo / module).rglob("*.go")))
 
 
 # Automatic classification is deliberately narrow. It reads the command's argv, not
@@ -1898,18 +1964,14 @@ def discover_quality_checks(repo: Path, changed_files: Optional[Sequence[Path]] 
             checks.append(QualityCheck(f"make {dimension}", [dimension], "makefile"))
     covered = {d for check in checks for d in check.dimensions}
 
-    if (repo / "go.mod").exists():
-        mod_dirs = detect_affected_go_modules(repo, changed_files) if changed_files else [Path(".")]
-        if not mod_dirs:
-            mod_dirs = [Path(".")]
-        for mod_dir in mod_dirs:
-            prefix = f"cd {mod_dir} && " if str(mod_dir) != "." else ""
-            if "test" not in covered:
-                checks.append(QualityCheck(f"{prefix}go test ./...", ["test"], "language-default"))
-            if "build" not in covered:
-                checks.append(QualityCheck(f"{prefix}go build ./...", ["build"], "language-default"))
-            if "lint" not in covered and shutil.which("golangci-lint"):
-                checks.append(QualityCheck(f"{prefix}golangci-lint run", ["lint"], "language-default"))
+    for mod_dir in detect_affected_go_modules(repo, changed_files or []):
+        prefix = f"cd {shlex.quote(str(mod_dir))} && " if str(mod_dir) != "." else ""
+        if "test" not in covered:
+            checks.append(QualityCheck(f"{prefix}go test ./...", ["test"], "language-default"))
+        if "build" not in covered:
+            checks.append(QualityCheck(f"{prefix}go build ./...", ["build"], "language-default"))
+        if "lint" not in covered and shutil.which("golangci-lint"):
+            checks.append(QualityCheck(f"{prefix}golangci-lint run", ["lint"], "language-default"))
     return merge_quality_checks(checks)
 
 
@@ -2179,20 +2241,21 @@ def gate_d_quality(ctx: Context, settings: Settings) -> GateResult:
 
     declared_na = [d for d in settings.quality_not_applicable if d in QUALITY_DIMENSIONS]
     unknown_na = [d for d in settings.quality_not_applicable if d not in QUALITY_DIMENSIONS]
+    notes: List[str] = []  # shown in the evidence line whatever the verdict
     if unknown_na:
-        details.append(
-            "ignored unknown quality.not_applicable entries: " + ", ".join(sorted(set(unknown_na)))
+        notes.append(
+            "warning: ignored unknown quality.not_applicable entries: " + ", ".join(sorted(set(unknown_na)))
         )
 
     # Read once: the run-mode check and the test-evidence check must see the same values.
     flag_env = inherited_flag_environment()
     checks = resolve_quality_checks(settings, ctx.repo, ctx.changed_files, flag_env)
-    lint_tool_missing = (
-        (ctx.repo / "go.mod").exists() and not shutil.which("golangci-lint")
-    )
+    lint_tool_missing = bool(
+        detect_affected_go_modules(ctx.repo, ctx.changed_files)
+    ) and not shutil.which("golangci-lint")
 
     failures: List[str] = []
-    failed_dimensions: set[str] = set()
+    failed: Dict[str, str] = {}  # dimension -> first command that failed for it
     executed: Dict[str, str] = {}  # dimension -> command that produced passing evidence
     ran_no_test: Dict[str, str] = {}  # test command that exited 0 -> why it proves nothing
     for check in checks:
@@ -2204,7 +2267,8 @@ def gate_d_quality(ctx: Context, settings: Settings) -> GateResult:
         )
         if r.rc != 0:
             failures.append(check.cmd)
-            failed_dimensions.update(check.dimensions)
+            for dimension in check.dimensions:
+                failed.setdefault(dimension, check.cmd)
             continue
         for dimension in check.dimensions:
             if dimension == "test":
@@ -2226,21 +2290,30 @@ def gate_d_quality(ctx: Context, settings: Settings) -> GateResult:
             "rejected non-executing commands: "
             + " | ".join(f"{c.cmd} [{c.source}] {c.rejected}" for c in rejected_checks)
         )
+    # The PR body lists every command that exited 0 as PASS, these included. When another
+    # command covers the dimension, no uncovered risk says that they are not evidence.
+    no_credit = [f"{cmd} {why}" for cmd, why in ran_no_test.items()]
+    no_credit += [f"{c.cmd} [{c.source}] {c.rejected}" for c in rejected_checks]
+    if no_credit:
+        notes.append(f"warning: no credit for {len(no_credit)} command(s): {listed(no_credit)}")
 
     # Coverage is reported per dimension: a dimension with no executed command is an
     # uncovered risk, never a silent pass. "All discovered commands succeeded" is not
     # evidence that testing, linting, and building were all verified.
     coverage: Dict[str, str] = {}
     uncovered_dimensions: List[str] = []
+    # Discovery runs one `go test` per affected module. A module whose run showed no test
+    # stays uncovered: the tests of another module say nothing about it.
+    untested_module = any(c.source == "language-default" and c.cmd in ran_no_test for c in checks)
     for dimension in QUALITY_DIMENSIONS:
-        if dimension in executed:
+        if dimension in failed:
+            coverage[dimension] = f"FAILED: {failed[dimension]}"
+            continue
+        if dimension in executed and not (dimension == "test" and untested_module):
             coverage[dimension] = f"executed: {executed[dimension]}"
             continue
         if dimension in declared_na:
             coverage[dimension] = "N/A (declared by quality.not_applicable)"
-            continue
-        if dimension in failed_dimensions:
-            coverage[dimension] = "FAILED (see failing command)"
             continue
 
         action = (
@@ -2288,7 +2361,7 @@ def gate_d_quality(ctx: Context, settings: Settings) -> GateResult:
         return GateResult(
             "Gate D",
             FAIL,
-            "quality command failed: " + ", ".join(failures),
+            "; ".join(["quality command failed: " + ", ".join(failures), *notes]),
             details,
             blocks_ready=True,
         )
@@ -2297,7 +2370,7 @@ def gate_d_quality(ctx: Context, settings: Settings) -> GateResult:
         return GateResult(
             "Gate D",
             SUPPRESSED,
-            "no quality commands configured",
+            "; ".join(["no quality commands configured", *notes]),
             details,
             blocks_ready=True,
         )
@@ -2306,7 +2379,7 @@ def gate_d_quality(ctx: Context, settings: Settings) -> GateResult:
         return GateResult(
             "Gate D",
             SUPPRESSED,
-            "quality coverage incomplete: " + ", ".join(uncovered_dimensions),
+            "; ".join(["quality coverage incomplete: " + ", ".join(uncovered_dimensions), *notes]),
             details,
             blocks_ready=True,
         )
@@ -2314,18 +2387,55 @@ def gate_d_quality(ctx: Context, settings: Settings) -> GateResult:
     return GateResult(
         "Gate D",
         PASS,
-        "all quality commands passed; test/lint/build evidence complete",
+        "; ".join(["all quality commands passed; test/lint/build evidence complete", *notes]),
         details,
     )
+
+
+def grade_gosec_report(repo: Path, result: CommandResult) -> Dict[str, str]:
+    """Each finding of a gosec JSON report, mapped to what it blocks.
+
+    The values are "publish", "ready" and "nothing"; the rule is in SKILL.md (Gate E).
+    gosec exits 1 for any finding, so its exit status cannot tell a blocker from a note.
+    A level gosec does not document counts as HIGH. Raises ValueError, with the reason,
+    when the report is not complete evidence.
+    """
+    try:
+        report = json.loads(result.stdout)
+        errors = [e["error"] for group in (report["Golang errors"] or {}).values() for e in group]
+        graded: Dict[str, str] = {}
+        for issue in report["Issues"] or []:
+            severity, confidence = issue["severity"], issue["confidence"]
+            path = os.path.relpath(os.path.realpath(issue["file"]), os.path.realpath(repo))
+            finding = (
+                f"{issue['rule_id']} {path}:{issue['line']} {issue['details']} "
+                f"(severity {severity}, confidence {confidence})"
+            )
+            if confidence in {"LOW", "MEDIUM"}:
+                graded[finding] = "nothing"
+            else:
+                graded[finding] = "ready" if severity in {"LOW", "MEDIUM"} else "publish"
+    except (ValueError, KeyError, TypeError, AttributeError):
+        last_line = (result.stderr.splitlines() or ["no output"])[-1]
+        raise ValueError(f"no readable report: {last_line}") from None
+    if errors:
+        # A package that does not compile is listed here and was not analysed.
+        raise ValueError(f"packages not analysed: {listed(errors, limit=1)}")
+    if result.rc != 0 and not graded:
+        raise ValueError(f"exit status {result.rc} without a finding")
+    return graded
 
 
 def gate_e_security(ctx: Context, settings: Settings) -> GateResult:
     details: List[str] = []
     blockers: List[str] = []
+    ready_blockers: List[str] = []
+    notes: List[str] = []  # shown in the evidence line whatever the verdict
     suppressed = False
 
     if settings.secret_policy_note:
         details.append(f"NOTE: {settings.secret_policy_note}")
+        notes.append(" ".join(f"NOTE: {settings.secret_policy_note}".split()))
 
     if settings.secret_scan_enabled:
         scan_files, changed_cmd = list_changed_files(ctx.repo, ctx.base, settings.timeout)
@@ -2350,7 +2460,9 @@ def gate_e_security(ctx: Context, settings: Settings) -> GateResult:
 
         filename_findings = scan_sensitive_filenames(path_objs, settings.secret_exclude_regex)
         if filename_findings:
-            blockers.append(f"sensitive filename scan matched {len(filename_findings)} file(s)")
+            blockers.append(
+                f"sensitive filename scan matched {len(filename_findings)} file(s): {listed(filename_findings)}"
+            )
             details.extend(filename_findings[:10])
 
         candidate_files = filter_files(
@@ -2359,7 +2471,7 @@ def gate_e_security(ctx: Context, settings: Settings) -> GateResult:
         allowed_set = {normalize_path(str(p)) for p in candidate_files}
 
         diff = run_cmd(
-            git_paths_cmd("diff", "--unified=0", "--no-color", f"origin/{ctx.base}...HEAD"),
+            git_paths_cmd("diff", "--unified=0", "--no-color", "--dst-prefix=b/", f"origin/{ctx.base}...HEAD"),
             ctx.repo,
             settings.timeout,
         )
@@ -2375,7 +2487,9 @@ def gate_e_security(ctx: Context, settings: Settings) -> GateResult:
             ]
             findings = scan_secrets_in_added_lines(scoped, settings.secret_allow_regex)
             if findings:
-                blockers.append(f"content secret scan matched {len(findings)} line(s)")
+                blockers.append(
+                    f"content secret scan matched {len(findings)} line(s): {listed(finding_locations(findings))}"
+                )
                 details.extend(findings[:10])
             else:
                 details.append(
@@ -2392,7 +2506,10 @@ def gate_e_security(ctx: Context, settings: Settings) -> GateResult:
             msg_entries, settings.secret_allow_regex, structural_only=True
         )
         if msg_findings:
-            blockers.append(f"commit message secret scan matched {len(msg_findings)} line(s)")
+            blockers.append(
+                f"commit message secret scan matched {len(msg_findings)} line(s): "
+                f"{listed(finding_locations(msg_findings))}"
+            )
             details.extend(msg_findings[:10])
     else:
         suppressed = True
@@ -2405,10 +2522,11 @@ def gate_e_security(ctx: Context, settings: Settings) -> GateResult:
             "change author",
         )
 
-    if (ctx.repo / "go.mod").exists() and settings.security_tools_enabled:
-        mod_dirs = detect_affected_go_modules(ctx.repo, ctx.changed_files) if ctx.changed_files else [Path(".")]
+    go_modules = detect_affected_go_modules(ctx.repo, ctx.changed_files)
+    if go_modules and settings.security_tools_enabled:
         missing = []
-        for binary in ("gosec", "govulncheck"):
+        gosec_findings: Dict[str, str] = {}
+        for binary, command in (("gosec", "gosec -fmt=json -exclude-dir=testdata ./..."), ("govulncheck", "govulncheck ./...")):
             if not shutil.which(binary):
                 missing.append(binary)
                 add_uncovered(
@@ -2422,17 +2540,32 @@ def gate_e_security(ctx: Context, settings: Settings) -> GateResult:
                 details.append(f"{binary} ./...: skipped (tool not installed)")
                 continue
 
-            for mod_dir in mod_dirs:
-                prefix = f"cd {mod_dir} && " if str(mod_dir) != "." else ""
-                tool_cmd = f"{prefix}{binary} ./..."
-                r = run_shell(tool_cmd, ctx.repo, timeout=settings.timeout)
-                details.append(f"{tool_cmd}: rc={r.rc} ({short_output(r, limit=320)})")
-                if r.rc != 0:
-                    blockers.append(f"{tool_cmd} failed")
+            for mod_dir in go_modules:
+                label = command if str(mod_dir) == "." else f"{command} in {mod_dir}"
+                r = run_shell(command, ctx.repo / mod_dir, timeout=settings.timeout)
+                details.append(f"{label}: rc={r.rc} ({short_output(r, limit=320)})")
+                if binary == "gosec":
+                    try:
+                        # From a root module gosec walks into nested ones, so a finding can repeat.
+                        gosec_findings.update(grade_gosec_report(ctx.repo, r))
+                    except ValueError as exc:
+                        blockers.append(f"{label} gave no complete evidence ({exc})")
+                elif r.rc != 0:
+                    blockers.append(f"{label} failed ({short_output(r, limit=160)})")
+
+        for blocks, lines, heading in (
+            ("publish", blockers, "gosec finding(s) of high severity and high confidence"),
+            ("ready", ready_blockers, "gosec finding(s) of high confidence, below high severity"),
+            ("nothing", notes, "gosec finding(s) below high confidence, not blocking"),
+        ):
+            found = [finding for finding, blocked in gosec_findings.items() if blocked == blocks]
+            if found:
+                lines.append(f"{len(found)} {heading}: {listed(found)}")
+                details.extend(f"gosec: {finding}, blocks {blocks}" for finding in found)
 
         if missing:
             suppressed = True
-    elif (ctx.repo / "go.mod").exists() and not settings.security_tools_enabled:
+    elif go_modules:
         suppressed = True
         add_uncovered(
             ctx,
@@ -2442,25 +2575,27 @@ def gate_e_security(ctx: Context, settings: Settings) -> GateResult:
             "enable security_tools or run gosec/govulncheck manually",
             "change author",
         )
+    else:
+        notes.append("gosec and govulncheck not applicable: the change touches no Go module with Go files")
 
-    if blockers:
+    if blockers or ready_blockers:
         return GateResult(
             "Gate E",
             FAIL,
-            "; ".join(blockers),
+            "; ".join(blockers + ready_blockers + notes),
             details,
             blocks_ready=True,
-            blocks_publish=True,
+            blocks_publish=bool(blockers),
         )
     if suppressed:
         return GateResult(
             "Gate E",
             SUPPRESSED,
-            "partial security coverage; see uncovered risks",
+            "; ".join(["partial security coverage; see uncovered risks", *notes]),
             details,
             blocks_ready=True,
         )
-    return GateResult("Gate E", PASS, "security checks passed", details)
+    return GateResult("Gate E", PASS, "; ".join(["security checks passed", *notes]), details)
 
 
 def gate_f_docs_compat(ctx: Context, settings: Settings) -> GateResult:
@@ -2596,8 +2731,7 @@ def gate_g_commit_hygiene(ctx: Context, settings: Settings) -> GateResult:
         for subject in subjects:
             errors = conventional_title_errors(subject)
             if errors:
-                ready_blockers.append(f"invalid commit subject: {subject}")
-                details.append(f"commit subject errors ({subject}): {', '.join(errors)}")
+                ready_blockers.append(f"invalid commit subject: {subject} ({', '.join(errors)})")
     else:
         subjects = []
         blockers.append("cannot read commit subjects")
@@ -2606,8 +2740,7 @@ def gate_g_commit_hygiene(ctx: Context, settings: Settings) -> GateResult:
     ctx.pr_title = effective_title
     title_errors = conventional_title_errors(effective_title) if effective_title else ["title is empty"]
     if title_errors:
-        blockers.append("PR title is invalid")
-        details.append(f"PR title errors ({effective_title or '(empty)'}): {', '.join(title_errors)}")
+        blockers.append(f"PR title is invalid: {effective_title or '(empty)'} ({', '.join(title_errors)})")
 
     messages = run_cmd(
         ["git", "log", "--no-merges", "--format=%H%x1f%B%x1e", f"origin/{ctx.base}..HEAD"],
@@ -2624,11 +2757,13 @@ def gate_g_commit_hygiene(ctx: Context, settings: Settings) -> GateResult:
                 if len(line) > 72:
                     long_lines.append(f"{sha[:12]}:{line_no} is {len(line)} characters")
         if long_lines:
-            ready_blockers.append(f"commit body line(s) exceed 72 characters: {len(long_lines)}")
+            ready_blockers.append(
+                f"{len(long_lines)} commit body line(s) exceed 72 characters: {listed(long_lines)}"
+            )
             details.extend(long_lines[:10])
 
     self_review = run_cmd(
-        ["git", "diff", "--check", f"origin/{ctx.base}...HEAD"],
+        ["git", "diff", "--check", "--no-color", f"origin/{ctx.base}...HEAD"],
         ctx.repo,
         settings.timeout,
     )
@@ -2636,24 +2771,20 @@ def gate_g_commit_hygiene(ctx: Context, settings: Settings) -> GateResult:
     # Exit 2 means problems found; any other non-zero exit means the check did not run
     # (128 for a bad revision; measured on git 2.51.0).
     if self_review.rc == 2:
-        ready_blockers.append("self-review diff check found whitespace/errors")
+        # Each problem is `path:line: reason.` followed by the offending `+` line.
+        problems = [x.rstrip(".") for x in self_review.stdout.splitlines() if not x.startswith("+")]
+        ready_blockers.append(f"self-review diff check found whitespace/errors: {listed(problems)}")
     elif self_review.rc != 0:
         blockers.append("cannot run git diff --check")
 
     scope = run_cmd(
-        ["git", "diff", "--name-status", f"origin/{ctx.base}...HEAD"],
+        git_paths_cmd("diff", "--name-status", f"origin/{ctx.base}...HEAD"),
         ctx.repo,
         settings.timeout,
     )
     details.append(f"{scope.cmd}: rc={scope.rc} ({short_output(scope, limit=320)})")
     if scope.rc != 0:
         blockers.append("cannot inspect changed paths for scope review")
-
-    if not BRANCH_NAME_RE.fullmatch(ctx.branch):
-        details.append(
-            "warning: branch name does not match <type>/<short-description>; "
-            "rename with git branch -m if practical"
-        )
 
     if blockers or ready_blockers:
         return GateResult(
@@ -2688,15 +2819,17 @@ def gate_g_commit_hygiene(ctx: Context, settings: Settings) -> GateResult:
 
 def determine_confidence(gates: Sequence[GateResult]) -> str:
     statuses = [g.status for g in gates if g.gate != "Gate H"]
-    if any(s == FAIL for s in statuses):
+    if FAIL in statuses or statuses.count(SUPPRESSED) > 1:
         return "suspected"
-    if any(s == SUPPRESSED for s in statuses):
+    if SUPPRESSED in statuses:
         return "likely"
     return "confirmed"
 
 
 def determine_pr_mode(gates: Sequence[GateResult]) -> str:
-    if any(g.status == FAIL or g.blocks_ready for g in gates if g.gate != "Gate H"):
+    if determine_confidence(gates) == "suspected":
+        return "draft"
+    if any(g.blocks_ready for g in gates if g.gate != "Gate H"):
         return "draft"
     return "ready"
 
@@ -2709,17 +2842,30 @@ def can_publish(gates: Sequence[GateResult]) -> bool:
     return not publication_blockers(gates)
 
 
+def table_cell(text: str) -> str:
+    """Text for a Markdown table cell: a bare ``|`` ends the cell, ``<type>`` is read as HTML."""
+    return text.replace("\n", " ").replace("|", "\\|").replace("<", "&lt;")
+
+
+def code_cell(text: str) -> str:
+    """A command as code in a table cell: ``|`` ends the cell there too, ``<`` is literal."""
+    return "`" + text.replace("\n", " ").replace("|", "\\|") + "`"
+
+
 def build_body(settings: Settings, ctx: Context, gates: Sequence[GateResult], confidence: str) -> str:
-    gate_rows = "\n".join(f"| {g.gate} | {g.status} | {g.evidence} |" for g in gates if g.gate != "Gate H")
+    gate_rows = "\n".join(
+        f"| {g.gate} | {g.status} | {table_cell(g.evidence)} |" for g in gates if g.gate != "Gate H"
+    )
     test_rows = "\n".join(
-        f"| `{r.cmd}` | {'PASS' if r.rc == 0 else 'FAIL'} | {short_output(r, limit=140)} |" for r in ctx.test_results
+        f"| {code_cell(r.cmd)} | {'PASS' if r.rc == 0 else 'FAIL'} | {table_cell(short_output(r, limit=140))} |"
+        for r in ctx.test_results
     )
     if not test_rows:
         test_rows = "| `(none)` | N/A | no explicit test command executed |"
 
     if ctx.quality_coverage:
         coverage_rows = "\n".join(
-            f"| {dim} | {ctx.quality_coverage.get(dim, 'uncovered: not evaluated')} |"
+            f"| {dim} | {table_cell(ctx.quality_coverage.get(dim, 'uncovered: not evaluated'))} |"
             for dim in QUALITY_DIMENSIONS
         )
     else:
@@ -2874,6 +3020,7 @@ def gate_h_create_or_update_pr(
     pre_publish_gates: Sequence[GateResult],
 ) -> GateResult:
     details: List[str] = []
+    notes: List[str] = []  # shown in the evidence line of a created or updated PR
 
     hard_blockers = publication_blockers(pre_publish_gates)
     if hard_blockers:
@@ -2976,7 +3123,7 @@ def gate_h_create_or_update_pr(
         lr = run_cmd(["gh", "pr", "edit", pr_ref, "--add-label", settings.labels], ctx.repo, timeout=settings.timeout)
         details.append(f"{lr.cmd}: rc={lr.rc} ({short_output(lr, limit=320)})")
         if lr.rc != 0:
-            details.append("warning: failed to add labels (non-blocking)")
+            notes.append(f"warning: labels not added ({short_output(lr, limit=120)})")
 
     view = run_cmd(
         [
@@ -3053,7 +3200,7 @@ def gate_h_create_or_update_pr(
         details.append(f"{ci.cmd}: rc={ci.rc} ({short_output(ci, limit=320)})")
 
     evidence = "PR updated" if existing else "PR created"
-    return GateResult("Gate H", PASS, evidence + " and verified", details)
+    return GateResult("Gate H", PASS, "; ".join([evidence + " and verified", *notes]), details)
 
 
 def print_report(gates: Sequence[GateResult], body_path: Path, confidence: str, pr_mode: str, ctx: Context, settings: Settings) -> None:
@@ -3085,7 +3232,7 @@ def print_report(gates: Sequence[GateResult], body_path: Path, confidence: str, 
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Run create-pr gates and generate/update PR.")
-    parser.add_argument("--repo", default=".", help="repository path")
+    parser.add_argument("--repo", default=".", help="repository path; the gates run from the top of its work tree")
     parser.add_argument("--config", default="", help="config file path (.create-pr.yaml/.json)")
     parser.add_argument("--no-config", action="store_true", help="ignore repository config files")
 
@@ -3208,6 +3355,14 @@ def main() -> int:
 
     branch = args.head or branch_result.stdout.strip()
 
+    # git prints paths from the top of the work tree, and go.mod, Makefile and
+    # .create-pr.yaml are looked up from there. Started in a subdirectory, the gates
+    # found none of them: Gate B missed committed conflict markers, and Gate E passed
+    # without gosec or govulncheck.
+    top = run_cmd(["git", "rev-parse", "--show-toplevel"], repo, timeout=120)
+    if top.rc == 0 and top.stdout:
+        repo = Path(top.stdout)
+
     try:
         settings = resolve_settings(args, repo, branch)
     except Exception as exc:
@@ -3249,12 +3404,11 @@ def main() -> int:
         }
         settings.json_out.write_text(json.dumps(payload, indent=2, ensure_ascii=True))
 
-    if any(g.status == FAIL for g in gates if g.gate != "Gate H"):
+    if any(g.status == FAIL for g in gates):
         return 2
+    # A dry run leaves Gate H suppressed; that is no gap in the evidence.
     if any(g.status == SUPPRESSED for g in gates if g.gate != "Gate H"):
         return 1
-    if gate_h.status == FAIL:
-        return 2
     return 0
 
 

@@ -9,7 +9,9 @@ mapping are pure git + filesystem, which is exactly what makes this cheap.
 
 from __future__ import annotations
 
+import contextlib
 import importlib.util
+import io
 import json
 import os
 import re
@@ -1125,6 +1127,35 @@ class SecretScanCoverageTests(unittest.TestCase):
         self.assertEqual(create_pr.FAIL, e.status, e.details)
         self.assertIn("commit message secret scan matched", e.evidence)
 
+    def test_a_path_that_begins_or_ends_with_a_space_is_scanned(self) -> None:
+        """Stripping git's output renamed such a file, so its lines matched no listed path."""
+        for i, name in enumerate((" lead.go", "trail.go ")):
+            with self.subTest(name=name):
+                branch = f"feature/space-{i}"
+                self.branch_with(branch, {name: f'package svc\n\nconst t = "{self.TOKEN}"\n'})
+                e = self.gate_e(branch)
+                self.assertTrue(e.blocks_publish, e.evidence)
+
+    def test_the_users_diff_prefix_settings_hide_no_file(self) -> None:
+        """These settings change the `+++` path; the file then dropped out of the scan."""
+        settings = (("diff.noprefix", "true"), ("diff.mnemonicPrefix", "true"), ("diff.dstPrefix", "new/"))
+        self.branch_with("feature/prefix", {"b/x.go": f'package b\n\nconst t = "{self.TOKEN}"\n'})
+        self.branch_with("feature/prefix-history", {"b/y.go": f'package b\n\nconst t = "{self.TOKEN}"\n'})
+        (self.repo / "b/y.go").write_text("package b\n")
+        git(self.repo, "commit", "-q", "-a", "-m", "fix(deploy): drop literal")
+        for key, value in settings:
+            git(self.repo, "config", key, value)
+            for branch, place in (
+                ("feature/prefix", "b/x.go:3 ["),
+                ("feature/prefix-history", "b/y.go:3 (commit "),
+            ):
+                with self.subTest(setting=key, branch=branch):
+                    git(self.repo, "checkout", "-q", branch)
+                    e = self.gate_e(branch)
+                    self.assertTrue(e.blocks_publish, e.evidence)
+                    self.assertIn(place, e.evidence)
+            git(self.repo, "config", "--unset", key)
+
     def test_a_description_in_a_commit_message_is_not_a_finding(self) -> None:
         self.branch_with("feature/msg-ok", {"svc/client.go": "package svc\n"},
                          msg="fix(auth): password: reset_flow_for_legacy_users\n\n"
@@ -1281,6 +1312,379 @@ class PublicationTieringTests(unittest.TestCase):
             create_pr.gate_e_security, "fix/excluded", config=str(config), no_config=False
         )
         self.assertEqual(create_pr.PASS, e.status, e.details)
+
+
+class GoSecurityToolTests(unittest.TestCase):
+    """2026-12-29: which Go modules Gate E scans, and what the results block.
+
+    The gate asked for a go.mod at the repository root, so a repository whose modules all
+    live in subdirectories passed without gosec or govulncheck, and no gap was recorded. It
+    also read gosec's exit status, which is 1 for any finding, so a low-severity note
+    stopped publication. The tools here are stand-ins on PATH: they log the directory they
+    run in and print what the test gives them, which needs neither Go nor the network.
+    """
+
+    GOMOD = "module example.com/m\n\ngo 1.21\n"
+    CLEAN_REPORT = {"Golang errors": {}, "Issues": [], "Stats": {}}
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.root = Path(self._tmp.name).resolve()
+        self.repo = build_repo(self.root)
+        tools = self.root / "tools"
+        tools.mkdir()
+        for name in ("gosec", "govulncheck"):
+            (tools / name).write_text(
+                "#!/bin/sh\n"
+                f"echo \"{name} $(pwd -P)\" >> '{self.root}/runs'\n"
+                f"cat '{self.root}/{name}.out'\n"
+                f"cat '{self.root}/{name}.err' >&2\n"
+                f"exit $(cat '{self.root}/{name}.rc')\n"
+            )
+            (tools / name).chmod(0o755)
+        self.tool_prints("gosec", json.dumps(self.CLEAN_REPORT))
+        self.tool_prints("govulncheck", "No vulnerabilities found.")
+        path = mock.patch.dict(os.environ, {"PATH": f"{tools}{os.pathsep}{os.environ['PATH']}"})
+        path.start()
+        self.addCleanup(path.stop)
+
+    def tool_prints(self, name: str, stdout: str, stderr: str = "", rc: int = 0) -> None:
+        for suffix, text in (("out", stdout), ("err", stderr), ("rc", str(rc))):
+            (self.root / f"{name}.{suffix}").write_text(text)
+
+    def scanned(self) -> list:
+        """(tool, module directory) for every run of a stand-in tool."""
+        runs = self.root / "runs"
+        lines = runs.read_text().splitlines() if runs.exists() else []
+        return [(tool, str(Path(where).relative_to(self.repo)))
+                for tool, where in (line.split(" ", 1) for line in lines)]
+
+    def commit(self, files: dict) -> None:
+        for name, content in files.items():
+            target = self.repo / name
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(content)
+        git(self.repo, "add", "-A")
+        git(self.repo, "commit", "-q", "-m", "feat: change files")
+
+    def change(self, on_main: dict, on_branch: dict) -> None:
+        self.commit(on_main)
+        git(self.repo, "push", "-q", "origin", "main")
+        git(self.repo, "checkout", "-q", "-b", "feature/change")
+        self.commit(on_branch)
+
+    def gate_e(self, **overrides):
+        settings = create_pr.resolve_settings(make_args(**overrides), self.repo, "feature/change")
+        ctx = create_pr.Context(repo=self.repo, base=settings.base, branch="feature/change")
+        create_pr.gate_c_change_risk(ctx, settings)  # lists the changed files
+        return ctx, create_pr.gate_e_security(ctx, settings)
+
+    # --- which modules ---
+
+    def test_a_module_in_a_subdirectory_is_scanned(self) -> None:
+        self.change({"svc/go.mod": self.GOMOD}, {"svc/internal/a/a.go": "package a\n"})
+        ctx, e = self.gate_e()
+        self.assertEqual([("gosec", "svc"), ("govulncheck", "svc")], self.scanned())
+        self.assertEqual(create_pr.PASS, e.status, e.evidence)
+        self.assertEqual([], ctx.uncovered_risks)
+
+    def test_fixtures_are_not_scanned(self) -> None:
+        """gosec reads testdata, and code there is often insecure on purpose."""
+        self.change({"go.mod": self.GOMOD, "a.go": "package a\n"},
+                    {"scan/testdata/bad/go.mod": self.GOMOD, "scan/testdata/bad/b.go": "package b\n"})
+        _, e = self.gate_e()
+        self.assertEqual([("gosec", "."), ("govulncheck", ".")], self.scanned())
+        self.assertIn("-exclude-dir=testdata", " ".join(e.details))
+
+    def test_every_changed_module_is_scanned_once_whatever_its_name(self) -> None:
+        changed = (".", "svc", "a b", "服务")
+        self.change(
+            {f"{module}/go.mod": self.GOMOD for module in (*changed, "untouched")},
+            {f"{module}/a.go": "package m\n" for module in changed},
+        )
+        self.gate_e()
+        self.assertEqual(
+            sorted((tool, module) for tool in ("gosec", "govulncheck") for module in changed),
+            sorted(self.scanned()),
+        )
+
+    def test_a_tool_that_cannot_run_is_a_recorded_gap(self) -> None:
+        self.change({"svc/go.mod": self.GOMOD}, {"svc/a.go": "package svc\n"})
+        real_which = create_pr.shutil.which
+        not_installed = mock.patch.object(
+            create_pr.shutil, "which",
+            side_effect=lambda name: None if name in {"gosec", "govulncheck"} else real_which(name),
+        )
+        with not_installed:
+            missing = self.gate_e()
+        switched_off = self.gate_e(security_tools=False)
+        for (ctx, e), areas in ((missing, {"gosec", "govulncheck"}), (switched_off, {"security tools"})):
+            with self.subTest(areas=areas):
+                self.assertEqual(create_pr.SUPPRESSED, e.status, e.evidence)
+                self.assertEqual("draft", create_pr.determine_pr_mode([e]))
+                self.assertEqual(areas, {risk["area"] for risk in ctx.uncovered_risks})
+        self.assertEqual([], self.scanned())
+
+    def test_a_change_outside_every_module_says_so(self) -> None:
+        self.change({"svc/go.mod": self.GOMOD}, {"docs/page.md": "text\n"})
+        ctx, e = self.gate_e()
+        self.assertEqual([], self.scanned())
+        self.assertEqual(create_pr.PASS, e.status, e.evidence)
+        self.assertIn("the change touches no Go module", e.evidence)
+
+    def test_a_module_that_lost_its_last_go_file_is_not_scanned(self) -> None:
+        """gosec exits 1 there and prints no report, which must not stop publication."""
+        self.change({"old/go.mod": self.GOMOD, "old/a.go": "package p\n", "new/go.mod": self.GOMOD},
+                    {"old/README.md": "moved to new\n"})
+        git(self.repo, "mv", "old/a.go", "new/a.go")
+        git(self.repo, "commit", "-q", "-m", "refactor: move the package")
+        ctx, e = self.gate_e()
+        self.assertIn(Path("old/a.go"), ctx.changed_files)
+        self.assertEqual([("gosec", "new"), ("govulncheck", "new")], self.scanned())
+        self.assertEqual(create_pr.PASS, e.status, e.evidence)
+
+    def test_a_file_moved_between_modules_affects_both(self) -> None:
+        """git reports one rename, and only the module that received the file was checked."""
+        def source(name: str) -> str:
+            return "package p\n\n" + "".join(f"func {name}{i}() int {{ return {i} }}\n" for i in range(9))
+
+        git(self.repo, "config", "diff.renames", "copies")  # a copy is listed with two paths, too
+        modules = {f"{m}/go.mod": self.GOMOD for m in ("a", "b", "c", "d", "untouched")}
+        self.change({**modules, "a/doc.go": "package p\n", "a/x.go": source("F"), "c/y.go": source("G")},
+                    {"c/y.go": source("G") + "var Y = 1\n", "d/y.go": source("G")})
+        git(self.repo, "mv", "a/x.go", "b/x.go")
+        git(self.repo, "commit", "-q", "-m", "refactor: move file")
+        listed = git(self.repo, "diff", "--name-status", "origin/main...HEAD")
+        self.assertRegex(listed, r"(?m)^R\d+\ta/x\.go\tb/x\.go$")
+        self.assertRegex(listed, r"(?m)^C\d+\tc/y\.go\td/y\.go$")
+        self.gate_e()
+        self.assertEqual({"a", "b", "c", "d"}, {module for _, module in self.scanned()})
+
+    def test_a_non_ascii_path_belongs_to_its_own_module(self) -> None:
+        """git's escaped form (`"svc/\\351\\205\\215.go"`) led to the root module instead."""
+        self.change(
+            {"go.mod": self.GOMOD, "svc/go.mod": self.GOMOD,
+             "svc/旧.go": "package svc\n\nfunc Old() {}\n", "svc/删.go": "package svc\n"},
+            {"svc/配置.go": "package svc\n\nfunc New() {}\n"},
+        )
+        git(self.repo, "mv", "svc/旧.go", "svc/新.go")
+        git(self.repo, "rm", "-q", "svc/删.go")
+        git(self.repo, "commit", "-q", "-m", "refactor: move files")
+        ctx, _ = self.gate_e()
+        self.assertEqual(
+            {Path("svc/配置.go"), Path("svc/旧.go"), Path("svc/新.go"), Path("svc/删.go")}, set(ctx.changed_files)
+        )
+        self.assertEqual([("gosec", "svc"), ("govulncheck", "svc")], self.scanned())
+
+    def test_a_run_started_in_a_subdirectory_covers_the_whole_repository(self) -> None:
+        self.change({"go.mod": self.GOMOD}, {"pkg/a.go": "package pkg\n"})
+        argv = ["create_pr.py", "--repo", str(self.repo / "pkg"), "--no-config", "--no-quality",
+                "--pr-body-out", str(self.root / "body.md")]
+        gate_a = create_pr.GateResult("Gate A", create_pr.PASS, "stand-in: needs GitHub")
+        with mock.patch.object(create_pr, "gate_a_preflight", return_value=gate_a), \
+                mock.patch.object(sys, "argv", argv), contextlib.redirect_stdout(io.StringIO()) as report:
+            create_pr.main()
+        self.assertEqual([("gosec", "."), ("govulncheck", ".")], self.scanned(), report.getvalue())
+
+    # --- what the results block ---
+
+    def gosec_finds(self, *issues: tuple) -> None:
+        """A gosec report in the shape gosec prints, with one finding per (rule, severity, confidence)."""
+        self.tool_prints("gosec", rc=1, stdout=json.dumps({**self.CLEAN_REPORT, "Issues": [
+            {"severity": severity, "confidence": confidence, "rule_id": rule, "details": "text",
+             "file": str(self.repo / "a.go"), "line": "6", "nosec": False, "suppressions": None}
+            for rule, severity, confidence in issues
+        ]}))
+
+    #: Severity and confidence as gosec reports them for these rules, then what Gate E does.
+    GOSEC_GRADES = (
+        # rule, severity, confidence, status, blocks ready, blocks publication
+        ("G402", "HIGH", "HIGH", "FAIL", True, True),
+        ("G401", "MEDIUM", "HIGH", "FAIL", True, False),
+        ("G104", "LOW", "HIGH", "FAIL", True, False),
+        ("G404", "HIGH", "MEDIUM", "PASS", False, False),
+        ("G101", "HIGH", "LOW", "PASS", False, False),
+        # gosec's fourth level: an unknown grade must not pass.
+        ("G000", "UNDEFINED", "UNDEFINED", "FAIL", True, True),
+    )
+
+    def test_gosec_findings_are_graded_by_severity_and_confidence(self) -> None:
+        self.change({"go.mod": self.GOMOD}, {"a.go": "package main\n"})
+        for rule, severity, confidence, *expected in self.GOSEC_GRADES:
+            with self.subTest(rule=rule, severity=severity, confidence=confidence):
+                self.gosec_finds((rule, severity, confidence))
+                _, e = self.gate_e()
+                self.assertEqual(expected, [e.status, e.blocks_ready, e.blocks_publish], e.evidence)
+                self.assertIn(f"{rule} a.go:6", e.evidence)
+
+    def test_the_worst_gosec_finding_decides_and_none_is_dropped(self) -> None:
+        self.change({"go.mod": self.GOMOD, "svc/go.mod": self.GOMOD},
+                    {"a.go": "package main\n", "svc/b.go": "package svc\n"})
+        self.gosec_finds(*(grade[:3] for grade in self.GOSEC_GRADES))
+        _, e = self.gate_e()
+        self.assertTrue(e.blocks_publish)
+        for grade in self.GOSEC_GRADES:
+            # Both modules report the same file: gosec walks from the root into nested modules.
+            self.assertEqual(1, e.evidence.count(f"{grade[0]} a.go:6"), e.evidence)
+
+    def test_an_incomplete_gosec_report_blocks_publication(self) -> None:
+        self.change({"go.mod": self.GOMOD}, {"a.go": "package main\n"})
+        broken = {**self.CLEAN_REPORT, "Golang errors": {"": [{"line": 0, "column": 0, "error": "undefined: x"}]}}
+        cases = (
+            # what happened, stdout, stderr, exit status, reason shown
+            ("a package does not compile", json.dumps(broken), "", 1, "undefined: x"),
+            ("the same under -no-fail", json.dumps(broken), "", 0, "undefined: x"),
+            ("no package found", "", "[gosec] No packages found", 1, "No packages found"),
+            ("nothing printed", "", "", 0, "no output"),
+            ("a report without findings", "{}", "", 0, "no readable report"),
+            ("a failure without a finding", json.dumps(self.CLEAN_REPORT), "", 2, "exit status 2"),
+        )
+        for name, stdout, stderr, rc, reason in cases:
+            with self.subTest(name):
+                self.tool_prints("gosec", stdout, stderr, rc)
+                _, e = self.gate_e()
+                self.assertEqual(create_pr.FAIL, e.status, e.evidence)
+                self.assertTrue(e.blocks_publish, e.evidence)
+                self.assertIn(reason, e.evidence)
+
+    def test_a_govulncheck_failure_blocks_publication_and_says_why(self) -> None:
+        self.change({"svc/go.mod": self.GOMOD}, {"svc/a.go": "package svc\n"})
+        self.tool_prints("govulncheck", "Vulnerability #1: GO-2024-0001", rc=3)
+        _, e = self.gate_e()
+        self.assertTrue(e.blocks_publish, e.evidence)
+        self.assertIn("govulncheck ./... in svc failed (Vulnerability #1: GO-2024-0001)", e.evidence)
+
+
+class EvidenceLineTests(unittest.TestCase):
+    """2026-12-29: findings and warnings are in the evidence line, which both outputs print.
+
+    A warning, or the place of a finding, that went only to ``details`` reached --json-out
+    and never the author. The text of a matched secret must stay out of both outputs.
+    """
+
+    setUp = PublicationTieringTests.setUp
+    commit_branch = PublicationTieringTests.commit_branch
+    run_gate = PublicationTieringTests.run_gate
+
+    def shown(self, ctx, result) -> dict:
+        settings = create_pr.resolve_settings(make_args(), self.repo, ctx.branch)
+        with contextlib.redirect_stdout(io.StringIO()) as report:
+            create_pr.print_report([result], Path("body.md"), "likely", "draft", ctx, settings)
+        return {"report": report.getvalue(),
+                "PR body": create_pr.build_body(settings, ctx, [result], "likely")}
+
+    def assert_shown(self, ctx, result, *texts: str) -> None:
+        for place, output in self.shown(ctx, result).items():
+            for text in texts:
+                self.assertIn(text, output, place)
+
+    # A warning blocks nothing, and it is shown whatever the verdict of its gate is.
+
+    def test_a_branch_name_warning_is_shown(self) -> None:
+        self.commit_branch("my-change", {"a.go": "package main\n"}, "feat: add a")
+        self.commit_branch("bad-merge", {"lock.txt": "<<<<<<< HEAD\n"}, "feat: add lock")
+        for status, branch, options in (
+            (create_pr.PASS, "my-change", {}),
+            (create_pr.SUPPRESSED, "my-change", {"conflict_scan": False}),
+            (create_pr.FAIL, "bad-merge", {}),
+        ):
+            with self.subTest(status=status):
+                git(self.repo, "checkout", "-q", branch)
+                ctx, b = self.run_gate(create_pr.gate_b_branch_sync, branch, **options)
+                self.assertEqual(status, b.status, b.evidence)
+                self.assert_shown(ctx, b, "warning: branch name", "git branch -m")
+
+    def test_an_ignored_secret_policy_is_shown(self) -> None:
+        policy = {".create-pr.json": '{"secret_scan": {"enabled": false}}'}
+        for i, (status, files, options) in enumerate((
+            (create_pr.PASS, {}, {}),
+            (create_pr.SUPPRESSED, {"go.mod": GoSecurityToolTests.GOMOD}, {"security_tools": False}),
+            (create_pr.FAIL, {"a.txt": SecretScanCoverageTests.TOKEN}, {}),
+        )):
+            with self.subTest(status=status):
+                self.commit_branch(f"fix/policy-{i}", {**policy, **files}, "fix: relax scan")
+                ctx, e = self.run_gate(create_pr.gate_e_security, f"fix/policy-{i}", no_config=False, **options)
+                self.assertEqual(status, e.status, e.evidence)
+                self.assert_shown(ctx, e, "secret_scan in .create-pr.json differs", "origin/main has no .create-pr.json")
+
+    def test_an_ignored_quality_setting_is_shown(self) -> None:
+        self.commit_branch("fix/typo", {"a.txt": "text\n"}, "fix: add text")
+        for status, commands in (
+            (create_pr.PASS, {"test_cmd": ["true"], "lint_cmd": ["true"], "build_cmd": ["true"]}),
+            (create_pr.SUPPRESSED, {"test_cmd": ["true"]}),
+            (create_pr.SUPPRESSED, {}),
+            (create_pr.FAIL, {"test_cmd": ["false"]}),
+        ):
+            with self.subTest(status=status, commands=commands):
+                ctx, d = self.run_gate(create_pr.gate_d_quality, "fix/typo", quality_na=["tests"], **commands)
+                self.assertEqual(status, d.status, d.evidence)
+                self.assert_shown(ctx, d, "unknown quality.not_applicable entries: tests")
+
+    def test_a_command_without_credit_is_shown_when_another_covers_its_dimension(self) -> None:
+        self.commit_branch("fix/target", {"Makefile": "test:\n\t@echo tested\n"}, "fix: add target")
+        covered = {"test_cmd": ["true"], "lint_cmd": ["true"], "build_cmd": ["true"]}
+        for command, reason in (
+            ("make -n test", "executes no check"),
+            ("echo 'No tests were found!!!'", "reports that no test ran"),
+        ):
+            with self.subTest(command=command):
+                commands = {**covered, "test_cmd": ["true", command]}
+                ctx, d = self.run_gate(create_pr.gate_d_quality, "fix/target", **commands)
+                self.assertEqual(create_pr.PASS, d.status, d.evidence)
+                self.assertEqual("executed: true", ctx.quality_coverage["test"])
+                self.assert_shown(ctx, d, "warning: no credit for 1 command(s): " + command, reason)
+        ctx, d = self.run_gate(create_pr.gate_d_quality, "fix/target", **covered)
+        self.assertNotIn("no credit", d.evidence)
+
+    def test_a_secret_is_located_but_never_quoted(self) -> None:
+        token = SecretScanCoverageTests.TOKEN
+        self.commit_branch("fix/leak", {"svc/client.go": f'package svc\n\nconst t = "{token}"\n', "id_rsa": "x\n"},
+                           "fix: add client", f"debug: token={token}")
+        ctx, e = self.run_gate(create_pr.gate_e_security, "fix/leak")
+        self.assertTrue(e.blocks_publish, e.evidence)
+        self.assert_shown(ctx, e, "svc/client.go:3 [github_pat]", "id_rsa [sensitive_filename]", "commit message:3")
+        for place, output in self.shown(ctx, e).items():
+            self.assertNotIn(token, output, place)
+
+    def test_conflict_markers_and_hygiene_errors_name_their_place(self) -> None:
+        markers = "<<<<<<< HEAD\nours\n=======\ntheirs\n>>>>>>> other\n"
+        self.commit_branch("fix/merge", {"lock.txt": markers, "guide.md": "One  \nTwo\n"}, "wip", "x" * 80)
+        ctx, b = self.run_gate(create_pr.gate_b_branch_sync, "fix/merge")
+        self.assert_shown(ctx, b, "2 line(s): lock.txt:1, lock.txt:5")
+        ctx, g = self.run_gate(create_pr.gate_g_commit_hygiene, "fix/merge", title="add things")
+        self.assert_shown(
+            ctx, g, "guide.md:1: trailing whitespace", ":3 is 80 characters",
+            "invalid commit subject: wip (must match",
+            "PR title is invalid: add things (must match",
+        )
+        self.assertNotIn("+One", g.evidence, "the place is enough, the line itself is in the diff")
+
+
+class ExitCodeTests(unittest.TestCase):
+    """references/bundled-script-guide.md: 2 when any gate failed, 1 for a gap, 0 otherwise."""
+
+    def test_exit_code_reads_every_gate(self) -> None:
+        passed, failed, suppressed = create_pr.PASS, create_pr.FAIL, create_pr.SUPPRESSED
+        cases = (
+            (passed, passed, 0),
+            (suppressed, passed, 1),
+            (failed, suppressed, 2),
+            (passed, failed, 2),
+            (suppressed, failed, 2),  # returned 1: the earlier gap hid Gate H's failure
+            (passed, suppressed, 0),  # a dry run leaves Gate H suppressed
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = build_repo(Path(tmp))
+            argv = ["create_pr.py", "--repo", str(repo), "--no-config", "--pr-body-out", str(Path(tmp) / "body.md")]
+            for gate_a, gate_h, expected in cases:
+                before = [create_pr.GateResult("Gate A", gate_a, "x")]
+                with self.subTest(gate_a=gate_a, gate_h=gate_h), \
+                        mock.patch.object(create_pr, "run_pre_publish_gates", return_value=before), \
+                        mock.patch.object(create_pr, "gate_h_create_or_update_pr",
+                                          return_value=create_pr.GateResult("Gate H", gate_h, "x")), \
+                        mock.patch.object(sys, "argv", argv), contextlib.redirect_stdout(io.StringIO()):
+                    self.assertEqual(expected, create_pr.main())
 
 
 class DefaultBodyPathTests(unittest.TestCase):

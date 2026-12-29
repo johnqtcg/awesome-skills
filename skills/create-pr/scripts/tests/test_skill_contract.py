@@ -136,6 +136,21 @@ class CreatePRSkillContractTests(unittest.TestCase):
             self.assertContainsNormalized(step, self.skill_text)
         self.assertContainsNormalized("Fast path (≤100 changed lines, no high-risk area)", self.skill_text)
 
+    def test_draft_or_ready_is_decided_before_the_pr_is_created(self) -> None:
+        """`gh pr create` needs the answer: without --draft it opens a ready PR."""
+        process = self.skill_text.split("## Fixed Process", 1)[1].split("\n### ", 1)[0]
+        table = self.skill_text.split("## Quick Reference", 1)[1].split("\n## ", 1)[0]
+        for name, rows, decide, create in (
+            ("Fixed Process", re.findall(r"(?m)^(\d+)\. (.+)$", process),
+             "Decide `draft` vs `ready`", "create PR to `main`"),
+            ("Quick Reference", re.findall(r"(?m)^\| (\d+) \|(.+)\|$", table),
+             "Decide draft vs ready", "`gh pr create`"),
+        ):
+            with self.subTest(name):
+                self.assertEqual([str(n) for n in range(1, len(rows) + 1)], [number for number, _ in rows])
+                step = {key: next(i for i, (_, text) in enumerate(rows) if key in text) for key in (decide, create)}
+                self.assertLess(step[decide], step[create])
+
     def test_gate_a_has_required_preflight_commands_and_suppression(self) -> None:
         for cmd in (
             "git rev-parse --is-inside-work-tree",
@@ -184,7 +199,7 @@ class CreatePRSkillContractTests(unittest.TestCase):
 
     def test_gate_e_covers_secret_scans_and_go_security_tools(self) -> None:
         for phrase in (
-            "git diff --name-only --diff-filter=ACMR origin/main...HEAD",
+            r"git diff --name-only -z --diff-filter=ACMR origin/main...HEAD | tr '\0' '\n' | grep -Ei",
             "git diff origin/main...HEAD",
             ".env",
             ".pem",
@@ -654,7 +669,54 @@ class ProseScriptConsistencyTests(unittest.TestCase):
                     for line in ("2", "6")} | {("package-lock.json", "3"), ("package-lock.json", "7")}
         self.assertEqual(expected, prose_hits)
         self.assertEqual(expected, script_hits)
-        self.assertEqual(["conflict markers detected in 8 line(s)"], blockers)
+        self.assertEqual(
+            ["conflict markers detected in 8 line(s): Dockerfile:2, Dockerfile:6, package-lock.json:3, and 5 more"],
+            blockers,
+        )
+
+    def test_prose_path_commands_read_names_git_would_escape(self) -> None:
+        """Run the Gate C and Gate E path commands on names git prints escaped and in quotes.
+
+        The quoted form ends in `"`, which the filename pattern's `$` never matches, and it
+        begins with `"`, so the walk to the nearest go.mod starts in the wrong directory.
+        """
+        names = re.search(r"(?m)^(git diff --name-only -z .*\| grep -Ei '.*')$", self.skill_text)
+        self.assertIsNotNone(names, "SKILL.md must carry the Gate E filename command")
+        changed = set(re.findall(r"(?m)^(?:- `)?(git diff --name-status [^`\n]+)", self.skill_text))
+        self.assertEqual(1, len(changed), f"Gate C and the playbook must list files the same way: {changed}")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            remote, work = root / "remote.git", root / "work"
+            ident = ["-c", "user.name=contract", "-c", "user.email=contract@example.com"]
+
+            def git(*args: str) -> None:
+                subprocess.run(["git", "-C", str(work), *ident, *args],
+                               check=True, capture_output=True, text=True)
+
+            def run(command: str) -> set:
+                result = subprocess.run(["/bin/sh", "-c", command], cwd=work, capture_output=True, text=True)
+                self.assertEqual(0, result.returncode, result.stderr)
+                return set(result.stdout.splitlines())
+
+            subprocess.run(["git", "init", "--bare", "--initial-branch=main", str(remote)],
+                           check=True, capture_output=True)
+            subprocess.run(["git", "init", "--initial-branch=main", str(work)], check=True, capture_output=True)
+            (work / "old.pem").write_text("removed by the branch\n")
+            git("add", "-A")
+            git("commit", "-m", "chore: init")
+            git("remote", "add", "origin", str(remote))
+            git("push", "-u", "origin", "main")
+            git("checkout", "-b", "fix/names")
+            (work / "old.pem").unlink()
+            sensitive = {"证书.pem", "a b.key", ".env"}
+            for name in (*sensitive, "配置.go"):
+                (work / name).write_text(f"{name}\n")
+            git("add", "-A")
+            git("commit", "-m", "fix: add files")
+
+            self.assertEqual(sensitive, run(names.group(1)))  # type: ignore[union-attr]
+            self.assertEqual({*sensitive, "配置.go", "old.pem", "A", "D"}, run(changed.pop()))
 
     def test_canonical_implementation_declared(self) -> None:
         self.assertIn("Canonical Implementation", self.skill_text)
@@ -835,6 +897,33 @@ class ProseScriptConsistencyTests(unittest.TestCase):
         for flag in ("--test-cmd", "--lint-cmd", "--build-cmd", "--quality-na"):
             self.assertIn(flag, self.gate_d_spec + self.bundled_text)
             self.assertIn(flag.lstrip("-"), self.script_src)
+
+    def test_every_quality_verdict_the_script_gives_is_documented(self) -> None:
+        """The script rendered FAILED while the documents listed three verdicts."""
+        def coverage(*flags: str) -> set:
+            with tempfile.TemporaryDirectory() as tmp:
+                with mock.patch.object(sys, "argv", ["create_pr.py", "--repo", tmp, "--no-config", *flags]):
+                    args = self.mod.parse_args()
+                ctx = self.mod.Context(repo=Path(tmp), base="main", branch="fix/x")
+                self.mod.gate_d_quality(ctx, self.mod.resolve_settings(args, Path(tmp), "fix/x"))
+            return set(ctx.quality_coverage.values())
+
+        rendered = coverage() | coverage(
+            "--test-cmd", "true", "--lint-cmd", "false", "--quality-na", "build"
+        )
+        verdicts = {re.split(r"[: ]", text)[0] for text in rendered}
+        self.assertEqual({"executed", "FAILED", "N/A", "uncovered"}, verdicts)
+
+        documented = {
+            "SKILL.md": re.search(r"(?m)^- Report one verdict per dimension:[^.]*", self.skill_text),
+            "checklist": re.search(r"(?m)^.*carries its own verdict:.*$", CHECKLISTS.read_text()),
+            **{f"template row {d}": re.search(rf"(?m)^\| {d} \|.*$", PR_BODY_TEMPLATE.read_text())
+               for d in self.mod.QUALITY_DIMENSIONS},
+        }
+        for place, line in documented.items():
+            for verdict in verdicts:
+                with self.subTest(place=place, verdict=verdict):
+                    self.assertIn(verdict, line.group(0))  # type: ignore[union-attr]
 
     def test_non_executing_run_modes_match(self) -> None:
         """Every flag SKILL.md promises to reject must really be rejected.

@@ -38,9 +38,9 @@ Quality coverage (a dimension without executed evidence is an uncovered risk, no
 
 | Dimension | Evidence |
 | --- | --- |
-| test | executed: `<cmd>` / N/A (declared) / uncovered: `<reason>` |
-| lint | executed: `<cmd>` / N/A (declared) / uncovered: `<reason>` |
-| build | executed: `<cmd>` / N/A (declared) / uncovered: `<reason>` |
+| test | executed: `<cmd>` / FAILED: `<cmd>` / N/A (declared) / uncovered: `<reason>` |
+| lint | executed: `<cmd>` / FAILED: `<cmd>` / N/A (declared) / uncovered: `<reason>` |
+| build | executed: `<cmd>` / FAILED: `<cmd>` / N/A (declared) / uncovered: `<reason>` |
 
 ## 6) Security Notes
 

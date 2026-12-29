@@ -6,11 +6,11 @@ number that drifts from reality fails the suite instead of quietly misreporting.
 
 | Module | Tests |
 | --- | ---: |
-| `scripts/tests/test_create_pr.py` | 98 |
-| `scripts/tests/test_integration_repo.py` | 61 |
-| `scripts/tests/test_skill_contract.py` | 72 |
+| `scripts/tests/test_create_pr.py` | 107 |
+| `scripts/tests/test_integration_repo.py` | 83 |
+| `scripts/tests/test_skill_contract.py` | 75 |
 | `scripts/tests/test_golden_scenarios.py` | 17 |
-| **Total** | **248** |
+| **Total** | **282** |
 
 ## Script Unit Tests (`test_create_pr.py`)
 
@@ -37,7 +37,8 @@ number that drifts from reality fails the suite instead of quietly misreporting.
 - low-risk versus ready-blocking suppressions;
 - tailored PR body rendering and mandatory breaking-change migration narrative;
 - existing-PR updates, hard-blocker/query-failure no-push behavior, and Gate H metadata/body assertion failures;
-- **2026-12-16 review**: a fork PR with the same branch name is never edited (alone, and listed before the user's own PR); the default body path is a fresh `mkstemp` file under `$TMPDIR`; config switches must be real booleans (`create_pr: "false"`, `secret_scan.enabled: "no"`, …) and `docs_status` / `compat_status` must take the CLI's values (`non-breaking` refused, YAML `no` → `no`).
+- **2026-12-16 review**: a fork PR with the same branch name is never edited (alone, and listed before the user's own PR); the default body path is a fresh `mkstemp` file under `$TMPDIR`; config switches must be real booleans (`create_pr: "false"`, `secret_scan.enabled: "no"`, …) and `docs_status` / `compat_status` must take the CLI's values (`non-breaking` refused, YAML `no` → `no`);
+- **2026-12-29**: a switched-off branch-protection check leaves Gate A `SUPPRESSED` with an uncovered risk (PR `likely`, still ready); several suppressed gates are `suspected` and draft; one failing command makes its dimension `FAILED: <cmd>` although another command for it passed; discovery runs in every changed Go module, also when no `go.mod` is at the repository root, and a changed module whose run shows no test keeps the test dimension uncovered; `|`, `<type>`, and line breaks keep the PR body tables intact; a label that `gh` refused is named in Gate H's evidence line.
 
 ## Repository Integration Tests (`test_integration_repo.py`)
 
@@ -59,7 +60,10 @@ Real local Git repositories with a bare `origin`:
 - explicit commit-scope/full-diff self-review confirmation and 72-character commit-body enforcement;
 - **publication tiers** (`PublicationTieringTests`, 2026-12-16): a long commit-body line, a Markdown hard line break (`git diff --check`), and a non-conventional commit subject fail Gate G as ready blockers only; merging `origin/main` into the branch stays PASS with the default title taken from the non-merge commit; an invalid PR title and an unrunnable `git diff --check` still block publication; `main` is refused as head with `--base develop`; a disabled conflict scan is `SUPPRESSED` with an uncovered risk; `examples/…/client.p12`, `resampled-data/.env.production`, and `dummy-service/id_ed25519` are flagged by filename while `exclude_paths` still exempts a path;
 - **the default body path end to end** (`DefaultBodyPathTests`): the script, run without `--pr-body-out`, prints its report and writes the body under `$TMPDIR`; Gate C's size warning appears in the evidence line;
-- **credentials Gate E let through until 2026-12-04** (`SecretScanCoverageTests`, each reproduced on a real repository before the fix): all seven armored private-key headers in a plain `.txt` (RSA, EC, DSA, OPENSSH, ENCRYPTED, PKCS#8, PGP — only PKCS#8 was caught), a Google API key and a fine-grained `github_pat_` token, a branch whose own `.create-pr.json` disables, allow-lists or path-excludes the scan (FAIL plus a `NOTE:` naming the ignored change), and a token in a commit message. The pass side is pinned too: a public certificate and public key, an allow pattern already merged on `origin/main`, an explicit `--config`, and a commit message that merely says `password: reset_flow…`.
+- **credentials Gate E let through until 2026-12-04** (`SecretScanCoverageTests`, each reproduced on a real repository before the fix): all seven armored private-key headers in a plain `.txt` (RSA, EC, DSA, OPENSSH, ENCRYPTED, PKCS#8, PGP — only PKCS#8 was caught), a Google API key and a fine-grained `github_pat_` token, a branch whose own `.create-pr.json` disables, allow-lists or path-excludes the scan (FAIL plus a `NOTE:` naming the ignored change), and a token in a commit message. The pass side is pinned too: a public certificate and public key, an allow pattern already merged on `origin/main`, an explicit `--config`, and a commit message that merely says `password: reset_flow…`. Since 2026-12-29 also a token in a file whose name begins or ends with a space, and one in a `b/` directory under `diff.noprefix`, `diff.mnemonicPrefix`, or `diff.dstPrefix`, in the net diff and in a commit that a later one reverts;
+- **Go security tools** (`GoSecurityToolTests`, 2026-12-29, stand-in `gosec` / `govulncheck` on PATH): both run once in every changed module and in no other, including a repository whose only `go.mod` is in a subdirectory, module directories named `a b` and `服务`, a change that touches only non-ASCII file names (added, renamed, deleted), a file moved from one module to another (both are checked), a module that lost its last Go file (left out: the real `gosec` exits 1 there without a report), and a run started in a subdirectory; a missing or switched-off tool is a recorded gap; a change outside every module says so. `gosec` findings are graded by severity and confidence (six combinations, one of them an unknown grade), a report that is unreadable, lists a package it could not analyse, or fails without a finding blocks publication with its reason, and so does a failing `govulncheck`;
+- **what the author sees** (`EvidenceLineTests`, 2026-12-29): the printed report and the PR body both show the branch-name warning, an ignored secret policy, an ignored `not_applicable` entry, a quality command that earned no credit although another one covers its dimension, and the place of conflict markers, secrets, whitespace errors, long commit lines, and title errors; the text of a matched token appears in neither;
+- **exit codes** (`ExitCodeTests`, 2026-12-29): six combinations of Gate A and Gate H through `main()`, among them a Gate H failure after a suppressed gate (2, not 1) and a dry run (0).
 
 ## Contract and Prose/Script Consistency Tests (`test_skill_contract.py`)
 
@@ -75,7 +79,8 @@ Real local Git repositories with a bare `origin`:
 - **the Gate B conflict-marker command in SKILL.md and the script are run on one real repository** and must report the same eight lines in `.rs`, `.c`, and `Dockerfile` files and a `-diff` lockfile, nothing in a heading underline or an inline marker, and nothing in a file already on `main` that the branch does not touch;
 - **Gate D's specification is split on purpose**: SKILL.md must state the three conditions and name `references/quality-evidence-rules.md`, and must not regrow the per-tool tables; every run-mode, precedence, and zero-test rule is checked against the union of the two; the documented check shell is the script's `CHECK_SHELL`;
 - this coverage document's own counts;
-- **2026-12-16 review** (`ReviewFixContractTests`, plus the allowed-tools tests): the Quick Reference blocker column matches the publication tiers; the Command Playbook passes `--draft` after the Gate E step and uses no fixed `/tmp` path; the example config sets no repo-wide `docs_status` / `compat_status` and loads under strict validation (PyYAML); `git fetch` / `git ls-remote` with `--upload-pack` are not approved, and the approved forms that still write or execute (`git diff --output`, `go test -exec`, `go vet -vettool`) are pinned and named in SKILL.md.
+- **2026-12-16 review** (`ReviewFixContractTests`, plus the allowed-tools tests): the Quick Reference blocker column matches the publication tiers; the Command Playbook passes `--draft` after the Gate E step and uses no fixed `/tmp` path; the example config sets no repo-wide `docs_status` / `compat_status` and loads under strict validation (PyYAML); `git fetch` / `git ls-remote` with `--upload-pack` are not approved, and the approved forms that still write or execute (`git diff --output`, `go test -exec`, `go vet -vettool`) are pinned and named in SKILL.md;
+- **2026-12-29**: the Fixed Process and the Quick Reference are numbered without gaps and decide draft or ready before `gh pr create`; the Gate C and Gate E path commands of SKILL.md are run on a repository with `证书.pem`, `a b.key`, and `配置.go`; every verdict that Gate D renders is named in SKILL.md, the checklist, and each row of the body template.
 
 ## Golden Scenario Tests (`test_golden_scenarios.py`)
 

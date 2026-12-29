@@ -13,7 +13,7 @@ Create a high-quality PR to `main` that is easy to review, safe to merge, and ex
 
 The bundled `scripts/create_pr.py` is the **preferred execution path** for Gates A–H: when Python 3 is available, run the gates through it (`references/bundled-script-guide.md`) instead of hand-executing the prose commands below. The prose workflow — this file plus `references/quality-evidence-rules.md`, which carries Gate D's per-tool detail — serves two roles: the **specification** the script must implement, and the **fallback** for environments without Python. If the two ever disagree, the prose specification wins and the script is the side to fix. Shared constants (size thresholds, confidence levels, gate statuses, secret-scan semantics) are consistency-tested in `scripts/tests/test_skill_contract.py` — update both sides together.
 
-The script distinguishes `blocks_publish` from `blocks_ready`. Repository identity/auth failures, publishing from `main`, unsafe branch state, incomplete diff/security evidence, high-confidence secret findings, and invalid PR titles are hard publication blockers: stop before `git push`. Quality, documentation, narrative, compatibility, or commit-hygiene gaps (commit subjects, body line length, `git diff --check`) — and a branch that is behind `main` or was not scanned for conflict markers — may still publish a draft, but never a ready PR. A hard blocker is kept for what a draft cannot undo.
+The script distinguishes `blocks_publish` from `blocks_ready`. Repository identity/auth failures, publishing from `main`, unsafe branch state, incomplete diff/security evidence, high-confidence secret findings, Go security findings that Gate E grades as publication blockers, and invalid PR titles are hard publication blockers: stop before `git push`. Quality, documentation, narrative, compatibility, or commit-hygiene gaps (commit subjects, body line length, `git diff --check`), the `gosec` findings that Gate E grades as ready blockers — and a branch that is behind `main` or was not scanned for conflict markers — may still publish a draft, but never a ready PR. A hard blocker is kept for what a draft cannot undo.
 
 ## Quick Reference
 
@@ -24,12 +24,13 @@ The script distinguishes `blocks_publish` from `blocks_ready`. Repository identi
 | 3 | **B** | Not on `main`, branch naming, no conflicts, synced with `origin/main` | Yes (behind `main` or scan disabled: draft only) |
 | 4 | **C** | High-risk areas, change size (≤400 / 401-800 / >800 lines) | Warn |
 | 5 | **D** | Tests, lint, build — graded per dimension | Ready only (draft allowed) |
-| 6 | **E** | Secret scan over the whole pushed range, gosec, govulncheck | Yes (high-confidence) |
+| 6 | **E** | Secret scan over the whole pushed range, gosec, govulncheck | Yes (`gosec` findings are graded: some are draft only) |
 | 7 | **F** | Docs/changelog, backward compatibility, breaking changes | Ready only (draft allowed) |
 | 8 | **G** | Conventional Commits (commits + PR title), scope confirmation, self-review | PR title: Yes; commit hygiene: ready only (draft allowed) |
-| 9 | — | Compose PR title/body | — |
-| 10 | — | If no hard blocker: `git push -u` + `gh pr create` | — |
-| 11 | **H** | Assert base/head, title/body render, open state, draft/ready state | Yes |
+| 9 | — | Decide draft vs ready from the gate results | — |
+| 10 | — | Compose PR title/body | — |
+| 11 | — | If no hard blocker: `git push -u` + `gh pr create`, with `--draft` unless step 9 decided ready | — |
+| 12 | **H** | Assert base/head, title/body render, open state, draft/ready state | Yes |
 
 **Confidence → State**: `confirmed` → ready | `likely` → ready only for low-residual-risk suppressions | `likely` → draft when a suppression can hide a merge-blocking defect | `suspected` → draft. A hard publication blocker creates no PR.
 
@@ -83,10 +84,10 @@ Run the following process in order.
 6. Run `Gate E`: security and secret-leak checks.
 7. Run `Gate F`: documentation and compatibility checks.
 8. Run `Gate G`: commit hygiene and commit message quality.
-9. Prepare PR title/body with structured evidence.
-10. If no hard publication blocker exists, push branch and create PR to `main`; otherwise stop before push.
-11. Run `Gate H`: post-create verification.
-12. Decide `draft` vs `ready` from gate results.
+9. Decide `draft` vs `ready` from gate results.
+10. Prepare PR title/body with structured evidence.
+11. If no hard publication blocker exists, push branch and create PR to `main`; otherwise stop before push. Pass `--draft` unless step 9 decided `ready`.
+12. Run `Gate H`: post-create verification.
 13. Report findings first, then PR link, then follow-up actions.
 
 If a mandatory gate cannot execute, explicitly mark it as uncovered and do not claim full readiness.
@@ -109,7 +110,7 @@ gh api repos/{owner}/{repo}/branches/main/protection
 
 Blocker: not authenticated, no `origin` remote, no permission, `main` missing on remote, or repository identity mismatch. The `origin` repository identity must match `gh repo view`'s `nameWithOwner`; normalize SSH/HTTPS GitHub URLs before comparing.
 **The push URLs are the identities that matter for writes.** A remote may carry several push URLs, and one `git push` writes to **all** of them; `git remote get-url --push origin` returns only the first, so `--push --all` is the only complete answer (it also covers the case where no `pushurl` is set and several fetch `url` entries are used for writing). Require one distinct identity across the fetch slug, **every** push slug, and the `gh repo view` slug — compare all of them in a single check, since pairwise comparisons mask each other. Any unparseable or mismatching value is a hard publication blocker, and the evidence line must name every source it compared.
-If branch protection query fails (404/403), record in Uncovered Risk List and continue.
+If branch protection query fails (404/403), record in Uncovered Risk List and continue. Record a check that is switched off (`branch_protection.enabled: false`, `--no-branch-protection`) the same way: Gate A is then `SUPPRESSED`, not `PASS`.
 
 ### Gate B: Branch Hygiene and Sync (Mandatory)
 
@@ -158,10 +159,10 @@ Summarize changed files and flag high-risk areas:
 
 Use:
 
-- `git diff --name-status origin/main...HEAD`
+- `git diff --name-status -z origin/main...HEAD | tr '\0' '\n'` — without `-z`, git escapes a non-ASCII path (`"svc/\351\205\215.go"`), and walking up from the escaped form finds the wrong `go.mod`
 - `git diff --stat origin/main...HEAD`
 
-> **Monorepo**: If multiple `go.mod` exist, scope gates D/E to changed modules only (walk up from each changed file to find its nearest `go.mod`).
+> **Monorepo**: If multiple `go.mod` exist, scope gates D/E to changed modules only (walk up from each changed file, and from both paths of a renamed one, to find its nearest `go.mod`). Leave out a module that holds no Go file, where nothing is there to check and the tools fail, and a `go.mod` below `testdata`, which is a fixture. Do not decide from a `go.mod` at the repository root whether the Go checks apply: a repository may have them only in subdirectories.
 
 ### Gate D: Quality Evidence (Mandatory)
 
@@ -187,15 +188,16 @@ Rules:
 - Record exact command and pass/fail result.
 - Do not hide failures; include top failure cause.
 - If a command is unavailable, mark uncovered risk.
-- Report one verdict per dimension: `executed: <cmd>` / `N/A (declared)` / `uncovered: <reason>`. `executed` must mean a command whose documented purpose is that dimension actually ran and exited 0 — and, for test, reported a test that ran — not that a command mentioning it was accepted.
+- Report one verdict per dimension: `executed: <cmd>` / `FAILED: <cmd>` / `N/A (declared)` / `uncovered: <reason>`. One failing command makes the dimension `FAILED`, even when another command for it passed. `executed` must mean a command whose documented purpose is that dimension actually ran and exited 0 — and, for test, reported a test that ran — not that a command mentioning it was accepted.
 - A dimension with no executed evidence keeps Gate D at `SUPPRESSED` (draft), even when every command that did run passed. Never report `PASS` because the only discovered command succeeded.
 - The rendered PR body carries the same per-dimension coverage table, so reviewers see the gap instead of inferring coverage from the command list.
 
 ### Gate E: Security and Secret Checks (Mandatory)
 
 ```bash
-# Filename risk scan (added/copied/modified/renamed files; do not flag deletions)
-git diff --name-only --diff-filter=ACMR origin/main...HEAD | grep -Ei '(^|/)(\.env(\..*)?|id_(rsa|dsa|ecdsa|ed25519)|[^/]+\.(pem|key|p12|pfx))$'
+# Filename risk scan (added/copied/modified/renamed files; do not flag deletions). Keep -z:
+# git otherwise prints a non-ASCII name escaped and in quotes, and `$` never matches it.
+git diff --name-only -z --diff-filter=ACMR origin/main...HEAD | tr '\0' '\n' | grep -Ei '(^|/)(\.env(\..*)?|id_(rsa|dsa|ecdsa|ed25519)|[^/]+\.(pem|key|p12|pfx))$'
 # Content risk scan — ADDED LINES ONLY (same semantics as the bundled script:
 # removed lines are already in history and are a history-rewrite concern, not a PR gate)
 git diff origin/main...HEAD | grep '^+[^+]' | grep -En '(AKIA[0-9A-Z]{16}|-----BEGIN ([A-Z0-9]+ )*PRIVATE KEY|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|xox[baprs]-|AIza[0-9A-Za-z_-]{35}|password[[:space:]]*[:=]|secret[[:space:]]*[:=]|token[[:space:]]*[:=])'
@@ -214,8 +216,8 @@ for sha in $(git rev-list origin/main..HEAD); do
   git -c core.quotePath=false show --name-only --format= -z --diff-filter=ACMR "$sha" \
     | tr '\0' '\n' | grep -Ei '(^|/)(\.env(\..*)?|id_(rsa|dsa|ecdsa|ed25519)|[^/]+\.(pem|key|p12|pfx))$'
 done
-# Go-specific (when available)
-gosec ./...
+# Go-specific (when available): run both in the directory of every changed Go module
+gosec -exclude-dir=testdata ./...
 govulncheck ./...
 ```
 
@@ -232,6 +234,19 @@ The canonical script scans added lines in all changed text diffs by default, inc
 Triage matches with the same exemptions the bundled script applies: environment/config **references** (`os.Getenv(...)`, `process.env.*`, `${VAR}`) are not leaks; placeholder values (`example`, `dummy`, `changeme`, `redacted`) are not leaks; patterns listed in `.create-pr.yaml` `secret_scan.allow_patterns` are exempt. **Allow patterns and placeholder checks apply to the matched credential itself — the token or the assigned value — never to the whole line, and never to a path.** A real token is not exempt because the words `example` or `sample` appear elsewhere on the same line, and `examples/client.p12` is still a sensitive filename. Only `secret_scan.exclude_paths` exempts a path, for the filename check and the content scan alike. Structural high-signal matches (AWS key ID, private-key header, GitHub PAT, Slack token) are exempt only when the allow pattern matches the token text itself. Any surviving high-confidence filename or content match is a hard publication blocker: do not push it, even as a draft.
 
 The built-in scan is a high-signal heuristic, not a complete secret-scanning engine. If the repository provides a dedicated scanner such as Gitleaks or secretlint, run it as a project security check and record the command/result.
+
+**Go security results are graded by what they block.** `gosec` exits 1 for any finding, so grade the findings, not the exit status:
+
+| Result, in any changed Go module | Effect |
+|----------------------------------|--------|
+| `gosec` finding of high severity and high confidence | hard publication blocker |
+| other `gosec` finding of high confidence | ready blocker (draft allowed) |
+| `gosec` finding of medium or low confidence | warning in the evidence line; blocks nothing |
+| `gosec` report unreadable or incomplete: a package it could not analyse, a non-zero exit without a finding | hard publication blocker (incomplete security evidence) |
+| `govulncheck` exits non-zero | hard publication blocker |
+| tool not installed, or `security_tools` switched off | `SUPPRESSED` with an uncovered risk; draft only |
+
+When the change touches no Go module with Go files, the two tools do not apply, and the evidence line says so.
 
 ### Gate F: Documentation and Compatibility (Mandatory)
 
@@ -252,7 +267,6 @@ The built-in scan is a high-signal heuristic, not a complete secret-scanning eng
 - Validate the effective PR title, including a user-supplied `--title`; never validate only commit subjects.
 - **Only an invalid effective PR title blocks publication.** Commit-subject errors, body lines over 72 characters, and `git diff --check` findings fail Gate G as ready blockers: the PR may open as a draft. A Markdown hard line break (two trailing spaces) and a long URL in a commit body are ordinary causes, and blocking the push over them left no way to open even a draft. A check that cannot run (`git diff --check` exiting other than 0 or 2) still blocks publication.
 - **Merge commits are skipped** (`git log --no-merges`): git writes their subject (`Merge remote-tracking branch 'origin/main' into …`), and merging `main` is one of the two remedies Gate B gives for a branch that is behind. Without `--title`, the default PR title is the newest non-merge commit subject.
-- Warn when the branch does not match `<type>/<short-description>`.
 - Do not amend existing commits unless user explicitly asks.
 - If no commit exists, create one before PR creation.
 - Perform a self-review of the full diff: run `git diff --check origin/main...HEAD`, inspect the changed-path list and full diff, and confirm every commit belongs to the scoped change. Pass `--confirm-self-review` only after that semantic review. Without this explicit confirmation, Gate G is `SUPPRESSED` and the PR remains draft.
@@ -316,7 +330,7 @@ git fetch origin main
 git merge-base --is-ancestor origin/main HEAD  # fails if behind
 
 # Evidence
-git diff --name-status origin/main...HEAD
+git diff --name-status -z origin/main...HEAD | tr '\0' '\n'
 go test ./...
 golangci-lint run
 # Gate E: run the secret-scan block from the Gate E section; any match stops here, before push
@@ -335,7 +349,7 @@ gh pr view --json number,url,state,isDraft,baseRefName,headRefName,title,body
 
 Return a concise report in this order:
 
-1. Gate results (`PASS/FAIL/SUPPRESSED/N/A`) with one-line evidence.
+1. Gate results (`PASS/FAIL/SUPPRESSED/N/A`) with one-line evidence. Findings and warnings go into that line, where both the report and the PR body show them. Name a matched secret by location and kind, never by its text.
 2. `Uncovered Risk List` (if any): gap, impact, owner, follow-up.
 3. PR metadata: number, URL, draft/ready, base/head.
 4. Next actions needed from user/reviewers.

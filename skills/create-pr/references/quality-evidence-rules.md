@@ -21,7 +21,7 @@ Discovery per dimension:
 
 1. explicit declaration: `quality.<dimension>_cmd` in config, or `--test-cmd` / `--lint-cmd` / `--build-cmd`
 2. `--check-cmd` / `check_cmd` entries, classified from the command's **argv** — never from its text
-3. repository discovery: a `Makefile` target of the same name, then language defaults (Go: `go test ./...`, `go build ./...`, `golangci-lint run` when installed)
+3. repository discovery: a `Makefile` target of the same name, then language defaults (Go: `go test ./...`, `go build ./...`, `golangci-lint run` when installed), once in every changed Go module that holds Go files, wherever its `go.mod` is
 
 Automatic classification is deliberately narrow, and anything it does not recognise stays **unclassified** (credited to no dimension):
 
@@ -94,6 +94,7 @@ The test dimension therefore also reads the runner's own report:
 - **Any segment that runs `go test` makes the command direct.** `go test -run '^$' ./... > /dev/null` sends the report elsewhere, so it shows no test and earns nothing; a chain such as `go test ./... && npm test` is held to the same rule.
 - **Any other command loses the credit only when its output reports zero.** pytest under `-qq` prints no summary, and a wrapper may print anything, so for them a missing report leaves the exit status standing. A report of zero withholds the credit: a pytest summary with no `passed` / `xfailed` / `xpassed`, unittest `Ran N` where every test was skipped, `[no tests to run]` on every go package a wrapper ran, every cargo `test result: ok. 0 passed`, or ctest `No tests were found`. `[no test files]` is a zero report only for a direct `go test`: through a wrapper, one package without tests says nothing about the other runners it may call.
 - **Colour is removed before any summary is read.** `pytest --color=yes` (also via `addopts`, `PYTEST_ADDOPTS`, `FORCE_COLOR`, or `PY_COLORS`) and unittest on Python 3.14 under `FORCE_COLOR=1` put escape codes between the words of the summary (measured), which no pattern would match.
+- **Each changed Go module needs its own test evidence.** The default `go test ./...` runs once per module, and the dimension stays uncovered while the run of any one of them shows no test, although the others passed.
 - A run that exits non-zero is a failure, as before: pytest with nothing selected and unittest on Python 3.12+ with nothing run both exit 5.
 
 What the report cannot tell, stated rather than hidden:

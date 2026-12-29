@@ -9,7 +9,7 @@
 - [ ] `git remote get-url --push --all origin` lists **every** write target and each resolves to that same `owner/repo` (a remote can hold several push URLs and one push writes to all of them; without `--all` git returns only the first)
 - [ ] Fetch slug, every push slug, and the `gh` slug are compared in a single check, and the evidence line names every source compared
 - [ ] GitHub auth is valid (`gh auth status -h github.com`)
-- [ ] Base branch protection is validated (`gh api repos/{owner}/{repo}/branches/main/protection`)
+- [ ] Base branch protection is validated (`gh api repos/{owner}/{repo}/branches/main/protection`), or recorded as an uncovered risk when it cannot be read or the check is switched off
 - [ ] No unresolved merge conflicts/conflict markers — every changed file is scanned whatever its extension or size, including files marked `-diff` (`git grep --no-color -naE`), not a fixed extension list
 - [ ] A branch behind `origin/main` is opened as a draft at most; a failed fetch or `merge-base` comparison blocks publication
 - [ ] A disabled conflict scan is recorded as an uncovered risk and keeps the PR draft — never reported as a pass
@@ -29,7 +29,7 @@
 - [ ] Project-standard test command executed
 - [ ] Lint/static analysis command executed
 - [ ] Build/compile check executed (if applicable)
-- [ ] Each of test / lint / build carries its own verdict: `executed: <cmd>`, `N/A (declared)`, or `uncovered: <reason>`
+- [ ] Each of test / lint / build carries its own verdict: `executed: <cmd>`, `FAILED: <cmd>`, `N/A (declared)`, or `uncovered: <reason>`
 - [ ] A dimension with no executed command is recorded as an uncovered risk and keeps the PR in draft — not reported as a pass because the other commands succeeded
 - [ ] Opaque wrapper commands (`make ci`), shell expressions (`a && b`), and anything whose tool names appear only inside arguments are credited to a dimension only via explicit `quality.<dimension>_cmd` declaration
 - [ ] Classification reads argv[0] and its subcommand/target — never a text search over the command string (`printf '%s' 'go test ./...'` must earn nothing)
@@ -58,8 +58,9 @@
 - [ ] Incomplete range evidence (rev-list failure, commit cap exceeded) fails closed as a publication blocker
 - [ ] Allow patterns and placeholder checks are matched against the credential value/token itself, never against the whole added line or a path; only `secret_scan.exclude_paths` exempts a path
 - [ ] A finding that exists only in history is remediated by rewriting history, not by adding a deletion commit
-- [ ] `gosec` executed or explicitly unavailable
-- [ ] `govulncheck` executed or explicitly unavailable
+- [ ] `gosec` executed in every changed Go module, wherever its `go.mod` is, or explicitly unavailable
+- [ ] `govulncheck` executed in every changed Go module, or explicitly unavailable
+- [ ] Their results are graded by the table in `SKILL.md` (Gate E), not by `gosec`'s exit status
 - [ ] No unresolved high-confidence security finding before marking ready
 - [ ] Any high-confidence secret finding stops publication before push, including draft publication
 
