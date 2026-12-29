@@ -121,7 +121,7 @@ class TestGhOstDestructiveFlags:
             if "gh-ost" in cmd and flag in cmd
         ]
         assert not offenders, (
-            f"{flag} must not appear in a copy-paste template — the _old table from a prior run "
+            f"{flag} must not appear in a copy-paste template — the _del table from a prior run "
             f"is often the only surviving pre-migration copy. Offenders: {offenders}"
         )
 
@@ -422,7 +422,11 @@ class TestPtOscPreserveTriggersDocumented:
 #   percona-toolkit 3.x bin/pt-online-schema-change POD: --recursion-method
 #     default processlist,hosts; --[no]check-foreign-keys default yes; --history
 #     and --resume; row copy "INSERT LOW_PRIORITY IGNORE". Release notes: PT-1717
-#     (resume) in 3.6.0, PT-2389 (resume with ADD/DROP COLUMN) fixed in 3.7.1.
+#     (resume) in 3.6.0, PT-2389 (resume with ADD/DROP COLUMN) fixed in 3.7.0-2.
+#   percona-toolkit @ fbd2718 (3.7.2, read 2026-12-29), same file: sig_int() sets
+#     $oktorun = 0, and with it unset the cleanup tasks print "Not dropping triggers
+#     because the tool was interrupted" and the same for the new table. The --resume
+#     POD requires --history, --nodrop-new-table and --nodrop-triggers.
 # ===========================================================================
 
 def _section(md: str, start: str, stop: str = r"\n## ") -> str:
@@ -522,6 +526,14 @@ class TestPtOscRecoveryAndThrottleFacts:
                    if ln.startswith("| pt-osc interrupted"))
         assert "--history" in row and "--resume" in row and "3.6.0" in row, row
         assert "does not resume" not in DOC
+        assert "--no-drop-new-table" in row and "--no-drop-triggers" in row, row
+
+    def test_an_interrupt_is_not_said_to_clean_up(self):
+        section = _section(DOC, "### pt-osc\n", r"\n### ")
+        assert not re.search(r"dropped automatically", section), section
+        assert re.search(r"Ctrl\+C[^\n]*does NOT clean up", section), section
+        assert re.search(r"If\s+you will resume, leave them", section), (
+            "dropping the triggers ends any chance of --resume; say so beside the DROP statements")
 
 
 class TestSparseKeyBoundary:

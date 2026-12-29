@@ -286,42 +286,48 @@ def mask_sql_noise(sql: str) -> str:
                 if k < n and sql[k] != "\n" and sql[k] != quote:
                     out[k] = _NUL
             i = j
+        elif ch == "`":
+            # The rules read the name, so it stays; only a semicolon in it must
+            # not look like the end of a statement. A backtick with none after it is
+            # passed over alone; an unclosed one before another pairs with that one.
+            j = sql.find("`", i + 1) + 1 or i + 1
+            for k in range(i, j):
+                if sql[k] == ";":
+                    out[k] = _NUL
+            i = j
         else:
             i += 1
     return "".join(out)
 
 
-def split_statements(masked: str) -> Iterator[tuple[int, str]]:
-    """Yield (0-based start line, statement text) using masked SQL.
+_DELIMITER_LINE = re.compile(rf"^[ \t]*DELIMITER[ \t]+([^\s{_NUL}]+).*$", re.I | re.M)
 
-    DELIMITER blocks are emitted whole so that a stored program body is never
-    mistaken for loose top-level statements.
+
+def split_statements(masked: str) -> Iterator[tuple[int, int, str]]:
+    """Yield (0-based line, character offset, text) of each statement in masked SQL.
+
+    Both positions are those of the statement's first character, not of a comment
+    or blank line above it. A statement ends at the delimiter wherever that stands
+    in the line, or at the mysql client's \\G. DELIMITER blocks are emitted whole so
+    that a stored program body is never mistaken for loose top-level statements.
     """
-    lines = masked.split("\n")
-    buf: list[str] = []
-    start = 0
-    delim = ";"
-    in_program = False
-    for idx, line in enumerate(lines):
-        dm = re.match(r"^\s*DELIMITER\s+(\S+)", line, re.I)
-        if dm:
-            if buf and "".join(buf).strip():
-                yield start, "\n".join(buf)
-            buf, start = [], idx + 1
-            new = dm.group(1)
-            in_program = new != ";"
-            delim = new
-            continue
-        if not buf:
-            start = idx
-        buf.append(line)
-        if delim in line:
-            yield start, "\n".join(buf)
-            buf, start = [], idx + 1
-            if in_program and delim != ";":
-                pass
-    if buf and "".join(buf).strip():
-        yield start, "\n".join(buf)
+    sections, begin, delim = [], 0, ";"
+    for directive in _DELIMITER_LINE.finditer(masked):
+        sections.append((begin, directive.start(), delim))
+        begin, delim = directive.end(), directive.group(1)
+    sections.append((begin, len(masked), delim))
+
+    line = counted = 0
+    for begin, end, delim in sections:
+        stop = re.escape(delim)
+        # The first alternative steps over an empty statement, as in `;;`.
+        statement = re.compile(rf"{stop}|([^\s{_NUL}].*?)(?:{stop}|\\G|\\g|\Z)", re.S)
+        for m in statement.finditer(masked, begin, end):
+            if m.group(1) is None:
+                continue
+            line += masked.count("\n", counted, m.start())
+            counted = m.start()
+            yield line, m.start(), m.group(0)
 
 
 def unmask_to_space(s: str) -> str:
@@ -509,6 +515,7 @@ def copy_only_operation(stmt: str, v: Version) -> tuple[str, str] | None:
 # MODIFY naming a type name produced a critical false positive on the standard
 # "backfill, then enforce NOT NULL" phase — see golden fixture MIG-007.
 # Compare against SHOW CREATE TABLE before trusting LOCK=NONE on a MODIFY.
+# A statement that itself says ALGORITHM=COPY needs no such guess: MM008 reports its LOCK=NONE.
 UNCHECKED_BY_DESIGN = {
     "type-change-vs-nullability-change": "requires the current column definition",
     "varchar-band-crossing-without-declared-charset": "requires the column's character set",
@@ -600,16 +607,11 @@ def _add(findings: list[Finding], ctx: Context, seg: Segment, rel_line: int,
 def check_sql_segment(ctx: Context, seg: Segment, findings: list[Finding]) -> None:
     masked = mask_sql_noise(seg.text)
     v = ctx.version
-    fk_off_lines = [
-        i for i, ln in enumerate(masked.split("\n"))
-        if re.search(r"\bforeign_key_checks\s*=\s*0\b", ln, re.I)
-    ]
-    fk_on_lines = [
-        i for i, ln in enumerate(masked.split("\n"))
-        if re.search(r"\bforeign_key_checks\s*=\s*1\b", ln, re.I)
-    ]
+    fk_off, fk_on = (
+        [m.start() for m in re.finditer(rf"\bforeign_key_checks\s*=\s*{value}\b", masked, re.I)]
+        for value in (0, 1))
 
-    for start, raw_stmt in split_statements(masked):
+    for start, offset, raw_stmt in split_statements(masked):
         stmt = norm(raw_stmt)
         if not stmt:
             continue
@@ -676,11 +678,12 @@ def check_sql_segment(ctx: Context, seg: Segment, findings: list[Finding]) -> No
                 _add(findings, ctx, seg, start, "MM007",
                      f"On MySQL 5.7, {verb} PARTITION accepts only ALGORITHM=DEFAULT, LOCK=DEFAULT. "
                      f"ALGORITHM={algo} makes the statement fail. Omit both clauses.", stmt)
-            if v >= V_8_0 and verb in PARTITION_NO_LOCK_NONE_80 and lock == "NONE":
+            copies = algo == "COPY" and verb in ("ADD", "DROP")
+            if v >= V_8_0 and lock == "NONE" and (verb in PARTITION_NO_LOCK_NONE_80 or copies):
                 _add(findings, ctx, seg, start, "MM008",
-                     f"{verb} PARTITION does not permit concurrent DML on 8.0; "
-                     "LOCK={DEFAULT|SHARED|EXCLUSIVE} only. Writes will block — say so explicitly.",
-                     stmt)
+                     f"{verb} PARTITION {'with ALGORITHM=COPY ' if copies else ''}does not permit "
+                     "concurrent DML on 8.0; LOCK={DEFAULT|SHARED|EXCLUSIVE} only. Writes will "
+                     "block — say so explicitly.", stmt)
 
         # --- LOCK=NONE on write-blocking operations --------------------------------
         copy_only = copy_only_operation(stmt, v) if is_alter else None
@@ -690,6 +693,12 @@ def check_sql_segment(ctx: Context, seg: Segment, findings: list[Finding]) -> No
                 label, hint = copy_only
                 why = (f"{label} is COPY-only, and COPY never permits concurrent DML"
                        + (f"; {hint}" if hint else ""))
+            # Matching the statement's start leaves out a stored program body, where the
+            # two clauses may belong to different statements.
+            if why is None and algo == "COPY" and _ALTERED_OR_INDEXED.match(stmt):
+                why = ("ALGORITHM=COPY never permits concurrent DML, whatever the operation. Use "
+                       "ALGORITHM=INPLACE where the matrix allows it; otherwise LOCK=SHARED is the "
+                       "least restrictive clause, and writes block for the whole copy")
             if why:
                 _add(findings, ctx, seg, start, "MM008",
                      f"LOCK=NONE will be rejected: {why}.", stmt)
@@ -706,8 +715,8 @@ def check_sql_segment(ctx: Context, seg: Segment, findings: list[Finding]) -> No
         if re.search(r"\bADD\s+(?:CONSTRAINT\s+\S+\s+)?FOREIGN\s+KEY\b", stmt, re.I) \
                 and algo == "INPLACE":
             active_off = any(
-                off < start and not any(off < on < start for on in fk_on_lines)
-                for off in fk_off_lines
+                off < offset and not any(off < on < offset for on in fk_on)
+                for off in fk_off
             )
             if not active_off:
                 _add(findings, ctx, seg, start, "MM009",
@@ -775,7 +784,8 @@ def check_sql_segment(ctx: Context, seg: Segment, findings: list[Finding]) -> No
                  "syntax errors on UPDATE. Batch by primary-key range instead.", stmt)
 
         # --- Irreversible drops ----------------------------------------------------
-        if re.search(r"\b(?:DROP\s+COLUMN|DROP\s+TABLE)\b", stmt, re.I) and not ctx.mentions_backup:
+        # DROP TEMPORARY TABLE does not match: its rows last only as long as the session.
+        if re.search(r"\bDROP\s+(?:COLUMN|TABLES?)\b", stmt, re.I) and not ctx.mentions_backup:
             _add(findings, ctx, seg, start, "MM025",
                  "Irreversible DDL with no backup or retention statement anywhere in the file. "
                  "A compensating ALTER recreates an empty structure — it does not restore data.",
@@ -795,8 +805,8 @@ def _check_sql_wholefile(ctx: Context, seg: Segment, masked: str,
         masked, re.I))
     if not in_program:
         for i, ln in enumerate(lines):
-            if re.search(r"^\s*(?:WHILE\b.*\bDO\b|REPEAT\b|LOOP\b)", ln, re.I) or \
-               re.search(r"^\s*(?:END\s+WHILE|END\s+REPEAT|END\s+LOOP|UNTIL)\b", ln, re.I):
+            if re.search(r"(?:^|;)\s*(?:WHILE\b.*\bDO\b|REPEAT\b|LOOP\b)", ln, re.I) or \
+               re.search(r"(?:^|;)\s*(?:END\s+WHILE|END\s+REPEAT|END\s+LOOP|UNTIL)\b", ln, re.I):
                 _add(findings, ctx, seg, i, "MM011",
                      "WHILE/REPEAT/LOOP are compound statements valid only inside a stored program. "
                      "Outside CREATE PROCEDURE/FUNCTION/TRIGGER/EVENT this is ERROR 1064 — the "

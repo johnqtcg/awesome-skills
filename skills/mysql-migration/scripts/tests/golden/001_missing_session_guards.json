@@ -9,7 +9,7 @@
     "table_rows": "5000000",
     "replication": "source-replica"
   },
-  "expected_feedback": "Critical: DDL missing session guards. If a long-running transaction holds a metadata lock, this ALTER will block indefinitely — and every subsequent query queues behind it. Add SET SESSION lock_wait_timeout = 3; and SET SESSION innodb_lock_wait_timeout = 3; before the ALTER.",
+  "expected_feedback": "Critical: DDL missing session guards. If a long-running transaction holds a metadata lock, this ALTER will block indefinitely — and every subsequent query queues behind it. Add SET SESSION lock_wait_timeout = 3; before the ALTER. innodb_lock_wait_timeout is not a substitute: it bounds row-lock waits and does nothing for this metadata-lock wait.",
   "violated_rule": "Session guards",
   "coverage_rules": [
     "session guards",

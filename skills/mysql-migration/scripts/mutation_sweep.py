@@ -43,6 +43,7 @@ VERIFY = "scripts/verify_against_server.sh"
 EVAL = "scripts/run_model_eval.py"
 COMPOSE = "scripts/verify-matrix.docker-compose.yml"
 COVERAGE_DOC = "scripts/tests/COVERAGE.md"
+FIX001 = "scripts/tests/golden/001_missing_session_guards.json"
 FIX003 = "scripts/tests/golden/003_not_null_without_phased.json"
 FIX007 = "scripts/tests/golden/007_well_formed_phased.json"
 FIX009 = "scripts/tests/golden/009_degraded_no_context.json"
@@ -444,7 +445,7 @@ MUTATIONS = [
     ('linter: a live parent table goes unnoticed on a new child', LINTER,
      'names = [target.group(1), *_OTHER_TABLE.findall(stmt)]', 'names = [target.group(1)]'),
     ('linter: DROP TABLE of a table created above is excused', LINTER,
-     'rf"(?:ALTER\\s+(?:\\w+\\s+)?TABLE|', 'rf"(?:(?:ALTER|DROP)\\s+(?:\\w+\\s+)?TABLE|'),
+     'return all(temporary.get(', 'return all(new_tables.get('),
     ('eval: unfenced RENAME/DROP TABLE escapes the linter again', EVAL,
      '(?:{LINT.LOCKING_DDL}|SET', '(?:ALTER\\s+TABLE\\b|SET'),
     ('eval: --replay example names a missing directory again', EVAL,
@@ -467,6 +468,30 @@ MUTATIONS = [
     ('golden 014: a tool called pointless at 30M rows again', FIX014,
      'The size is the valid reason for a tool.',
      'Routing it to gh-ost adds a ghost table and a cut-over for nothing.'),
+    ('linter: ALGORITHM=COPY with LOCK=NONE unreported again', LINTER,
+     'if why is None and algo == "COPY" and', 'if False and'),
+    ('linter: COPY with LOCK=NONE unreported on ADD/DROP PARTITION', LINTER,
+     'copies = algo == "COPY" and verb in ("ADD", "DROP")', 'copies = False'),
+    ('linter: the rest of the line belongs to the first statement again', LINTER,
+     '(?:{stop}|\\\\G|', '(?:{stop}[^\\n]*|\\\\G|'),
+    ('linter: a semicolon in a quoted name ends the statement', LINTER,
+     'if sql[k] == ";":', 'if False:'),
+    ('linter: MM025 misses DROP TABLES again', LINTER,
+     'DROP\\s+(?:COLUMN|TABLES?)', 'DROP\\s+(?:COLUMN|TABLE)'),
+    ('matrix: a slower algorithm always accepted again', MATRIX,
+     'It is not always accepted: renaming', 'It is always accepted, even when renaming'),
+    ('golden 001: row-lock timeout offered as a DDL guard again', FIX001,
+     'innodb_lock_wait_timeout is not a substitute: it bounds row-lock waits and does nothing for '
+     'this metadata-lock wait.',
+     'Also add SET SESSION innodb_lock_wait_timeout = 3;.'),
+    ('golden 003: violated rule names the rollback again', FIX003,
+     'NOT NULL + DEFAULT safety: phased approach', 'Rollback SQL provided'),
+    ("golden 008: gh-ost's old table called _old again", FIX008, '_events_del', '_events_old'),
+    ('large: pt-osc said to drop its triggers on Ctrl+C again', LARGE,
+     '-- Ctrl+C (or SIGTERM) does NOT clean up: pt-osc keeps',
+     '-- Ctrl+C; triggers are dropped automatically on a clean exit. Otherwise pt-osc keeps'),
+    ('large: pt-osc --resume without the no-drop flags again', LARGE,
+     ', and upstream also requires `--no-drop-new-table` and `--no-drop-triggers` on that run', ''),
 ]
 
 

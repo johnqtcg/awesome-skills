@@ -148,7 +148,7 @@ Tests that compare the documents with each other cannot find a statement that is
 
 | Script | Question it answers | Limits |
 |--------|---------------------|--------|
-| `lint_migration.py` | Would this server version reject the statement? Does it ask for `LOCK=NONE` on an operation that blocks writes? Is there a way to recover? | Reads statements only, not the current schema, table size or traffic. A statement that openly uses `ALGORITHM=COPY` or `LOCK=SHARED` blocks writes, but it is not reported |
+| `lint_migration.py` | Would this server version reject the statement? Does it ask for `LOCK=NONE` on an operation that blocks writes? Is there a way to recover? | Reads statements only, not the current schema, table size or traffic. A statement that openly uses `LOCK=SHARED`, or `ALGORITHM=COPY` without `LOCK=NONE`, blocks writes, but it is not reported |
 | `verify_against_server.sh`, `verify_matrix.sh` | Does a real server accept and reject what the matrix says? | Needs a disposable MySQL instance; tries representative statements, not every row |
 | `mutation_sweep.py` | Do the tests fail when a known defect is put back? | Covers only the defects in its list |
 | `run_model_eval.py` | Does the skill change what a model produces? | Needs a model; sees only what fixed patterns and the checker can detect |

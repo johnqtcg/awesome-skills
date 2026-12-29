@@ -189,13 +189,13 @@ Execute every item for each DDL statement. Mark **SAFE** / **WARN** / **UNSAFE**
    `ADD/DROP/REORGANIZE/COALESCE/REBUILD PARTITION` accept only `ALGORITHM=DEFAULT, LOCK=DEFAULT`
    on 5.7, where naming `INPLACE` makes the statement fail. Use matrix §4 for those.
 
-2. **Lock level — the rule below applies to INPLACE and COPY only.** With `ALGORITHM=INSTANT`, **omit the `LOCK` clause or write `LOCK=DEFAULT`; `NONE`, `SHARED` and `EXCLUSIVE` are rejected** — *"Only `LOCK = DEFAULT` is permitted for operations that use `ALGORITHM=INSTANT`."* `ALGORITHM=INSTANT, LOCK=NONE` is a failed statement, not a stronger guarantee.
+2. **Lock level — the rule below applies to INPLACE and COPY only.** With `ALGORITHM=INSTANT`, **omit the `LOCK` clause or write `LOCK=DEFAULT`; `NONE`, `SHARED` and `EXCLUSIVE` are rejected** — *"Only `LOCK = DEFAULT` is permitted for operations that use `ALGORITHM=INSTANT`."* `ALGORITHM=INSTANT, LOCK=NONE` is a failed statement, not a stronger guarantee. So is `ALGORITHM=COPY, LOCK=NONE`, for every operation: COPY blocks writes.
 
-   For INPLACE/COPY: specify `LOCK=NONE` when the matrix says concurrent DML is permitted. Where it
-   is not (`ADD FULLTEXT`/`SPATIAL INDEX`, `CONVERT TO CHARACTER SET`, `DROP PRIMARY KEY` alone,
-   adding an `AUTO_INCREMENT` column, and 8.0 `REORGANIZE/COALESCE/REBUILD PARTITION`), the best
-   available is `LOCK=SHARED` — **state it explicitly and budget the write outage**, or escalate to
-   gh-ost/pt-osc. Omitting the clause turns a planned decision into an unplanned one. Note that
+   For INPLACE/COPY: specify `LOCK=NONE` only with INPLACE, and only when the matrix says concurrent
+   DML is permitted. Where it is not (`ADD FULLTEXT`/`SPATIAL INDEX`, `CONVERT TO CHARACTER SET`,
+   `DROP PRIMARY KEY` alone, adding an `AUTO_INCREMENT` column, and 8.0 `REORGANIZE/COALESCE/REBUILD
+   PARTITION`), the best available is `LOCK=SHARED` — **state it explicitly and budget the write
+   outage**, or escalate to gh-ost/pt-osc. Omitting the clause turns a planned decision into an unplanned one. Note that
    `INPLACE, LOCK=NONE` still rebuilds the table for `ADD PRIMARY KEY`, `MODIFY … NULL/NOT NULL`,
    and `ROW_FORMAT` changes: online is not free — budget the I/O, ~2× disk, and axis-D lag.
 
@@ -421,7 +421,7 @@ python3 scripts/lint_migration.py --mysql-version 8.0.29 path/to/migration.sql  
 python3 scripts/lint_migration.py --list-checks   # add --format json for machine output
 ```
 
-30 checks: INSTANT version gates and its **LOCK=DEFAULT-only** rule (MM029), never-INSTANT operations, partition-clause algorithm support, `LOCK=NONE` on write-blocking operations (`CREATE … INDEX` included), `INPLACE` on COPY-only operations (MM031), `ADD FOREIGN KEY` + `foreign_key_checks`, VARCHAR byte-boundary crossing, `IF [NOT] EXISTS` on ALTER, stored-program-only loops, `sql_log_bin`, gh-ost/pt-osc flag misuse, version-correct replication and lock-inspection statements, an unverified or patch-less target version (MM028), and unread migration carriers (MM030). A MariaDB version string is refused (exit 2), not linted with MySQL rules.
+30 checks: INSTANT version gates and its **LOCK=DEFAULT-only** rule (MM029), never-INSTANT operations, partition-clause algorithm support, `LOCK=NONE` on write-blocking operations (`CREATE … INDEX` included) or with `ALGORITHM=COPY`, `INPLACE` on COPY-only operations (MM031), `ADD FOREIGN KEY` + `foreign_key_checks`, VARCHAR byte-boundary crossing, `IF [NOT] EXISTS` on ALTER, stored-program-only loops, `sql_log_bin`, gh-ost/pt-osc flag misuse, version-correct replication and lock-inspection statements, an unverified or patch-less target version (MM028), and unread migration carriers (MM030). A MariaDB version string is refused (exit 2), not linted with MySQL rules.
 
 Directory mode reads `.sql`, `.ddl`, `.mysql`, `.md`, `.sh`, `.bash`. A file named explicitly is scanned as SQL only if its extension is **unknown**; a known-unparseable carrier (Liquibase XML/YAML/JSON, Go/Java/Python) becomes an **MM030 finding whether named explicitly or found in a directory** — naming it does not make it parseable, and scanning it as SQL reports "clean" about DDL masked inside string values. `--fail-on warning` therefore refuses any input whose DDL nobody read.
 

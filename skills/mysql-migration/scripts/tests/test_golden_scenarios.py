@@ -15,8 +15,9 @@ Two layers, with different evidentiary weight:
    This layer is falsifiable: it fails when the checker's judgement on real
    statements changes.
 
-Neither layer invokes a model. Model-facing evaluation is a separate,
-unimplemented track — see scripts/tests/COVERAGE.md.
+Neither layer invokes a model. Model-facing evaluation is a separate track,
+scripts/run_model_eval.py, which reads the same fixtures. Whether it has been run
+is recorded in scripts/tests/COVERAGE.md.
 """
 
 import importlib.util
@@ -156,7 +157,13 @@ class TestMIG001:
 
     def test_expected_mentions_guards(self):
         fb = self.fix["expected_feedback"].lower()
-        assert "lock_wait_timeout" in fb
+        assert "set session lock_wait_timeout" in fb
+
+    def test_expected_does_not_offer_the_row_lock_timeout_as_a_ddl_guard(self):
+        """SKILL.md §5.4: innodb_lock_wait_timeout does nothing for a metadata-lock wait."""
+        fb = self.fix["expected_feedback"]
+        assert "SET SESSION innodb_lock_wait_timeout" not in fb, fb
+        assert "innodb_lock_wait_timeout is not a substitute" in fb, fb
 
 
 class TestMIG002:
@@ -182,6 +189,10 @@ class TestMIG003:
     def test_type_severity(self):
         assert self.fix["type"] == "defect"
         assert self.fix["severity"] == "critical"
+
+    def test_violated_rule(self):
+        rule = self.fix["violated_rule"]
+        assert "NOT NULL" in rule and "rollback" not in rule.lower(), rule
 
     def test_expected_mentions_phased(self):
         fb = self.fix["expected_feedback"].lower()
@@ -414,6 +425,18 @@ def _lint_ids(fix: dict) -> set:
         False,
     )
     return {f.check_id for f in findings}
+
+
+class TestGhOstFixturesNameItsOldTable:
+    """gh-ost leaves _<table>_del behind; _<table>_old is pt-osc's name."""
+
+    FIXES = [f for f in FIXTURES if "gh-ost" in f["migration_snippet"]]
+
+    def test_old_table_name(self):
+        texts = {f["id"]: f["migration_snippet"] + f["expected_feedback"] for f in self.FIXES}
+        for fid, text in texts.items():
+            assert not re.search(r"_old\b", text), f"{fid}: gh-ost names it _<table>_del"
+        assert "_events_del" in texts["MIG-008"] and "_events_del" in texts["MIG-012"]
 
 
 class TestLintExpectationsAreWellFormed:

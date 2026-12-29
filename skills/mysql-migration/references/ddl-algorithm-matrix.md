@@ -16,8 +16,10 @@ accept**, broken down by MySQL version.
 ## How to Read This Matrix
 
 **Best algorithm** — the fastest algorithm the server accepts. Specifying a *faster* one than
-listed makes the statement fail with `ERROR 0A000: ALGORITHM=... is not supported`. Specifying a
-*slower* one is always accepted but may be catastrophically expensive.
+listed makes the statement fail with `ERROR 0A000: ALGORITHM=... is not supported`. A *slower* one
+is usually accepted but may be catastrophically expensive. It is not always accepted: renaming a
+column that another table's foreign key references works only with `INPLACE` (§1), and some partition
+clauses accept only `ALGORITHM=DEFAULT` (§4).
 
 **LOCK=NONE?** — derived from the manual's *Permits Concurrent DML* column, **but only for INPLACE
 and COPY**:
@@ -27,7 +29,7 @@ and COPY**:
 | **INSTANT** | (any) | **omit `LOCK`, or `LOCK=DEFAULT`** | *"Only `LOCK = DEFAULT` is permitted for operations that use `ALGORITHM=INSTANT`. The other LOCK clause parameters are not applicable."* Writing `LOCK=NONE` alongside INSTANT is an error |
 | INPLACE | Permits Concurrent DML = Yes | `LOCK=NONE` | reads **and** writes continue |
 | INPLACE | Permits Concurrent DML = No | `LOCK=SHARED` (best case) | reads continue, **writes block** |
-| COPY | In Place = No | `LOCK=SHARED` (best case); `LOCK=NONE` is an error, `LOCK=EXCLUSIVE` a choice | reads continue, **writes block for the whole copy**; a short exclusive lock at the end stops reads too |
+| COPY | In Place = No | `LOCK=SHARED` (best case); `LOCK=NONE` is an error **for every operation**, also one that INPLACE runs online; `LOCK=EXCLUSIVE` a choice | reads continue, **writes block for the whole copy**; a short exclusive lock at the end stops reads too |
 
 > **INSTANT is not lock-free.** The ALTER TABLE reference is explicit: *"INSTANT: Operations only
 > modify metadata in the data dictionary. **An exclusive metadata lock on the table may be taken

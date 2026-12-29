@@ -300,3 +300,16 @@ class TestProvenance:
             "the LOCK=NONE column is derived from the manual's Permits Concurrent DML column; "
             "the derivation must stay visible or the table becomes unverifiable"
         )
+
+
+class TestAlgorithmChoiceWording:
+    def test_a_slower_algorithm_is_not_said_to_be_always_accepted(self):
+        """§1 (renaming a column a foreign key references) and §4 (DEFAULT-only partition
+        clauses) are rows where COPY fails, so the reading guide must name them."""
+        guide = re.sub(r"\s+", " ", MATRIX.split("## How to Read This Matrix")[1].split("|")[0])
+        assert "is not always accepted" in guide, guide
+        assert "foreign key references" in guide and "partition clauses" in guide, guide
+
+    def test_copy_row_rejects_lock_none_for_every_operation(self):
+        cells = row_for("COPY")
+        assert re.search(r"`LOCK=NONE` is an error \*\*for every operation\*\*", cells[2]), cells

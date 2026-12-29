@@ -536,8 +536,10 @@ DROP TABLE IF EXISTS _<table>_del;
 ### pt-osc
 
 ```sql
--- Ctrl+C; triggers are dropped automatically on a clean exit.
--- After an unclean abort, check and clean up by hand:
+-- Ctrl+C (or SIGTERM) does NOT clean up: pt-osc keeps _<table>_new and its triggers so
+-- that --resume can continue, and prints the DROP statements for both. An abort on an
+-- error such as --critical-load does drop both, unless --no-drop-new-table and
+-- --no-drop-triggers were given. If you will not resume, check and clean up by hand:
 SHOW TRIGGERS WHERE `Table` = '<table>';
 SET SESSION lock_wait_timeout = 3;   -- the triggers sit on the live table
 DROP TRIGGER IF EXISTS pt_osc_<db>_<table>_ins;
@@ -546,17 +548,19 @@ DROP TRIGGER IF EXISTS pt_osc_<db>_<table>_del;
 DROP TABLE IF EXISTS _<table>_new;
 ```
 
-Leftover pt-osc triggers keep writing into a `_new` table that nothing reads. They are pure write
-overhead and must be removed, but confirm no migration is running first.
+Leftover pt-osc triggers keep writing into the `_new` table. If you will not resume, nothing reads
+it: they are pure write overhead and must be removed, but confirm no migration is running first. If
+you will resume, leave them: they carry the writes made in the meantime, and `--resume` refuses to
+run when one is missing.
 
 ### Resuming and reverting
 
 | Situation | Action |
 |-----------|--------|
-| gh-ost interrupted mid-copy, ghost table intact | `--resume` (gh-ost 1.1.8+) continues instead of recopying — **only** if the first run had `--checkpoint` and `_<table>_ghk` survives |
+| gh-ost interrupted mid-copy, ghost table intact | `--resume` (gh-ost 1.1.8+) continues instead of recopying — **only** if the first run had `--checkpoint` and `_<table>_ghk` survives. Upstream warns that a checkpoint may be written in the middle of a source transaction and the rest of it skipped (gh-ost #1781): verify the affected rows before cut-over |
 | gh-ost interrupted, resume unavailable | Re-run from scratch. Drop leftovers **only** after confirming they hold nothing you need |
 | gh-ost migration completed, needs undoing | `--revert --old-table=_<table>_del` (gh-ost 1.1.8+): needs the first run's `--checkpoint`, the `_ghk` table, the binlogs since cut-over, and `_<table>_del` itself — so no `--ok-to-drop-table` |
-| pt-osc interrupted | Resumable only if the first run had `--history` (pt-osc 3.6.0+; prefer 3.7.1+, which fixed resume for ADD/DROP COLUMN): re-run with `--resume=<job_id>` from the history table. Otherwise re-run from scratch |
+| pt-osc interrupted | Resumable only if the first run had `--history` (pt-osc 3.6.0+; prefer 3.7.1+, which includes the resume fix for ADD/DROP COLUMN), and upstream also requires `--no-drop-new-table` and `--no-drop-triggers` on that run. `_<table>_new` and the triggers must still be there. Re-run with the same `--alter` and `--resume=<job_id>`, the job ID pt-osc printed and stored in the history table. Otherwise drop the leftovers and re-run from scratch |
 | Backfill interrupted | Resume from the persisted boundary (§4.3) |
 
 **The old table is the rollback plan for a completed tool migration** — `_<table>_del` for gh-ost,

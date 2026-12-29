@@ -526,3 +526,130 @@ class TestPrimaryKeyLockRules:
         assert "MM008" not in out, (
             "dropping and adding a primary key in one statement permits concurrent DML"
         )
+
+
+class TestCopyNeverTakesLockNone:
+    """COPY blocks writes for every operation, so the server rejects LOCK=NONE beside it.
+
+    ALTER TABLE reference: "An ALTER TABLE operation that uses the COPY algorithm prevents
+    concurrent DML operations." The rule needs no schema: the statement names the algorithm.
+    """
+
+    @pytest.mark.parametrize("sql,version", [
+        ("ALTER TABLE t MODIFY COLUMN c BIGINT NOT NULL, ALGORITHM=COPY, LOCK=NONE;", "8.0.32"),
+        ("ALTER TABLE t MODIFY COLUMN c BIGINT NOT NULL, ALGORITHM=COPY, LOCK=NONE;", "5.7.44"),
+        ("ALTER TABLE t ADD INDEX i (a), LOCK NONE, ALGORITHM COPY;", "8.4.0"),
+        ("ALTER TABLE t ADD COLUMN c INT, ALGORITHM=COPY, LOCK=NONE;", "8.0.32"),
+        ("CREATE UNIQUE INDEX i ON t (a) ALGORITHM=COPY LOCK=NONE;", "8.0.32"),
+        ("DROP INDEX i ON t ALGORITHM=COPY LOCK=NONE;", "5.7.44"),
+        ("ALTER TABLE t DROP PARTITION p0, ALGORITHM=COPY, LOCK=NONE;", "8.0.32"),
+    ])
+    def test_reported_once_for_any_operation(self, sql, version):
+        found = [f for f in run_findings(GUARD + sql, version) if f.check_id == "MM008"]
+        assert len(found) == 1 and "COPY" in found[0].message, found
+
+    @pytest.mark.parametrize("clauses", [
+        "ALGORITHM=COPY", "ALGORITHM=COPY, LOCK=SHARED", "ALGORITHM=COPY, LOCK=EXCLUSIVE",
+        "ALGORITHM=COPY, LOCK=DEFAULT", "ALGORITHM=INPLACE, LOCK=NONE",
+    ])
+    def test_accepted_or_undecidable_forms_are_clean(self, clauses):
+        assert "MM008" not in run(GUARD + f"ALTER TABLE t MODIFY COLUMN c BIGINT NOT NULL, {clauses};")
+
+    def test_clauses_of_two_statements_in_a_program_body_are_not_combined(self):
+        assert "MM008" not in run(
+            GUARD + "DELIMITER $$\nCREATE PROCEDURE p()\nBEGIN\n"
+            "  ALTER TABLE a MODIFY c BIGINT, ALGORITHM=COPY;\n"
+            "  ALTER TABLE b ADD INDEX i (x), ALGORITHM=INPLACE, LOCK=NONE;\nEND$$\nDELIMITER ;\n")
+
+    def test_57_partition_clause_keeps_its_one_instruction(self):
+        """MM007 says to omit both clauses there; advice on LOCK beside it would contradict that."""
+        out = run(GUARD + "ALTER TABLE t DROP PARTITION p0, ALGORITHM=COPY, LOCK=NONE;", "5.7.44")
+        assert "MM007" in out and "MM008" not in out, sorted(out)
+
+
+class TestSeveralStatementsOnOneLine:
+    """Each statement gets its own verdict and its own line, wherever it starts."""
+
+    @staticmethod
+    def _implicit(sql: str) -> list[tuple[int, str]]:
+        """(line, evidence) of every MM014, which reports an ALTER without ALGORITHM."""
+        return [(f.line, f.evidence) for f in run_findings(sql) if f.check_id == "MM014"]
+
+    def test_an_alter_after_another_statement(self):
+        assert self._implicit("SELECT 1; ALTER TABLE t ADD COLUMN c INT;") == [
+            (1, "ALTER TABLE t ADD COLUMN c INT;")]
+
+    def test_clauses_do_not_leak_between_neighbours(self):
+        sql = "ALTER TABLE a ADD COLUMN x INT, ALGORITHM=INSTANT; ALTER TABLE b ADD COLUMN y INT;"
+        assert self._implicit(sql) == [(1, "ALTER TABLE b ADD COLUMN y INT;")]
+
+    def test_a_statement_that_continues_on_the_next_line(self):
+        assert self._implicit("SELECT 1; ALTER TABLE a\n  ADD COLUMN x INT;\nSELECT 2;;\n"
+                              "ALTER TABLE b ADD COLUMN y INT;") == [
+            (1, "ALTER TABLE a ADD COLUMN x INT;"), (4, "ALTER TABLE b ADD COLUMN y INT;")]
+
+    def test_the_line_is_the_statements_not_the_comments_above_it(self):
+        assert self._implicit("SELECT 1;\n\n-- why; and why not\n/* a\nb */\nALTER TABLE t ADD c INT;") \
+            == [(6, "ALTER TABLE t ADD c INT;")]
+
+    def test_backslash_g_ends_a_statement(self):
+        assert self._implicit("SHOW CREATE TABLE t \\G\nALTER TABLE t ADD COLUMN c INT;") == [
+            (2, "ALTER TABLE t ADD COLUMN c INT;")]
+
+    def test_a_program_body_stays_whole_and_its_neighbours_do_not(self):
+        sql = ("DELIMITER $$\n"
+               "CREATE PROCEDURE p() BEGIN SELECT 1; ALTER TABLE inside ADD COLUMN c INT; END$$ "
+               "ALTER TABLE beside ADD COLUMN c INT$$\n"
+               "DELIMITER ;\n"
+               "ALTER TABLE below ADD COLUMN c INT;")
+        assert self._implicit(sql) == [
+            (2, "ALTER TABLE beside ADD COLUMN c INT$$"), (4, "ALTER TABLE below ADD COLUMN c INT;")]
+
+    @pytest.mark.parametrize("sql", [
+        "ALTER TABLE t COMMENT='x; ALTER TABLE u ADD c INT', ALGORITHM=INPLACE;",
+        "ALTER TABLE t COMMENT='it''s; ALTER TABLE u ADD c INT', ALGORITHM=INPLACE;",
+        "ALTER TABLE `a; ALTER TABLE b` ADD COLUMN c INT, ALGORITHM=INSTANT;",
+        "ALTER TABLE `it's` ADD COLUMN c INT, ALGORITHM=INSTANT; SELECT 'x';",
+        "ALTER TABLE t /* ; ALTER TABLE u */ ADD COLUMN c INT, ALGORITHM=INSTANT;",
+        "ALTER TABLE t ADD COLUMN c INT, -- one; ALTER TABLE u\n  ALGORITHM=INSTANT;",
+    ])
+    def test_a_semicolon_in_a_string_name_or_comment_does_not_split(self, sql):
+        assert self._implicit(sql) == [], sql
+
+    def test_a_comment_between_keywords_does_not_hide_the_statement(self):
+        sql = "ALTER /* online */ TABLE t ADD COLUMN c INT;"
+        assert self._implicit(sql) == [(1, "ALTER TABLE t ADD COLUMN c INT;")]
+
+    def test_an_unclosed_backtick_does_not_hide_the_rest(self):
+        assert self._implicit("SELECT ` 1;\nALTER TABLE t ADD COLUMN c INT;") == [
+            (2, "ALTER TABLE t ADD COLUMN c INT;")]
+
+    FK = ("ALTER TABLE c ADD CONSTRAINT f FOREIGN KEY (p) REFERENCES p (id), ALGORITHM=INPLACE, "
+          "LOCK=NONE;")
+
+    def test_checks_disabled_on_the_same_line_count(self):
+        assert "MM009" not in run("SET foreign_key_checks = 0; " + self.FK)
+
+    def test_checks_enabled_again_on_the_same_line_count_too(self):
+        assert "MM009" in run("SET foreign_key_checks = 0; SET foreign_key_checks = 1; " + self.FK)
+        assert "MM009" in run(self.FK + " SET foreign_key_checks = 0;")
+
+    def test_a_neighbours_limit_does_not_belong_to_the_update(self):
+        assert "MM012" not in run("UPDATE t SET a = 1 WHERE id = 5; SELECT * FROM t LIMIT 10 OFFSET 20;")
+
+    def test_a_loop_after_another_statement_is_still_outside_a_program(self):
+        assert "MM011" in run("SET @i = 0; WHILE @i < 9 DO SET @i = @i + 1; END WHILE;")
+        assert "MM011" not in run("SELECT 1; SELECT REPEAT('a', 3);")
+
+
+class TestDropTableSpellings:
+    @pytest.mark.parametrize("sql", ["DROP TABLES a, b;", "DROP TABLES IF EXISTS a;",
+                                     "DROP TABLE a, b;"])
+    def test_every_spelling_needs_a_backup_statement(self, sql):
+        assert "MM025" in run(GUARD + sql)
+        assert "MM025" not in run(GUARD + "-- mysqldump taken 2026-12-01, kept 30 days\n" + sql)
+
+    @pytest.mark.parametrize("sql", ["DROP TEMPORARY TABLE a, b;", "DROP TEMPORARY TABLES a;",
+                                     "SHOW TABLES;"])
+    def test_a_temporary_table_needs_none(self, sql):
+        assert "MM025" not in run(GUARD + sql)
