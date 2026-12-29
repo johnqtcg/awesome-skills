@@ -178,7 +178,7 @@ verify**, not defaults you may assume:
 |-------|----------------|
 | `testDir` | where specs actually live (`e2e_directory` from the discovery script) |
 | `webServer.command` | a script that exists in `package.json` (`dev_command` / `start_command`) |
-| the dev port | the framework's actual port (`detected_port`); Vite is 5173, Next 3000, Nuxt 3000, CRA 3000 |
+| the dev port | the framework's actual port (`detected_port`, and `detected_port_source` for where it was found); Vite is 5173, Next 3000, Nuxt 3000, CRA 3000 |
 
 A wrong `webServer.command` or port does not fail clearly — Playwright waits the
 full `timeout` and reports "Timed out waiting for the web server", which reads as

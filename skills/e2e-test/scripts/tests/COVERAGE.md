@@ -12,12 +12,12 @@ Regenerate with `bash scripts/run_regression.sh`.
 
 | Suite | Tests |
 |-------|------:|
-| `test_skill_contract.py` | 231 |
+| `test_skill_contract.py` | 239 |
 | `test_golden_scenarios.py` | 54 |
-| `test_discover_script.py` | 61 |
+| `test_discover_script.py` | 67 |
 | `test_llm_skill_eval.py` | 17 |
 | `test_verify_examples_load.py` | 21 |
-| **Total** | **384** |
+| **Total** | **398** |
 
 One of the 17 in `test_llm_skill_eval.py` is the live-model evaluation, which skips
 unless `E2E_LLM_EVAL=1`. Plus two **opt-in** verifiers not counted above, both of
@@ -129,6 +129,12 @@ suite (no browser needed — none of its specs use the `page` fixture). Observed
 | `afterEach` guard | **yes** | 1 skipped |
 | `afterAll` / `afterEach` guard, body throws | **yes** | 1 failed, exit 1 |
 | guard below a use, in a test body or `beforeEach` | **up to the guard** | 1 skipped |
+| guard in `beforeEach`, use in `beforeAll` (same level or a nested group) | no, but **the use ran** | 1 skipped |
+| guard in a before hook, use in a hook of the same kind above it | no, but **the use ran** | 1 skipped |
+| guard in `beforeEach`, use in `afterEach` / `afterAll` (same level or a nested group) | no, but **the use ran** | 1 skipped, or 1 failed if the hook throws |
+| guard in `beforeAll`, use in `afterAll` of the same group | no, but **the use ran** | 1 skipped |
+| guard in `beforeAll`, use in `afterEach` or in `afterAll` of a nested group | no, and the use did not run | 1 skipped |
+| `if (missing) test.skip()` at file level, in `beforeEach`, in the body | no | 1 skipped |
 | guard written last at file level | no | 1 skipped |
 | guard written last in a `test.describe` callback | no (inside) | group skipped, **sibling outside ran** |
 
@@ -171,7 +177,7 @@ PW_VERSION=1.55.0 bash scripts/verify_hook_semantics.sh
 | Class | What it actually checks |
 |-------|------------------------|
 | TestSpecLinter | Drives `lint_e2e_spec.py` over real spec source in both directions (no case count here — the previous "30" was 12 short of the class by 2026-12-11). Detects: waitForTimeout, a sleep spelled with `setTimeout` (three spellings), networkidle, a credential in the two-argument `page.fill('#password', …)` (SKILL.md Anti-Example 4's own BAD line, missed until 2026-12-11), a left-in `.only` (F1, five spellings), hardcoded URL, credential literal, env guard missing per variable **and per scope**, shared identity, fragile CSS, unjustified serial, vague name, network wait armed after its trigger. Must NOT fire on: localhost URLs, negative-test passwords (one- and two-argument `fill`), mocked latency inside a `page.route` handler, teaching comments, CI-flag ternaries, guarded scaffolds, per-test identities, justified serial, guards naming every variable, guards by env name covering an alias, per-test guards in every test, describe-scoped and `beforeEach` guards, aliases declared with a `??` fallback, `await Promise.all([waiter, action])` |
-| TestGuardPosition | A guard accepted where it stops the test (file level, `test.describe`, `beforeEach`, `beforeAll`, top of the body) and reported where it does not (`afterEach` / `afterAll`, below the first use, another group) — each with a test that reads the variable and one that only calls `page.goto('/')`. Must NOT fire on: an `after` hook without an env guard, one whose variable a real guard already covers, a guard in the test below a hook whose text holds an unpaired bracket, a `const url = …` above the guard, or a guard that tests the URL's value and not whether it is set |
+| TestGuardPosition | A guard accepted where it stops the test (file level, `test.describe`, `beforeEach`, `beforeAll`, top of the body) and reported where it does not (`afterEach` / `afterAll`, below the first use, another group) — each with a test that reads the variable and one that only calls `page.goto('/')`. Must NOT fire on: an `after` hook without an env guard, one whose variable a real guard already covers, a guard in the test below a hook whose text holds an unpaired bracket, a `const url = …` above the guard, or a guard that tests the URL's value and not whether it is set. `if (!X) test.skip()` counts as the guard `test.skip(!X)` in all five places, and an alias check `if (!URL)` is not a use; an `if` that can miss the unset variable (`&&`, `else`, a second `if`, another variable, the opposite condition) is no guard. A guard in `beforeEach` does not cover a `beforeAll` or an after hook, one in `beforeAll` not the `afterAll` of its group, and neither a hook of the same kind above it; an awaited use in such a hook is reported unless an `if` above it tests the variable. Limits: in an after hook any `if` above the use exempts it, because `if (created)` is the usual one; an `if (!X) test.skip()` in a helper function is no guard, even where the helper is called, while `test.skip(!X)` in a helper at file level counts for the whole file, even if nothing calls it; "awaited" means an `await` on the same line |
 | TestSkillOwnExamplesPassTheGrader | Runs the grader over every GOOD example — selected by `verify_examples_load.good_examples()`, the same function the real-Playwright load check uses — and fails on any CRITICAL finding |
 
 `TestSkillOwnExamplesPassTheGrader` found four real defects on its first run:
@@ -255,6 +261,8 @@ Real integration tests: each builds a throwaway repository and runs
 | TestSecretHandling | report never contains a secret value; `.env.example` yields `declared`, a filled template still only `declared`, empty value in a real `.env` is `declared`, real value is `available`, quoted and `export`-prefixed values parsed, absent variable is `missing`, legend emitted |
 | TestEnvStateDrivesVerdict | `declared`-only → `needs_confirmation` (not `ready`, not `blocked`); no evidence → `blocked`; baseURL from config → verify-target unknown; user without password flagged; fully available → `ready` |
 | TestBaseUrlOfOtherRunners | `baseUrl` in any Cypress config file is an unknown to confirm, not `no_base_url`; only the config of the suggested runner counts, so a leftover Cypress config does not clear the blocker for Playwright; an absent, commented-out, `null` or empty one is still a blocker; `//` and `/*` inside strings; both spellings of `CYPRESS_BASE_URL`; `.env.example` and `cypress.env.json` stop at `declared`; a runner whose config is not read is an unknown; no value is printed |
+| TestCypressConfigWithoutThePackage | a Cypress config with no `cypress` in `package.json` puts a remark in `unknowns` next to the suggested runner; no remark when Cypress, Playwright or another runner is a dependency |
+| TestDetectedPort | the port from the Playwright config, then `--port` / `-p` / `PORT=` in the dev script, then in the start script, then Cypress `baseUrl`, with `detected_port_source`; `unknown` for a port that need not be the app's (`--inspect-port`, `API_PORT=`, `-p 8080:80`, a second program in the same command or behind `concurrently`, `npm-run-all` or `start-server-and-test`, `docker compose -p`, `$PORT`) |
 | TestCommentedOutPlaywrightSettings | the config that `npm init playwright` writes, with `baseURL` and `webServer` commented out, sets neither and has no port |
 | TestExistingTestDiscovery | spec counting, Go E2E counting, visual-regression detection, CI lane detection |
 | TestPlaywrightVersionIsTheOneThatRuns | the installed `@playwright/test` beats the declared range (`^1.25.0` with 1.58.2 installed was reported as 1.25.0); npm / pnpm / yarn lockfiles; a bare range reported as its floor with `playwright_version_source=declared_range`; `"latest"` is `unknown`, not `not_installed`; the automation library alone is not a test runner |

@@ -307,11 +307,15 @@ This is where without-skill was closest (+33.3%).
 
 | Metric | e2e-test | thirdparty-api-integration-test | api-integration-test | go-makefile-writer | git-commit |
 |--------|-------------------|---------------------|----------------------|--------------------|------------|
-| SKILL.md tokens | ~2,800 | ~680 | ~1,800 | ~1,960 | ~1,120 |
-| Typical load tokens | ~8,580 | ~2,050 | ~2,850 | ~4,600 | ~1,120 |
+| SKILL.md tokens | ~2,800 | ~680 | ~1,800 | ~1,960 | ~1,150 |
+| Typical load tokens | ~8,580 | ~2,050 | ~2,850 | ~4,600 | ~1,150 |
 | Pass-rate gain | **+48.7%** | +33.3% | +44.7% | +31.0% | +22.7% |
 | Tokens per 1% (SKILL.md) | ~57 tok | **~20 tok** | ~40 tok | ~63 tok | ~51 tok |
 | Tokens per 1% (typical) | ~176 tok | **~62 tok** | ~64 tok | ~149 tok | ~51 tok |
+
+> Correction (2026-12-29): the `git-commit` column gave ~1,120 tokens, which does not fit ~51 tokens per 1%. The pass-rate gain and the ~51 come from the `git-commit` report of 2026-03-11, which gives ~1,150 tokens (1,150 / 22.7 ≈ 51).
+
+> Note (2026-12-29): the `api-integration-test` column gives ~1,800 and ~2,850 tokens, while the report of that skill gives ~2,100 and ~6,000. The two SKILL.md numbers describe different versions of the file: the other report lists 336 lines, and the version committed on 2026-03-13 has 290. This report does not say which files the ~2,850 tokens cover, so it cannot be decided whether ~2,850 or ~6,000 is the right load for the same version.
 
 **Analysis**:
 

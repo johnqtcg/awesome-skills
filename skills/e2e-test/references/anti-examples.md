@@ -203,6 +203,8 @@ Measured on Playwright 1.62.0 — `scripts/verify_hook_semantics.sh` asserts thi
 |----------------|-----------|-------------|
 | file or describe level / first in the test body / `beforeEach` / `beforeAll` | no | skipped |
 | test body, below the first use | **up to the guard** | skipped |
+| `beforeEach`, variable used in `beforeAll`, `afterEach` or `afterAll` | no, but **that hook runs** | skipped, or failed if the hook throws |
+| `beforeAll`, variable used in `afterAll` | no, but **that hook runs** | skipped, or failed if the hook throws |
 | `afterEach` / `afterAll` | **yes** | skipped if the body passed, failed if it failed |
 
 BAD:
@@ -230,7 +232,9 @@ test('user signs in', async ({ page }) => {
 
 A `beforeAll` guard is also valid and covers every test in its scope — verified
 across retries, two workers, and describe nesting, where it correctly skips only
-the group it belongs to.
+the group it belongs to. It also stops the `beforeAll` hooks declared below it, but not
+one declared above it. `if (!PASS) test.skip()` works like `test.skip(!PASS)` in all of
+these places.
 
 ## `test.describe` body doing async setup
 

@@ -293,6 +293,9 @@ _CONFIG_FLAG_ENV = re.compile(
 )
 
 
+_NOTHING = r"""(?:undefined\b|null\b|''|"")"""
+
+
 def _is_guarded_read(src: str) -> bool:
     """True when this specific read supplies its own fallback.
 
@@ -310,24 +313,13 @@ def _is_presence_test(code: str, start: int, end: int) -> bool:
     missing — they are the guard, not a use. The line-based check above cannot see a
     ternary whose `?` wraps onto the next line, which is how a formatter lays out
     `webServer: process.env.E2E_BASE_URL\n ? undefined\n : {...}` in a config file.
-    `?.` is optional chaining on the value, not a test, so it does not count.
+    `?.` is optional chaining on the value, not a test, so it does not count, and
+    neither does `!process.env.X.includes(…)`, which reads the value.
     """
-    before = code[:start].rstrip()
+    before, after = code[:start].rstrip(), code[end:]
     if before.endswith("!") and not before.endswith("!="):
-        return True
-    return bool(re.match(r"\s*(?:\?\?|\|\||&&|\?(?![.?]))", code[end:]))
-
-
-def _guard_expressions(code: str) -> list[str]:
-    """Extract the condition text of every test.skip / test.fixme call.
-
-    Brace/paren-balanced enough for real specs: reads from the opening paren to
-    the first comma at depth 1, which is where the condition ends.
-    """
-    guards = []
-    for m in re.finditer(r"test\.(?:skip|fixme)\s*\(", code):
-        guards.append(code[m.end() : _condition_end(code, m.end())])
-    return guards
+        return not re.match(r"\s*!?\s*(?:\?\.|[.\[(])", after)
+    return bool(re.match(rf"\s*(?:\?\?|\|\||&&|\?(?![.?])|[!=]==?\s*{_NOTHING})", after))
 
 
 def _condition_end(code: str, start: int) -> int:
@@ -386,10 +378,18 @@ _SCOPE_RE = re.compile(
 #   guard in beforeAll, false condition    -> test ran (negative control)
 #   guard last in a describe callback      -> group skipped all the same
 #   guard below a use, in body or hook     -> THE USE RAN, then skipped
+#   guard in beforeEach, use in beforeAll  -> THE USE RAN, then skipped
+#   guard in a hook, use in a hook of the
+#     same kind declared above it          -> THE USE RAN, then skipped
+#   guard in beforeEach, use in an after
+#     hook (also of a nested group)        -> body did not run, THE USE RAN
+#   guard in beforeAll, use in afterAll of
+#     the same group                       -> body did not run, THE USE RAN
+#   `if (missing) test.skip()`             -> like test.skip(missing), everywhere
 #   guard in afterAll / afterEach          -> BODY RAN, then reported "skipped"
 #   the same, and the body fails           -> BODY RAN, reported "failed"
 #
-# The last two rows are why after-hooks must not count: the read happens anyway. A
+# The after-hook rows are why after-hooks must not count: the read happens anyway. A
 # failure it causes is still reported, but a run that passed is relabelled skipped.
 # Re-run the verifier when bumping the Playwright version this skill targets.
 _BEFORE_HOOK_RE = re.compile(r"\btest\.(?:beforeEach|beforeAll)\b")
@@ -401,6 +401,23 @@ _RELATIVE_GOTO = re.compile(r"\.goto\s*\(\s*['\"`]/(?!/)")
 _BASE_URL_ENV = re.compile(r"(?:(?:E2E|PLAYWRIGHT|PW|TEST|APP|SITE|WEB)_)*(?:BASE_?)?URL")
 # `!X` in a condition asks whether X is missing; `!!X` and `X.includes(…)` do not.
 _NEGATED_NAME = re.compile(r"(?<!!)!\s*((?:process\.env\.)?\w+)")
+_NAME = r"((?:process\.env\.)?\b\w+)"
+# The ways to ask in an `if` whether a variable is missing. Strings are blanked by then;
+# of the words that `typeof` can return only 'undefined' has nine letters.
+_MISSING_NAME = re.compile(
+    rf"(?<!!)!\s*{_NAME}\b(?!\s*!?\s*(?:\?\.(?!trim\(\))|[.\[(]))"
+    rf"|{_NAME}\s*===?\s*{_NOTHING}|{_NOTHING}\s*===?\s*{_NAME}"
+    rf"|\btypeof\s+{_NAME}\s*===?\s*['\"] {{9}}['\"]"
+)
+# `!(A && B)`: one of them is missing.
+_NOT_ALL = re.compile(r"\s*!\s*\(([^()|]*)\)\s*")
+_SET_NAME = re.compile(rf"(?:^|&&)\s*(?:!!\s*)?{_NAME}\s*(?=&&|$)")
+# `function guard() {` and `const guard = () => {`
+_HELPER = re.compile(r"(?:\bfunction\s+\w+[^{;]*|=\s*(?:async\s*)?\([^()]*\)[^{;=]*=>\s*)\{")
+# `test.skip()`, `test.skip(true, …)` and `test.skip('reason')` skip without a condition
+# of their own. `test.skip('title', async () => …)` declares a skipped test instead.
+_UNCONDITIONAL = re.compile(r"""\s*(?:true\b.*|(['"`])(?:(?!\1).)*\1\s*)?\)""", re.DOTALL)
+_BRANCH = re.compile(r"\b(?P<otherwise>else\s+)?(?P<kind>if|for|while)\s*\(|\belse\b")
 
 
 def _scopes(code: str) -> list[tuple[int, int, bool]]:
@@ -417,8 +434,69 @@ def _scopes(code: str) -> list[tuple[int, int, bool]]:
     return out
 
 
-def _guard_coverage(code: str) -> list[tuple[str, int, int, int, int]]:
-    """Each guard as (condition_text, coverage_start, coverage_end, body_start, guard_pos).
+def _if_condition(code: str, start: int, pos: int) -> str:
+    """The missing variables that make `if (…) test.skip()` reach the call at `pos`,
+    written as `!X !Y`. `code` has its strings blanked; `start` is where the test,
+    hook or group around the call begins.
+
+    Empty when the call can be missed although one of them is unset: behind an `&&`,
+    in a callback, an `else` or a loop, inside a second `if`, or in a helper function,
+    which nothing here shows to be called.
+    """
+    if any(_match_close(code, m.end() - 1) > pos for m in _HELPER.finditer(code, start, pos)):
+        return ""
+    branches = []
+    for m in _BRANCH.finditer(code, start, pos):
+        head = _match_close(code, m.end() - 1) if m["kind"] else m.end()
+        body = re.compile(r"\s*").match(code, head).end()
+        if code.startswith("{", body):
+            end = _match_close(code, body)
+        else:
+            end = re.compile(r"[;\n]|$").search(code, body).start()
+        if body <= pos < end:
+            plain_if = m["kind"] == "if" and not m["otherwise"]
+            in_callback = code.count("(", body, pos) != code.count(")", body, pos)
+            branches.append(code[m.end() : head - 1] if plain_if and not in_callback else "")
+    if len(branches) != 1:
+        return ""
+    not_all = _NOT_ALL.fullmatch(branches[0])
+    if not_all:
+        return " ".join("!" + name for name in _SET_NAME.findall(not_all[1]))
+    if "&&" in branches[0]:
+        return ""
+    return " ".join("!" + "".join(names) for names in _MISSING_NAME.findall(branches[0]))
+
+
+def _hooks_not_stopped(code: str, scopes: list, guard_hook: tuple, area: tuple) -> list[tuple[int, int]]:
+    """Hooks inside `area` that run although the guard in `guard_hook` skips the tests.
+
+    A skip in a beforeEach stops neither beforeAll, which has run by then, nor the after
+    hooks. One in a beforeAll does not stop the afterAll of its own group. Neither stops
+    a hook of its own kind that is declared above it in the same group.
+    """
+    def kind(scope: tuple) -> str:
+        return re.match(r"test\.(\w+)", code[scope[0] :]).group(1)
+
+    def group(scope: tuple) -> tuple:
+        return max((s for s in scopes if s[0] < scope[0] < s[1]), default=())
+
+    def runs(hook: tuple) -> bool:
+        if kind(hook) == kind(guard_hook):
+            return hook[0] < guard_hook[0] and group(hook) == group(guard_hook)
+        if kind(guard_hook) == "beforeEach":
+            return True
+        return kind(hook) == "afterAll" and group(hook) == group(guard_hook)
+
+    return [
+        (s[0], s[1])
+        for s in scopes
+        if (s[2] or _AFTER_HOOK_RE.match(code, s[0])) and area[0] <= s[0] < area[1] and runs(s)
+    ]
+
+
+def _guard_coverage(code: str) -> list[tuple[str, int, int, int, int, list[tuple[int, int]]]]:
+    """Each guard as (condition_text, coverage_start, coverage_end, body_start, guard_pos,
+    hooks_not_stopped).
 
     A guard covers only the scope that encloses it — this is the fix for the
     cross-test false negative. `test.skip` inside test A says nothing about
@@ -438,32 +516,35 @@ def _guard_coverage(code: str) -> list[tuple[str, int, int, int, int]]:
     `body_start` to `guard_pos` is the part of the guard's own test body or before
     hook that has already run when the guard is evaluated. It is empty at file scope
     and in a `test.describe` callback: Playwright evaluates those before any test.
+
+    `if (!X) test.skip()` is the same guard as `test.skip(!X)`; its condition is `!X`.
     """
     scopes = _scopes(code)
+    masked = _mask_strings(code)
     coverage = []
     for m in re.finditer(r"test\.(?:skip|fixme)\s*\(", code):
         pos = m.start()
         condition = code[m.end() : _condition_end(code, m.end())]
 
-        enclosing = [s for s in scopes if s[0] < pos < s[1]]
-        if not enclosing:
-            coverage.append((condition, 0, len(code), pos, pos))
-            continue
         # Innermost enclosing scope = the one starting last.
-        innermost = max(enclosing, key=lambda s: s[0])
+        enclosing = [s for s in scopes if s[0] < pos < s[1]]
+        innermost = max(enclosing, key=lambda s: s[0], default=None)
+        if _UNCONDITIONAL.fullmatch(code[m.end() : _call_end(code, m.end())]):
+            condition = _if_condition(masked, innermost[0] if innermost else 0, pos)
+        if not innermost:
+            coverage.append((condition, 0, len(code), pos, pos, []))
+            continue
         if innermost[2]:  # a hook — promote to the hook's enclosing scope
             outer = [s for s in enclosing if s is not innermost and s[0] < innermost[0]]
-            if outer:
-                promoted = max(outer, key=lambda s: s[0])
-                coverage.append((condition, promoted[0], promoted[1], innermost[0], pos))
-            else:
-                coverage.append((condition, 0, len(code), innermost[0], pos))
+            promoted = max(outer, key=lambda s: s[0]) if outer else (0, len(code))
+            coverage.append((condition, promoted[0], promoted[1], innermost[0], pos,
+                             _hooks_not_stopped(code, scopes, innermost, promoted)))
         elif _AFTER_HOOK_RE.match(code, innermost[0]):
-            coverage.append((condition, pos, innermost[1], pos, pos))
+            coverage.append((condition, pos, innermost[1], pos, pos, []))
         elif code.startswith("test.describe", innermost[0]):
-            coverage.append((condition, innermost[0], innermost[1], pos, pos))
+            coverage.append((condition, innermost[0], innermost[1], pos, pos, []))
         else:
-            coverage.append((condition, innermost[0], innermost[1], innermost[0], pos))
+            coverage.append((condition, innermost[0], innermost[1], innermost[0], pos, []))
     return coverage
 
 
@@ -505,10 +586,12 @@ def check_c4(code: str, raw: str) -> list[Finding]:
                                                                   // was reported clean
 
     So coverage is positional: a guard protects the scope that encloses it and
-    nothing outside it, and in a test body or a hook only what stands below it.
+    nothing outside it, and in a test body or a hook only what stands below it. A
+    guard in a before hook also leaves out the hooks that run all the same.
     """
     findings: list[Finding] = []
     aliases = _env_aliases(code)
+    masked = _mask_strings(code)
 
     def env_names(text: str) -> set[str]:
         """Env vars named in `text`, resolved through the alias map so a guard on `U`
@@ -522,17 +605,36 @@ def check_c4(code: str, raw: str) -> list[Finding]:
     def is_awaited(pos: int) -> bool:
         return bool(re.search(r"\bawait\b", code[code.rfind("\n", 0, pos) + 1 : pos]))
 
+    def is_checked_in_hook(env_name: str, start: int, pos: int) -> bool:
+        """An `if` between the start of the hook and the use tests the variable. In an
+        after hook any `if` counts: the usual one is `if (created)`, and nothing was
+        created when the tests were skipped.
+        """
+        closes = [(m.end(), _match_close(masked, m.end() - 1))
+                  for m in re.compile(r"\bif\s*\(").finditer(masked, start, pos)]
+        conditions = [masked[a:b] for a, b in closes if b <= pos]
+        if _AFTER_HOOK_RE.match(code, start):
+            return bool(conditions)
+        return env_name in env_names(" ".join(conditions))
+
     def is_guarded_at(env_name: str, pos: int) -> bool:
         """Guard coverage is positional: a guard protects only its own scope.
 
         Above the guard, in its own body, an awaited use has already acted. A plain
-        `const url = ...` there is harmless until something uses it.
+        `const url = ...` there is harmless until something uses it. The same holds in a
+        hook that the guard does not stop, unless the hook has a check of its own.
         """
         return any(
             env_name in names
             and start <= pos <= end
             and not (body_start <= pos < guard_pos and is_awaited(pos))
-            for names, start, end, body_start, guard_pos in resolved
+            and not any(
+                hook_start <= pos < hook_end
+                and is_awaited(pos)
+                and not is_checked_in_hook(env_name, hook_start, pos)
+                for hook_start, hook_end in not_stopped
+            )
+            for names, start, end, body_start, guard_pos, not_stopped in resolved
         )
 
     # Reads inside a guard's own condition are not uses to be reported.
@@ -558,7 +660,8 @@ def check_c4(code: str, raw: str) -> list[Finding]:
 
     unguarded_msg = (
         "no guard covers it at this point. A test.skip on a different variable, "
-        "inside a different test, or further down does not protect this use."
+        "inside a different test, or further down does not protect this use, and one in "
+        "a before hook does not stop every other hook."
     )
 
     # Spans of alias declarations. Binding a name to process.env is harmless on
@@ -597,6 +700,8 @@ def check_c4(code: str, raw: str) -> list[Finding]:
         for m in re.finditer(rf"\b{re.escape(alias)}\b", code):
             if inside_declaration(m.start()) or inside_condition(m.start()):
                 continue
+            if _is_presence_test(code, m.start(), m.end()):
+                continue
             if is_guarded_at(env_name, m.start()):
                 continue
             report(
@@ -608,7 +713,7 @@ def check_c4(code: str, raw: str) -> list[Finding]:
     # `page.goto('/')` above a guard that stops when the base URL is missing. Only there: a
     # relative goto with no such guard in the same body is fine, because the config may
     # supply the URL.
-    for condition, _, _, body_start, guard_pos in guards:
+    for condition, _, _, body_start, guard_pos, _ in guards:
         names = env_names(" ".join(_NEGATED_NAME.findall(condition)))
         for m in _RELATIVE_GOTO.finditer(code, body_start, guard_pos):
             for name in sorted(filter(_BASE_URL_ENV.fullmatch, names)):

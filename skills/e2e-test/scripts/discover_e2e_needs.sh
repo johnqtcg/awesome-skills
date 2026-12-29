@@ -58,6 +58,25 @@ config_sets() {
     | grep -Ev "$2[\"']?[[:space:]]*:[[:space:]]*(null|undefined|''|\"\")" >/dev/null
 }
 
+# local_port: the first localhost port in the text on stdin.
+local_port() { grep -oE 'localhost:[0-9]+|127\.0\.0\.1:[0-9]+' | head -1 | grep -oE '[0-9]+$'; }
+
+# port_in_command <npm script>
+# The port the command sets itself: `--port 4000`, `-p 4000`, `PORT=4000`. After `&&`
+# only the last command serves. One that starts several programs (`a & b`,
+# `concurrently`) is left alone, because the port may belong to any of them, and `-p` of
+# docker is a project name or a mapping.
+port_in_command() {
+  local cmd="${1##*&&}"
+  case " ${cmd} " in
+    *[\&\;\|]*|*docker*|*concurrently*|*npm-run-all*|*start-server-and-test*) return ;;
+    *" conc "*|*" run-p "*|*" start-test "*|*" server-test "*) return ;;
+  esac
+  printf '%s\n' "${cmd}" \
+    | grep -oE '(^|[[:space:]])(PORT=|--port[= ]+|-p[= ]*)[0-9]+([[:space:]]|$)' \
+    | head -1 | grep -oE '[0-9]+'
+}
+
 echo "=== E2E Readiness Report ==="
 echo "scan_root	${ROOT}"
 echo "scan_time	$(date -u +%Y-%m-%dT%H:%M:%SZ)"
@@ -477,6 +496,7 @@ echo "--- dev_server ---"
 DEV_CMD="unknown"
 START_CMD="unknown"
 DEV_PORT="unknown"
+DEV_PORT_SOURCE="none"
 WEB_SERVER_IN_CONFIG="false"
 
 if [ "${HAS_PKG}" = "true" ]; then
@@ -490,14 +510,34 @@ fi
 
 if [ "${PW_CONFIG}" != "none" ]; then
   config_sets "${ROOT}/${PW_CONFIG}" webServer && WEB_SERVER_IN_CONFIG="true"
-  port=$(strip_js_comments "${ROOT}/${PW_CONFIG}" \
-    | grep -oE 'localhost:[0-9]+|127\.0\.0\.1:[0-9]+' | head -1 | grep -oE '[0-9]+$')
-  [ -n "${port}" ] && DEV_PORT="${port}"
 fi
+
+# The first source that states a port wins, and the report names it: the port of the dev
+# server need not be the one that `npm run start` uses.
+for source in playwright_config dev_command start_command cypress_config; do
+  case "${source}" in
+    playwright_config)
+      [ "${PW_CONFIG}" != "none" ] || continue
+      port=$(strip_js_comments "${ROOT}/${PW_CONFIG}" | local_port)
+      ;;
+    dev_command) port=$(port_in_command "${DEV_CMD}") ;;
+    start_command) port=$(port_in_command "${START_CMD}") ;;
+    cypress_config)
+      [ "${CY_CONFIG}" != "none" ] || continue
+      port=$(strip_js_comments "${ROOT}/${CY_CONFIG}" | grep -oE 'baseUrl.*' | local_port)
+      ;;
+  esac
+  if [ -n "${port}" ]; then
+    DEV_PORT="${port}"
+    DEV_PORT_SOURCE="${source}"
+    break
+  fi
+done
 
 echo "dev_command	${DEV_CMD}"
 echo "start_command	${START_CMD}"
 echo "detected_port	${DEV_PORT}"
+echo "detected_port_source	${DEV_PORT_SOURCE}"
 echo "web_server_in_config	${WEB_SERVER_IN_CONFIG}"
 
 # --- 7) CI detection ---
@@ -656,6 +696,13 @@ elif [ "${RUST_WEB}" = "true" ]; then
   UNKNOWNS="${UNKNOWNS}confirm_base_url_and_startup_command "
 else
   UNKNOWNS="${UNKNOWNS}project_type_not_recognised_inspect_repo_manually "
+fi
+
+# A Cypress config without the package: a leftover, or Cypress installed elsewhere (another
+# workspace package, a global install). The files cannot tell, so the suggestion above
+# must not stand alone.
+if [ "${CY_CONFIG}" != "none" ] && [ "${OTHER_RUNNER}" = "none" ] && [ "${PW_VERSION}" = "not_installed" ]; then
+  UNKNOWNS="${UNKNOWNS}${CY_CONFIG}_found_but_cypress_not_in_package_json_confirm_runner_before_adding_one "
 fi
 
 echo "project_type	${PROJECT_TYPE}"

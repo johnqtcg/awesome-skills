@@ -527,6 +527,104 @@ class TestBaseUrlOfOtherRunners(DiscoverScriptTestCase):
         self.assertNotIn(".internal", proc.stdout + proc.stderr)
 
 
+class TestCypressConfigWithoutThePackage(DiscoverScriptTestCase):
+    """With `cypress.config.ts` but no cypress in package.json the script suggested
+    Playwright and did not mention that a Cypress config is there."""
+
+    NOTE = "found_but_cypress_not_in_package_json"
+    CONFIG = "export default { e2e: { baseUrl: 'http://localhost:4200' } }\n"
+
+    def test_the_suggestion_comes_with_a_remark(self) -> None:
+        for name, manifest, content in [
+            ("cypress.config.ts", "package.json", '{"dependencies":{"react":"19.0.0"}}'),
+            ("cypress.json", "package.json", '{"dependencies":{"react":"19.0.0"}}'),
+            ("cypress.config.js", "go.mod", "module x\ngo 1.22\n"),
+        ]:
+            with self.subTest(config=name, manifest=manifest):
+                self.write(f"{name}.repo/{manifest}", content)
+                self.write(f"{name}.repo/{name}", self.CONFIG)
+                fields = self.report(f"{name}.repo")
+                self.assertIn(f"{name}_{self.NOTE}", fields["unknowns"])
+                self.assertNotEqual("ready", fields["readiness"])
+
+    def test_no_remark_when_the_runner_is_clear(self) -> None:
+        for case, pkg, config in [
+            ("no Cypress config", '{"dependencies":{"react":"19.0.0"}}', None),
+            ("Cypress in use", '{"devDependencies":{"cypress":"13.0.0"}}', self.CONFIG),
+            ("Playwright in use", '{"devDependencies":{"@playwright/test":"1.62.0"}}', self.CONFIG),
+            ("WebdriverIO in use", '{"devDependencies":{"webdriverio":"9.0.0"}}', self.CONFIG),
+        ]:
+            with self.subTest(case=case):
+                self.write(f"{case}/package.json", pkg)
+                if config:
+                    self.write(f"{case}/cypress.config.ts", config)
+                self.assertNotIn(self.NOTE, self.report(case)["unknowns"])
+
+
+class TestDetectedPort(DiscoverScriptTestCase):
+    """Only the Playwright config was searched, so `next dev -p 4000` was `unknown`."""
+
+    CYPRESS = ("export default { env: { api: 'http://localhost:9999' },\n"
+               "  e2e: { baseUrl: 'http://localhost:4200' } }\n")
+    PLAYWRIGHT = "export default { use: { baseURL: 'http://localhost:3100' } }\n"
+
+    def port(self, case: str, scripts: str = "", **configs: str) -> tuple:
+        self.write(f"{case}/package.json", '{"scripts":{%s}}' % scripts)
+        for name, content in configs.items():
+            self.write(f"{case}/{name}.config.ts", content)
+        fields = self.report(case)
+        return fields["detected_port"], fields["detected_port_source"]
+
+    def test_a_port_set_in_a_script(self) -> None:
+        for i, (command, port) in enumerate([
+            ("next dev -p 4000", "4000"),
+            ("next dev -p4000", "4000"),
+            ("vite --port 4173 --host", "4173"),
+            ("vite --port=4173", "4173"),
+            ("PORT=3001 react-scripts start", "3001"),
+            ("cross-env NODE_ENV=dev PORT=3001 node server.js", "3001"),
+            ("json-server --port 9000 && vite --port 5174", "5174"),
+            ("docker compose up -d && vite --port 5174", "5174"),
+            ("node run-prod.js --port 8080", "8080"),
+        ]):
+            with self.subTest(command=command):
+                self.assertEqual((port, "dev_command"), self.port(f"d{i}", f'"dev":"{command}"'))
+                self.assertEqual((port, "start_command"), self.port(f"s{i}", f'"start":"{command}"'))
+
+    def test_a_number_that_is_no_port_of_the_app(self) -> None:
+        for i, command in enumerate([
+            "vite", "node --inspect-port 9229 server.js", "API_PORT=4000 vite",
+            "docker run -p 8080:80 shop", "json-server --port 9000 & vite",
+            "json-server --port 9000 && vite", "vite --port $PORT",
+            "concurrently 'json-server --port 9000 db.json' vite",
+            "conc 'json-server --port 9000 db.json' vite",
+            "npx start-server-and-test 'json-server --port 9000 db.json' 9000 vite",
+            "start-test 'json-server --port 9000 db.json' 9000 vite",
+            "run-p 'mock -- --port 9000 --watch' web",
+            "npm-run-all --parallel 'mock -- --port 9000 --watch' web",
+            "docker compose -p 2024 up", "docker-compose -p 2024 up",
+        ]):
+            with self.subTest(command=command):
+                self.assertEqual(("unknown", "none"), self.port(f"n{i}", f'"dev":"{command}"'))
+
+    def test_the_base_url_of_cypress(self) -> None:
+        self.assertEqual(("4200", "cypress_config"), self.port("cy", cypress=self.CYPRESS))
+        self.assertEqual(("4200", "cypress_config"), self.port(
+            "one-line", cypress=self.CYPRESS.replace("\n", "")))
+        self.assertEqual(("unknown", "none"), self.port(
+            "no-url", cypress="export default { env: { api: 'http://localhost:9999' } }\n"))
+        self.assertEqual(("unknown", "none"), self.port(
+            "off", cypress="export default {\n  // baseUrl: 'http://localhost:4200',\n}\n"))
+
+    def test_the_first_source_wins(self) -> None:
+        dev, start = '"dev":"vite --port 5174"', '"start":"node server.js --port 8080"'
+        self.assertEqual(("3100", "playwright_config"), self.port(
+            "all", f"{dev},{start}", playwright=self.PLAYWRIGHT, cypress=self.CYPRESS))
+        self.assertEqual(("5174", "dev_command"), self.port("dev", f"{start},{dev}", cypress=self.CYPRESS))
+        self.assertEqual(("8080", "start_command"), self.port(
+            "start", f'"dev":"vite",{start}', cypress=self.CYPRESS))
+
+
 class TestCommentedOutPlaywrightSettings(DiscoverScriptTestCase):
     """`npm init playwright` writes both settings commented out. Finding the words was
     enough to clear the blocker and to report a port nobody had configured."""

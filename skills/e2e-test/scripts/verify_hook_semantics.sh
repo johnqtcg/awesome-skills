@@ -114,6 +114,62 @@ test.beforeEach(async () => { console.log('USE_RAN'); test.skip(true, 'guard'); 
 test('a', async () => { console.log('REST_RAN'); });
 SPEC
 
+# A guard in beforeEach comes too late for beforeAll, also for one that is declared
+# below it or stands in a nested group, and a hook is stopped only by a guard above it.
+cat > tests/before_all_use.spec.ts <<'SPEC'
+import { test } from '@playwright/test';
+test.beforeEach(async () => { test.skip(true, 'guard'); });
+test.beforeAll(async () => { console.log('OUTER_USE_RAN'); });
+test.describe('nested', () => {
+  test.beforeAll(async () => { console.log('NESTED_USE_RAN'); });
+  test('a', async () => { console.log('REST_RAN'); });
+});
+SPEC
+
+for hook in beforeAll beforeEach; do
+  cat > "tests/${hook}_order.spec.ts" <<SPEC
+import { test } from '@playwright/test';
+test.${hook}(async () => { console.log('USE_RAN'); });
+test.${hook}(async () => { test.skip(true, 'guard'); });
+test.${hook}(async () => { console.log('REST_RAN'); });
+test('a', async () => { console.log('REST_RAN'); });
+SPEC
+done
+
+# After a skip in beforeEach the after hooks still run, also those of a nested group.
+# After a skip in beforeAll only afterAll of the same group does.
+for hook in beforeEach beforeAll; do
+  cat > "tests/after_${hook}.spec.ts" <<SPEC
+import { test } from '@playwright/test';
+test.${hook}(async () => { test.skip(true, 'guard'); });
+test.afterEach(async () => { console.log('OUTER_EACH_RAN'); });
+test.afterAll(async () => { console.log('OUTER_ALL_RAN'); });
+test.describe('nested', () => {
+  test.afterEach(async () => { console.log('NESTED_EACH_RAN'); });
+  test.afterAll(async () => { console.log('NESTED_ALL_RAN'); });
+  test('a', async () => { console.log('REST_RAN'); });
+});
+SPEC
+done
+
+# Playwright quotes the lines around the error, so the marker must not stand there as is.
+cat > tests/after_throws.spec.ts <<'SPEC'
+import { test } from '@playwright/test';
+test.beforeEach(async () => { test.skip(true, 'guard'); });
+test.afterEach(async () => { throw new Error('boom'); });
+test('a', async () => { console.log('REST' + '_RAN'); });
+SPEC
+
+# `if (missing) test.skip()` is the same guard as `test.skip(missing)`.
+MISSING='if (!process.env.NEVER_SET) test.skip();'
+printf '%s\n' "import { test } from '@playwright/test';" "${MISSING}" \
+  "test('a', async () => { console.log('REST_RAN'); });" > tests/if_file.spec.ts
+printf '%s\n' "import { test } from '@playwright/test';" \
+  "test.beforeEach(async () => { ${MISSING} });" \
+  "test('a', async () => { console.log('REST_RAN'); });" > tests/if_hook.spec.ts
+printf '%s\n' "import { test } from '@playwright/test';" \
+  "test('a', async () => { ${MISSING} console.log('REST_RAN'); });" > tests/if_body.spec.ts
+
 cat > tests/last_in_group.spec.ts <<'SPEC'
 import { test } from '@playwright/test';
 test.describe('guarded', () => {
@@ -205,6 +261,18 @@ echo "=== in a body or a hook a guard stops only what follows; at file or descri
 echo "    level it works wherever it is written ==="
 check "test body: what stands above has run"  tests/below_use_in_body.spec.ts "" 0 "USE_RAN;1 skipped" "REST_RAN"
 check "beforeEach: what stands above has run" tests/below_use_in_hook.spec.ts "" 0 "USE_RAN;1 skipped" "REST_RAN"
+check "beforeAll has run before a beforeEach guard" tests/before_all_use.spec.ts "" 0 \
+  "OUTER_USE_RAN;NESTED_USE_RAN;1 skipped" "REST_RAN"
+check "beforeAll above the guard has run"     tests/beforeAll_order.spec.ts  "" 0 "USE_RAN;1 skipped" "REST_RAN"
+check "beforeEach above the guard has run"    tests/beforeEach_order.spec.ts "" 0 "USE_RAN;1 skipped" "REST_RAN"
+check "after hooks run after a beforeEach guard" tests/after_beforeEach.spec.ts "" 0 \
+  "OUTER_EACH_RAN;OUTER_ALL_RAN;NESTED_EACH_RAN;NESTED_ALL_RAN;1 skipped" "REST_RAN"
+check "afterAll runs after a beforeAll guard" tests/after_beforeAll.spec.ts "" 0 \
+  "OUTER_ALL_RAN;1 skipped" "REST_RAN;EACH_RAN;NESTED_ALL_RAN"
+check "an after hook that throws fails the test" tests/after_throws.spec.ts "" 1 "1 failed" "REST_RAN"
+check "if (missing) test.skip(), file level"  tests/if_file.spec.ts "" 0 "1 skipped" "REST_RAN"
+check "if (missing) test.skip(), beforeEach"  tests/if_hook.spec.ts "" 0 "1 skipped" "REST_RAN"
+check "if (missing) test.skip(), test body"   tests/if_body.spec.ts "" 0 "1 skipped" "REST_RAN"
 check "describe level, written last"          tests/last_in_group.spec.ts "" 0 \
   "OUTSIDE_RAN;1 passed;1 skipped" "INSIDE_RAN"
 check "file level, written last"              tests/last_in_file.spec.ts "" 0 "1 skipped" "BODY_RAN"

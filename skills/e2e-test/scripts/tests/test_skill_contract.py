@@ -1888,6 +1888,147 @@ class TestGuardPosition(unittest.TestCase):
                 self.assertEqual([], self.c4(self.GROUP % (guard + inside)))
                 self.assertTrue(self.c4(self.GROUP % guard + inside))
 
+    def test_an_if_around_the_skip_is_the_same_guard(self) -> None:
+        """`if (!X) test.skip()` stops the test like `test.skip(!X)`, but C4 read only the
+        argument of `test.skip` and called the variable unguarded. The check of the
+        alias itself, `if (!URL)`, was reported as a use."""
+        for guard in [
+            "if (!process.env.E2E_BASE_URL) test.skip();",
+            "if (!process.env.E2E_BASE_URL) return test.skip();",
+            "if (!URL) test.skip();",
+            "if (URL === undefined) test.skip(true, 'E2E_BASE_URL not set');",
+            "if (undefined === process.env.E2E_BASE_URL) test.skip();",
+            "if (typeof process.env.E2E_BASE_URL === 'undefined') test.skip();",
+            "if (!process.env.E2E_BASE_URL?.trim()) test.skip();",
+            "if (!(process.env.E2E_PASS && process.env.E2E_BASE_URL)) test.skip();",
+            "if (!(!!URL && process.env.E2E_PASS)) test.skip();",
+            "if (!URL || !process.env.E2E_PASS) {\n    console.log('URL (not set');\n"
+            "    test.skip(true, 'not set');\n  }",
+            "if (!URL) { test.skip('E2E_BASE_URL not set'); }",
+        ]:
+            for place, source in {
+                "file scope": guard + "\n" + self.TEST,
+                "describe level": self.GROUP % (guard + "\n" + self.TEST),
+                "beforeEach": self.HOOK % ("beforeEach", guard) + self.TEST,
+                "beforeAll": self.HOOK % ("beforeAll", guard) + self.TEST,
+                "top of the test body": self.TEST.replace("USE", guard + "\n  USE"),
+            }.items():
+                for use in [self.READ, "await page.goto(URL!);"]:
+                    with self.subTest(guard=guard, place=place, use=use):
+                        self.assertEqual([], self.c4(
+                            "const URL = process.env.E2E_BASE_URL;\n" + source.replace("USE", use)))
+
+    def test_an_if_that_can_miss_the_unset_variable_is_no_guard(self) -> None:
+        for body in [
+            "if (!process.env.E2E_PASS) test.skip();\n  USE",
+            "if (process.env.E2E_BASE_URL) test.skip();\n  USE",
+            "if (!process.env.E2E_BASE_URL && process.env.CI) test.skip();\n  USE",
+            "if (!(process.env.E2E_BASE_URL || process.env.E2E_PASS)) test.skip();\n  USE",
+            "if (!(!process.env.E2E_BASE_URL && process.env.E2E_PASS)) test.skip();\n  USE",
+            "if (typeof process.env.E2E_BASE_URL === 'string') test.skip();\n  USE",
+            "if (process.env.CI) { if (!process.env.E2E_BASE_URL) test.skip(); }\n  USE",
+            "if (process.env.CI) { log(); } else if (!process.env.E2E_BASE_URL) test.skip();\n  USE",
+            "if (!process.env.E2E_BASE_URL) { log(); } else { test.skip(); }\n  USE",
+            "if (!process.env.E2E_BASE_URL) console.warn('not set');\n  test.skip();\n  USE",
+            "USE\n  if (!process.env.E2E_BASE_URL) test.skip();",
+        ]:
+            with self.subTest(body=body):
+                source = self.TEST.replace("USE", body.replace("USE", self.READ))
+                self.assertTrue(self.c4(source))
+
+    def test_reading_the_value_is_not_a_check_for_it(self) -> None:
+        for read in ["if (!URL.includes('staging')) return;", "if (!URL!.endsWith('/')) return;",
+                     "if (!process.env.E2E_BASE_URL.includes('staging')) return;",
+                     "if (URL === 'https://shop.test') return;"]:
+            with self.subTest(read=read):
+                self.assertTrue(self.c4("const URL = process.env.E2E_BASE_URL;\n"
+                                        + self.TEST.replace("USE", read)))
+
+    def test_a_hook_that_has_run_before_the_guard_is_not_covered(self) -> None:
+        """beforeAll runs before every beforeEach, wherever the two stand. The guard in
+        beforeEach hid this read, and the seed request went to `undefined/seed`."""
+        seed = "await request.post(process.env.E2E_BASE_URL + '/seed');"
+        test = self.TEST.replace("USE", self.READ)
+        each, all_ = (self.HOOK % (hook, self.GUARD) for hook in ("beforeEach", "beforeAll"))
+        seed_each, seed_all = (self.HOOK % (hook, seed) for hook in ("beforeEach", "beforeAll"))
+        for order, source in {
+            "beforeAll, then the guard in beforeEach": seed_all + each + test,
+            "guard in beforeEach, then beforeAll": each + seed_all + test,
+            "beforeAll of a nested group": each + self.GROUP % (seed_all + test),
+            "both in a group": self.GROUP % (seed_all + each + test),
+            "an earlier beforeEach": seed_each + each + test,
+            "an earlier beforeAll": seed_all + all_ + test,
+        }.items():
+            with self.subTest(order=order):
+                [finding] = self.c4(source)
+                self.assertIn("request.post", finding.evidence)
+        for order, source in {
+            "beforeEach after the guard": each + seed_each + test,
+            "beforeAll after the guard": all_ + seed_all + test,
+            "beforeEach, guard in beforeAll": seed_each + all_ + test,
+            "beforeEach of a nested group": self.GROUP % (seed_each + test) + each,
+            "guard at file scope": seed_all + self.GUARD + "\n" + test,
+            "guards in both": all_ + seed_all + each + test,
+            "the hook checks the variable itself": self.HOOK % (
+                "beforeAll", "if (!process.env.E2E_BASE_URL) return;\n  " + seed) + each + test,
+        }.items():
+            with self.subTest(order=order):
+                self.assertEqual([], self.c4(source))
+
+    def test_only_a_check_above_the_use_exempts_a_hook_that_ran_before(self) -> None:
+        """The body of a one-line `if` was read as part of its condition, so a seed request
+        behind `if (process.env.CI)` counted as checked."""
+        seed = "await request.post(process.env.E2E_BASE_URL + '/seed');"
+        guard = self.HOOK % ("beforeEach", self.GUARD) + self.TEST.replace("USE", self.READ)
+        for body, reported in {
+            "if (process.env.CI) " + seed: True,
+            "if (process.env.CI) { " + seed + " }": True,
+            seed + "\n  if (!process.env.E2E_BASE_URL) return;": True,
+            "if (!process.env.E2E_BASE_URL) return;\n  " + seed: False,
+            "if (process.env.E2E_BASE_URL) " + seed: False,
+            # Not awaited: harmless until something uses it, as in a test body.
+            "seedUrl = `${process.env.E2E_BASE_URL}/seed`;": False,
+            "console.log(process.env.E2E_BASE_URL);": False,
+        }.items():
+            with self.subTest(body=body):
+                for hook in [self.HOOK % ("beforeAll", body),
+                             "test.beforeAll(async ({ request }) => { %s });\n" % body]:
+                    self.assertEqual(reported, bool(self.c4(hook + guard)))
+
+    def test_an_after_hook_runs_although_the_guard_skips(self) -> None:
+        """After a skip in beforeEach both after hooks still run, after one in beforeAll
+        only afterAll of the same group does (verify_hook_semantics.sh)."""
+        reset = "await request.post(process.env.E2E_BASE_URL + '/reset');"
+        test = self.TEST.replace("USE", self.READ)
+        each, all_ = (self.HOOK % (hook, self.GUARD) for hook in ("beforeEach", "beforeAll"))
+        after_each, after_all = (self.HOOK % (hook, reset) for hook in ("afterEach", "afterAll"))
+        for order, source in {
+            "afterEach, guard in beforeEach": each + after_each + test,
+            "afterAll, guard in beforeEach": each + after_all + test,
+            "the same in a nested group": each + self.GROUP % (after_all + test),
+            "afterAll, guard in beforeAll": after_all + all_ + test,
+        }.items():
+            with self.subTest(order=order):
+                [finding] = self.c4(source)
+                self.assertIn("/reset", finding.evidence)
+        for order, source in {
+            "afterEach, guard in beforeAll": all_ + after_each + test,
+            "afterAll of a nested group, guard in beforeAll": all_ + self.GROUP % (after_all + test),
+            "guard at file scope": self.GUARD + "\n" + after_each + after_all + test,
+            "cleanup of what the tests created": each + self.HOOK % (
+                "afterAll", "if (created) " + reset) + test,
+        }.items():
+            with self.subTest(order=order):
+                self.assertEqual([], self.c4(source))
+
+    def test_an_if_in_a_helper_guards_nothing_by_itself(self) -> None:
+        """Nothing shows that the helper is called."""
+        for helper in ["function guard() { %s }", "async function guard(): Promise<void> { %s }",
+                       "const guard = () => { %s };"]:
+            with self.subTest(helper=helper):
+                self.assertTrue(self.c4(helper % "if (!process.env.E2E_BASE_URL) test.skip();"
+                                        + "\n" + self.TEST.replace("USE", self.READ)))
+
     def test_every_spelling_of_an_after_hook_guard_is_reported_where_it_stands(self) -> None:
         for body in [
             "() => test.skip(!process.env.E2E_BASE_URL, 'not set')",
@@ -2265,6 +2406,14 @@ class TestGoExampleCommandsPassTheBuildTag(unittest.TestCase):
         for command in commands:
             self.assertIn(f"-tags {tag} ", command)
 
+    def test_the_summary_counts_the_error_paths_of_the_code(self) -> None:
+        """The summary said 5 error paths; the code has 2."""
+        text = (REFS_DIR / "golden-examples.md").read_text()
+        section = text[text.index("## 6) Go HTTP E2E"):]
+        stated = re.search(r"happy path \+ (\d+) error paths", section).group(1)
+        subtests = re.findall(r't\.Run\("([^"]+)"', section)
+        self.assertEqual(int(stated), sum("returns 400" in name for name in subtests), subtests)
+
 
 class TestWaitOrderingDocumented(unittest.TestCase):
     """`waitForResponse` after its trigger is a hang, and it shipped inside the
@@ -2559,7 +2708,7 @@ class TestConfigGateRulesPinned(unittest.TestCase):
         self.assertIn("A `test.skip` in `afterEach` / `afterAll` is worse than useless.", self.gate)
         self.assertIn("the test body **runs**", self.gate)
         self.assertIn("reported as **skipped**", self.gate)
-        self.assertIn("Never put a guard in an\n`after` hook.", self.gate)
+        self.assertIn("Never put a guard in an `after` hook.", self.gate)
 
 
 class TestGoldenFiguresLabelledSynthetic(unittest.TestCase):

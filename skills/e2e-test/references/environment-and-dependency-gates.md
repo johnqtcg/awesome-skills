@@ -73,6 +73,10 @@ environment you mean? For Cypress it also checks `CYPRESS_BASE_URL` (or
 `CYPRESS_baseUrl`); a URL in `cypress.env.json` is only `declared`, because it does not
 set `baseUrl`. It does not read the config of any other runner and says so in `unknowns`.
 
+A Cypress config in a repository whose `package.json` does not list `cypress` is reported
+in `unknowns` too. It may be a leftover, or Cypress may be installed elsewhere; ask before
+you add Playwright.
+
 ```bash
 # WRONG — prints the password into the log
 echo "E2E_PASS=${E2E_PASS:-MISSING}"

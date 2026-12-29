@@ -342,7 +342,7 @@ test('user can add product to cart and view cart', async ({ page }) => {
   - `ISSUE2MD_E2E_ADDR`: available — defaults to `127.0.0.1:18081`
   - `GITHUB_TOKEN`: unknown — happy-path subtest skips when missing
   - Auth accounts: N/A (public endpoints)
-- **Covered journey**: index page → submit convert form → receive markdown (happy path + 5 error paths)
+- **Covered journey**: index page → submit convert form → receive markdown (happy path + 2 error paths)
 - **Executed commands**: Not run in this environment
 - **Execution status**: Not run — `ISSUE2MD_E2E=1` gate not set in generation context
 - **Artifacts**: N/A (not executed)

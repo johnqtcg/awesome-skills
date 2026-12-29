@@ -105,7 +105,7 @@ The skill requires `scripts/discover_e2e_needs.sh` before gate decisions, invoke
 - Node.js and framework signals,
 - whether the repo contains a Go, Python, or Rust web service and existing E2E tests,
 - whether `E2E_BASE_URL`, `E2E_USER`, and `E2E_PASS` have a value, are only declared, or are missing, and whether the Playwright or Cypress config sets a base URL,
-- environment files, dev-server commands, CI platform, and related tooling.
+- environment files, dev-server commands and port, CI platform, and related tooling.
 
 This is important because one of the most common E2E mistakes is making assumptions about the repository. Scripted discovery matters because it:
 
@@ -140,7 +140,7 @@ Even though `e2e-test` prefers Playwright for maintainable browser automation, i
 
 The March 2026 evaluation, made on an earlier version of the skill, tested this on a pure Go web project. Each of its three scenarios ran once with the skill and once without it. With the skill, the model chose the Go HTTP client path instead of generating Playwright by default. Without the skill, the model made the same choice in all three, so the choice itself is not what the skill added. What it added was a recorded reason for the choice, which reviewers can check.
 
-The same thinking applies when a JavaScript repository already uses another E2E runner, such as Cypress. The discovery script then suggests that runner, because adding a second framework alongside one already in use is usually the wrong recommendation.
+The same thinking applies when a JavaScript repository already uses another E2E runner, such as Cypress. The discovery script then suggests that runner, because adding a second framework alongside one already in use is usually the wrong recommendation. A Cypress config without `cypress` in `package.json` does not settle the question, so the script lists it under `unknowns` for the user to confirm.
 
 That shows the skill is not trying to promote one tool. It is trying to produce the strongest deliverable the current environment can honestly support. This makes it much more engineering-oriented than a generic "Playwright-style" prompt.
 
@@ -331,7 +331,7 @@ Besides the five Mandatory Gates, the skill has a Version and Platform Gate, whi
 The Execution Integrity Gate covers what a report says, and the Stability Gate covers how often a test has passed. A run can also be real, and even pass, without testing what it appears to test. The skill guards against three known cases:
 
 - **A leftover `.only`.** Only the focused tests run, and CI still passes. The linter reports it as F1 before the commit, and `forbidOnly: !!process.env.CI` in the config baseline makes the CI run fail. There are two guards because either one can be missing.
-- **A skip guard that runs too late.** A guard in `afterEach` or `afterAll` stops nothing, because the test body has already read the unset value. A failure is still reported, but a run that passed is relabelled as skipped, so its result is lost. Inside a test or a hook, a guard stops only what stands below it. Guards therefore belong at file or describe level, or first in the test body or in a `beforeEach` / `beforeAll` hook. The linter reports a guard that runs too late.
+- **A skip guard that runs too late.** A guard in `afterEach` or `afterAll` stops nothing, because the test body has already read the unset value. A failure is still reported, but a run that passed is relabelled as skipped, so its result is lost. Inside a test or a hook, a guard stops only what stands below it. A guard in `beforeEach` does not stop a `beforeAll` hook, which has already run, or the after hooks, which still run, and a guard in `beforeAll` does not stop `afterAll`. A hook that uses the variable there needs a check of its own. Guards therefore belong at file or describe level, or first in the test body or in a `beforeEach` / `beforeAll` hook. The linter reports a guard that runs too late.
 - **A silent fallback to localhost in CI.** With `E2E_BASE_URL` unset, the run would start a local server and pass against an environment nobody meant to test. The config baseline throws an error instead. When the variable is set, the baseline assumes that the app already runs there and starts nothing, so a CI job that tests its own checkout starts the app itself and waits for it.
 
 The guard rule is a claim about how Playwright behaves at run time, so it is measured, not assumed. `scripts/verify_hook_semantics.sh` installs Playwright and runs a real suite for each place where a guard can stand. It needs network access, so it is not part of the regression run, and it has to be run again when the targeted Playwright version changes.

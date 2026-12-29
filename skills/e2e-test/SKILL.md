@@ -138,12 +138,13 @@ surfaces as a login failure rather than "you forgot to set PASS".
 Place the guard where it can still prevent the read: file scope, inside the test,
 or in a `beforeEach` / `beforeAll` hook. A guard in one test says nothing about
 another test. Inside a test or a hook, put it first: what stands above it has run.
+A `beforeEach` guard stops neither `beforeAll` nor the after hooks, and a `beforeAll`
+guard does not stop `afterAll`. Start such a hook with a check: `if (!PASS) return;`.
 
 A `test.skip` in `afterEach` / `afterAll` is worse than useless. Measured on
 Playwright 1.62.0 (`scripts/verify_hook_semantics.sh`): the test body **runs** and
 reads the unset value. A failure there is still reported, but a run that passed is
-reported as **skipped**, so its result is lost. Never put a guard in an
-`after` hook.
+reported as **skipped**, so its result is lost. Never put a guard in an `after` hook.
 
 In every result include:
 

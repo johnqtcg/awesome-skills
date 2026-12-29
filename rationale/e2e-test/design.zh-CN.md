@@ -105,7 +105,7 @@ applicable_versions: current repository version
 - Node.js 与框架信息
 - 是否存在 Go、Python 或 Rust 的 Web 服务，以及既有 E2E 测试
 - `E2E_BASE_URL`、`E2E_USER` 和 `E2E_PASS` 是已经有值、只声明了名字，还是完全没有；Playwright 或 Cypress 的配置里有没有设置 base URL
-- 环境文件、dev server 命令、CI 平台和可用工具
+- 环境文件、dev server 的命令和端口、CI 平台和可用工具
 
 这层设计非常重要，因为 E2E 任务里最常见的错误之一，就是对仓库现状做想当然判断。脚本化发现的意义在于：
 
@@ -140,7 +140,7 @@ applicable_versions: current repository version
 
 2026 年 3 月的评估用一个纯 Go Web 项目检验了这一点，当时测的是 skill 较早的版本。评估有三个场景，每个场景在使用和不使用 skill 时各跑一次。使用 skill 时，模型走了 Go HTTP client 路径，没有强写 Playwright。不使用 skill 时，模型在三个场景里也都做了同样的选择，所以这个选择本身不是 skill 带来的。skill 带来的是把选择的理由写进了报告，评审的人可以据此核对。
 
-如果 JavaScript 仓库已经在用 Cypress 这类 E2E runner，处理思路也一样：发现脚本会建议沿用现有的 runner，因为在已有框架旁边再加一个，通常并不合适。
+如果 JavaScript 仓库已经在用 Cypress 这类 E2E runner，处理思路也一样：发现脚本会建议沿用现有的 runner，因为在已有框架旁边再加一个，通常并不合适。如果仓库里有 Cypress 配置，`package.json` 里却没有 `cypress`，就无法断定是否还在使用，脚本会把它列进 `unknowns`，请用户确认。
 
 这说明 skill 的目标不是推广某个工具，而是产出“当前环境真正支持的最强交付物”。这也是它比很多“Playwright 风格提示词”更工程化的地方。
 
@@ -331,7 +331,7 @@ Standard 和 Hygiene 两档的通过线按适用项的比例计算并向上取�
 执行真实性门禁管的是报告怎么写，稳定性门禁管的是测试通过了多少次。但测试即使真的跑过，甚至通过了，也可能没有测到它看上去在测的内容。skill 针对三种已知情况做了防范：
 
 - **遗留的 `.only`。** 只有被它标记的测试会运行，CI 却照样通过。linter 会在提交之前报告 F1，配置模板里的 `forbidOnly: !!process.env.CI` 会让 CI 运行失败。之所以设两道检查，是因为其中任何一道都可能缺失。
-- **执行得太晚的 skip 条件。** 写在 `afterEach` 或 `afterAll` 里的 skip 条件什么也拦不住，因为测试体已经读过没设置的值。测试失败时仍然会报告失败，但通过的测试会被改标为跳过，结果就丢失了。写在测试体或 hook 里的 skip 条件，也只能拦住它下面的代码。所以 skip 条件要写在文件或 describe 的顶层，或者写在测试体、`beforeEach`、`beforeAll` 的最前面。执行得太晚的 skip 条件，linter 会报出来。
+- **执行得太晚的 skip 条件。** 写在 `afterEach` 或 `afterAll` 里的 skip 条件什么也拦不住，因为测试体已经读过没设置的值。测试失败时仍然会报告失败，但通过的测试会被改标为跳过，结果就丢失了。写在测试体或 hook 里的 skip 条件，也只能拦住它下面的代码。写在 `beforeEach` 里的 skip 条件拦不住 `beforeAll`，因为它已经运行过了，也拦不住 `afterEach` 和 `afterAll`，因为它们仍然会运行；写在 `beforeAll` 里的 skip 条件拦不住 `afterAll`。这些 hook 如果用到这个变量，就要自己先检查。因此 skip 条件要写在文件或 describe 的顶层，或者写在测试体、`beforeEach`、`beforeAll` 的最前面。执行得太晚的 skip 条件，linter 会报出来。
 - **CI 里悄悄退回 localhost。** 如果没有设置 `E2E_BASE_URL`，测试就会启动本地服务，在没有人打算测的环境上显示通过。配置模板会直接抛错，不会退回。设置了这个变量时，模板认为应用已经在那个地址上运行，不会再启动服务。所以 CI 任务如果要测当前检出的代码，就要自己启动应用，并等到它能够响应。
 
 skip 条件的位置规则说的是 Playwright 运行时的行为，所以经过了实测，而不是靠假设。`scripts/verify_hook_semantics.sh` 会安装 Playwright，并针对 skip 条件可能出现的每个位置运行真实的测试。它需要网络，所以不包含在回归测试里；目标 Playwright 版本变化时，需要重新运行。
