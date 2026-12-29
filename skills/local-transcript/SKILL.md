@@ -51,9 +51,10 @@ ASR models are downloaded from HuggingFace Hub on first use: about 0.5 GB for
 `fast`, 1.6 GB for `balanced`, 3.1 GB for `accurate`. Tell the user before the
 first `accurate` run.
 
-Cache writes go through a temp file and an atomic rename, and a cache file that
-fails to parse is discarded and treated as a miss — an interrupted run degrades
-to a re-run rather than to a corrupt transcript.
+Every cache file, the extracted audio included, is written under a temporary
+name and renamed once it is complete, and a cache file that fails to parse is
+discarded and treated as a miss — an interrupted run degrades to a re-run rather
+than to a corrupt or shortened transcript.
 
 Caches live under `/tmp/local-transcript`. Set `LOCAL_TRANSCRIPT_CACHE` (and
 `LOCAL_TRANSCRIPT_MODELS` for faster-whisper models) where `/tmp` is not
@@ -78,7 +79,9 @@ The default was flipped after measuring the `local` backend
 
 Three transcripts from one speaker is not a general verdict on LLM
 proofreading, and it says nothing about the `claude` backend, which was not
-measured. It is enough to stop paying for it by default.
+measured. Nor was the current prompt: it asks only for corrections the model is
+sure of, while the measured one asked for as many as possible. The measurement
+is still enough to stop paying for proofreading by default.
 
 **Not attributable to the LLM**: a run also produced 128–185 `,，` artifacts
 per transcript. Those came from `join_lines()` treating a halfwidth comma as
@@ -90,8 +93,8 @@ and covered by regression tests. Do not cite it as evidence against the model.
 | Behaviour | Default | Why |
 |---|---|---|
 | Chinese proper-noun unification (`--unify-names`) | **off** | A character-frequency heuristic with no lexicon. Any legitimate low-frequency word one character away from a frequent one is rewritten — with 11 `苹果汁` and one `苹果醋`, the cider becomes juice. Enable only when the audio is name-dense and you will read the run log, which prints every substitution. |
-| LLM proofreading of English (`--llm-proofread-en`) | off | ASR is already strong on English; proofreading risks more than it fixes. |
-| LLM backend unavailable | **hard failure** | A missing `claude` CLI used to return the text unchanged, report `LLM proofreading: claude`, and cache that un-proofread result. Now it stops and names the fix. Only reachable once you opt in with `--llm-backend`. |
+| LLM proofreading of any language but Chinese (`--llm-proofread-en`) | off | The prompt is written for Chinese and has not been measured on anything else. ASR is already strong on English, where proofreading risks more than it fixes. |
+| LLM backend unavailable | **hard failure** | Without the `claude` CLI, or `mlx-lm` for `local`, the run stops before the transcription starts and names the fix. Going on would report `LLM proofreading: claude` for text nobody proofread, and cache it. Only reachable once you opt in with `--llm-backend`. |
 | LLM proofreading itself (`--llm-backend local\|claude`) | **off** | Measured net-negative on Chinese podcast speech — see §LLM Proofreading Is Opt-In. |
 
 ## Default Behavior
@@ -109,7 +112,7 @@ and covered by regression tests. Do not cite it as evidence against the model.
 - Default cache behavior: reuse three cache layers for the same unchanged media file
   - extracted WAV audio (validated by RIFF/WAVE header, not merely non-empty)
   - raw ASR transcript
-  - cleaned final transcript (re-cleaned when the script, the options or a replacements file change)
+  - cleaned final transcript (re-cleaned when the script, the options, a replacements file or the availability of OpenCC change); a run that reuses it repeats the warnings of the run that made it
 - LLM proofreading: **off by default** (`--llm-backend none`); opt in per run
   - Optional backend: `local` — uses `mlx-lm` on Apple Silicon GPU. No API key, no network, no cost.
     - `balanced`/`accurate` mode: `Qwen2.5-7B-Instruct-4bit` (higher quality)
@@ -119,9 +122,9 @@ and covered by regression tests. Do not cite it as evidence against the model.
   - Short tail chunks (<500 chars) are automatically merged into the previous chunk to avoid validation failures
   - Video/audio title is passed to the LLM as domain context for better proper-noun correction
   - Output validation: rejects a response that is too short/long, opens with meta-commentary, collapses the line structure, loops on one line, invents a number, or **echoes one of the prompt's own field labels** (`待校对文本`, …) anywhere in the body — the label check ignores labels the source text already contained
-  - Retry: failed/invalid chunks are retried up to 2 times before falling back to the original text
+  - Retry: on both backends, a chunk that fails or is rejected is tried once more before falling back to the original text
   - Chunks that kept their original text are counted in the run log; pass that count on to the user
-  - Transcripts in any language but Chinese need `--llm-proofread-en` **in addition to** `--llm-backend`. The prompt is written for Chinese and has not been measured on anything else
+  - Transcripts in any language but Chinese need `--llm-proofread-en` **in addition to** `--llm-backend`
   - Custom model: `--llm-model <hf-repo>` together with `--llm-backend local`
 - Language: auto-detected from speech, or set with `--language zh` / `--language en`
   - Cantonese (`yue`) is cleaned as Chinese and comes out in simplified characters
@@ -181,7 +184,7 @@ Specify language explicitly (skip auto-detection):
 uv run /absolute/path/to/skills/local-transcript/scripts/local_transcript.py "/absolute/path/to/video.mp4" --language zh
 ```
 
-Enable LLM proofreading for English transcripts (needs both flags — `--llm-proofread-en` alone does nothing while the backend is `none`):
+Enable LLM proofreading for a transcript in English or any other language but Chinese (needs both flags — `--llm-proofread-en` alone does nothing while the backend is `none`):
 
 ```bash
 uv run /absolute/path/to/skills/local-transcript/scripts/local_transcript.py "/absolute/path/to/english-video.mp4" --llm-backend local --llm-proofread-en
@@ -193,7 +196,7 @@ Use CPU fallback backend:
 uv run /absolute/path/to/skills/local-transcript/scripts/local_transcript.py "/absolute/path/to/video.mp4" --backend faster-whisper
 ```
 
-Force a fresh transcription and ignore cache:
+Force a fresh transcription (ignores every cache layer, extracts the audio again):
 
 ```bash
 uv run /absolute/path/to/skills/local-transcript/scripts/local_transcript.py "/absolute/path/to/video.mp4" --format pdf --force-transcribe
@@ -227,7 +230,8 @@ uv run /absolute/path/to/skills/local-transcript/scripts/local_transcript.py "/a
   anyway **without inventing a period**. A paragraph that ends without
   punctuation is continuing into the next one; that is honest, where the old
   behaviour (stamping `。` on every length-based cut) split single sentences in
-  two and asserted a boundary the speaker never uttered.
+  two and asserted a boundary the speaker never uttered. Inside a paragraph,
+  Chinese and Japanese lines that end without a mark are joined with a comma.
 - For Chinese, in this order:
   1. Convert traditional to simplified Chinese.
   2. Apply the built-in replacements (`scripts/zh_replacements.json`), plus any `--replacements-file`. The built-in table is deliberately tiny: an entry is allowed only if it cannot occur inside correct text.

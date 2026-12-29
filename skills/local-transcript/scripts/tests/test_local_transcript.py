@@ -1,12 +1,16 @@
 import hashlib
 import importlib.util
+import io
 import re
 import os
 import json
 from pathlib import Path
 import shlex
+import shutil
 import subprocess
 import sys
+import types
+import wave
 
 import pytest
 
@@ -225,7 +229,9 @@ def test_clean_transcript_runs_llm_proofread_when_enabled(monkeypatch):
     module = load_module()
     calls = {}
 
-    def fake_llm_proofread_full(text, title_hint="", backend="local", llm_model=None, asr_mode="balanced"):
+    def fake_llm_proofread_full(
+        text, title_hint="", backend="local", llm_model=None, asr_mode="balanced", report=print,
+    ):
         calls["text"] = text
         calls["title_hint"] = title_hint
         calls["backend"] = backend
@@ -332,9 +338,11 @@ def test_raw_and_clean_transcript_cache_roundtrip(tmp_path, monkeypatch):
     clean_cache_path = module.resolve_clean_cache_path(
         input_path, raw_transcript.raw_text, raw_transcript.language, True
     )
-    module.save_clean_transcript_cache(clean_cache_path, "zh", "清洗后正文\n")
+    module.save_clean_transcript_cache(clean_cache_path, "zh", "清洗后正文\n", ["  WARNING: x"])
 
-    assert module.load_clean_transcript_cache(clean_cache_path) == ("zh", "清洗后正文\n")
+    assert module.load_clean_transcript_cache(clean_cache_path) == (
+        "zh", "清洗后正文\n", ["  WARNING: x"]
+    )
 
 
 @pytest.mark.parametrize("backend", ["mlx", "faster-whisper"])
@@ -973,7 +981,7 @@ def test_emit_raw_asr_writes_uncleaned_text(tmp_path, monkeypatch):
     monkeypatch.setattr(module, "require_command", lambda name: name)
     monkeypatch.setattr(
         module, "ensure_audio_cache",
-        lambda ffmpeg, src, dst: (dst, "skipped"),
+        lambda ffmpeg, src, dst, force: (dst, "skipped"),
     )
     monkeypatch.setattr(
         module, "transcribe_audio",
@@ -1124,7 +1132,8 @@ def test_paragraphize_waits_for_the_sentence_to_end():
     tail = "而这条曲线最终会转负。"
     paragraphs = [p for p in module.paragraphize([clause, tail], "zh").strip().split("\n\n") if p]
     assert len(paragraphs) == 1, [p[:40] for p in paragraphs]
-    assert paragraphs[0] == clause + tail
+    # The clause was cut for its length, so a comma marks the joint.
+    assert paragraphs[0] == f"{clause}，{tail}"
 
 
 def test_paragraphize_bounds_overflow_without_stamping_a_period():
@@ -1503,3 +1512,379 @@ def test_skill_md_names_the_model_each_mode_uses():
     module = load_module()
     rows = dict(re.findall(r"^\s*- `(fast|balanced|accurate)`: `([^`]+)`", _skill_md(), re.M))
     assert rows == {mode: ref.split("/")[1] for mode, ref in module.MLX_MODEL_MAP.items()}
+
+
+# -- Text without punctuation ------------------------------------------------
+# join_lines also ends a "sentence" at about 90 characters, where nothing ends;
+# paragraphize then put the two halves together without any mark.
+
+@pytest.mark.parametrize("language,line,separator,end", [
+    ("zh", "这里是第{}行没有标点的识别结果", "，", "。"),
+    ("ja", "これは{}番目の区切りのない文です", "、", "。"),
+    ("en", "this is line number {} without any full stop", " ", ""),
+])
+def test_every_line_break_leaves_one_separator(language, line, separator, end):
+    module = load_module()
+    lines = [line.format(number) for number in range(1, 61)]
+    _, cleaned = module.clean_transcript("\n".join(lines), language)
+    paragraphs = cleaned.strip().split("\n\n")
+    assert len(paragraphs) > 1
+    assert separator.join(paragraphs) == separator.join(lines) + end
+
+
+@pytest.mark.parametrize("length", [2, 100])      # on one line, and cut at the length limit
+@pytest.mark.parametrize("before,after", [
+    (",", ""), ("，", ""), ("；", ""), ("…", ""), ("——", ""), ("。”", ""), ("", "，"),
+])
+def test_a_mark_between_two_lines_stays_the_only_one(length, before, after):
+    module = load_module()
+    lines = ["一" * length + before, after + "后面的内容"]
+    assert module.paragraphize(module.join_lines(lines, "zh"), "zh") == "".join(lines) + "。\n"
+
+
+# -- Whole runs around a fake ffmpeg and a fake ASR --------------------------
+
+def _wav_bytes(seconds):
+    buffer = io.BytesIO()
+    with wave.open(buffer, "wb") as handle:
+        handle.setnchannels(1)
+        handle.setsampwidth(2)
+        handle.setframerate(16000)
+        handle.writeframes(b"\x00\x00" * 16000 * seconds)
+    return buffer.getvalue()
+
+
+def _fake_ffmpeg(seconds):
+    """Stands for run_cmd: writes that much audio to the output, the last argument."""
+    return lambda cmd: Path(cmd[-1]).write_bytes(_wav_bytes(seconds))
+
+
+def _load_with_fake_asr(tmp_path, monkeypatch, raw_text):
+    # CACHE_ROOT is read at import time.
+    monkeypatch.setenv("LOCAL_TRANSCRIPT_CACHE", str(tmp_path / "cache"))
+    module = load_module()
+    monkeypatch.setattr(module, "require_command", lambda name: name)
+    monkeypatch.setattr(module, "run_cmd", _fake_ffmpeg(1))
+    monkeypatch.setattr(
+        module, "transcribe_audio",
+        lambda config, wav, hint: module.RawTranscript("zh", raw_text, []),
+    )
+    return module
+
+
+def _run_main(module, monkeypatch, tmp_path, *flags):
+    media, out = tmp_path / "a.m4a", tmp_path / "out.txt"
+    if not media.exists():
+        media.write_bytes(b"\x00" * 64)
+    monkeypatch.setattr(
+        sys, "argv", ["local_transcript.py", str(media), "--output", str(out), *flags]
+    )
+    module.main()
+    return out.read_text(encoding="utf-8")
+
+
+def _fake_local_proofreader(module, monkeypatch, give_up_on_first_chunk):
+    monkeypatch.setattr(module, "require_llm_backend", lambda backend: None, raising=False)
+    monkeypatch.setattr(module, "_load_local_llm", lambda name: (object(), object()))
+
+    def proofread(chunk, context, *rest):
+        # Only the first chunk has no context. Giving up means returning the same object.
+        return chunk if give_up_on_first_chunk and not context else "第" + chunk[1:]
+
+    monkeypatch.setattr(module, "_proofread_chunk_local", proofread)
+
+
+def test_a_cached_transcript_repeats_what_its_cleaning_reported(tmp_path, monkeypatch, capsys):
+    """The second run said "LLM proofreading: local" and not that a chunk had been given up."""
+    raw_text = "\n".join(["一行内容" * 100] * 14 + ["请不吝点赞 订阅 转发"] * 3)
+    module = _load_with_fake_asr(tmp_path, monkeypatch, raw_text)
+    _fake_local_proofreader(module, monkeypatch, give_up_on_first_chunk=True)
+    texts, logs = [], []
+    for _ in range(2):
+        texts.append(_run_main(module, monkeypatch, tmp_path, "--llm-backend", "local"))
+        logs.append(capsys.readouterr().out)
+    assert "cleaned-transcript: miss" in logs[0] and "cleaned-transcript: hit" in logs[1]
+    assert texts[0] == texts[1]
+    for message in ("1 of 2 chunks were not proofread", "Collapsed a repeated ending"):
+        assert message in logs[0] and message in logs[1]
+
+
+def test_a_cached_transcript_without_that_record_says_so(tmp_path, monkeypatch, capsys):
+    module = _load_with_fake_asr(tmp_path, monkeypatch, "一行内容" * 100)
+    _fake_local_proofreader(module, monkeypatch, give_up_on_first_chunk=False)
+    text = _run_main(module, monkeypatch, tmp_path, "--llm-backend", "local")
+    _run_main(module, monkeypatch, tmp_path, "--llm-backend", "local")
+    log = capsys.readouterr().out
+    assert "cleaned-transcript: hit" in log
+    assert "WARNING" not in log, "there was nothing to report, and the cache knows it"
+
+    (cached,) = (tmp_path / "cache" / "clean").glob("*.json")
+    entry = json.loads(cached.read_text(encoding="utf-8"))
+    cached.write_text(
+        json.dumps({key: entry[key] for key in ("language", "final_text")}), encoding="utf-8"
+    )
+    assert _run_main(module, monkeypatch, tmp_path, "--llm-backend", "local") == text
+    assert "WARNING: the cached transcript does not record" in capsys.readouterr().out
+
+
+def test_text_cleaned_without_opencc_is_not_reused_once_it_is_installed(tmp_path, monkeypatch):
+    class T2S:
+        def __init__(self, config):
+            pass
+
+        def convert(self, text):
+            return text.replace("這", "这")
+
+    for converter, expected in ((None, "這是第一句。\n"), (T2S, "这是第一句。\n")):
+        module = _load_with_fake_asr(tmp_path, monkeypatch, "這是第一句。")
+        monkeypatch.setattr(module, "OpenCCConverter", converter)
+        assert _run_main(module, monkeypatch, tmp_path) == expected
+
+
+@pytest.mark.parametrize("backend", ["claude", "local"])
+def test_a_missing_proofreader_stops_the_run_before_transcription(
+    tmp_path, monkeypatch, capsys, backend
+):
+    module = _load_with_fake_asr(tmp_path, monkeypatch, "一行内容" * 100)
+    monkeypatch.setattr(module.shutil, "which", lambda name: None)
+    monkeypatch.setitem(sys.modules, "mlx_lm", None)      # Python's way to say "not installed"
+    monkeypatch.setattr(
+        module, "ensure_audio_cache", lambda *args, **kwargs: pytest.fail("the run went on")
+    )
+    with pytest.raises(SystemExit):
+        _run_main(module, monkeypatch, tmp_path, "--llm-backend", backend)
+    assert f"LLM backend '{backend}' was requested but" in capsys.readouterr().err
+
+
+def test_a_cached_proofread_transcript_does_not_need_the_proofreader(tmp_path, monkeypatch):
+    """Exporting another format from the cache must work where the CLI is missing."""
+    module = _load_with_fake_asr(tmp_path, monkeypatch, "一行内容" * 100)
+    monkeypatch.setattr(module.shutil, "which", lambda name: f"/bin/{name}")
+    monkeypatch.setattr(module, "_proofread_chunk_claude", lambda chunk, *rest: "第" + chunk[1:])
+    text = _run_main(module, monkeypatch, tmp_path, "--llm-backend", "claude")
+    monkeypatch.setattr(module.shutil, "which", lambda name: None)
+    assert _run_main(module, monkeypatch, tmp_path, "--llm-backend", "claude") == text
+
+
+# -- The extracted audio -----------------------------------------------------
+
+@pytest.mark.parametrize("stop", [
+    KeyboardInterrupt,      # Ctrl-C reaches Python as well
+    SystemExit,             # only ffmpeg was stopped; run_cmd reports its exit code 255
+])
+def test_an_interrupted_extraction_leaves_nothing_to_reuse(tmp_path, monkeypatch, stop):
+    """ffmpeg closes the file when it is stopped: a valid WAV that is too short."""
+    module = load_module()
+    audio = tmp_path / "audio" / "a.wav"
+
+    def interrupted(cmd):
+        Path(cmd[-1]).write_bytes(_wav_bytes(1))
+        raise stop
+
+    monkeypatch.setattr(module, "run_cmd", interrupted)
+    with pytest.raises(stop):
+        module.ensure_audio_cache("ffmpeg", tmp_path / "a.mp4", audio)
+    assert list(audio.parent.iterdir()) == []
+
+    monkeypatch.setattr(module, "run_cmd", _fake_ffmpeg(3))
+    assert module.ensure_audio_cache("ffmpeg", tmp_path / "a.mp4", audio) == (audio, "miss")
+    assert audio.read_bytes() == _wav_bytes(3)
+    assert module.ensure_audio_cache("ffmpeg", tmp_path / "a.mp4", audio) == (audio, "hit")
+
+
+def test_force_transcribe_extracts_the_audio_again(tmp_path, monkeypatch):
+    module = _load_with_fake_asr(tmp_path, monkeypatch, "一行内容。")
+    transcribed = []
+
+    def transcribe(config, wav, hint):
+        transcribed.append(wav.read_bytes())
+        return module.RawTranscript("zh", "一行内容。", [])
+
+    monkeypatch.setattr(module, "transcribe_audio", transcribe)
+    _run_main(module, monkeypatch, tmp_path)
+    monkeypatch.setattr(module, "run_cmd", _fake_ffmpeg(3))
+    _run_main(module, monkeypatch, tmp_path, "--force-transcribe")
+    assert transcribed == [_wav_bytes(1), _wav_bytes(3)]
+
+
+def test_v3_cache_files_are_not_reused(tmp_path):
+    """v3 audio may be the start of a recording only, and nothing in the file shows it."""
+    module = load_module()
+    media = _dummy_media(tmp_path)
+    config = module.resolve_mode_config("balanced", "mlx")
+    media_key = module.resolve_media_fingerprint(media)
+    old_audio = f"2026-03-14-v3|{media_key}"
+    old_raw = f"{old_audio}|{module.build_mode_identity(config)}|lang=auto"
+    for path, old in (
+        (module.resolve_audio_cache_path(media), old_audio),
+        (module.resolve_raw_cache_path(media, config), old_raw),
+    ):
+        assert path.stem != hashlib.sha256(old.encode("utf-8")).hexdigest()
+
+
+@pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="needs the real ffmpeg")
+def test_ffmpeg_takes_no_commands_from_standard_input(tmp_path):
+    """A "q" there ends the extraction early, and ffmpeg still exits with 0."""
+    module = load_module()
+    seconds = 1800
+    media = tmp_path / "silence.flac"
+    subprocess.run(
+        ["ffmpeg", "-nostdin", "-v", "error", "-f", "lavfi", "-i", "anullsrc=r=16000:cl=mono",
+         "-t", str(seconds), str(media)],
+        check=True,
+    )
+    read_end, write_end = os.pipe()
+    os.write(write_end, b"q")
+    saved = os.dup(0)
+    os.dup2(read_end, 0)
+    try:
+        audio, _ = module.ensure_audio_cache("ffmpeg", media, tmp_path / "a.wav")
+    finally:
+        os.dup2(saved, 0)
+        for descriptor in (saved, read_end, write_end):
+            os.close(descriptor)
+    with wave.open(str(audio)) as handle:
+        assert handle.getnframes() == seconds * 16000
+
+
+# -- One chunk and a fake model ----------------------------------------------
+
+_REST = "\n".join(f"第{i}行内容，长度足够触发结构检查。" for i in range(1, 9))
+
+
+def _proofread_one_chunk(module, monkeypatch, backend, chunk, answer):
+    """`answer()` stands for the model: it returns a text, or raises."""
+    if backend == "claude":
+        def run(cmd, **kwargs):
+            reply = answer()
+            if isinstance(reply, subprocess.CompletedProcess):
+                return reply
+            return subprocess.CompletedProcess(cmd, 0, reply, "")
+
+        monkeypatch.setattr(module.subprocess, "run", run)
+        return module._proofread_chunk_claude(chunk, "", "")
+
+    package, sample_utils = types.ModuleType("mlx_lm"), types.ModuleType("mlx_lm.sample_utils")
+    package.generate = lambda *args, **kwargs: answer()
+    sample_utils.make_sampler = lambda **kwargs: None
+    monkeypatch.setitem(sys.modules, "mlx_lm", package)
+    monkeypatch.setitem(sys.modules, "mlx_lm.sample_utils", sample_utils)
+    tokenizer = types.SimpleNamespace(apply_chat_template=lambda messages, **kwargs: "")
+    return module._proofread_chunk_local(chunk, "", "", None, tokenizer)
+
+
+@pytest.mark.parametrize("backend,failure", [
+    ("local", RuntimeError("out of memory")),
+    ("local", "太短"),
+    ("claude", OSError("cannot execute")),
+    ("claude", subprocess.TimeoutExpired("claude", 180)),
+    ("claude", subprocess.CompletedProcess([], 1, "", "overloaded")),
+    ("claude", "太短"),
+])
+def test_a_chunk_that_fails_is_tried_once_more(monkeypatch, backend, failure):
+    """Whatever the failure is: an exception used to end it after the first attempt."""
+    module = load_module()
+    good = _REST.replace("内容", "内文")
+    for replies, expected in (([failure, good], good), ([failure, failure, good], _REST)):
+        queue = list(replies)
+
+        def answer():
+            reply = queue.pop(0)
+            if isinstance(reply, Exception):
+                raise reply
+            return reply
+
+        assert _proofread_one_chunk(module, monkeypatch, backend, _REST, answer) == expected
+        assert len(replies) - len(queue) == 2
+
+
+@pytest.mark.parametrize("backend", ["local", "claude"])
+@pytest.mark.parametrize("opening,answered,expected", [
+    ("好的，大家好", "好的，大家好", "好的，大家好"),
+    ("好的大家好", "好的，大家好。", "好的，大家好。"),
+    ("这是一本新数", "这是一本新书", "这是一本新书"),              # the proofread corrected it
+    ("好的\n我们开始", "好的，我们开始", "好的，我们开始"),        # and joined two lines
+    ("Sure, let's start", "Sure, let's start.", "Sure, let's start."),
+    ("好的，大家好", "好的，以下是校对后的文本：\n好的，大家好", "好的，大家好"),
+    ("大家好", "以下是校对后的文本：\n大家好", "大家好"),
+])
+def test_an_opening_is_kept_and_commentary_before_it_is_not(
+    monkeypatch, backend, opening, answered, expected
+):
+    module = load_module()
+    # A correction further down shows that the answer was used and not the original.
+    rest = _REST.replace("内容", "内文")
+    result = _proofread_one_chunk(
+        module, monkeypatch, backend, f"{opening}\n{_REST}", lambda: f"{answered}\n{rest}"
+    )
+    assert result == f"{expected}\n{rest}"
+
+
+@pytest.mark.parametrize("opening,commentary", [
+    ("大家好，欢迎收听今天的节目", "好的，以下是校对后的文本："),
+    ("好的，大家好，欢迎收听今天的节目，今天我们来聊一本关于欧洲移民问题的新书",
+     "好的，以下是校对后的文本："),
+    ("Here is what happened today", "Here is the corrected text: "),
+])
+def test_commentary_on_the_same_line_as_the_text_is_rejected(opening, commentary):
+    """It cannot be cut off, and a source that opens in a similar way is no excuse."""
+    module = load_module()
+    accepted, reason = module._validate_llm_output(
+        f"{opening}\n{_REST}", f"{commentary}{opening}\n{_REST}"
+    )
+    assert not accepted
+    assert "answered about the task" in reason
+
+
+@pytest.mark.parametrize("backend", ["local", "claude"])
+@pytest.mark.parametrize("answer", [
+    "好的，以下是校对后的文本：大家好，欢迎收听今天的节目\n",
+    "以下是：大家好，欢迎收听今天的节目\n",
+    "",                                                        # the first line is missing
+])
+def test_the_first_line_of_the_transcript_is_never_lost(monkeypatch, backend, answer):
+    """The line with the remark was cut off, and the check then saw nothing wrong.
+
+    A short remark such as 以下是： may stay in front of the line; that loses no text.
+    """
+    module = load_module()
+    source = f"大家好，欢迎收听今天的节目\n{_REST}"
+    result = _proofread_one_chunk(
+        module, monkeypatch, backend, source, lambda: answer + _REST)
+    assert "大家好，欢迎收听今天的节目\n" in result
+
+
+# -- The proofreading prompt and flag ----------------------------------------
+
+def test_the_prompt_asks_only_for_corrections_the_model_is_sure_of():
+    """It asked for as many as possible, while the validation treats a wrong one as worse."""
+    module = load_module()
+    system = module._build_proofread_messages("文本")[0]["content"]
+    assert "宁可多修正" not in system
+    assert "拿不准时保留原文" in system
+
+
+def test_clean_cache_identity_covers_the_prompt(monkeypatch):
+    module = load_module()
+    args = dict(
+        llm_backend="local", llm_model=None, llm_proofread_en=False,
+        asr_mode="balanced", extra_replacements=None,
+    )
+    before = module.build_clean_identity(**args)
+    monkeypatch.setattr(module, "LLM_PROOFREAD_PROMPT", module.LLM_PROOFREAD_PROMPT + "\n6. 新规则")
+    assert module.build_clean_identity(**args) != before
+
+
+@pytest.mark.parametrize("language", ["ja", "ko"])
+def test_the_proofread_en_flag_covers_languages_other_than_english(monkeypatch, capsys, language):
+    module = load_module()
+    proofread = []
+    monkeypatch.setattr(
+        module, "llm_proofread_full", lambda text, **kwargs: proofread.append(text) or text
+    )
+    module.clean_transcript("一行内容。", language, llm_backend="local")
+    assert proofread == []
+    module.clean_transcript("一行内容。", language, llm_backend="local", llm_proofread_en=True)
+    assert proofread == ["一行内容。"]
+    log = capsys.readouterr().out
+    assert "English" not in log and f"({language})" in log

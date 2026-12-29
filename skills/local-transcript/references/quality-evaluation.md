@@ -61,4 +61,6 @@ while breaking another does not average out. Exit codes: 0 within thresholds,
 ## Not measured yet
 
 - Whether `accurate` has a lower error rate than `balanced` on real recordings.
-- Whether the `claude` proofreading backend removes more errors than it adds.
+- Whether proofreading with the current prompt removes more errors than it adds,
+  on either backend. The measurement in `SKILL.md` used an earlier prompt and
+  only the `local` backend.

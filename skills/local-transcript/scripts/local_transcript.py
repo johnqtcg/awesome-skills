@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import importlib.util
 import json
 import os
 import re
@@ -28,7 +29,9 @@ import sys
 import time
 import unicodedata
 import zipfile
+from collections.abc import Callable
 from dataclasses import asdict, dataclass
+from difflib import SequenceMatcher
 from pathlib import Path
 from xml.sax.saxutils import escape
 
@@ -72,14 +75,14 @@ MODEL_DOWNLOAD_ROOT = Path(
 CACHE_ROOT = Path(
     os.environ.get("LOCAL_TRANSCRIPT_CACHE", "/tmp/local-transcript/cache")
 ).expanduser()
-AUDIO_CACHE_VERSION = "2026-03-14-v3"
-RAW_TRANSCRIPT_CACHE_VERSION = "2026-03-14-v3"
+# Raise a version when files written before must not be reused. A v3 audio file may be
+# only the start of a recording: an extraction stopped with Ctrl-C was kept, and nothing
+# in the file shows it. A v3 raw transcript may have been made from such a file.
+AUDIO_CACHE_VERSION = "2026-12-29-v4"
+RAW_TRANSCRIPT_CACHE_VERSION = "2026-12-29-v4"
 # Derived from this file, so a change to the cleaning code can never be served from
 # an old cache. A hand-kept version was left unchanged when the cleaning changed.
 CLEAN_TRANSCRIPT_CACHE_VERSION = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()[:12]
-# Bump when the proofreading prompt changes: cached cleaned text produced by an
-# older prompt is not interchangeable with new output.
-PROOFREAD_PROMPT_VERSION = "1"
 
 MLX_LLM_DEFAULT_MODEL = "mlx-community/Qwen2.5-7B-Instruct-4bit"
 MLX_LLM_FAST_MODEL = "mlx-community/Qwen2.5-3B-Instruct-4bit"
@@ -160,9 +163,9 @@ class _NoOpOpenCC:
         return text
 
 
-def build_opencc_converter() -> object:
+def build_opencc_converter(report: Callable[[str], None] = print) -> object:
     if OpenCCConverter is None:
-        print("  WARNING: opencc is not installed; traditional characters are not converted")
+        report("  WARNING: opencc is not installed; traditional characters are not converted")
         return _NoOpOpenCC()
     return OpenCCConverter("t2s")
 
@@ -232,7 +235,7 @@ EN_REPLACEMENTS = {
 LLM_PROOFREAD_PROMPT = """\
 你是中文语音转文字(ASR)校对专家。以下文本来自Whisper语音识别，包含大量同音/近音错字。
 
-请逐句检查并修正所有错误。对每个可疑的字词，问自己："在这个语境下，这个词说得通吗？有没有一个同音/近音的词更合理？"
+请逐句检查，只修正你有把握的错误。对每个可疑的字词，问自己："在这个语境下，这个词说得通吗？有没有一个同音/近音的词明显更合理？"
 
 常见ASR错误模式（举例，不限于此）：
 - 同音字：取体→躯体、谦戏→迁徙、河流→合流（致命力量的"合流"）、把子→靶子、进取→进去、冰死→濒死、新死→心死
@@ -242,7 +245,7 @@ LLM_PROOFREAD_PROMPT = """\
 - 繁简混用：统一简体
 
 规则：
-1. 修正所有你能识别的错误，宁可多修正也不要漏掉
+1. 只修正你能确定的错误；拿不准时保留原文，因为改错比漏改的危害更大
 2. 不改变原文意思、语气和结构，不删除或添加内容
 3. 保持原文的换行位置不变，不要合并或拆分段落
 4. 直接输出校对后的全部文本，不输出任何解释、标注或说明
@@ -324,7 +327,8 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--llm-proofread-en",
         action="store_true",
-        help="Enable LLM proofreading for English transcripts (off by default).",
+        help="With --llm-backend, also proofread transcripts in English and every other "
+             "language but Chinese (off by default).",
     )
     parser.add_argument(
         "--emit-raw-asr",
@@ -349,7 +353,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--force-transcribe",
         action="store_true",
-        help="Ignore raw/clean transcript caches and rerun ASR.",
+        help="Ignore every cache: extract the audio, transcribe and clean again.",
     )
     parser.add_argument(
         "--replacements-file",
@@ -369,6 +373,27 @@ def require_command(name: str) -> str:
     if not path:
         fail(f"Required dependency not available: {name}")
     return path
+
+
+def require_llm_backend(backend: str) -> None:
+    """Stop if the proofreader that was asked for is not installed.
+
+    Returning the text unchanged used to look like a successful proofread: the run
+    reported "LLM proofreading: claude" and the result was cached under the claude
+    identity, so installing the CLI later hit that un-proofread cache.
+    """
+    if backend == "claude" and not shutil.which("claude"):
+        fail(
+            "LLM backend 'claude' was requested but the claude CLI is not on PATH. "
+            "Install it, choose --llm-backend local, or pass --no-llm-proofread "
+            "to skip proofreading deliberately."
+        )
+    if backend == "local" and importlib.util.find_spec("mlx_lm") is None:
+        fail(
+            "LLM backend 'local' was requested but mlx-lm is not installed. `uv run` "
+            "installs it on Apple Silicon; elsewhere choose --llm-backend claude, or "
+            "pass --no-llm-proofread to skip proofreading deliberately."
+        )
 
 
 def run_cmd(cmd: list[str]) -> subprocess.CompletedProcess[str]:
@@ -508,11 +533,13 @@ def build_clean_identity(
     stale transcript that looks correct:
 
     * backend (`local` vs `claude`) and the specific model;
-    * `--llm-proofread-en` — for an English file the backend is unchanged, only
-      this flag decides whether proofreading runs at all;
+    * `--llm-proofread-en` — for a file that is not Chinese the backend is
+      unchanged, only this flag decides whether proofreading runs at all;
     * `asr_mode`, because it selects the 3B model in `fast` and the 7B model
       otherwise;
-    * the contents of a `--replacements-file`, not merely its path.
+    * the text of the proofreading prompt;
+    * the contents of a `--replacements-file`, not merely its path;
+    * whether OpenCC is there to convert traditional characters.
     """
     effective_model = llm_model or (
         MLX_LLM_FAST_MODEL if asr_mode == "fast" else MLX_LLM_DEFAULT_MODEL
@@ -521,14 +548,16 @@ def build_clean_identity(
     if extra_replacements:
         payload = json.dumps(extra_replacements, ensure_ascii=False, sort_keys=True)
         replacements_key = hashlib.sha256(payload.encode("utf-8")).hexdigest()[:16]
+    prompt_key = hashlib.sha256(LLM_PROOFREAD_PROMPT.encode("utf-8")).hexdigest()[:12]
     return "|".join([
         f"backend={llm_backend}",
         f"model={effective_model if llm_backend == 'local' else llm_backend}",
         f"proofread_en={int(bool(llm_proofread_en))}",
         f"asr_mode={asr_mode}",
-        f"prompt={PROOFREAD_PROMPT_VERSION}",
+        f"prompt={prompt_key}",
         f"replacements={replacements_key}",
         f"builtin_zh={BUILTIN_REPLACEMENTS_VERSION}",
+        f"opencc={int(OpenCCConverter is not None)}",
     ])
 
 
@@ -563,9 +592,10 @@ def load_raw_transcript_cache(cache_path: Path) -> RawTranscript | None:
 def _is_complete_wav(path: Path) -> bool:
     """A non-empty file is not a finished WAV.
 
-    ffmpeg killed mid-extraction leaves bytes on disk that pass a size check and
-    then feed a truncated waveform to the ASR. Validate the RIFF/WAVE header and
-    that the declared chunk size roughly matches what is on disk.
+    Validate the RIFF/WAVE header and that the file is at least as long as the
+    header declares, which rejects a file that was cut off or damaged. A file that
+    ffmpeg closed early passes: its header matches its shorter content. Only
+    `ensure_audio_cache` can keep that out of the cache.
     """
     try:
         size = path.stat().st_size
@@ -618,21 +648,28 @@ def save_raw_transcript_cache(cache_path: Path, transcript: RawTranscript) -> No
     _atomic_write_text(cache_path, json.dumps(asdict(transcript), ensure_ascii=False))
 
 
-def load_clean_transcript_cache(cache_path: Path) -> tuple[str, str] | None:
+def load_clean_transcript_cache(cache_path: Path) -> tuple[str, str, list[str] | None] | None:
+    """(language, text, what the cleaning reported); the last is None if it was not recorded."""
     data = _read_cache_json(cache_path)
     if data is None:
         return None
     language = data.get("language")
     final_text = data.get("final_text")
+    reported = data.get("reported")
     if not language or not final_text:
         return None
-    return language, final_text
+    return language, final_text, reported if isinstance(reported, list) else None
 
 
-def save_clean_transcript_cache(cache_path: Path, language: str, final_text: str) -> None:
+def save_clean_transcript_cache(
+    cache_path: Path, language: str, final_text: str, reported: list[str],
+) -> None:
     _atomic_write_text(
         cache_path,
-        json.dumps({"language": language, "final_text": final_text}, ensure_ascii=False),
+        json.dumps(
+            {"language": language, "final_text": final_text, "reported": reported},
+            ensure_ascii=False,
+        ),
     )
 
 
@@ -649,15 +686,28 @@ def resolve_output_paths(
     return {fmt: default_output_path(base_dir, input_path, fmt) for fmt in formats}
 
 
-def ensure_audio_cache(ffmpeg: str, input_path: Path, audio_cache_path: Path) -> tuple[Path, str]:
-    if audio_cache_path.exists() and _is_complete_wav(audio_cache_path):
+def ensure_audio_cache(
+    ffmpeg: str, input_path: Path, audio_cache_path: Path, force: bool = False,
+) -> tuple[Path, str]:
+    """Extract the audio, or reuse the cached file unless `force` is set.
+
+    The file gets its name only after ffmpeg has finished. Stopped with Ctrl-C, ffmpeg
+    closes the file properly, so the start of a recording looks like all of it. A "q" on
+    standard input stops it too, even with exit code 0; `-nostdin` prevents that.
+    """
+    if not force and audio_cache_path.exists() and _is_complete_wav(audio_cache_path):
         return audio_cache_path, "hit"
     audio_cache_path.parent.mkdir(parents=True, exist_ok=True)
-    run_cmd([
-        ffmpeg, "-y", "-i", str(input_path),
-        "-vn", "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le",
-        str(audio_cache_path),
-    ])
+    tmp = audio_cache_path.with_name(f".{audio_cache_path.name}.{os.getpid()}.tmp")
+    try:
+        run_cmd([
+            ffmpeg, "-nostdin", "-y", "-i", str(input_path),
+            "-vn", "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le",
+            "-f", "wav", str(tmp),
+        ])
+        os.replace(tmp, audio_cache_path)
+    finally:
+        tmp.unlink(missing_ok=True)
     return audio_cache_path, "miss"
 
 
@@ -811,7 +861,8 @@ def transcribe_audio(mode_config: ModeConfig, wav_path: Path, language_hint: str
 # LLM Proofreading
 # ---------------------------------------------------------------------------
 
-LLM_MAX_RETRIES = 2
+# In total: a chunk that fails is tried once more.
+LLM_MAX_ATTEMPTS = 2
 LLM_CHUNK_TIMEOUT = 180
 # A proofread may reflow lines but must not dissolve the paragraph structure.
 LLM_MIN_LINE_RATIO = 0.5
@@ -826,11 +877,32 @@ LLM_LENGTH_TOLERANCE = 0.50
 PARAGRAPH_HARD_RATIO = 1.25
 
 
-def _strip_llm_meta(text: str) -> str:
-    """Strip meta-commentary lines that the LLM may prepend."""
+# One Chinese character or kana, or one word of any other script.
+_WORD_RE = re.compile(r"[\u3040-\u9fff]|[^\W\u3040-\u9fff]+")
+
+
+def _opens_like(source: str, line: str) -> bool:
+    """Whether `source` itself begins with `line`, give or take what a proofread corrects.
+
+    The first eight words decide. Over a longer stretch, commentary with the source
+    text behind it on the same line would look alike as well.
+    """
+    words = _WORD_RE.findall(line.lower())[:8]
+    start = _WORD_RE.findall(source.lower())[:len(words)]
+    return SequenceMatcher(None, words, start, autojunk=False).ratio() > 0.6
+
+
+def _strip_llm_meta(text: str, source: str) -> str:
+    """Strip meta-commentary lines that the LLM may prepend.
+
+    Speakers open with "好的" and "这是" too, so a line that `source` begins with stays.
+    """
     lines = text.strip().split("\n")
     meta_prefixes = ("以下是", "校对后", "修正后", "纠正后", "这是", "好的", "以下为", "校对结果")
-    while lines and any(lines[0].strip().startswith(p) for p in meta_prefixes) and len(lines[0].strip()) < 40:
+    while (
+        lines and any(lines[0].strip().startswith(p) for p in meta_prefixes)
+        and len(lines[0].strip()) < 40 and not _opens_like(source, lines[0])
+    ):
         lines.pop(0)
     return "\n".join(lines).strip()
 
@@ -890,10 +962,14 @@ def _validate_llm_output(original: str, corrected: str) -> tuple[bool, str]:
     if corr_len > orig_len * (1 + LLM_LENGTH_TOLERANCE):
         return False, f"output too long ({corr_len} vs {orig_len} chars)"
 
-    head = corrected.lstrip()[:40].lower()
+    first_line = corrected.lstrip().split("\n", 1)[0]
     for prefix in _LLM_META_PREFIXES:
-        if head.startswith(prefix):
+        if first_line.lower().startswith(prefix) and not _opens_like(original, first_line):
             return False, f"model answered about the task instead of doing it: {prefix!r}"
+
+    # A remark on the same line as the text is cut off with the first line of the transcript.
+    if not _opens_like(original, corrected):
+        return False, "the answer does not open like the source text"
 
     orig_lines = len([ln for ln in original.splitlines() if ln.strip()])
     corr_lines = len([ln for ln in corrected.splitlines() if ln.strip()])
@@ -935,6 +1011,11 @@ def _build_proofread_messages(
     ]
 
 
+def _log_failed_attempt(problem: str, attempt: int) -> None:
+    outcome = f"retry {attempt + 1}" if attempt < LLM_MAX_ATTEMPTS else "using original"
+    print(f"({problem}, {outcome}) ", end="", flush=True)
+
+
 # -- Backend: local (mlx-lm) ------------------------------------------------
 
 def _load_local_llm(model_name: str) -> tuple:
@@ -963,24 +1044,20 @@ def _proofread_chunk_local(
     max_tokens = max(2048, int(len(chunk) * 2))
     sampler = make_sampler(temp=0.1)
 
-    for attempt in range(1, LLM_MAX_RETRIES + 1):
+    for attempt in range(1, LLM_MAX_ATTEMPTS + 1):
         try:
             response = generate(
                 model, tokenizer, prompt=prompt,
                 max_tokens=max_tokens, sampler=sampler,
             )
-            corrected = _clean_llm_punctuation(_strip_llm_meta(response))
+            corrected = _clean_llm_punctuation(_strip_llm_meta(response, chunk))
             accepted, reason = _validate_llm_output(chunk, corrected)
             if accepted:
                 return corrected
-            print(f"(rejected: {reason}, ", end="")
-            if attempt < LLM_MAX_RETRIES:
-                print(f"retry {attempt + 1}) ", end="", flush=True)
-                continue
-            print("using original) ", end="")
+            problem = f"rejected: {reason}"
         except Exception as exc:
-            print(f"(error: {exc}) ", end="", flush=True)
-            break
+            problem = f"error: {exc}"
+        _log_failed_attempt(problem, attempt)
     return chunk
 
 
@@ -992,7 +1069,7 @@ def _proofread_chunk_claude(
     messages = _build_proofread_messages(chunk, context_summary, title_hint)
     flat_prompt = messages[0]["content"] + "\n\n" + messages[1]["content"] + "\n\n校对后文本："
 
-    for attempt in range(1, LLM_MAX_RETRIES + 1):
+    for attempt in range(1, LLM_MAX_ATTEMPTS + 1):
         try:
             result = subprocess.run(
                 ["claude", "-p", flat_prompt],
@@ -1001,32 +1078,20 @@ def _proofread_chunk_claude(
                 timeout=LLM_CHUNK_TIMEOUT,
                 stdin=subprocess.DEVNULL,
             )
-            if result.returncode != 0:
+            if result.returncode == 0:
+                corrected = _clean_llm_punctuation(_strip_llm_meta(result.stdout, chunk))
+                accepted, reason = _validate_llm_output(chunk, corrected)
+                if accepted:
+                    return corrected
+                problem = f"rejected: {reason}"
+            else:
                 stderr = (result.stderr or "").strip()
-                print(f"(claude exit {result.returncode}: {stderr[:80]}, ", end="")
-                if attempt < LLM_MAX_RETRIES:
-                    print(f"retry {attempt + 1}) ", end="", flush=True)
-                    continue
-                print("using original) ", end="")
-                break
-            corrected = _clean_llm_punctuation(_strip_llm_meta(result.stdout))
-            accepted, reason = _validate_llm_output(chunk, corrected)
-            if accepted:
-                return corrected
-            print(f"(rejected: {reason}, ", end="")
-            if attempt < LLM_MAX_RETRIES:
-                print(f"retry {attempt + 1}) ", end="", flush=True)
-                continue
-            print("using original) ", end="")
+                problem = f"claude exit {result.returncode}: {stderr[:80]}"
         except subprocess.TimeoutExpired:
-            print(f"(timeout, ", end="")
-            if attempt < LLM_MAX_RETRIES:
-                print(f"retry {attempt + 1}) ", end="", flush=True)
-                continue
-            print("using original) ", end="")
+            problem = "timeout"
         except Exception as exc:
-            print(f"(error: {exc}, using original) ", end="", flush=True)
-            break
+            problem = f"error: {exc}"
+        _log_failed_attempt(problem, attempt)
     return chunk
 
 
@@ -1035,6 +1100,7 @@ def _proofread_chunk_claude(
 def llm_proofread_full(
     text: str, title_hint: str = "", backend: str = "local",
     llm_model: str | None = None, asr_mode: str = "balanced",
+    report: Callable[[str], None] = print,
 ) -> str:
     """Split text into chunks and proofread each with the selected LLM backend."""
     lines = text.strip().split("\n")
@@ -1080,16 +1146,7 @@ def llm_proofread_full(
             model_name = MLX_LLM_DEFAULT_MODEL
         model_obj, tokenizer_obj = _load_local_llm(model_name)
     elif backend == "claude":
-        if not shutil.which("claude"):
-            # Returning the text unchanged used to look like a successful
-            # proofread: the run reported "LLM proofreading: claude" and the
-            # result was cached under the claude identity, so installing the CLI
-            # later hit that un-proofread cache. Fail instead of degrading.
-            fail(
-                "LLM backend 'claude' was requested but the claude CLI is not on PATH. "
-                "Install it, choose --llm-backend local, or pass --no-llm-proofread "
-                "to skip proofreading deliberately."
-            )
+        require_llm_backend(backend)
 
     print(f"  LLM proofreading ({backend}): {len(chunks)} chunks (~{CHUNK_SIZE} chars each)")
     t0 = time.time()
@@ -1122,7 +1179,7 @@ def llm_proofread_full(
     elapsed = time.time() - t0
     print(f"  LLM proofreading completed in {elapsed:.1f}s")
     if unchanged:
-        print(f"  WARNING: {unchanged} of {len(chunks)} chunks were not proofread; original text kept")
+        report(f"  WARNING: {unchanged} of {len(chunks)} chunks were not proofread; original text kept")
     return "\n".join(proofread_chunks)
 
 
@@ -1209,26 +1266,37 @@ def sentence_end_re(language: str) -> re.Pattern[str]:
     return re.compile(r"[.!?…؟۔।]$")
 
 
+# Halfwidth marks count as punctuation too: without them a line ending in "," was
+# treated as unpunctuated and got a second, full-width comma appended — the ",，"
+# artifact. A closing quote or bracket may stand after the mark.
+SEPARATING_MARKS = "，。！？；：、…—,.!?;:"
+ENDS_WITH_MARK_RE = re.compile(rf"[{SEPARATING_MARKS}][”’」』）》)\"']*$")
+
+
+def join_pieces(pieces: list[str], language: str) -> str:
+    """Put pieces of a transcript on one line, separated by a space.
+
+    Chinese and Japanese are written without spaces, so there a comma separates the
+    pieces, unless a mark stands between them already.
+    """
+    if language not in UNSPACED_LANGUAGES:
+        return " ".join(pieces).strip()
+    comma = "、" if language == "ja" else "，"
+    joined = pieces[0]
+    for piece in pieces[1:]:
+        has_mark = ENDS_WITH_MARK_RE.search(joined) or piece[:1] in SEPARATING_MARKS
+        joined += piece if has_mark else comma + piece
+    return joined
+
+
 def join_lines(lines: list[str], language: str) -> list[str]:
     sentences: list[str] = []
     current = ""
-    unspaced = language in UNSPACED_LANGUAGES
-    comma = "、" if language == "ja" else "，"
     terminal_re = sentence_end_re(language)
-    soft_limit = 90 if unspaced else 180
+    soft_limit = 90 if language in UNSPACED_LANGUAGES else 180
 
     for line in lines:
-        if unspaced:
-            if current:
-                # Halfwidth marks count as punctuation too: without them a
-                # line ending in "," was treated as unpunctuated and got a
-                # second, full-width comma appended — the ",，" artifact.
-                separator = "" if re.search(r"[，。！？；：、…,.!?;:]$", current) else comma
-                current = f"{current}{separator}{line}"
-            else:
-                current = line
-        else:
-            current = f"{current} {line}".strip() if current else line
+        current = join_pieces([current, line], language) if current else line
         if terminal_re.search(line) or len(current) >= soft_limit:
             sentences.append(current.strip())
             current = ""
@@ -1246,6 +1314,9 @@ def paragraphize(sentences: list[str], language: str) -> str:
     opening mid-thought, so overflow past the soft limit until the text
     actually terminates. HARD_RATIO bounds the overflow for input that
     never terminates at all.
+
+    A "sentence" that `join_lines` cut at its own length limit has no mark at the
+    end either, so sentences are joined by the same rule as lines.
     """
     paragraphs: list[str] = []
     current: list[str] = []
@@ -1254,7 +1325,6 @@ def paragraphize(sentences: list[str], language: str) -> str:
     paragraph_limit = 260 if unspaced else 700
     sentence_limit = 4 if unspaced else 5
     hard_limit = paragraph_limit * PARAGRAPH_HARD_RATIO
-    joiner = "" if unspaced else " "
     terminal_re = sentence_end_re(language)
 
     for sentence in sentences:
@@ -1263,11 +1333,11 @@ def paragraphize(sentences: list[str], language: str) -> str:
         reached = current_len >= paragraph_limit or len(current) >= sentence_limit
         ends_sentence = bool(terminal_re.search(current[-1].strip()))
         if (reached and ends_sentence) or current_len >= hard_limit:
-            paragraphs.append(joiner.join(current).strip())
+            paragraphs.append(join_pieces(current, language))
             current = []
             current_len = 0
     if current:
-        paragraphs.append(joiner.join(current).strip())
+        paragraphs.append(join_pieces(current, language))
     # Only the very last paragraph may be given a terminator: the document
     # ends there, so nothing is being split in two.
     if paragraphs and unspaced and not terminal_re.search(paragraphs[-1]):
@@ -1292,7 +1362,7 @@ def _extract_cjk_names(text: str, min_len: int = 3, max_len: int = 4) -> dict[st
 
 
 def unify_proper_nouns(
-    text: str, threshold_ratio: float = 0.10
+    text: str, threshold_ratio: float = 0.10, report: Callable[[str], None] = print,
 ) -> tuple[str, list[tuple[str, str, int]]]:
     """Unify low-frequency variants of proper nouns to their high-frequency form.
 
@@ -1369,21 +1439,21 @@ def unify_proper_nouns(
     for canonical, variants in groups.items():
         for variant in variants:
             if _is_nested_in_frequent_span(variant):
-                print(f"  Proper noun unification: skipped '{variant}' (part of a longer frequent span)")
+                report(f"  Proper noun unification: skipped '{variant}' (part of a longer frequent span)")
                 continue
             old_count = text.count(variant)
             if old_count > 0:
                 text = text.replace(variant, canonical)
                 applied.append((variant, canonical, old_count))
-                print(f"  Proper noun unification: '{variant}'({old_count}) → '{canonical}'({name_counts[canonical]})")
+                report(f"  Proper noun unification: '{variant}'({old_count}) → '{canonical}'({name_counts[canonical]})")
 
     if applied:
         total = sum(count for _, _, count in applied)
-        print(f"  Unified {total} proper noun occurrence(s) across {len(applied)} variant(s)")
+        report(f"  Unified {total} proper noun occurrence(s) across {len(applied)} variant(s)")
     return text, applied
 
 
-def collapse_trailing_repeats(text: str) -> str:
+def collapse_trailing_repeats(text: str, report: Callable[[str], None] = print) -> str:
     """Reduce a looping ending to one copy.
 
     Whisper loops on credits and silence. Only a repeat is evidence of that: a
@@ -1409,7 +1479,7 @@ def collapse_trailing_repeats(text: str) -> str:
             lines[-1] = looped.group("long") or looped.group("short")
             dropped += 1
     if dropped:
-        print(f"  Collapsed a repeated ending to one copy: {lines[-1][:60]!r}")
+        report(f"  Collapsed a repeated ending to one copy: {lines[-1][:60]!r}")
     return "\n".join(lines)
 
 
@@ -1423,7 +1493,13 @@ def clean_transcript(
     extra_replacements: dict[str, str] | None = None,
     llm_proofread_en: bool = False,
     unify_names: bool = False,
+    report: Callable[[str], None] = print,
 ) -> tuple[str, str]:
+    """Clean the text and return (language, text).
+
+    `report` gets every message about what happened to the text, as opposed to progress,
+    so that the caller can keep these messages with the result.
+    """
     lines = normalize_lines(raw_text)
     language = infer_language(lines, raw_language_hint)
     joined_text = "\n".join(lines)
@@ -1433,7 +1509,7 @@ def clean_transcript(
         replacements.update(extra_replacements)
 
     if language == "zh":
-        joined_text = build_opencc_converter().convert(joined_text)
+        joined_text = build_opencc_converter(report).convert(joined_text)
         joined_text = apply_replacements(joined_text, replacements)
         joined_text = normalize_zh_punctuation(joined_text)
 
@@ -1442,25 +1518,25 @@ def clean_transcript(
             joined_text = llm_proofread_full(
                 joined_text, title_hint=title_hint,
                 backend=llm_backend, llm_model=llm_model,
-                asr_mode=asr_mode,
+                asr_mode=asr_mode, report=report,
             )
             joined_text = apply_replacements(joined_text, replacements)
             joined_text = normalize_zh_punctuation(joined_text)
         if unify_names:
-            joined_text, _ = unify_proper_nouns(joined_text)
+            joined_text, _ = unify_proper_nouns(joined_text, report=report)
     else:
         if language not in UNSPACED_LANGUAGES:
             joined_text = unicodedata.normalize("NFKC", joined_text)
         joined_text = apply_replacements(joined_text, replacements)
         if llm_proofread_en and llm_backend != "none":
-            print("  Running LLM proofreading for English transcript ...")
+            print(f"  Running LLM proofreading for a transcript in another language ({language}) ...")
             joined_text = llm_proofread_full(
                 joined_text, title_hint=title_hint,
                 backend=llm_backend, llm_model=llm_model,
-                asr_mode=asr_mode,
+                asr_mode=asr_mode, report=report,
             )
 
-    joined_text = collapse_trailing_repeats(joined_text)
+    joined_text = collapse_trailing_repeats(joined_text, report)
     cleaned_lines = normalize_lines(joined_text)
     sentences = join_lines(cleaned_lines, language)
     final_text = paragraphize(sentences, language)
@@ -1643,8 +1719,12 @@ def main() -> None:
         raw_status = "hit"
         raw_transcript = raw_cache
     else:
+        # Before the slow part: a proofreader that is missing should not cost a transcription.
+        require_llm_backend(llm_backend)
         print("Step 1: Extracting audio ...")
-        audio_cache_path, audio_cache_status = ensure_audio_cache(ffmpeg, input_path, audio_cache_path)
+        audio_cache_path, audio_cache_status = ensure_audio_cache(
+            ffmpeg, input_path, audio_cache_path, force=args.force_transcribe
+        )
         print(f"  Audio cache: {audio_cache_status}")
         print("Step 2: Transcribing with ASR ...")
         raw_transcript = transcribe_audio(mode_config, audio_cache_path, language_hint)
@@ -1660,11 +1740,23 @@ def main() -> None:
     )
     clean_cache = None if args.force_transcribe else load_clean_transcript_cache(clean_cache_path)
     if clean_cache is not None:
-        language, final_text = clean_cache
+        language, final_text, reported = clean_cache
         clean_status = "hit"
+        if reported is None:
+            print("  WARNING: the cached transcript does not record whether chunks were left "
+                  "without proofreading or a repeated ending was collapsed")
+        elif reported:
+            print("Reported when this cached transcript was cleaned:")
+            print("\n".join(reported))
     else:
         import gc
         gc.collect()
+
+        reported = []
+
+        def report(message: str) -> None:
+            print(message)
+            reported.append(message)
 
         title_hint = input_path.stem
         print("Step 3: Cleaning and proofreading transcript ...")
@@ -1672,9 +1764,9 @@ def main() -> None:
             raw_transcript.raw_text, raw_transcript.language,
             llm_backend=llm_backend, llm_model=llm_model, title_hint=title_hint,
             asr_mode=mode_config.name, extra_replacements=extra_replacements,
-            llm_proofread_en=llm_proofread_en, unify_names=unify_names,
+            llm_proofread_en=llm_proofread_en, unify_names=unify_names, report=report,
         )
-        save_clean_transcript_cache(clean_cache_path, language, final_text)
+        save_clean_transcript_cache(clean_cache_path, language, final_text, reported)
         clean_status = "miss"
 
     if args.emit_raw_asr:
@@ -1696,8 +1788,8 @@ def main() -> None:
     print(f"ASR model: {mode_config.model_ref}")
     # Report what actually ran. Two earlier inaccuracies: the 7B default was
     # printed even in `fast` mode, which uses the 3B model, and the backend was
-    # printed for English transcripts that were never proofread because
-    # --llm-proofread-en was not given.
+    # printed for transcripts that were never proofread because they are not in
+    # Chinese and --llm-proofread-en was not given.
     proofread_ran = llm_backend != "none" and (language == "zh" or llm_proofread_en)
     if not proofread_ran:
         skip_reason = (
