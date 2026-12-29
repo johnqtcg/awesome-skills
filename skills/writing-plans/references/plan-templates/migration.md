@@ -4,7 +4,7 @@
 change, moving data between stores. Dependency upgrades are not migrations: size them with Gate 2.
 
 **Default mode:** Deep when existing data must be backfilled, constrained or converted; Standard
-for a purely additive change (new table, nullable column nothing reads yet). Same rule as SKILL.md
+for every other schema change, such as a new table, a nullable column nothing reads yet or a dropped column. Same rule as SKILL.md
 Gate 2 and `applicability-gate.md`.
 
 **Risk:** High — schema and stored data are a Gate 4 risk area at any size.

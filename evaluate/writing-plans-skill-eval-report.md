@@ -147,7 +147,9 @@ To control for "flow-assertion bias", 12 additional substantive checks that do n
 | S11 | Scenario 1: plan is validated against the review checklist (B / N / SB) | PASS | FAIL |
 | S12 | Scenario 3: output contains no invented paths or speculative endpoints | PASS | FAIL |
 
-**Substantive pass rate**: With-Skill **12/12 (100%)** vs Without-Skill **3/12 (25%)**, gain **+75 pp** (counting PARTIAL = 3.5/12 ≈ 29%, gain **+71 pp**).
+**Substantive pass rate**: With-Skill **12/12 (100%)** vs Without-Skill **2/12 (17%)**, gain **+83 pp** (counting PARTIAL = 2.5/12 ≈ 21%, gain **+79 pp**).
+
+> Correction (2026-12-29): this line said 3/12 (25%), +75 pp, and 3.5/12 ≈ 29%, +71 pp with PARTIAL. The table above records 2 PASS, 1 PARTIAL and 9 FAIL for Without-Skill. The figures in §5.2, §5.3 and §6.2 that derive from this line are recomputed; the scores are unchanged.
 
 ---
 
@@ -216,10 +218,10 @@ Note: `golden-scenarios.md` (157 lines), `reviewer-checklist.md` (71 lines), and
 |--------|------|
 | Overall pass-rate gain (with PARTIAL) | +54.5 pp |
 | Overall pass-rate gain (strict PASS only) | +59 pp |
-| Substantive pass-rate gain | +75 pp |
+| Substantive pass-rate gain | +83 pp |
 | Skill context cost (typical scenario) | ~3,100 tokens |
 | **Token cost per 1% pass-rate gain (overall)** | **~57 tokens/1%** |
-| **Token cost per 1% pass-rate gain (substantive)** | **~41 tokens/1%** |
+| **Token cost per 1% pass-rate gain (substantive)** | **~37 tokens/1%** |
 
 ### 5.3 Comparison with Other Skills
 
@@ -230,7 +232,7 @@ Note: `golden-scenarios.md` (157 lines), `reviewer-checklist.md` (71 lines), and
 | `create-pr` | ~3,400 | +71 pp | ~48 |
 | **`writing-plans`** | **~3,100** | **+54.5 pp** | **~57** |
 
-`writing-plans` is slightly less efficient than `create-pr` on a tokens/1% basis (~57 vs ~48), mainly because in Scenario 2 the baseline can already ask clarifying questions naturally. That narrows the Scenario 2 gap to +20 pp and lowers the overall cost-effectiveness. On the substantive dimension, however, the skill's efficiency (~41 tokens/1%) is better than all compared skills.
+`writing-plans` is slightly less efficient than `create-pr` on a tokens/1% basis (~57 vs ~48), mainly because in Scenario 2 the baseline can already ask clarifying questions naturally. That narrows the Scenario 2 gap to +20 pp and lowers the overall cost-effectiveness. On the substantive dimension, however, the skill's efficiency (~37 tokens/1%) is better than all compared skills.
 
 ### 5.4 Token Return Curve
 
@@ -286,11 +288,11 @@ Mapping token investment to return:
 
 | Dimension | Weight | Score | Reason | Weighted |
 |-----------|-------:|------:|--------|---------:|
-| Assertion pass rate (delta) | 25% | 9.5/10 | +54.5 pp overall / +75 pp substantive; lower than `create-pr` (+71 pp) because Scenario 2 has a smaller gap | 2.375 |
+| Assertion pass rate (delta) | 25% | 9.5/10 | +54.5 pp overall / +83 pp substantive; lower than `create-pr` (+71 pp) because Scenario 2 has a smaller gap | 2.375 |
 | Gate execution completeness | 20% | 10.0/10 | Gates executed systematically in all 3 scenarios, with explicit output at each step | 2.00 |
 | Plan structure quality | 15% | 10.0/10 | Path labels, code-block labels, and task dependency graphs are all present | 1.50 |
 | Mode-selection accuracy | 15% | 10.0/10 | Correct `SKIP` / `STOP` / `Standard` decisions in all 3 scenarios | 1.50 |
-| Token cost-effectiveness | 15% | 7.5/10 | ~57 tokens/1% overall; strong baseline performance in Scenario 2 narrows the gap; on substantive checks ~41 tokens/1% is best-in-class | 1.125 |
+| Token cost-effectiveness | 15% | 7.5/10 | ~57 tokens/1% overall; strong baseline performance in Scenario 2 narrows the gap; on substantive checks ~37 tokens/1% is best-in-class | 1.125 |
 | Path verification + anti-pattern avoidance | 10% | 9.5/10 | Only C9 is PARTIAL, because the output length is 72 lines vs a suggested <=15 lines; but the SKIP scenario needs a Gate decision table, so the overage is reasonable | 0.95 |
 | **Weighted total** | **100%** | | | **9.45/10** |
 

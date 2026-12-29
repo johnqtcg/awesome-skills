@@ -2,7 +2,8 @@
 
 **Trigger signals:** new endpoint, request/response format change, pagination, versioning, deprecation
 
-**Default mode:** Standard (additive changes) or Deep (breaking changes, versioned API)
+**Default mode:** Standard. A breaking change is Deep only when a Deep row of SKILL.md Gate 2 matches,
+for example because stored data must be converted.
 
 **Risk:** High — a public API contract is a Gate 4 risk area at any size, so every task carries a rollback.
 
@@ -16,7 +17,7 @@
 
 ## Skippable Sections
 
-- Dependency graph (unless multi-service)
+- Dependency graph (unless Deep mode)
 - Phased rollout (unless breaking change)
 
 ## Skeleton (Standard)

@@ -34,5 +34,7 @@ Agent tool (general-purpose):
 
 **Reviewer returns:** the checklist's Review Output Format block.
 
-**Review loop:** if the status is Issues Found, fix the blocking items, re-run Step 1 on the
-changed sections, and re-dispatch. SKILL.md Step 2 sets how many rounds each mode gets.
+**Review loop:** if the status is Issues Found and a round is left, fix the blocking items, re-run
+Step 1 on the changed sections, and re-dispatch.
+SKILL.md Step 2 sets how many rounds each mode gets. It also says what to do when the last round
+still finds blocking items.

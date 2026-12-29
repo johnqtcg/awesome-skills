@@ -2,13 +2,14 @@
 
 **Trigger signals:** extracting shared logic, splitting large modules, renaming/reorganizing, reducing duplication
 
-**Default mode:** Standard (single-module) or Deep (cross-module, shared interfaces)
+**Default mode:** the one SKILL.md Gate 2 gives. Extracting a shared module, as in the skeleton, is a
+cross-module architecture change and therefore Deep.
 
-## Required Sections
+## Required Sections (Standard and Deep)
 
 1. **Motivation** — why refactor now (tech debt, readability, testability, upcoming feature)
 2. **Scope boundary** — exactly what changes, what does NOT change
-3. **Dependency graph** — which modules import what, change order matters
+3. **Dependency graph** (Deep only) — which modules import what, change order matters
 4. **Rollback strategy** — how to revert each phase if tests break
 5. **Behavioral equivalence proof** — existing tests must pass unchanged
 

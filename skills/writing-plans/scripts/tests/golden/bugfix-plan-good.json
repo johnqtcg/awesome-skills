@@ -1,5 +1,5 @@
 {
-  "scenario": "Single-file bugfix — correct Lite mode plan",
+  "scenario": "Small bugfix plus its test in one package — correct Lite mode plan",
   "mode": "Lite",
   "expected_result": "PASS",
   "expected_sections": [],

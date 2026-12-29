@@ -5,7 +5,9 @@ description: >
   requirements, or feature request that needs decomposition into concrete steps
   before implementation (实现计划、开发计划、任务拆解、写计划). Covers feature,
   bugfix, refactor, migration, API change, and docs-only plans. NOT for
-  single-file edits, trivial fixes, or tasks completable in under 5 minutes.
+  trivial fixes or low-risk single-file edits under about 30 lines. A change to a high-risk area
+  such as auth, payment, a database schema or a public API gets a plan at any
+  size.
 allowed-tools: Read, Write, Edit, Grep, Glob, Agent, Bash(git log*), Bash(python3 -I ${CLAUDE_SKILL_DIR}/scripts/lint_plan.py *), Bash(python3 ${CLAUDE_SKILL_DIR}/scripts/lint_plan.py *)
 ---
 
@@ -55,6 +57,8 @@ Classify the task before writing anything. Modes rank SKIP < Lite < Standard < D
 | Touches a high-risk area (Gate 4 list), at any size | **Standard** |
 | Existing data must be backfilled, constrained or converted; cross-module architecture change; or >800 lines | **Deep** |
 
+The `Under ~200 lines` row is only for changes that no SKIP row matches: a one-file edit of 20 lines is SKIP, and the same edit in a high-risk area is Standard.
+
 **Size is an estimate** — no code exists yet. Estimate from the files you expect to touch and the modules they sit in. When the estimate straddles a boundary, take the higher mode. If you cannot estimate at all and no high-risk row matches, start Lite and upgrade by the Upgrade Protocol in `references/applicability-gate.md`.
 
 If SKIP: tell the user "This task doesn't need a formal plan. Proceeding directly."
@@ -63,19 +67,21 @@ Load `references/applicability-gate.md` for edge cases, language-specific signal
 
 ## Execution Modes
 
-### Lite (single-module, low risk)
+Gate 2 decides the mode. This section says what each mode requires.
+
+### Lite
 - 5-15 line checklist written in the reply — not saved to a file, unless project instructions say where plans go (Plan Save Location, rule 1)
 - No fenced code blocks — only steps, inline paths, and verification commands
 - No reviewer loop, no Execution Handoff
 - Execute immediately in the current session
 
-### Standard (typical feature or bugfix)
+### Standard
 - Full plan document saved to file
 - Interface-level code only (signatures, key assertions — not full implementations)
 - **Mandatory Reviewer Loop (1 round)** — always runs after self-check, not conditional on self-check result
 - Supports subagent-driven or inline execution
 
-### Deep (cross-module, migration, architecture)
+### Deep
 - Full plan document + dependency graph
 - Phased validation checkpoints + rollback strategy per phase
 - **Mandatory Reviewer Loop (up to 3 rounds)** — always runs after self-check, not conditional on self-check result
@@ -300,15 +306,15 @@ It checks C1-C4, C6, C7 and the mechanical half of C5 (a Goal line), and with `-
 
 The checklist's Status rule decides whether issues are blocking.
 
-**Rounds:**
-- Standard: 1 round. Fix any blocking issues, then proceed.
-- Deep: up to 3 rounds. If blocking issues remain after round 3, stop and show them to the user.
+**Rounds:** Standard has 1 round, Deep up to 3. After each round:
 
-If blocking issues are found: fix them, re-run Step 1 on the changed sections, then proceed to Step 3.
+- No blocking issues → go to Step 3.
+- Blocking issues, and a round is left → fix them, re-run Step 1 on the changed sections, then review the plan again.
+- Blocking issues in the last round (for Standard, the only one) → stop before Step 3. Show the user each issue with the fix you made or propose, and let them choose: one more round, or execution with these issues known.
 
 ### Step 3 — Execution Handoff
 
-Proceed only after both gates pass. Offer the user execution options per the Execution Handoff template in the Output Contract section above.
+Proceed only after both gates pass, or after the user has chosen execution with the issues of the last round known. Offer the user execution options per the Execution Handoff template in the Output Contract section above.
 
 ## Reference Loading Guide
 

@@ -39,4 +39,4 @@ When a deviation occurs, record it in the plan file:
 ## Mode Upgrade During Execution
 
 If execution reveals more complexity than planned, apply the Upgrade Protocol in
-`applicability-gate.md` — the only copy of the upgrade thresholds.
+`applicability-gate.md` — the only copy of the upgrade rule.

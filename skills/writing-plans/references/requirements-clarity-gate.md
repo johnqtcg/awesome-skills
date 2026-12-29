@@ -71,7 +71,7 @@ The clarity bar scales with the anticipated plan mode. Do not over-ask for simpl
 |---|---|---|
 | Likely SKIP | None — proceed directly | 0 |
 | Likely Lite | D1 (Goal) sufficient | 0-1 |
-| Likely Standard | D1 (Goal) + D2 (Scope) + D4 (Constraints, if public interface) | 0-1 |
+| Likely Standard | D1 (Goal) + D2 (Scope) + D4 (Constraints, if public interface) + D5 (Edge Cases) | 0-1 |
 | Likely Deep | All five: D1 + D2 + D3 + D4 + D5 | 1-2 |
 
 Note: You won't have formally classified the mode yet (that's Gate 2's job), but you can estimate from surface signals: file count, cross-module mentions, migration language, etc.
@@ -82,7 +82,7 @@ Note: You won't have formally classified the mode yet (that's Gate 2's job), but
 
 **User:** "Add a `deleted_at` nullable timestamp column to the users table with a soft-delete migration. Keep existing queries working by adding a `WHERE deleted_at IS NULL` default scope."
 
-**Assessment:** Goal specific (D1), scope bounded to users table (D2), success criteria implied by "keep existing queries working" (D3), backward compatibility stated (D4). Proceed to Gate 2.
+**Assessment:** Goal specific (D1), scope bounded to users table (D2), success criteria implied by "keep existing queries working" (D3), backward compatibility stated (D4), existing rows get NULL and so stay visible (D5). Proceed to Gate 2.
 
 ### Example 2: One round of clarification
 

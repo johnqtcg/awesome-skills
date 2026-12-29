@@ -37,7 +37,8 @@ Why: Overhead of task management exceeds the work itself. Use Lite mode for simp
 
 ```
 BAD:  docs-only change forced through "write failing test → implement → verify" cycle
-GOOD: Lite mode checklist: Update README section X → verify links → commit
+GOOD: Lite mode checklist: rename `--old-flag` in `README.md`, `docs/cli.md` and `docs/install.md`
+      → Run: `grep -rn -e '--old-flag' README.md docs/` (expected: no match) → commit
 ```
 
 Why: Not all changes have testable behavior. Docs, config, and CI changes need verification, not TDD.

@@ -15,10 +15,12 @@ defects a 2026-12-15 review found while every shape test was green:
 import fnmatch
 import glob
 import importlib.util
+import itertools
 import json
 import os
 import re
 import sys
+from collections import namedtuple
 
 import pytest
 
@@ -29,7 +31,9 @@ CHECKLIST = os.path.join(REFS, "reviewer-checklist.md")
 PROMPT = os.path.join(SKILL_DIR, "plan-document-reviewer-prompt.md")
 APPLICABILITY = os.path.join(REFS, "applicability-gate.md")
 UPDATE_PROTOCOL = os.path.join(REFS, "plan-update-protocol.md")
+CLARITY = os.path.join(REFS, "requirements-clarity-gate.md")
 MIGRATION = os.path.join(REFS, "plan-templates", "migration.md")
+DOCS_ONLY = os.path.join(REFS, "plan-templates", "docs-only.md")
 GOLDEN_MD = os.path.join(REFS, "golden-scenarios.md")
 ANTI = os.path.join(REFS, "anti-examples.md")
 FIXTURES = os.path.join(SKILL_DIR, "scripts", "tests", "golden")
@@ -221,7 +225,7 @@ class TestLinterContract:
 class TestModeRulesAgree:
     def test_lite_is_not_saved_and_has_no_handoff(self):
         text = read(SKILL_MD)
-        lite = section(text, "Lite (single-module, low risk)")
+        lite = section(text, "Lite")
         assert "not saved to a file" in lite and "no Execution Handoff" in lite
         assert re.search(r"^### Execution Handoff \(Standard and Deep\)", text, re.MULTILINE)
         assert "### Execution Handoff (mandatory)" not in text
@@ -246,6 +250,181 @@ class TestModeRulesAgree:
         assert "**Size is an estimate**" in section(read(SKILL_MD), "Gate 2: Applicability Gate")
 
 
+# ─── Every change gets one mode: the one Gate 2 gives ───
+# Gate 2 is the rule, and the decision tree repeats it. Their rows are read from the files and applied
+# to every combination of size and risk. A row is bound to its meaning by its exact text, so a
+# reworded row fails here instead of going unchecked.
+
+MODES = ["SKIP", "Lite", "Standard", "Deep"]
+Change = namedtuple("Change", "files modules lines docs must_agree cross_deps risky data arch",
+                    defaults=(False,) * 6)
+
+
+def _one_small_file(c):
+    return c.files == 1 and c.lines < 30 and not c.cross_deps
+
+
+def _under_200(c):
+    return c.lines < 200 and c.modules <= 2
+
+
+def _three_modules_or_200(c):
+    return c.modules >= 3 or 200 <= c.lines <= 800
+
+
+SIGNALS = {
+    "One file, <30 lines, no cross-module deps": _one_small_file,
+    "Docs/config/README only, no logic change": lambda c: c.docs,
+    "Under ~200 lines in one or two modules": _under_200,
+    "Three or more modules, or 200-800 lines": _three_modules_or_200,
+    "Touches a high-risk area (Gate 4 list), at any size": lambda c: c.risky,
+    "Existing data must be backfilled, constrained or converted; cross-module architecture change; or >800 lines":
+        lambda c: c.data or c.arch or c.lines > 800,
+    # the same signals as the decision tree words them
+    "Single file, <30 lines, no cross-module deps?": _one_small_file,
+    "Docs/config/README only, no logic?": lambda c: c.docs,
+    "Under ~200 lines in one or two modules?": _under_200,
+    'Three or more modules (even if it "looks small"), or 200-800 lines?': _three_modules_or_200,
+    "Touches auth/authz, payment, schema or stored data, public API, concurrency, or infrastructure "
+    "(SKILL.md Gate 4 areas)?": lambda c: c.risky,
+    "Existing data must be backfilled, constrained or converted?": lambda c: c.data,
+    "Crosses module boundaries as an architecture change, or >800 lines?": lambda c: c.arch or c.lines > 800,
+    "Cannot estimate the size at all, and no risk area matched?": lambda c: False,  # every Change has a size
+}
+
+
+def gate_2_rows():
+    gate2 = section(read(SKILL_MD), "Gate 2: Applicability Gate")
+    rows = re.findall(r"^\| (?!Signal |-)([^|]+?) \| ([^|]+?) \|$", gate2, re.MULTILINE)
+    if "The `Under ~200 lines` row is only for changes that no SKIP row matches" in gate2:
+        rows = [(s, r + " (no SKIP row)" if s.startswith("Under ~200 lines") else r) for s, r in rows]
+    return rows
+
+
+def tree_rows():
+    tree = section(read(APPLICABILITY), "Decision Tree").replace("\n│  ", " ")
+    return re.findall(r"^[├└]─ (.+?) ──→ (.+)$", tree, re.MULTILINE)
+
+
+def mode_of(rows, change):
+    """The highest mode that any matching row gives."""
+    hits = []
+    for signal, result in rows:
+        if SIGNALS[signal](change):
+            mode = re.match(r"\W*(\w+)", result).group(1)
+            if mode == "SKIP" and change.must_agree and "several files must" in result:
+                mode = "Lite"
+            hits.append((mode, "no SKIP" in result))
+    skip = any(mode == "SKIP" for mode, _ in hits)
+    return max((mode for mode, only_without_skip in hits if not (skip and only_without_skip)), key=MODES.index)
+
+
+def all_changes():
+    for files, modules, lines in itertools.product((1, 2, 3, 6), (1, 2, 3, 5), (10, 100, 300, 900)):
+        for flags in itertools.product((False, True), repeat=6):
+            c = Change(files, modules, lines, *flags)
+            if modules > files or (c.must_agree and not (c.docs and files > 1)):
+                continue
+            if (c.docs and (c.data or c.arch)) or (c.data and not c.risky) or (c.arch and modules < 2):
+                continue
+            yield c
+
+
+CHANGE_MODES = [
+    ("typo in one file", Change(1, 1, 5), "SKIP"),
+    ("one-file edit in auth", Change(1, 1, 5, risky=True), "Standard"),
+    ("one-file edit other modules depend on", Change(1, 1, 20, cross_deps=True), "Lite"),
+    ("fix plus its test", Change(2, 1, 60), "Lite"),
+    ("three files in two modules", Change(3, 2, 120), "Lite"),
+    ("ten lines in three modules", Change(3, 3, 10), "Standard"),
+    ("300 lines in one module", Change(3, 1, 300), "Standard"),
+    ("five modules, boundaries unchanged", Change(6, 5, 300), "Standard"),
+    ("shared package extracted", Change(6, 3, 100, arch=True), "Deep"),
+    ("existing rows converted", Change(2, 1, 40, risky=True, data=True), "Deep"),
+    ("900 lines in one module", Change(6, 1, 900), "Deep"),
+    ("one README section", Change(1, 1, 60, docs=True), "SKIP"),
+    ("flag renamed in three docs", Change(3, 1, 10, docs=True, must_agree=True), "Lite"),
+]
+
+DOCS_ONLY_ROWS = {
+    "Single file, straightforward content update": Change(1, 1, 20, docs=True),
+    "Multiple files, cross-references need updating": Change(3, 1, 60, docs=True, must_agree=True),
+    "New documentation section with examples to verify": Change(1, 1, 80, docs=True),
+    "Restructure large enough for a Standard row of Gate 2": Change(6, 1, 400, docs=True, must_agree=True),
+}
+
+
+class TestEveryChangeGetsOneMode:
+    @pytest.mark.parametrize("rows", [gate_2_rows, tree_rows], ids=["Gate 2", "decision tree"])
+    @pytest.mark.parametrize("what,change,mode", CHANGE_MODES, ids=[c[0] for c in CHANGE_MODES])
+    def test_known_change_gets_its_mode(self, rows, what, change, mode):
+        assert mode_of(rows(), change) == mode
+
+    def test_every_mode_is_reached(self):
+        rows = gate_2_rows()
+        assert {mode_of(rows, c) for c in all_changes()} == set(MODES)
+
+    def test_decision_tree_agrees_with_gate_2_for_every_change(self):
+        gate2, tree = gate_2_rows(), tree_rows()
+        assert (len(gate2), len(tree)) == (6, 8)
+        differ = [c for c in all_changes() if mode_of(gate2, c) != mode_of(tree, c)]
+        assert differ == [], differ[:3]
+
+    def test_mode_headings_set_no_condition_of_their_own(self):
+        modes = section(read(SKILL_MD), "Execution Modes")
+        assert re.findall(r"^### (.+)$", modes, re.MULTILINE) == ["Lite", "Standard", "Deep"]
+
+    def test_upgrade_rule_sets_no_size_of_its_own(self):
+        upgrade = section(read(APPLICABILITY), "Upgrade Protocol")
+        assert "Decision Tree" in upgrade
+        assert not re.search(r"\d", upgrade), "sizes belong to Gate 2 and the tree"
+
+    @pytest.mark.parametrize("path", sorted(glob.glob(os.path.join(REFS, "plan-templates", "*.md"))), ids=os.path.basename)
+    def test_template_default_mode_follows_gate_2(self, path):
+        default = re.search(r"^\*\*Default mode:\*\*.*?(?=\n\n)", read(path), re.MULTILINE | re.DOTALL).group(0)
+        assert "Gate 2" in default
+        assert not re.search(r"\b(?:SKIP|Lite|Standard|Deep) \([^)]*(?:file|module)", default), default
+
+    def test_docs_only_table_gives_the_gate_2_modes(self):
+        rows = dict(re.findall(r"^\| (?!Situation |-)([^|]+?) \| ([^|]+?) \|$", read(DOCS_ONLY), re.MULTILINE))
+        assert {s: a.split()[0] for s, a in rows.items()} == {
+            s: mode_of(gate_2_rows(), c) for s, c in DOCS_ONLY_ROWS.items()
+        }
+
+    @pytest.mark.parametrize("path,heading", [(ANTI, "Rigid TDD"), (DOCS_ONLY, "Skeleton (Lite)")],
+                             ids=["anti-examples", "docs-only skeleton"])
+    def test_docs_example_in_lite_mode_names_several_files(self, path, heading):
+        files = set(re.findall(r"`([\w./-]+\.md)`", section(read(path), heading)))
+        assert len(files) > 1, f"a docs change in one file is SKIP, found {files}"
+
+
+class TestClarityDepth:
+    def test_edge_cases_are_asked_in_the_modes_the_d5_heading_names(self):
+        text = read(CLARITY)
+        named = re.search(r"^### D5:[^\n]*\((\w+)/(\w+) only\)", text, re.MULTILINE).groups()
+        rows = re.findall(r"^\| Likely (\w+) \| ([^|]*) \|", text, re.MULTILINE)
+        assert {mode for mode, dimensions in rows if "D5" in dimensions} == set(named)
+
+
+class TestReviewRounds:
+    def _rules(self):
+        step2 = section(read(SKILL_MD), "Step 2 — Reviewer Loop")
+        rounds = step2[step2.index("**Rounds:**"):]
+        return [ln for ln in rounds.splitlines() if re.search(r"blocking issues", ln, re.IGNORECASE)]
+
+    def test_only_a_plan_without_blocking_issues_goes_on(self):
+        onward = [ln for ln in self._rules() if re.search(r"go to Step 3|proceed", ln)]
+        assert onward and all(ln.startswith("- No blocking issues") for ln in onward), onward
+
+    def test_a_fix_is_reviewed_again_while_a_round_is_left(self):
+        fixes = [ln for ln in self._rules() if "fix them" in ln]
+        assert fixes and all("a round is left" in ln and "review the plan again" in ln for ln in fixes), fixes
+
+    def test_blocking_issues_in_the_last_round_go_to_the_user(self):
+        last = [ln for ln in self._rules() if "last round" in ln]
+        assert len(last) == 1 and "stop before Step 3" in last[0] and "Show the user" in last[0], last
+
+
 # ─── Save location ───
 
 
@@ -261,7 +440,7 @@ class TestSaveLocation:
         assert "tasks/todo.md" in save, "the file-naming case (instructions name a file) must be covered"
 
     def test_project_instructions_override_the_lite_default(self):
-        lite = section(read(SKILL_MD), "Lite (single-module, low risk)")
+        lite = section(read(SKILL_MD), "Lite")
         assert "unless project instructions say where plans go" in lite
         assert "A Lite checklist is saved only under rule 1." in section(read(SKILL_MD), "Plan Save Location")
 
@@ -280,6 +459,12 @@ class TestDescription:
 
     def test_description_carries_chinese_trigger_terms(self):
         assert re.search(r"[一-鿿]", description()), "Chinese users ask for 实现计划/任务拆解"
+
+    def test_exclusion_names_only_trivial_or_low_risk_work(self):
+        # Gate 2 wants a plan for a high-risk area at any size, so the skill has to load for it
+        excluded = re.search(r"NOT for ([^.]*)\.", description()).group(1)
+        items = [i.strip() for i in re.split(r",|\bor\b", excluded) if i.strip()]
+        assert items and all(re.match(r"trivial |low-risk ", i) for i in items), items
 
 
 # ─── PostgreSQL facts behind the migration examples ───

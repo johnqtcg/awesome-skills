@@ -2,7 +2,8 @@
 
 **Trigger signals:** README update, API reference, inline docs, CHANGELOG, configuration guide
 
-**Default mode:** SKIP (no formal plan) or Lite (if touching multiple doc files)
+**Default mode:** SKIP (no formal plan), or Lite when several files must stay consistent. Same rule as
+SKILL.md Gate 2.
 
 ## Decision
 
@@ -12,8 +13,8 @@ Most docs changes should SKIP the planning phase entirely:
 |---|---|
 | Single file, straightforward content update | SKIP — proceed directly |
 | Multiple files, cross-references need updating | Lite checklist |
-| New documentation section with examples to verify | Lite checklist |
-| Documentation restructure across 5+ files | Standard (rare) |
+| New documentation section with examples to verify | SKIP — write it and run the examples |
+| Restructure large enough for a Standard row of Gate 2 | Standard (rare) |
 
 ## Required Sections (Lite only)
 
@@ -33,6 +34,7 @@ Most docs changes should SKIP the planning phase entirely:
 **Mode:** Lite
 
 - [ ] Update `docs/api/endpoints.md` [Existing] — add new endpoint docs
+- [ ] Update `README.md` [Existing] — add the endpoint to the API overview
 - [ ] Verify links: `<link check command or manual review>`
 - [ ] Verify build: `<docs build command>` — no broken references
 - [ ] Commit: `docs(<scope>): <description>`

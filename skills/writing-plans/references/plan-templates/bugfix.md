@@ -2,7 +2,8 @@
 
 **Trigger signals:** reproducing a bug, fixing a reported issue, crash/panic investigation, regression
 
-**Default mode:** Lite (single-file, single-cause) or Standard (multi-file, unclear root cause)
+**Default mode:** the one SKILL.md Gate 2 gives. A small fix plus its test is usually Lite, which the
+skeleton shows. While the root cause is unknown, follow Gate 2's rule for a size you cannot estimate.
 
 ## Required Sections
 
@@ -14,7 +15,7 @@
 ## Skippable Sections
 
 - Architecture overview (bug context is sufficient)
-- Dependency graph (unless fix spans 3+ modules)
+- Dependency graph (unless Deep mode)
 - Phased rollout (unless production hotfix with rollback risk)
 
 ## Skeleton (Lite)

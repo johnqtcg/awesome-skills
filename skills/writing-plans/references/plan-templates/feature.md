@@ -2,9 +2,9 @@
 
 **Trigger signals:** new functionality, user story, feature request, spec implementation
 
-**Default mode:** Standard (most features) or Deep (cross-module, new subsystem)
+**Default mode:** the one SKILL.md Gate 2 gives. Most features are Standard, which the skeleton shows.
 
-## Required Sections
+## Required Sections (Standard and Deep)
 
 1. **Goal** — one sentence describing what the feature enables
 2. **File structure** — all files to create/modify with `[Existing]`/`[New]` labels
