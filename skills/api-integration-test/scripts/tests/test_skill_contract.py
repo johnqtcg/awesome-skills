@@ -287,6 +287,21 @@ class TestDegradation(unittest.TestCase):
         section = SKILL_TEXT.split("Configuration Completeness Gate")[1].split("###")[0]
         self.assertTrue("stop" in section.lower() or "STOP" in section)
 
+    def test_no_level_depends_on_the_name_of_the_gate_variable(self):
+        """The name is fixed (`INTERNAL_API_INTEGRATION`), so "gate variable unknown →
+        Blocked" could never be true. Both tables and the decision flow stated it."""
+        gate = read(os.path.join(REFS_DIR, "common-integration-gate.md"))
+        flow = md_section(gate, "Decision Flow")
+        rows = [line for text in (md_section(SKILL_TEXT, "3) Configuration Completeness Gate"),
+                                  md_section(gate, "Degradation Levels"))
+                for line in text.split("\n") if re.match(r"\| \*\*(Full|Scaffold|Blocked)\*\*", line)]
+        self.assertEqual(6, len(rows))
+        for text in [row.split("|")[2] for row in rows] + [flow]:
+            self.assertNotRegex(text, r"(?i)\bgate\b")
+        for text in [row.split("|")[2] for row in rows if "**Blocked**" in row] + [flow]:
+            self.assertRegex(text, r"(?i)service address")
+            self.assertRegex(text, r"(?i)scope")
+
 
 # ── Anti-Examples ────────────────────────────────────────────
 

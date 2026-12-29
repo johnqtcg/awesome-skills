@@ -248,6 +248,8 @@ Skill 的 Reference Loading Gate 规定按需加载参考资料：
 | fuzzing-test | +54.3% | ~2,250 | ~41 |
 | go-ci-workflow | +33.0% | ~1,500 | ~45 |
 
+> 说明（2026-12-29）：`thirdparty-api-integration-test` 和 `e2e-test` 的报告里，这个 SKILL.md 是 ~1,800 tokens，总加载或典型加载是 ~2,850，而不是 ~2,100 和 ~6,000。两个 SKILL.md 的数字对应同一文件的不同版本：§6.1 列出的是 336 行，2026-03-13 提交的版本是 290 行，`thirdparty-api-integration-test` 的报告写的也是 290 行。那两份报告都没有写明 ~2,850 tokens 包括哪些文件，所以无法判断对同一个版本来说，加载量应该是 ~2,850 还是 ~6,000。
+
 api-integration-test 的 SKILL.md-only 效费比（47 tokens/1%）处于合理范围。但全量加载效费比（134 tokens/1%）偏高，主要因为 `internal-api-patterns.md`（2,500 tokens）在几乎所有场景都会被加载。
 
 ---

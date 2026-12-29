@@ -34,14 +34,14 @@ Determine the current level based on available information, and act accordingly:
 
 | Level | Condition | Action |
 |-------|-----------|--------|
-| **Full** | All required env vars documented, service address known, gate var defined | Generate complete, runnable integration tests |
+| **Full** | All required env vars documented, service address known, scope clear | Generate complete, runnable integration tests |
 | **Scaffold** | Some env vars identified, some missing (e.g., unknown test user ID, partial config) | Generate test file with `t.Skip(...)` guards + `// TODO:` markers for each missing value. State explicitly which vars are missing and how to obtain them. **Scaffold skips are authoring-time-incomplete and MUST be excluded from the official CI integration gate** (separate build tag / not in the gated target) so they never false-green. |
-| **Blocked** | Gate env var unknown, cannot determine service address, or scope is unclear | Do NOT generate runnable test code. Output only: (1) required variable checklist, (2) example `export` + `go test` command block, (3) setup instructions, (4) reason for blocking. |
+| **Blocked** | Cannot determine service address, or scope is unclear | Do NOT generate runnable test code. Output only: (1) required variable checklist, (2) example `export` + `go test` command block, (3) setup instructions, (4) reason for blocking. |
 
 ### Decision Flow
 
 ```
-1. Can you determine the gate env var name?  No → Blocked
+1. Is the scope clear?  No → Blocked
 2. Can you determine the service address/base URL?  No → Blocked
 3. Are ALL required env vars documented?  No → Scaffold (mark missing vars with TODO)
 4. All above?  → Full

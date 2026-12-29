@@ -93,7 +93,7 @@ The skill refuses to do that:
 
 - if configuration is complete, generate full tests;
 - if some inputs are missing, generate a scaffold with `t.Skip(...)` and `// TODO:` markers;
-- if critical inputs are unknown, stop and output only the variable checklist, an example command, setup instructions, and the reason for stopping.
+- if critical inputs are unknown, for example the service address or the scope of the test, stop and output only the variable checklist, an example command, setup instructions, and the reason for stopping.
 
 This has three practical benefits:
 

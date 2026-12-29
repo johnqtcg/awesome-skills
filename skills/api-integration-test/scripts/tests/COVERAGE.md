@@ -9,7 +9,7 @@
 | Mandatory Gates | 11 | 7 named gates with `### N)` format, sequential 1-7 numbering, serial dependency stated, failure-blocks stated |
 | Execution Modes | 7 | Smoke/Standard/Comprehensive defined, default mode, auto-selection table, trigger signals, user override |
 | Gate Content | 8 | Production gate, build tag, run gate env, context timeout, execution integrity, scope redirect, version gate go.mod + versions |
-| Degradation | 4 | Full/Scaffold/Blocked levels defined, Blocked stops execution |
+| Degradation | 5 | Full/Scaffold/Blocked levels defined, Blocked stops execution, no level depends on the fixed name of the gate variable |
 | Anti-Examples | 2 | Section exists, minimum count ≥ 5 |
 | Output Contract | 1 | References common-output-contract.md |
 | Reference Files | 12 | All 4 files exist, non-empty, mentioned in SKILL.md |
@@ -22,7 +22,7 @@
 | Cross-file copies | 3 | doc helpers and the behavioral fixture are token-identical (now including `requireIntegrationEnv` from `internal-api-patterns.md`); every doc call site matches its definition's arity (now including `requireIntegrationEnv` and `isTransient`); every run-env example (env file, inline command, CI job, three command-reference stanzas) sets every variable the baseline's `need …` message lists, plus `TEST_TENANT_ALLOWLIST` |
 | Coverage doc | 2 | declared per-file counts match the loader; no closed gap still listed |
 
-**Logical checks above: ~76. Actual `def test_*` methods: 80.** (The category
+**Logical checks above: ~77. Actual `def test_*` methods: 81.** (The category
 counts are assertions grouped by topic, several of which live inside one test
 method or a loop — they are NOT the runnable test count. This number is no longer
 hand-maintained: `CoverageDocConsistencyTests` loads each module and compares.)
@@ -156,7 +156,7 @@ opt-in via `API_INTEGRATION_SKILL_EVAL_CMD` and runs the same grader over every 
 
 ## Combined Total
 
-**171 runnable test methods** = 80 contract + 31 golden + 47 behavioral + 13 skill-output. A
+**172 runnable test methods** = 81 contract + 31 golden + 47 behavioral + 13 skill-output. A
 call-site arity guard also checks that every doc call of a safety helper matches
 its definition, so a signature change can't leave a stale (non-compiling) example.
 (Counts are `def test_*` methods. An earlier revision's "108"/"81" were wrong —

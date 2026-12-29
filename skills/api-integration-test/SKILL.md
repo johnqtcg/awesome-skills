@@ -83,7 +83,7 @@ Apply `references/common-integration-gate.md` and determine degradation level:
 |-------|-----------|--------|
 | **Full** | All env vars documented, service address known | Proceed to generate complete tests |
 | **Scaffold** | Some env vars missing | Generate test with `t.Skip(...)` + `// TODO:` markers. State what is missing in output. |
-| **Blocked** | Gate env var unknown or service address undetermined | **STOP.** Output only: variable checklist + example command + setup instructions. |
+| **Blocked** | Service address undetermined or scope unclear | **STOP.** Output only: variable checklist + example command + setup instructions. |
 
 Never hardcode guessed endpoints, credentials, or identifiers to make tests look runnable.
 

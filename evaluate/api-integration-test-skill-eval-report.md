@@ -248,6 +248,8 @@ The skill’s Reference Loading Gate specifies on-demand loading:
 | fuzzing-test | +54.3% | ~2,250 | ~41 |
 | go-ci-workflow | +33.0% | ~1,500 | ~45 |
 
+> Note (2026-12-29): the reports for `thirdparty-api-integration-test` and `e2e-test` give ~1,800 tokens for this SKILL.md and ~2,850 for the total or typical load, not ~2,100 and ~6,000. The two SKILL.md numbers describe different versions of the file: §6.1 lists 336 lines, and the version committed on 2026-03-13 has 290, the count that the `thirdparty-api-integration-test` report names. Neither of the two reports says which files its ~2,850 tokens cover, so it cannot be decided whether ~2,850 or ~6,000 is the right load for the same version.
+
 api-integration-test’s SKILL.md-only cost-effectiveness (47 tokens/1%) is in a reasonable range. Full-load cost-effectiveness (134 tokens/1%) is higher, mainly because `internal-api-patterns.md` (2,500 tokens) is loaded in almost all scenarios.
 
 ---
