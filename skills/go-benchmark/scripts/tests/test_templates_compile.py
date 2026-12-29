@@ -5,10 +5,10 @@ These tests take every Go example of SKILL.md and references/ that is not labell
 counter-example, put each one into a package of its own next to the stubs it needs, compile
 them all, and run every benchmark among them under ``-race``.
 
-Also guards the frontmatter↔workflow tool contract: every command family the
-Phase 2 workflow tells the user to run must be pre-approved in allowed-tools
-(this skill shipped without any allowed-tools at all, forcing a permission
-prompt on every single command).
+Also guards the frontmatter↔workflow tool contract: the `go` and `benchstat`
+commands of the Phase 2 workflow must be pre-approved in allowed-tools (this
+skill shipped without any allowed-tools at all, forcing a permission prompt on
+every single command), and `bash` must not be.
 """
 
 import json

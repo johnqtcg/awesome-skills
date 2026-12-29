@@ -7,8 +7,9 @@
 # operational details wrong. It clobbered existing result files, hardcoded branch names,
 # switched the worktree 20 times mid-measurement (failing outright on a dirty tree and
 # stranding the caller on the wrong branch if interrupted), and folded compilation into the
-# timing window. Everything here is fixed and testable, and the skill's allowed-tools needs
-# to approve exactly one command instead of a shell loop.
+# timing window. Everything here is fixed and testable, and the user is asked to approve one
+# command instead of a shell loop. The skill's allowed-tools leaves this script out on purpose:
+# see the comment at the call in SKILL.md.
 #
 # Build the two binaries yourself first — that step is yours because only you know which
 # commits you are comparing. Use worktrees, not branch switching: they never touch your

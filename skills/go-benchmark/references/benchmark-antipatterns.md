@@ -143,7 +143,7 @@ func BenchmarkCreate(b *testing.B) {
     }
 }
 
-// GOOD: check error once outside, or use b.Fatal only on non-zero iterations
+// GOOD: a plain nil check on every iteration; b.Fatal runs only when an error occurs
 func BenchmarkCreate(b *testing.B) {
     b.ResetTimer()
     for i := 0; i < b.N; i++ {
