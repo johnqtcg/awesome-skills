@@ -20,8 +20,9 @@ A focused reference for the unix toolset most useful in log analysis. The point 
 ## Forbidden Forms
 
 Referenced from SKILL.md §Command Safety Contract. Every entry below writes,
-deletes, or executes. **Never issue these**, regardless of whether a permission
-prompt would approve them — the user cannot audit what they did not see proposed.
+deletes, or executes, or hides a command that does. **Never issue these**,
+regardless of whether a permission prompt would approve them — the user cannot
+audit what they did not see proposed.
 
 | Forbidden form | What it actually does | Use instead |
 |---|---|---|
@@ -39,6 +40,7 @@ prompt would approve them — the user cannot audit what they did not see propos
 | `date -s` / `--set` | sets the system clock | read timestamps; never set them |
 | any `kubectl` verb but `logs` | mutates cluster state | `kubectl logs` |
 | `>`, `>>`, `tee`, `dd`, `truncate` | writes files | print to stdout, or use the tool's own `--output` |
+| `APPROVED && CMD`, `APPROVED \|\| CMD`, `APPROVED; CMD` | `CMD` could ride on the approval of the command before it | one command per call; a pipe between read-only commands is fine |
 
 When a step genuinely must produce a file, use the tool's own writer rather than
 carving out an exception for `>`. A subcommand can enforce what a shell redirect
@@ -66,7 +68,8 @@ The script grants are written as
 each anchored on the literal interpreter + path + subcommand so `python3 -c
 '<anything>'` cannot match. `scan` and `verify` register no output option, so
 argparse rejects `--output` on them — their read-only-ness is enforced by the
-parser rather than by this paragraph.
+parser rather than by this paragraph. The match is on the text of the command, so
+a variable that holds the path, quotes around it, or a relative path prompt as well.
 
 ### `${CLAUDE_SKILL_DIR}` version facts
 

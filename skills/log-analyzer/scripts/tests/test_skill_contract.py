@@ -250,6 +250,17 @@ class TestWorkflow:
     def test_workflow_includes_first_occurrence_pivot(self):
         assert "First-occurrence pivot" in SKILL_MD
 
+    def test_gate_order_is_stated_as_the_workflow_runs_it(self):
+        """The gates section said "evaluated in order", yet the workflow correlates
+        (Gate 5) before it judges frequency (Gate 4)."""
+        workflow = SKILL_MD.split("## Workflow", 1)[1].split("\n## ", 1)[0]
+        order = [int(n) for n in re.findall(r"\(Gate (\d)\)", workflow)]
+        assert sorted(order) == [1, 2, 3, 4, 5, 6, 7], f"gates named by the steps: {order}"
+        out_of_number = [(a, b) for a, b in zip(order, order[1:]) if a > b]
+        intro = SKILL_MD.split("## Mandatory Gates", 1)[1].split("### 1)", 1)[0]
+        stated = [(int(a), int(b)) for a, b in re.findall(r"Gate (\d)\s+before Gate (\d)", intro)]
+        assert stated == out_of_number, f"stated: {stated}, in the workflow: {out_of_number}"
+
     def test_workflow_includes_handoff_step(self):
         assert "Hand-off." in SKILL_MD or "Hand-off Protocol" in SKILL_MD
 

@@ -244,7 +244,7 @@ class TestVerifyMode:
     @pytest.mark.parametrize("line,category", [
         ("login user=bob password=hunter2", "secret_kv"),
         ("req Cookie: session=abc123; theme=dark", "cookie"),
-        ("resume sessionid=9f8e7d6c5b4a3210", "session"),
+        ("resume sessionid=9f8e7d6c5b4a3210", "secret_kv"),
         ("charge card=4111111111111111", "pan"),
         ("sms to +1-555-123-4567", "phone"),
         ("Authorization: Basic YWxpY2U6aHVudGVyMg==", "authorization"),
@@ -258,7 +258,7 @@ class TestVerifyMode:
         a positive assurance. `password=` and `Cookie:` were both reported clean
         by an earlier six-entry residue table."""
         hits = R.verify([line])
-        assert category in hits, f"--verify missed {category}: {line!r} reported clean"
+        assert category in hits, f"verify missed {category}: {line!r} reported clean"
 
     def test_verify_covers_all_declared_rules(self):
         """Structural guard: no rule may exist that verify cannot detect."""
@@ -267,7 +267,7 @@ class TestVerifyMode:
             "private_key": "-----BEGIN RSA PRIVATE KEY-----",
             "bearer": "Bearer eyJhbGciOiJIUzI1NiJ9.abc",
             "authorization": "Authorization: Basic YWxpY2U=",
-            "cookie": "Cookie: a=b", "session": "sessionid=abc123",
+            "cookie": "Cookie: a=b",
             "url_password": "postgres://u:pw@h/db",
             "api_key": "sk-abcdefghijklmnopqrstuvwxyz012345",
             "secret_kv": "password=hunter2", "govt_id": "123-45-6789",
@@ -418,7 +418,7 @@ class TestOutputFlag:
 
     def test_verify_rejects_output_flag(self, tmp_path):
         p = self._run(["verify", "--output", str(tmp_path / "x")], "x\n")
-        assert p.returncode != 0, "--verify writes no output; combining is a mistake"
+        assert p.returncode != 0, "verify writes no output; combining is a mistake"
 
     @pytest.mark.parametrize("sub", ["scan", "verify"])
     def test_readonly_subcommands_cannot_write(self, sub, tmp_path):
@@ -567,7 +567,7 @@ class TestQuotedValues:
         '{"user_id":"u-1"}',
     ])
     def test_no_dangling_quote_left_behind(self, line):
-        """_KEY_OPEN consumes the key's opening quote. Without it the output is
+        """Only the value is replaced. A rule that also rewrites the key once printed
         `"password=***REDACTED***` -- unbalanced quotes that read as corruption in
         a report. The secret is gone either way; this is about legibility."""
         out = red(line, redact_user_id=True)
@@ -660,6 +660,22 @@ class TestIban:
         build tags."""
         assert text in red(f"artifact {text} pushed")
 
+    @pytest.mark.parametrize("line,expected", [
+        ("payout iban=BE68539007547034 amount=90", "payout iban=***REDACTED-IBAN*** amount=90"),
+        ("ES91 2100 0418 4502 0005 1332 failed", "***REDACTED-IBAN*** failed"),
+        ("BE68539007547034 BE68539007547034", "***REDACTED-IBAN*** ***REDACTED-IBAN***"),
+    ])
+    def test_iban_in_front_of_other_words(self, line, expected):
+        """The pattern allows for groups of four and ran on into the next word, so an
+        IBAN whose length is a multiple of four failed its checksum and was kept."""
+        assert red(line) == expected
+
+    @pytest.mark.parametrize("tid", ["ef07a7924f7246eec6dbf90af2cd5464", "af6430a18e03c711"])
+    def test_hex_id_that_passes_the_checksum_survives(self, tid):
+        assert R._iban_ok(tid), "fixture must pass MOD-97 to be meaningful"
+        assert red(f"trace_id={tid} end") == f"trace_id={tid} end"
+        assert red_json(json.dumps({"trace_id": tid}))["trace_id"] == tid
+
     def test_iban_is_idempotent(self):
         once = red("iban=GB82WEST12345698765432")
         assert R.verify([once]) == {}
@@ -736,6 +752,25 @@ class TestDocTableMatchesImplementation:
         assert promised in self.GATE2, \
             f"script emits {promised!r} but SKILL.md Gate 2 does not list it"
 
+    def test_before_and_after_example_is_real_output(self):
+        doc = (SCRIPTS.parent / "references" / "log-pii-redaction.md").read_text(encoding="utf-8")
+        before, after = re.findall(r"^(?:Before|After):\n```\n(.+)\n```$", doc, re.MULTILINE)
+        assert red(before, mask_ip=True) == after
+
+    def test_bare_number_limit_is_documented_as_it_is(self):
+        """`verify` cannot find what the rules leave out, so the reference has to say it."""
+        doc = (SCRIPTS.parent / "references" / "log-pii-redaction.md").read_text(encoding="utf-8")
+        row, = [l for l in doc.splitlines() if l.startswith("| Phone and card numbers without quotes in JSON |")]
+        example = re.search(r"`(\{.+?\})`", row).group(1)
+        names = re.findall(r"`(\w+)`", row)
+        assert len(names) >= 4, f"names read from the row: {names}"
+        for json_mode in (False, True):
+            assert R.Redactor().line(example, json_mode) == example
+            for name in names:
+                line = example.replace('"to"', f'"{name}"')
+                assert "13812345678" not in R.Redactor().line(line, json_mode), f"{line} is not masked"
+                assert R.verify([line], json_mode), f"verify calls {line} clean"
+
     def test_iban_is_not_described_as_a_card(self):
         assert not re.search(r"Credit card / IBAN", self.GATE2), \
             "IBAN and PAN have different detectors and different replacements"
@@ -764,7 +799,7 @@ class TestDecliningCallbacksDoNotReportResidue:
 class TestSecretKeyNames:
     """A secret is identified by its key name far more often than by its shape.
 
-    Measured 2026-12-05: the JSON walker matched SENSITIVE_KEYS by exact name, so
+    Measured 2026-12-05: the JSON walker matched a list of exact names, so
     `x-api-key`, `X-Auth-Token`, `accessToken`, `clientSecret`, `db_password`, `pass`
     and `aws_secret_access_key` all survived `scan --json` with the summary
     "none detected", and `verify --json` called the file clean. Text mode missed the
@@ -784,12 +819,18 @@ class TestSecretKeyNames:
         ("clientSecret", "cs9f8e7d6c5b4a3928"),
         ("X-Amz-Signature", "abcdef0123456789abcdef0123456789"),
         ("private_key", "MIIEvQIBADANBgkqhkiG9w0BAQEFAASC"),
+        # Known to the JSON walker only, until 2026-12-29:
+        ("auth", "abc123def"), ("credit_card", "abc123def"), ("ssn", "abc123def"),
+        # ... and to the text rules only:
+        ("sid", "abc123def"), ("jsessionid", "abc123def"), ("PHPSESSID", "abc123def"),
+        ("connect.sid", "abc123def"),
     ]
     # Keys that merely contain a secret-ish word, and must be left alone.
     NOT_SECRET = [
         ("mypassword", "x"), ("max_tokens", "512"), ("tokens", "5"),
         ("token_type", "bearer"), ("bypass", "1"), ("passenger", "bob"),
-        ("token_count", "12"),
+        ("token_count", "12"), ("author", "bob"), ("basic_auth", "x"),
+        ("ORACLE_SID", "ORCL1"), ("MessageSid", "SM1"),
     ]
 
     @pytest.mark.parametrize("key,value", SECRET)
@@ -844,11 +885,140 @@ class TestSecretKeyNames:
         assert "hunter2xyz" not in out
 
     def test_one_definition_for_both_modes(self):
-        """Every key the text rule redacts is also redacted by the JSON walker."""
-        for key, value in self.SECRET:
-            assert R.is_secret_key(key), key
-        for key, _ in self.NOT_SECRET:
-            assert not R.is_secret_key(key), key
+        """A name that only one mode knows is a leak that the other mode's `verify`
+        calls clean. The names are taken from the script itself, so a word added to one
+        rule only fails here; the lists above cover what the script spells as a pattern."""
+        source = re.sub(r"\[[_.-]+\]\??", "_", SCRIPT_PATH.read_text(encoding="utf-8"))
+        names = set(re.findall(r"[A-Za-z]\w+", source))
+        assert {"password", "auth", "ssn", "sid", "credit_card", "user_id"} <= names
+        names |= {key for key, _ in self.SECRET + self.NOT_SECRET}
+        for policy in ({}, {"redact_user_id": True}):
+            text = {n for n in names if R.REDACTED in
+                    R.Redactor(**policy).line(f"{n}=abc123def", json_mode=False)}
+            walked = {n for n in names if R.REDACTED in
+                      R.Redactor(**policy).line(json.dumps({n: "abc123def"}), json_mode=True)}
+            assert text == walked, (f"{policy}: only text mode redacts {sorted(text - walked)}, "
+                                    f"only --json redacts {sorted(walked - text)}")
+            assert {key for key, _ in self.SECRET} <= text
+
+    @pytest.mark.parametrize("key", ["auth", "password", "session", "token"])
+    @pytest.mark.parametrize("value", ["ok", "true", "null", "failed", "Expired", "***"])
+    def test_a_state_is_shown_in_both_modes(self, key, value):
+        """`auth=ok` says how the login went, not with which secret."""
+        for line, json_mode in [(f"{key}={value} status=200", False),
+                                (f'{key}="{value}" status=200', False),
+                                (json.dumps({key: value}, separators=(",", ":")), True)]:
+            assert R.Redactor().line(line, json_mode) == line
+            assert R.verify([line], json_mode) == {}
+
+    @pytest.mark.parametrize("value", ["okta-9f8e7d", "true1234", "failed:hunter2"])
+    def test_a_secret_that_starts_like_a_state_is_not_shown(self, value):
+        for line, json_mode in [(f"token={value} status=200", False),
+                                (json.dumps({"token": value}), True)]:
+            assert value not in R.Redactor().line(line, json_mode)
+            assert R.verify([line], json_mode)
+
+    @pytest.mark.parametrize("line,secret", [
+        ("auth: token expired for svc", None), ("auth: user=bob ok", None),
+        ("auth: Basic realm missing", None), ("auth: Basic dXNlcjpwdw==", "dXNlcjpwdw=="),
+        ("auth: 9f8e7d6c", "9f8e7d6c"), ('auth: "hunter two"', "hunter two"),
+    ])
+    def test_auth_in_front_of_prose_is_a_component(self, line, secret):
+        out = red(line)
+        assert out == line if secret is None else secret not in out
+
+
+# ──────────────────────────────────────────────────────────────────────
+class TestPairsInText:
+    """What the text rules do around the value: nothing. Every line here leaked, or
+    lost its correlation ID, while `verify` called the result clean."""
+
+    @pytest.mark.parametrize("line", [
+        "HTTP_AUTHORIZATION=Basic hunter2== status=401",
+        'Authorization: Token token="hunter 2"',
+        '{"password"=>"hunter 2", "status"=>401}',
+        r'msg="retry with password=\"hunter 2\" now" status=401',
+        'password="hunter 2',
+        "db__password=hunter2 Auth__ClientSecret=hunter2",
+        "credentials={user:bob pw:hunter2} status=401",
+        'token= password: "hunter 2"',
+        'cookie=|sid="hunter 2"|status=401',
+        '{"msg":"Cookie: sid=abc; theme=dark","password":"hunter 2 hunter","status":401,"x":"cut o',
+    ])
+    def test_every_way_to_write_a_value(self, line):
+        out = red(line)
+        assert "hunter" not in out, out
+        assert ("401" in out) == ("401" in line), f"rule consumed past the value: {out}"
+        assert R.verify([line]) and R.verify([out]) == {}
+
+    @pytest.mark.parametrize("line,expected", [
+        ("login password= trace_id=4bf92f35 status=401", None),
+        ("authorization=abc123 trace_id=4bf92f35", "authorization=***REDACTED*** trace_id=4bf92f35"),
+        ("password=abc123|trace_id=4bf92f35", "password=***REDACTED***|trace_id=4bf92f35"),
+        ("Cookie: sid=abc; trace_id=4bf92f35", "Cookie: ***REDACTED***; trace_id=4bf92f35"),
+        ('session="abc 123 traceId: 4bf92f35', 'session="***REDACTED*** traceId: 4bf92f35'),
+    ])
+    def test_correlation_id_behind_a_secret_survives(self, line, expected):
+        assert red(line) == (expected or line)
+
+    def test_long_token_does_not_hang_the_redactor(self):
+        """The key-name pattern once needed 20 seconds for 24 camelCase humps, and
+        twice as long for each further one. A base62 token has hundreds."""
+        p = subprocess.run([sys.executable, str(SCRIPT_PATH), "scan"], text=True,
+                           input="blob " + "aB3" * 2000 + " end\n", capture_output=True, timeout=60)
+        assert p.returncode == 0 and p.stdout.endswith(" end\n")
+
+
+# ──────────────────────────────────────────────────────────────────────
+class TestJsonWithoutTheFlag:
+    """`--json` is easily forgotten, and does not help when `kubectl logs --timestamps`
+    puts a prefix before the object. The text rules turned `"authorization":"Bearer …"`
+    into `"Authorization: ***REDACTED***`, which `jq` refuses to read."""
+
+    LINES = [
+        '{"authorization":"Bearer abcdef123456","trace_id":"t1"}',
+        '{"headers":{"Authorization":"Basic aHVudGVyMg==","cookie":"sid=abc; theme=dark"},"n":401}',
+        '{"password":"a \\"quoted\\" one","token":12345678,"api_key":["k1","k2"],"auth":"ok"}',
+        '{"session":{"id":"abc"},"msg":"login password=hunter2, Cookie: a=b"}',
+        '{"attempts":{"alice@example.com":3,"amy@example.com":4},"mobile":13812345678}',
+    ]
+
+    @pytest.mark.parametrize("prefix", ["", "2026-04-28T08:14:31.047Z "])
+    @pytest.mark.parametrize("line", LINES)
+    def test_same_result_as_with_the_flag(self, line, prefix):
+        with_flag = json.loads(R.Redactor().line(line, json_mode=True))
+        assert with_flag != json.loads(line), "fixture must hold something to redact"
+        for json_mode in (False, True):
+            out = R.Redactor().line(prefix + line, json_mode)
+            assert out.startswith(prefix + "{")
+            assert json.loads(out[len(prefix):]) == with_flag
+            assert R.verify([prefix + line], json_mode) and R.verify([out], json_mode) == {}
+
+    def test_the_rest_of_the_line_stays_as_it_was(self):
+        """A filter such as `grep '"level": "ERROR"'` must match before and after."""
+        clean = '{"level": "ERROR", "ratio": 1.50}'
+        assert R.Redactor().line(clean, json_mode=False) == clean
+        assert (R.Redactor().line('{"level": "ERROR", "token": "abc"}', json_mode=False)
+                == '{"level": "ERROR", "token": "***REDACTED***"}')
+
+    def test_no_two_keys_become_one(self):
+        out = red_json('{"alice@example.com":3,"amy@example.com":4}')
+        assert sorted(out.values()) == [3, 4], f"a masked key overwrote another: {out}"
+
+    @pytest.mark.parametrize("line", ['{"bytes":17179869184}', '{"by_time":{"1714298071049":5}}'])
+    def test_sizes_and_timestamps_are_not_phone_or_card_numbers(self, line):
+        for json_mode in (False, True):
+            assert R.Redactor().line(line, json_mode) == line
+
+    @pytest.mark.parametrize("line", [
+        '{"a":' * 3000 + '{"token":"hunter2"}' + "}" * 3000,   # deeper than Python recurses
+        '{"msg":"\\ud83d","token":"hunter2"}',                 # half an emoji: not writable
+    ], ids=["deep", "surrogate"])
+    def test_an_odd_object_does_not_stop_the_run(self, line):
+        p = subprocess.run([sys.executable, str(SCRIPT_PATH), "scan", "--json"], text=True,
+                           input=line + "\nlast line\n", capture_output=True, timeout=60)
+        assert p.returncode == 0, p.stderr[-300:]
+        assert "hunter2" not in p.stdout and p.stdout.endswith("last line\n")
 
 
 # ──────────────────────────────────────────────────────────────────────

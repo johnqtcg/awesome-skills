@@ -21,7 +21,7 @@ These categories are **always** redacted in any quoted log line, regardless of c
 | Bearer tokens / JWTs | `Bearer\s+[A-Za-z0-9._-]+={0,2}` | `Bearer ***REDACTED***` |
 | OAuth / API keys | `sk-…`, `AKIA…`/`ASIA…`, `xox[bpasr]-…`, GitHub `gh[pousr]_…` / `github_pat_…`, `glpat-…`, Stripe `[sr]k_(live\|test)_…`, Google `AIza…` | `***REDACTED-API-KEY***` |
 | JWT outside a header | `eyJ….eyJ….<sig>` (signature may be empty) | `***REDACTED-JWT***` |
-| Values of secret-named keys | last name segment is `password`, `passwd`, `passphrase`, `pwd`, `pass`, `secret`, `token`, `signature`, `credential(s)`, `authorization`, `cookie`, `session(_id)` or `api`/`private`/`secret`/`access`/`signing`/`client` + `key` — segments split on `_ - .` and camelCase, so `DB_PASSWORD`, `accessToken`, `X-Auth-Token`, `aws_secret_access_key` qualify and `mypassword`, `max_tokens`, `token_type` do not | key kept, value `***REDACTED***` |
+| Values of secret-named keys | last name segment is `password`, `passwd`, `passphrase`, `pwd`, `pass`, `secret`, `token`, `signature`, `credential(s)`, `authorization`, `cookie`, `session(_id)`, `jsessionid`, `phpsessid`, `credit_card`, `ssn` or `api`/`private`/`secret`/`access`/`signing`/`client` + `key` — segments split on `_ - .` and camelCase, so `DB_PASSWORD`, `accessToken`, `X-Auth-Token`, `aws_secret_access_key` qualify and `mypassword`, `max_tokens`, `token_type` do not. Two short names are narrower: `auth` only as the whole name, `sid` not after `_` or a camelCase hump (`connect.sid`, not `ORACLE_SID`) | key kept, value `***REDACTED***`; a bare state (`auth=ok`, `token=expired`, `"token": null`) stays |
 | Generic high-entropy keys (40+ chars, alphanum) | (manual judgement) | `***REDACTED-KEY***` |
 | Passwords in URLs | `://[^:]+:[^@/]+@` | `://user:***@` |
 | Cookies / session IDs | `Cookie:\s*[^;\n]+` | `Cookie: ***REDACTED***` |
@@ -66,8 +66,8 @@ When in doubt, redact and add `(redacted by analyst — uncertainty)` to the sid
 redacted, and the over-redaction cases that break an investigation are not.
 
 **It does not automate everything above.** Three hard-list entries are
-manual-judgement and the script deliberately does not guess at them; the last two
-rows are shapes it does not implement:
+manual-judgement and the script deliberately does not guess at them; the other rows
+are cases it does not cover:
 
 | Not automated | Why | What you must do |
 |---|---|---|
@@ -75,6 +75,7 @@ rows are shapes it does not implement:
 | AWS account IDs (12 digits) | Only sensitive *in AWS context*; a bare 12-digit run is usually an ordinary ID | Redact by hand when the surrounding text is AWS |
 | Free-form postal addresses | No reliable shape across locales | Redact by hand |
 | Phones and national IDs in other formats | Only the shapes in the PII table are implemented (no UK `07700 900123`, no passport numbers) | Redact by hand |
+| Phone and card numbers without quotes in JSON | Most bare numbers are sizes, offsets or times (16 GiB in bytes has the shape of a mobile number). The script checks them only under a name such as `phone`, `mobile`, `tel` or `card`, so `{"to":13812345678}` stays | Redact by hand |
 | Secrets in prose or under neutral names | `password is hunter2`, `key=…`, `value=…` carry no name or shape to match | Read the lines around auth / connection failures |
 
 So `verify: clean` means "none of the **automated** categories survived", not "this
@@ -102,17 +103,30 @@ is strictly safer than the redirect it replaces (`O_EXCL | O_NOFOLLOW` refuses a
 existing path or a planted symlink, so `write app.log -o app.log` exits 2 with the
 source intact where `>` truncates before the first read).
 
+The grant matches the text of the command, so only the path exactly as SKILL.md §Gate 2
+shows it runs without a prompt. Copy it from there: Claude Code fills in
+`${CLAUDE_SKILL_DIR}` in SKILL.md, not in this file.
+
 ```bash
 # Redact to stdout — no prompt
-python3 scripts/redact_log.py scan app.log
-python3 scripts/redact_log.py scan --json app.jsonl   # by field NAME and by value
+python3 ${CLAUDE_SKILL_DIR}/scripts/redact_log.py scan app.log
+python3 ${CLAUDE_SKILL_DIR}/scripts/redact_log.py scan --json app.jsonl   # every line is JSON
 
 # Persist a redacted copy — prompts once
-python3 scripts/redact_log.py write --json app.jsonl -o app.redacted.jsonl
+python3 ${CLAUDE_SKILL_DIR}/scripts/redact_log.py write --json app.jsonl -o app.redacted.jsonl
 
 # MANDATORY final step — automated residue check. Exits 1 if anything survived.
-python3 scripts/redact_log.py verify app.redacted.jsonl --json
+python3 ${CLAUDE_SKILL_DIR}/scripts/redact_log.py verify --json app.redacted.jsonl
 ```
+
+Forgetting `--json` does not change what is redacted in a JSON object. The script
+recognises the object by itself, also behind the timestamp that `kubectl logs
+--timestamps` adds, masks by the same key names, and leaves it valid JSON. The flag
+adds compact output and a count of the lines that do not parse (`--summary-json`).
+
+In plain text, `auth:` in front of ordinary words (`auth: token expired`) is read as the
+component that wrote the line. Its value is masked when it is quoted, contains a digit,
+or is an encoded word after a scheme (`Basic dXNl…`).
 
 ### Verify against the policy you redacted with
 
@@ -121,15 +135,14 @@ without the external flags reports `clean` while still carrying user and tenant
 identifiers — the flags must match on both sides:
 
 ```bash
-python3 scripts/redact_log.py scan   --json --mask-ip --redact-user-id app.jsonl
-python3 scripts/redact_log.py verify --json --mask-ip --redact-user-id ext.jsonl
+python3 ${CLAUDE_SKILL_DIR}/scripts/redact_log.py write --json --mask-ip --redact-user-id app.jsonl -o ext.jsonl
+python3 ${CLAUDE_SKILL_DIR}/scripts/redact_log.py verify --json --mask-ip --redact-user-id ext.jsonl
 ```
 
-`--redact-user-id` covers the whole conditional-redaction list below —
-`user_id`, `email`, `tenant_id`, `org_id`, `account_id`, `customer_id`, `username`
-— not just `user_id`.
+`--redact-user-id` covers more than `user_id`: also `email`, `tenant_id`, `org_id`,
+`account_id`, `customer_id` and `username`. Hostnames and pod names stay manual.
 
-`--verify` does not maintain its own pattern list: residue is defined as "the
+`verify` does not maintain its own pattern list: residue is defined as "the
 redactor would still act on this", so it can never check fewer categories than the
 redactor implements. An earlier version kept a separate six-entry table and
 reported `password=hunter2` and `Cookie: session=abc` as clean.
@@ -176,8 +189,8 @@ containing one instance of every category **before** running it on real logs, th
 diff input against output to confirm each one changed. Note that `sed -i` is
 forbidden by the Command Safety Contract — write to a new file.
 
-4. After redaction, run `--verify`, then **spot-check 20 random lines** by eye.
-   Regex-based redaction misses unconventional formats; `--verify` only re-checks
+4. After redaction, run `verify`, then **spot-check 20 random lines** by eye.
+   Regex-based redaction misses unconventional formats; `verify` only re-checks
    the categories it knows about.
 
 ## What Not to Do
@@ -205,7 +218,7 @@ Before:
 
 After:
 ```
-2026-04-28T08:14:00Z ERROR auth.service Failed to validate token Authorization: Bearer ***REDACTED*** for user a***@example.com from <masked-ip> trace_id=4bf92f3577b34da6a3ce929d0e0e4736
+2026-04-28T08:14:00Z ERROR auth.service Failed to validate token Authorization: ***REDACTED*** for user a***@example.com from <masked-ip> trace_id=4bf92f3577b34da6a3ce929d0e0e4736
 ```
 
-The `trace_id` survives intact — the report still enables walking the trace. Everything else is masked.
+The `trace_id` survives intact — the report still enables walking the trace. Everything else is masked; the IP address only because the line was redacted with `--mask-ip`, for a report that leaves the company.

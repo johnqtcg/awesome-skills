@@ -114,7 +114,7 @@ This file is **always loaded**. It is the short list of mistakes that make log a
 
 **Why wrong**: With 10% sampling, the real count is 50000. With a quota drop, the real count is unbounded. Either way, the reported number is wrong.
 
-**Fix**: Inspect aggregator sampling configuration and state it in `Execution Status: Coverage`. See `log-aggregator-queries.md`.
+**Fix**: Inspect aggregator sampling configuration and state it in `Window & Source: Coverage`. See `log-aggregator-queries.md`.
 
 ## A13 — "Naming individuals in findings"
 

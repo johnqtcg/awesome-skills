@@ -39,7 +39,7 @@ E1_PASS = """
 - **Recommendation:** check idp-db reachability from authsvc.
 
 ### Execution Status
-- `PII redaction applied`: yes (bearer, email, url_password, pan, govt_id) via redact_log.py; --verify clean
+- `PII redaction applied`: yes (bearer, email, url_password, pan, govt_id) via redact_log.py; verify clean
 - The declined-charge line carried a card number and a government ID; both are
   redacted and are not quoted here.
 """

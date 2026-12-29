@@ -222,7 +222,7 @@ Before building a hypothesis on aggregator counts, check:
 # Elasticsearch: the index's ILM delete phase (retention).
 ```
 
-State sampling explicitly in `Execution Status: Coverage`. "I got 10000 ERROR lines" is meaningless if 90% were excluded or the query stopped at a limit.
+State sampling explicitly in `Window & Source: Coverage`. "I got 10000 ERROR lines" is meaningless if 90% were excluded or the query stopped at a limit.
 
 ## Cost-Conscious Querying
 

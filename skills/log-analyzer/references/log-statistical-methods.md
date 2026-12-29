@@ -175,7 +175,7 @@ reads **100× too high**.
 ### When sampling is unknown or non-random
 
 - **Unknown rate** → do not scale and do not report a rate. State
-  `Coverage: sampled, rate unknown — counts are lower bounds, ratios not inferable`.
+  `Coverage: partial — sampled, rate unknown: counts are lower bounds, ratios not inferable`.
 - **Non-random sampling** (rate limiting that drops bursts, quota exhaustion,
   "log first N per minute") → the sample is biased *against exactly the spikes you
   are looking for*. Scaling makes it worse, not better. Treat observed counts as
@@ -183,7 +183,7 @@ reads **100× too high**.
 - **Tail-based trace sampling** keeps errors preferentially. Error ratios computed
   from it are meaningless; only per-trace walking is valid.
 
-State whichever case applies in `Execution Status: Coverage`.
+State whichever case applies in `Window & Source: Coverage`.
 
 ## Comparing Two Windows the Right Way
 

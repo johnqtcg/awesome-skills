@@ -68,7 +68,9 @@ auto-approval; it is not a denylist. Both halves below are binding:
 `system()`, `print > f`, or `| "cmd"`; `gzip FILE` without `-c`; `journalctl
 --vacuum-*` / `--rotate` / `--flush`; `rg --pre`; `file -C`; `date -s`; any
 `kubectl` verb other than `logs`; and `>`, `>>`, `tee`, `dd` anywhere.
-Each writes, deletes, or executes. Full table with the safe substitute for each:
+Each writes, deletes, or executes. Also never append a command to an auto-approved one with
+`&&`, `||`, or `;`, where it could ride on that approval; a pipe between read-only
+commands is fine. Full table with the safe substitute for each:
 `references/log-tooling-commands.md` → §Forbidden Forms.
 
 Where a step genuinely needs a file written, use the tool's own writer (Gate 2's
@@ -94,8 +96,8 @@ jq -rs 'group_by(.msg) | map({msg: .[0].msg, n: length})
 
 Gates are **not** uniform blockers — "stop all work" is the right response to
 exactly one of them. Each gate declares its own failure class; report whichever
-fired in Execution Status. Gates are evaluated in order, but only a BLOCK stops the
-workflow, and a DEGRADE never licenses skipping the remaining gates.
+fired in Execution Status. The numbers are names: §Workflow sets the order (Gate 5
+before Gate 4). Only a BLOCK stops it; a DEGRADE never licenses skipping a later gate.
 
 | Class | On failure | Gates |
 |---|---|---|
@@ -109,7 +111,7 @@ Blocking is scoped to the smallest unit that restores safety. One unredactable
 line blocks that line (BLOCK-EVIDENCE) — killing the whole report because a single
 line resisted redaction would deny the user an investigation they need. Only when
 redaction cannot be established for a **source as a whole** (the redactor cannot
-run, or `--verify` still fails after redaction) does the block escalate to the
+run, or `verify` still fails after redaction) does the block escalate to the
 workflow, because at that point every quote drawn from it is unsafe.
 
 ### 1) Format Detection Gate — DEGRADE
@@ -153,10 +155,10 @@ Always redact before quoting:
 | Government IDs | SSN `123-45-6789`; CN resident ID (birth date + check digit) | `***REDACTED-ID***` |
 | Cookies / session IDs | `Cookie: session=…` | `Cookie: ***REDACTED***` |
 
-Secret-named keys are matched by name, identically in text and `--json` mode —
-`db_password`, `accessToken`, `X-Auth-Token` (rule: `references/log-pii-redaction.md`);
-quoted values count too. The replacements above are what the script actually emits —
-`test_redact_log.py` asserts each, so the table cannot drift.
+Secret-named keys are matched by name, quoted or not, identically in text and `--json`
+mode — `db_password`, `accessToken`, `X-Auth-Token` (rule: `references/log-pii-redaction.md`);
+only a state such as `auth=ok` stays. The replacements above are what the script
+actually emits — `test_redact_log.py` asserts each, so the table cannot drift.
 
 Quoting rule: when including a sample log line in the report, present it as a fenced code block with the redaction already applied. Never paste raw lines verbatim if they contain any of the above.
 
@@ -169,10 +171,10 @@ reject `--output`) and auto-approved; `write` creates a file and prompts once.
 Never use a shell `>`; the Command Safety Contract forbids it.
 
 ```bash
-S=${CLAUDE_SKILL_DIR}/scripts/redact_log.py
-python3 $S scan  --json app.jsonl | head -50            # stdout preview — no prompt
-python3 $S write --json app.jsonl -o app.redacted.jsonl  # persist it — prompts once
-python3 $S verify --json app.redacted.jsonl            # MANDATORY; exits 1 on residue
+# Keep the path as written here: a variable, quotes or a relative path miss the grant and prompt.
+python3 ${CLAUDE_SKILL_DIR}/scripts/redact_log.py scan --json app.jsonl | head -50  # preview, no prompt
+python3 ${CLAUDE_SKILL_DIR}/scripts/redact_log.py write --json app.jsonl -o app.redacted.jsonl  # prompts once
+python3 ${CLAUDE_SKILL_DIR}/scripts/redact_log.py verify --json app.redacted.jsonl  # MANDATORY; exits 1 on residue
 ```
 
 Order matters: `write`, then `verify` **the file you will quote from**. `scan` is
@@ -342,7 +344,7 @@ Steps run in order. Skip a step only if it does not apply, and state why in Exec
 
 13. **Apply Volume Cap Gate** (Gate 7). Tier findings, route overflow to Residual Risk.
 
-14. **Hand-off.** If the user is heading to a post-mortem, fill the Hand-off Protocol section with the structured fields `incident-postmortem` consumes (see §Hand-off Protocol).
+14. **Hand-off.** If the user is heading to a post-mortem, fill the Hand-off Protocol section with the structured fields for `incident-postmortem` (see §Hand-off Protocol).
 
 ## Severity Rubric
 
@@ -449,7 +451,7 @@ Only blockers that materially change the conclusion (e.g., "do you have logs fro
 - Coverage gaps — services or hops you could not see.
 
 ### Hand-off Protocol
-Fill this section when the user is heading to a post-mortem (always for `Strict` mode, and on request for `Standard`). The fields map directly into `incident-postmortem` Gate 1.
+Fill this section when the user is heading to a post-mortem (always for `Strict` mode, and on request for `Standard`). The first five fields are what `incident-postmortem` Gate 1 collects.
 
 ```
 incident_id: <user-supplied or "TBD">
@@ -473,7 +475,7 @@ A "no findings" report with no Execution Status is a contract violation — the 
 
 ## Hand-off Protocol (detail)
 
-- **`incident-postmortem`** (most common): produce the structured block in §Hand-off Protocol. It consumes `incident_id`, `impact_summary`, `window_utc`, `affected_services`, `data_sources`, `top_findings` straight into its Gate 1 and skips re-collection.
+- **`incident-postmortem`** (most common): produce the structured block in §Hand-off Protocol and pass it on with the request. Its first five fields answer that skill's Gate 1; the skill does not look for the block by itself, and the rest is evidence for its analysis.
 - **`monitoring-alerting`**: when a finding reveals a missing alert (e.g. "no SLO burn-rate alert on this endpoint"), tag the recommendation `→ monitoring-alerting` and copy the failing pattern into it.
 - **`systematic-debugging`**: when logs alone cannot reach the underlying cause (needs instrumentation, a profiler, or local repro), tag it `→ systematic-debugging` and supply the redacted reproduction signal.
 

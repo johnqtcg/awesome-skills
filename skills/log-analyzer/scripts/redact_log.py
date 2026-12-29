@@ -36,38 +36,48 @@ import re
 import sys
 from typing import Callable, Iterable
 
-# Keys whose *value* is sensitive regardless of what the value looks like. Exact
-# names only; the family of derived names (db_password, accessToken, X-Auth-Token)
-# is recognised by _SECRET_KEY_NAME below.
-SENSITIVE_KEYS = frozenset({
-    "access_token", "api_key", "apikey", "auth", "authorization", "client_secret",
-    "cookie", "credit_card", "id_token", "passwd", "password", "private_key",
-    "pwd", "refresh_token", "secret", "session", "session_id", "sessionid",
-    "set-cookie", "ssn", "token",
-})
-
 # A key name is secret when its LAST segment names a secret. Segments split on `_`,
 # `-`, `.` and camelCase humps, so DB_PASSWORD, dbPassword, X-Auth-Token and
 # aws_secret_access_key all qualify, while mypassword, max_tokens and token_type do
-# not. Matching the exact name only (the earlier JSON walker) let all of the former
-# through `scan --json` with "none detected"; `\b` before the term (the earlier text
-# rule) missed every `_`-prefixed name, because `_` is a word character.
+# not. `\b` before the term would miss every `_`-prefixed name, because `_` is a word
+# character.
 #
-# ONE definition, used by the text rule and by the JSON walker alike: a key the text
-# rule redacts must not survive when the same line is parsed as JSON.
+# Two names are too short for that rule. `auth` counts only as the whole name
+# (basic_auth is a setting), and `sid` not after `_` or a hump (connect.sid is a
+# session, ORACLE_SID and MessageSid are not).
+#
+# ONE definition for the text rules, the JSON walker and `verify`. A list per mode
+# drifts, and then `verify` calls a file clean that the other mode would not.
 _SECRET_TERM = (
     r"(?:password|passwd|passphrase|pwd|pass|secret|token|signature|credentials?"
-    r"|authorization|cookie|session|session[_-]?id|sessionid|apikey"
-    r"|(?:api|private|secret|access|signing|client)[_-]?key)"
+    r"|authorization|cookie|session|session[_-]?id|jsessionid|phpsessid"
+    r"|(?:api|private|secret|access|signing|client)[_-]?key|credit[_-]?card|ssn)"
 )
-_CAMEL = r"(?-i:(?<=[a-z0-9])(?=[A-Z]))"
-_KEY_NAME = r"(?:[A-Za-z0-9]+?(?:[_.-]|" + _CAMEL + r"))*?" + _SECRET_TERM
-_SECRET_KEY_NAME = re.compile(_KEY_NAME, re.IGNORECASE)
+_NEW_SEGMENT = r"(?:(?<![A-Za-z0-9])|(?-i:(?<=[a-z0-9])(?=[A-Z])))"
+_SECRET_NAME = (r"(?:" + _NEW_SEGMENT + _SECRET_TERM
+                + r"|(?<![A-Za-z0-9_])sid|(?<![A-Za-z0-9_.-])auth)")
+_SECRET_KEY = re.compile(_SECRET_NAME + r"\Z", re.IGNORECASE)
+
+# What a secret-named key may show, in either mode: the state of the secret
+# (`auth=ok`, `"token": null`), or a mask that is already there.
+_HARMLESS = (
+    r"(?:true|false|null|none|nil|undefined|unknown|yes|no|on|off|enabled|disabled"
+    r"|ok|success|succeeded|valid|granted|failed|failure|error|denied|rejected"
+    r"|invalid|expired|revoked|missing|required"
+    r"|\*+|\*\*\*REDACTED[A-Z-]*\*\*\*)"
+)
+_HARMLESS_VALUE = re.compile(_HARMLESS, re.IGNORECASE)
 
 
 def is_secret_key(name: str) -> bool:
     """True when a field called NAME carries a secret, whatever its value looks like."""
-    return name.lower() in SENSITIVE_KEYS or _SECRET_KEY_NAME.fullmatch(name) is not None
+    return _SECRET_KEY.search(name) is not None
+
+
+def is_harmless(value: object) -> bool:
+    """True when VALUE gives nothing away even under a secret-named key."""
+    return not isinstance(value, (dict, list)) and _HARMLESS_VALUE.fullmatch(str(value)) is not None
+
 
 # Keys that must survive untouched: the analysis is built on them.
 PRESERVED_KEYS = frozenset({
@@ -82,6 +92,9 @@ EXTERNAL_ONLY_KEYS = frozenset({
     "account_id", "customer_id", "email", "org_id", "organization_id",
     "tenant", "tenant_id", "user", "user_email", "user_id", "username",
 })
+_EXTERNAL_NAME = (r"(?<![A-Za-z0-9_])(?:"
+                  + "|".join(sorted(EXTERNAL_ONLY_KEYS, key=len, reverse=True)) + r")")
+_EXTERNAL_KEY = re.compile(_EXTERNAL_NAME + r"\Z", re.IGNORECASE)
 
 # Keys whose values are numeric and must never be mistaken for a card number.
 # Epoch-millisecond timestamps are 13 digits and ~10% of them pass Luhn by
@@ -91,25 +104,80 @@ _NUMERIC_KEY = re.compile(
     r"count|len|length|duration|port|pid|code|status|_at|_ms|_us|_ns|_id|id)$"
 )
 
+# A bare JSON number is a size or a duration more often than a phone or card number
+# (16 GiB in bytes has the shape of a mobile number), so the walker reads its digits
+# only under a name that says what they are.
+_PHONE_OR_CARD_KEY = re.compile(
+    r"(?:phone|mobile|msisdn|card|" + _NEW_SEGMENT + r"(?:tel|cell|pan))"
+    r"(?:[_-]?(?:no|num|number))?\Z", re.IGNORECASE)
+
 # Optional `key=` / `"key":` prefix captured so _pan_sub can inspect the field
 # name. Python's re has no variable-width lookbehind, hence the capture group.
 _KEY_PREFIX = r"""(["']?[A-Za-z_][A-Za-z0-9_.-]*["']?\s*[:=]\s*)?"""
 
 REDACTED = "***REDACTED***"
 
-# A key=value value, in every form real logs use. An unquoted run stops at the
-# first delimiter; a quoted run may contain spaces and delimiters.
-#
-# The earlier `[^\s,;&"'}\]]+` EXCLUDED the quote characters, so it stopped dead at
-# the opening `"`. Every quoted secret therefore survived: `password="hunter 2"`,
-# `user_id="u-17"`, `tenant_id="acme corp"` all passed `verify` as clean. Quoting a
-# value is the normal way to write one that contains a space.
-_VALUE = r"""(?!["']?\*\*\*)(?:"[^"\n]*"|'[^'\n]*'|[^\s,;&"'}\]]+)"""
+# Stands for a JSON object while the text around it is redacted. A noncharacter, so no
+# log contains it.
+_OBJECT = "\uffff"
 
-# `key=`, `key:`, `"key":` -- the optional quotes around the key name are what make
-# the rules fire on a JSON line that fell back to text handling.
-_KEY_SEP = r"""["']?\s*[:=]\s*"""
-_KEY_OPEN = r"""["']?"""
+# --- `key=value` in text ---------------------------------------------------------
+#
+# Only the value is replaced, so whatever surrounds it stays as the log had it.
+
+# Where an unquoted value ends although no delimiter says so: at `trace_id=` in any
+# spelling (traceId, X-Request-ID, trace.id), whatever stands before it, because no rule
+# may take a correlation ID along; and at the next pair of a pipe-delimited line.
+_STOP = (r"(?!\W?(?:" + "|".join(k.replace("_", "[_.-]?") for k in sorted(PRESERVED_KEYS))
+         + r""")(?:\\?["'])?\s*[:=]|\|[\w.-]+\s*[:=])""")
+
+# `key=`, `key: `, `"key":`, `"key"=>`, then the quote that opens the value: a plain
+# one, or \" inside another string. `key= next=1` is an empty value (logrus writes it
+# that way), so the separator does not reach over to the next pair.
+_SEP = (r"""(?:\\?["'])?(?:\s*(?:=>|:=|:(?!=))|\s+=+(?![=>])|=+(?![=>]|\s+[\w.-]+\s*=))"""
+        r"""\s*(?P<q>\\?["'])?""")
+
+# Nothing to mask: the value is masked already, or harmless up to its end. Without the
+# first half a rule would fire on its own output, and `verify`, which defines residue as
+# "the redactor would still act here", would never come clean.
+_GUARD = (r"(?!\*\*\*REDACTED|" + _HARMLESS
+          + r"""(?(q)(?:(?P=q)|$)|(?=[\s,;&"'}\])]|\|[\w.-]+\s*[:=]|$)))""")
+
+# A value in quotes or brackets runs to the closing one; \" does not close ", nor does
+# \\\" close \". Where the closing one is missing, because the line was cut or the
+# brackets are nested, the value is the rest of the line.
+_REST = r"(?:" + _STOP + r"[^\n])+"
+_ESCAPE = r"""(?:\\\\\\["']|\\(?!\\\\["']).)"""
+_QUOTED = r"(?:(?:(?!(?P=q))(?:" + _ESCAPE + r"|[^\\\n]))*(?=(?P=q))|" + _REST + r")"
+_BRACKETED = r"""(?:\{[^{}\n]*\}|\[[^\[\]\n]*\]|(?=[\[{]\s*["'\[{])""" + _REST + r")"
+# Any other value is one word, or two after an authentication scheme (`Basic dXNl…`).
+_WORD = r"(?:" + _STOP + r"""[^\s,;&"'}\]])+"""
+_NEXT_WORD = r"\s+(?![\w.-]+(?:=[^=\s]|\s+=|:(?:\s|$)))" + _WORD
+_SCHEME = r"(?:basic|bearer|digest|negotiate|ntlm)"
+# An empty value may have the next secret right behind it (`password: token: abc`). In a
+# cookie only the colon says so: `Cookie: session=abc` starts with a secret name, too.
+_NEXT_SECRET = r"(?<=\s)[\w.-]*?" + _SECRET_NAME
+_NOT_EMPTY = r"(?!" + _NEXT_SECRET + r"""(?:\s*=|:[\s"']))"""
+_NOT_EMPTY_COOKIE = r"(?!" + _NEXT_SECRET + r""":[\s"'])"""
+_COOKIE_PART = r"(?:" + _STOP + r"""(?!"\s*[,}\]])[^;\s])+"""
+# In text a bare `auth:` is mostly the component that wrote the line (`auth: token
+# expired`, `auth: user=bob`). What follows it is a credential only when it is quoted,
+# contains a digit, or is an encoded word after a scheme.
+_NOT_A_COMPONENT = (r"""(?!auth\s*:\s*(?!\s)(?:[\w.-]+=[^=\s]|(?!["']|\S*\d|""" + _SCHEME
+                    + r"""\s+(?-i:\S*(?:[a-z][A-Z]|=)))))""")
+
+
+def _pairs(name: str, words: str) -> re.Pattern[str]:
+    """Every NAME=value in a line. Group 1 is everything up to the value; WORDS matches
+    a value that is neither quoted nor bracketed."""
+    return re.compile(r"(?i)(" + name + _SEP + r")" + _GUARD
+                      + r"(?(q)" + _QUOTED + r"""|(?!\\?["'])(?:""" + _BRACKETED + "|" + words + r"))")
+
+
+def _pair_sub(m: re.Match[str]) -> str:
+    # A function, not r"\1…": for a template `re` hashes the whole pattern on every call,
+    # which doubled the time per line.
+    return m.group(1) + REDACTED
 
 
 def _luhn_ok(digits: str) -> bool:
@@ -147,9 +215,28 @@ def _iban_ok(s: str) -> bool:
     return rem == 1
 
 
+# IBAN: shape first, MOD-97 checksum decides.
+#
+# IGNORECASE because _iban_ok() upcases before checking: without it the helper
+# accepted `gb82west…` while the pattern never offered it, so a log normalised
+# to lower case leaked. The checksum still does the real filtering, so widening
+# the shape costs nothing.
+#
+# A trace ID (32 hex digits) or span ID (16) passes the checksum one time in 97. No
+# country issues an IBAN of that length and alphabet, except Belgium: BE + 14 digits.
+_IBAN = re.compile(r"(?i)(?<![\w-])(?!(?:[0-9a-f]{32}|(?!be\d{14})[0-9a-f]{16})(?![\w-]))"
+                   r"[A-Z]{2}\d{2}(?:[ ]?[A-Z0-9]{4}){2,7}[ ]?[A-Z0-9]{1,4}(?![\w-])")
+
+
 def _iban_sub(m: re.Match[str]) -> str:
-    raw = m.group(0)
-    return "***REDACTED-IBAN***" if _iban_ok(raw) else raw
+    """The pattern allows spaces between the groups, so it also takes the words behind
+    a compact IBAN (`BE68539007547034 failed`). The longest valid prefix is the IBAN."""
+    words = m.group(0).split(" ")
+    for n in range(len(words), 0, -1):
+        iban = " ".join(words[:n])
+        if _iban_ok(iban):
+            return "***REDACTED-IBAN***" + _IBAN.sub(_iban_sub, m.group(0)[len(iban):])
+    return m.group(0)
 
 
 def _pan_sub(m: re.Match[str]) -> str:
@@ -221,26 +308,17 @@ _RULES: list[tuple[str, re.Pattern[str], Callable[[re.Match[str]], str] | str]] 
 
     # Any other Authorization scheme (Basic, Digest, AWS4-HMAC-SHA256, ...).
     ("authorization",
-     re.compile(r"(?i)\bauthorization\b" + _KEY_SEP +
-                r"""(?!["']?\*\*\*)(?:"[^"\n]*"|'[^'\n]*'"""
-                r"""|[^\s,;"'}\]]+(?:\s+[^\s,;"'}\]]+)?)"""),
-     "Authorization: " + REDACTED),
+     _pairs(_NEW_SEGMENT + r"authorization", _NOT_EMPTY + _WORD + r"(?:" + _NEXT_WORD + r")?"),
+     _pair_sub),
 
     # Scoped to the cookie pair list itself: `name=v; name2=v2`. Consuming to
-    # end-of-line would also swallow the trace_id/request_id that usually follow
-    # in a log line, contradicting the promise to preserve correlation IDs.
-    # The `(?!\*\*\*)` guards are not cosmetic: --verify defines residue as "the
-    # redactor would still act here", so a rule that re-fires on its own output
-    # reports a permanent false leak.
+    # end-of-line would also swallow the fields that usually follow in a log line. The
+    # list ends at the quote that closes a JSON string, too: in a cut-off line it ran on
+    # into `"password":"my`, and the rest of that password stayed in the output.
     ("cookie",
-     re.compile(r"(?i)\b(?:set-)?cookie\b\s*[:=]\s*(?!\*\*\*)[^;\s]+(?:\s*;\s*[^;\s]+)*"),
-     "Cookie: " + REDACTED),
-
-    # Session identifiers appearing as bare key=value outside a Cookie header.
-    ("session",
-     re.compile(r"(?i)" + _KEY_OPEN + r"\b(jsessionid|phpsessid|sessionid|session_id|sid)"
-                + _KEY_SEP + _VALUE),
-     r"\1=" + REDACTED),
+     _pairs(_NEW_SEGMENT + r"cookie",
+            _NOT_EMPTY_COOKIE + _COOKIE_PART + r"(?:\s*;\s*" + _COOKIE_PART + r")*"),
+     _pair_sub),
 
     # The user part may be empty: `redis://:pw@host` is the normal Redis/AMQP form.
     ("url_password",
@@ -269,14 +347,11 @@ _RULES: list[tuple[str, re.Pattern[str], Callable[[re.Match[str]], str] | str]] 
      re.compile(r"\beyJ[A-Za-z0-9_-]{5,}\.eyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]*"),
      "***REDACTED-JWT***"),
 
-    # Values of secret-named keys in text logs (password=hunter2, db_password: "a b",
-    # X-Auth-Token: abc). The key name is matched whole -- the lookbehind forbids
-    # starting inside a name -- and decided by the same _KEY_NAME as the JSON walker.
-    # The optional quotes are consumed with the key so a JSON line that fell back to
-    # text handling does not keep a dangling `"`.
+    # Values of secret-named keys (password=hunter2, db_password: "a b", sid=9f8e).
     ("secret_kv",
-     re.compile(r"(?i)(?<![A-Za-z0-9_.-])[\"']?(" + _KEY_NAME + r")" + _KEY_SEP + _VALUE),
-     r"\1=" + REDACTED),
+     _pairs(_NOT_A_COMPONENT + _SECRET_NAME,
+            _NOT_EMPTY + r"(?:" + _SCHEME + _NEXT_WORD + r"|" + _WORD + r")"),
+     _pair_sub),
 
     ("govt_id",
      re.compile(r"\b\d{3}-\d{2}-\d{4}\b"),
@@ -288,16 +363,9 @@ _RULES: list[tuple[str, re.Pattern[str], Callable[[re.Match[str]], str] | str]] 
      re.compile(r"(?<![\w.-])\d{17}[\dXx](?![\w.-])"),
      _cn_id_sub),
 
-    # IBAN: shape first, MOD-97 checksum decides. Runs before the PAN rules so a
-    # numeric IBAN body is not partially eaten as a card number.
-    #
-    # IGNORECASE because _iban_ok() upcases before checking: without it the helper
-    # accepted `gb82west…` while the pattern never offered it, so a log normalised
-    # to lower case leaked. The checksum still does the real filtering, so widening
-    # the shape costs nothing.
-    ("iban",
-     re.compile(r"(?i)(?<![\w-])[A-Z]{2}\d{2}(?:[ ]?[A-Z0-9]{4}){2,7}[ ]?[A-Z0-9]{1,4}(?![\w-])"),
-     _iban_sub),
+    # Runs before the PAN rules so a numeric IBAN body is not partially eaten as a card
+    # number.
+    ("iban", _IBAN, _iban_sub),
 
     # Card numbers: grouped or contiguous, Luhn-checked, and skipped when the
     # preceding field name says the value is numeric (epoch millis are 13 digits).
@@ -335,19 +403,14 @@ _IP_RULE = ("ip", re.compile(r"(?<![\w.])(?:\d{1,3}\.){3}\d{1,3}(?![\w.])"), "<m
 # field name, but plain-text lines (and the non-JSON continuation lines inside a
 # JSON stream, e.g. a stack trace) never reach it. Without this rule an external
 # report leaked `user_id=u-17 tenant_id=acme` verbatim while verify said clean.
-_EXTERNAL_KV_RULE = (
-    "external_kv",
-    re.compile(r"(?i)" + _KEY_OPEN + r"\b(" + "|".join(sorted(EXTERNAL_ONLY_KEYS, key=len, reverse=True))
-               + r")" + _KEY_SEP + _VALUE),
-    r"\1=" + REDACTED,
-)
+_EXTERNAL_KV_RULE = ("external_kv", _pairs(_EXTERNAL_NAME, _WORD), _pair_sub)
 
 # Rules that indicate a genuine secret whatever the surrounding field is called.
 # Applied even to PRESERVED_KEYS, because "the key is named trace_id" is not
 # evidence that its value is safe -- an email or token parked in a correlation
 # field is still a leak.
 _SECRET_RULE_NAMES = frozenset({
-    "private_key", "bearer", "authorization", "cookie", "session",
+    "private_key", "bearer", "authorization", "cookie",
     "url_password", "api_key", "jwt", "secret_kv", "email", "govt_id",
     # IBAN belongs here even though it is value-shaped: MOD-97 makes a false
     # positive very unlikely, so it is safe to run over preserved correlation
@@ -367,7 +430,7 @@ _NUMERIC_SHAPE_RULES = frozenset({"pan", "phone"})
 _KEY_BEGIN = re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----")
 _KEY_END = re.compile(r"-----END [A-Z ]*PRIVATE KEY-----")
 
-# --verify deliberately has NO pattern list of its own. An earlier version kept a
+# `verify` deliberately has NO pattern list of its own. An earlier version kept a
 # separate six-entry table, which silently omitted `secret_kv`, `cookie`,
 # `session`, `pan` and `phone` -- so `password=hunter2` and `Cookie: session=abc`
 # were reported as "verify: clean". A verifier that misses a category the
@@ -449,57 +512,87 @@ class Redactor:
             return _KEY_BEGIN.sub("***REDACTED-PRIVATE-KEY***", raw)
         return None
 
-    def _walk(self, node: object, key: str | None = None) -> object:
+    def _walk(self, node: object, key: str = "") -> object:
         if isinstance(node, dict):
             out = {}
             for k, v in node.items():
-                lk = k.lower()
-                if lk in PRESERVED_KEYS:
+                if k.lower() in PRESERVED_KEYS and isinstance(v, str):
                     # Preserve the field, but still scan its value: a correlation
                     # key is not a licence to emit whatever it happens to hold.
                     # Numeric-shape rules stay off so a decimal trace_id is not
                     # eaten as a card number.
-                    out[k] = self.text(v, secrets_only=True) if isinstance(v, str) else v
-                elif is_secret_key(k) or (self.redact_user_id and lk in EXTERNAL_ONLY_KEYS):
-                    # Skip when already redacted: verify() defines residue as
-                    # "the redactor would still act here", so re-firing on the
-                    # sentinel reports a permanent false leak.
-                    # A bool or null cannot carry a secret; erasing it only hides
-                    # state (`"has_secret": true`).
-                    if v == REDACTED or isinstance(v, bool) or v is None:
-                        out[k] = v
-                    else:
-                        out[k] = REDACTED
-                        self._bump("json_key:" + lk, 1)
+                    v = self.text(v, secrets_only=True)
+                elif is_secret_key(k) or (self.redact_user_id and _EXTERNAL_KEY.search(k)):
+                    # A state (`true`, null, "expired") carries no secret; erasing it
+                    # only hides what happened. Nor may the rule fire on its own mask:
+                    # verify() would report a permanent false leak.
+                    if not is_harmless(v):
+                        v = REDACTED
+                        self._bump("json_key:" + k.lower(), 1)
                 else:
-                    out[k] = self._walk(v, lk)
+                    v = self._walk(v, k)
+                # A key can be data itself: {"alice@example.com": 3}. One made of digits
+                # is judged like a bare number, by the name above it. Ordinary names are
+                # skipped: the shortest value a rule knows by its shape has 15 characters.
+                if len(k) > 14 or not k.isidentifier():
+                    k = self.text(k, numeric_field=k.isdigit() and not _PHONE_OR_CARD_KEY.search(key))
+                    if k in out:  # two addresses can share one mask
+                        k = f"{k}#{len(out)}"
+                out[k] = v
             return out
         if isinstance(node, list):
             return [self._walk(v, key) for v in node]
-        if isinstance(node, str):
+        if isinstance(node, str) or (type(node) is int and _PHONE_OR_CARD_KEY.search(key)):
             # The text rules see only the value, so the key guard that keeps
             # `order_id=4111…` out of the card rule in text mode is applied here.
-            return self.text(node, numeric_field=bool(key and _NUMERIC_KEY.search(key)))
+            value = self.text(str(node), numeric_field=bool(_NUMERIC_KEY.search(key)))
+            return node if value == str(node) else value
         return node
+
+    def _find_json(self, raw: str, json_mode: bool) -> tuple[int, object, int]:
+        """Start, value and end of the JSON in RAW; ValueError when there is none.
+
+        --json says that the whole line is JSON. Without it, and behind the prefix that
+        `kubectl logs --timestamps` adds, it is the first object on the line.
+        """
+        if json_mode:
+            try:
+                obj = json.loads(raw)
+                self.json_parsed += 1
+                return 0, obj, len(raw)
+            except (ValueError, RecursionError):
+                self.json_failed += 1
+        start = raw.index("{")
+        obj, end = json.JSONDecoder().raw_decode(raw, start)
+        return start, obj, end
 
     def line(self, raw: str, json_mode: bool) -> str:
         self.lines += 1
         block = self._private_key_block(raw)
         if block is not None:
             return block
-        if not json_mode:
-            return self.text(raw)
-        stripped = raw.strip()
-        if not stripped:
+        if not raw.strip():
             return raw
+        # An object is walked as JSON even when --json was forgotten. The text rules know
+        # neither nesting nor escapes: they would leave a line that no longer parses, and
+        # `verify` would judge it differently from `verify --json`.
         try:
-            obj = json.loads(stripped)
+            start, obj, end = self._find_json(raw, json_mode)
+            # The object stands in for a value, so `credentials={…}` is masked whole, as
+            # it is under a JSON key.
+            around = self.text(raw[:start] + _OBJECT + raw[end:])
+            if _OBJECT not in around:
+                return around
+            walked, source = self._walk(obj), raw[start:end]
+            if json_mode or walked != obj:
+                spaced = not json_mode and '": ' in source  # keep `grep '"level": "ERROR"'` working
+                source = json.dumps(walked, ensure_ascii=False,
+                                    separators=(", ", ": ") if spaced else (",", ":"))
+                source.encode("utf-8")  # half an emoji cannot be written: a ValueError
+            return around.replace(_OBJECT, source, 1)
         except (ValueError, RecursionError):
             # Stack-trace continuation lines and mixed formats land here.
-            self.json_failed += 1
             return self.text(raw)
-        self.json_parsed += 1
-        return json.dumps(self._walk(obj), ensure_ascii=False, separators=(",", ":"))
 
     def summary(self) -> dict[str, object]:
         return {
@@ -545,7 +638,8 @@ def _open_exclusive(path: str):
 def _add_common(p: argparse.ArgumentParser) -> None:
     p.add_argument("path", nargs="?", default="-", help="log file, or - for stdin")
     p.add_argument("--json", action="store_true",
-                   help="treat each line as JSON; redact by field name as well as by value")
+                   help="every line is JSON: print it compact and count the lines that "
+                        "do not parse. What is redacted is the same without this flag")
     p.add_argument("--mask-ip", action="store_true",
                    help="also mask IPv4 addresses (do this for reports leaving the company)")
     p.add_argument("--redact-user-id", action="store_true",

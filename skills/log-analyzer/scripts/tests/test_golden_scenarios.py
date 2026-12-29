@@ -15,10 +15,12 @@ instruments:
                                                reference recipes on real output)
   - is the granted tool surface safe?       -> test_allowed_tools.py (attack corpus)
   - is the worked example self-consistent?  -> test_example_output.py (parses it)
-  - does a model behave better with it?     -> NOT MEASURED. There is no forward
-    behavioural eval for this skill. Earlier revisions of this docstring pointed
-    at evaluate/log-analyzer-skill-eval-report.md, which has never existed; do
-    not cite it as evidence.
+  - does a model behave better with it?     -> NOT MEASURED. The forward eval in
+    scripts/eval/ is built and calibrated (test_eval_harness.py), but it has not
+    been run against a live model; its README records the status. Earlier
+    revisions of this docstring pointed at
+    evaluate/log-analyzer-skill-eval-report.md, which has never existed; do not
+    cite it as evidence.
 
 Treat a green run here as "the knowledge surface mentions the right things",
 which is necessary and nowhere near sufficient.

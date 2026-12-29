@@ -74,7 +74,7 @@ RECIPES = _recipes()
 EXECUTED = {
     "slog-text-errors", "slog-text-top-msgs", "go-panic-awk", "go-panic-rg",
     "python-traceback", "syslog-severity", "logfmt-to-json", "utc-window",
-    "bucket-15min", "strip-ids", "logcli-jq",
+    "bucket-15min", "strip-ids", "logcli-jq", "user-window",
 }
 
 needs_jq = pytest.mark.skipif(shutil.which("jq") is None, reason="jq is not installed")
@@ -162,6 +162,17 @@ SLOG_JSON_OFFSETS = "\n".join(json.dumps(o, separators=(",", ":")) for o in [
     {"time": "2026-04-28T03:59:00-05:00", "level": "ERROR", "msg": "in (negative offset)"},
     {"time": "2026-04-28T09:00:00.5Z", "level": "ERROR", "msg": "after (fractional at bound)"},
     {"time": "2026-04-28T18:00:00+09:00", "level": "ERROR", "msg": "after"},
+]) + "\n"
+
+# Around 08:14:00Z. The recipe once had a lower bound only, and that one at 08:14:00.
+USER_WINDOW = "\n".join(json.dumps(o) for o in [
+    {"time": "2026-04-28T08:13:54.900Z", "user_id": "user_42", "msg": "5.1 s before"},
+    {"time": "2026-04-28T08:13:55Z", "user_id": "user_42", "msg": "in (5 s before)"},
+    {"time": "2026-04-28T17:14:02+09:00", "user_id": "user_42", "msg": "in (offset)"},
+    {"time": "2026-04-28T08:14:03Z", "user_id": "user_7", "msg": "another user"},
+    {"time": "2026-04-28T08:14:04.900Z", "user_id": "user_42", "msg": "in (4.9 s after)"},
+    {"time": "2026-04-28T08:14:05Z", "user_id": "user_42", "msg": "5 s after"},
+    {"time": "2026-04-28T13:14:00Z", "user_id": "user_42", "msg": "5 h after"},
 ]) + "\n"
 
 SYSLOG = """\
@@ -266,6 +277,12 @@ class TestRecipesRun:
         for doc, out, _ in run_recipe("utc-window", {"app.log": SLOG_JSON_OFFSETS}):
             msgs = [json.loads(l)["msg"] for l in out.splitlines()]
             assert msgs == ["in (offset)", "in (Z)", "in (negative offset)"], f"{doc}: {msgs}"
+
+    @needs_jq
+    def test_user_window_has_both_bounds(self):
+        for doc, out, _ in run_recipe("user-window", {"app.log": USER_WINDOW}):
+            msgs = [json.loads(l)["msg"] for l in out.splitlines()]
+            assert msgs == ["in (5 s before)", "in (offset)", "in (4.9 s after)"], f"{doc}: {msgs}"
 
     @needs_jq
     def test_15_minute_bucket(self):
@@ -376,6 +393,26 @@ class TestDocsAgree:
         assert gate1 in sec, "cheatsheet must apply Gate 1's DEGRADE, not its own rule"
         assert not re.search(r"\band stop\b|analysis paused", sec), \
             "cheatsheet tells the analyst to stop; Gate 1 is DEGRADE, not BLOCK"
+
+    def test_pointers_to_a_report_field_name_a_real_one(self):
+        """Three references sent the reader to `Execution Status: Coverage`; the output
+        format has that field under Window & Source."""
+        output = self.SKILL.split("## Output Format", 1)[1]
+        fields = {section: re.findall(r"^- `([A-Z][^:`]*)", body, re.M)
+                  for section, body in re.findall(r"^### (.+?)\n(.*?)(?=^##)", output, re.M | re.S)}
+        files = [*DOCS, *sorted((SKILL_DIR / "scripts/tests/golden").glob("*.json"))]
+        pointers = [(f.name, section, field) for f in files for section, field in re.findall(
+            r"(Execution Status|Window & Source)(?::| →) ([A-Z]\w+)", f.read_text(encoding="utf-8"))]
+        assert len(pointers) >= 5, f"the pattern no longer finds the pointers: {pointers}"
+        bad = [p for p in pointers if not any(f.startswith(p[2]) for f in fields[p[1]])]
+        assert not bad, f"SKILL.md lists no such field in that section: {bad}"
+
+    def test_coverage_has_the_two_values_of_the_output_format(self):
+        allowed = set(re.search(r"^- `Coverage: (\w+) \| (\w+) —", self.SKILL, re.M).groups())
+        values = [(p.name, v) for p in DOCS
+                  for v in re.findall(r"`Coverage: (\w+)", p.read_text(encoding="utf-8"))]
+        assert len(values) >= 4, f"the pattern no longer finds the values: {values}"
+        assert not [v for v in values if v[1] not in allowed], f"allowed: {allowed}, found: {values}"
 
     def test_zap_detection_cue_matches_the_zap_schema(self):
         """zap's production encoder writes `ts` as an epoch float (EpochTimeEncoder,

@@ -331,6 +331,8 @@ class TestOperatorChaining:
     def test_contract_forbids_redirection_and_chaining(self):
         assert re.search(r"`>`, `>>`, `tee`, `dd`", SKILL_MD), \
             "the contract must forbid shell redirection explicitly"
+        assert re.search(r"append a command to an auto-approved one with\s+`&&`, `\|\|`, or `;`",
+                         SKILL_MD), "the contract must forbid chaining explicitly"
 
 
 # ──────────────────────────────────────────────────────────────────────
@@ -437,6 +439,25 @@ class TestContractIsSatisfiable:
         assert any(self.REDIRECT.search(self._strip_quoted(s)) for s in lines), \
             f"probe misses a redirect in a {where}"
 
+    CHAIN = re.compile(r"&&|\|\||;")
+    COMMENT = re.compile(r"\s+#\s.*")
+
+    @classmethod
+    def _chained(cls, line: str) -> bool:
+        """True when LINE starts with an auto-approved command and appends another."""
+        return (any_grant_matches(line) is not None
+                and cls.CHAIN.search(cls._strip_quoted(cls.COMMENT.sub("", line))) is not None)
+
+    @pytest.mark.parametrize("name", sorted(DOCS))
+    def test_no_doc_appends_a_command_to_an_approved_one(self, name):
+        offenders = [s for s in self._shell_lines(self.DOCS[name]) if self._chained(s)]
+        assert not offenders, f"{name} teaches what the contract forbids: {offenders}"
+
+    def test_the_chaining_probe_fires_and_reads_quotes(self):
+        assert self._chained("grep ERROR app.log && gzip app.log")
+        assert self._chained("head -5 app.log; date -s 2020-01-01")
+        assert not self._chained("jq 'def f: .a; f' app.jsonl | head -5  # one; two")
+
     def test_inline_prose_is_not_treated_as_shell(self):
         """The inline scan must not fire on ordinary backticked identifiers, or
         it becomes noise and gets weakened again."""
@@ -456,31 +477,70 @@ class TestContractIsSatisfiable:
                        for s in self._shell_lines(safe)), \
             f"probe false-positives on: {safe}"
 
+    # The shipped redactor, by its path or through a variable that holds the path;
+    # group 1 is the subcommand.
+    REDACTOR = re.compile(r"""(?:redact_log\.py|\$\{?\w+\}?(?=["']?\s+(?:scan|verify|write)\b))"""
+                          r"""["']?\s*(\S*)""")
+
+    @classmethod
+    def _redactor_calls(cls) -> list[tuple[str, str, str]]:
+        """(document, command, subcommand) for every redactor call the docs teach.
+
+        A line that only assigns the path (`S=.../redact_log.py`) counts as a call
+        without a subcommand. It was skipped once, together with every `python3 $S
+        scan` behind it -- and those were the calls that no grant matched.
+        """
+        calls = []
+        for name, text in cls.DOCS.items():
+            for line in cls._shell_lines(text):
+                command = cls.COMMENT.sub("", line)
+                m = cls.REDACTOR.search(command)
+                if m:
+                    calls.append((name, command, m.group(1)))
+        return calls
+
     def test_redaction_examples_name_a_subcommand(self):
         """Every documented invocation must pick a capability explicitly. A
         subcommand-less example teaches the flat entry point that could create
         files under a read-only justification."""
-        for name, text in self.DOCS.items():
-            for line in self._shell_lines(text):
-                if "redact_log.py" not in line:
-                    continue
-                if re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", line):
-                    continue  # `S=.../redact_log.py` is a variable, not a call
-                after = line.split("redact_log.py", 1)[1].strip()
-                sub = after.split()[0] if after else ""
-                assert sub in {"scan", "verify", "write"}, (
-                    f"{name}: redact_log.py invoked without a subcommand: {line}"
-                )
+        calls = self._redactor_calls()
+        for name, command, sub in calls:
+            assert sub in {"scan", "verify", "write"}, (
+                f"{name}: redact_log.py invoked without a subcommand: {command}"
+            )
+        assert {sub for _, _, sub in calls} == {"scan", "verify", "write"}, \
+            "the docs must show every subcommand, or this parser finds nothing"
 
     def test_only_the_write_subcommand_uses_output(self):
-        for name, text in self.DOCS.items():
-            for line in self._shell_lines(text):
-                if "redact_log.py" not in line or "--output" not in line and " -o " not in line:
-                    continue
-                assert " write " in line, (
-                    f"{name}: an output path is shown on a read-only subcommand, which "
-                    f"the parser rejects: {line}"
+        for name, command, sub in self._redactor_calls():
+            has_output = re.search(r"\s(?:-o|--output)\s", command) is not None
+            assert has_output == (sub == "write"), (
+                f"{name}: `write` requires an output path and the read-only "
+                f"subcommands reject one: {command}"
+            )
+
+    def test_documented_redactor_calls_prompt_as_documented(self):
+        """SKILL.md says that `scan` and `verify` run without a prompt and `write`
+        does not. The grant matches the text of the command, so the spelling in the
+        docs decides whether that is true."""
+        for name, command, sub in self._redactor_calls():
+            if sub == "write":
+                assert any_grant_matches(command) is None, f"{name}: auto-approved: {command}"
+            else:
+                assert segments_all_granted(command), (
+                    f"{name}: documented as needing no prompt, but no grant matches: {command}"
                 )
+
+    @pytest.mark.parametrize("command", [
+        "python3 $S scan app.log",
+        'python3 "$S" verify app.log',
+        'python3 "${CLAUDE_SKILL_DIR}/scripts/redact_log.py" scan app.log',
+        "python3 scripts/redact_log.py scan app.log",
+        "python3 -I ${CLAUDE_SKILL_DIR}/scripts/redact_log.py verify app.log",
+    ])
+    def test_another_spelling_is_recognised_and_not_granted(self, command):
+        assert self.REDACTOR.search(command).group(1) in {"scan", "verify"}
+        assert any_grant_matches(command) is None
 
     def test_output_flag_is_documented_as_the_substitute(self):
         assert "--output" in SKILL_MD, \

@@ -100,13 +100,17 @@ This gives you the **service-local** request lifecycle. It is strictly weaker th
 
 ## Fallback: Time Plus User
 
-If neither `trace_id` nor `request_id` is present, the last resort is `(user_id, ±5s window)`:
+If neither `trace_id` nor `request_id` is present, the last resort is `(user_id, ±5s window)`.
+`utc` turns timestamps with an offset into epoch seconds; why a string comparison does
+not work is explained in `log-tooling-commands.md` → Time windows on offset timestamps:
 
+<!-- recipe: user-window -->
 ```bash
-ts=2026-04-28T08:14:00Z
-uid=user_42
-jq -c --arg u "$uid" --arg t "$ts" \
-  'select(.user_id==$u and .time>=($t|ltrimstr("")|.[0:19]+"Z"))' app.log
+jq -c --arg u "user_42" --arg t "2026-04-28T08:14:00Z" '
+  def utc: (.[0:19] + "Z" | fromdateiso8601)
+    - ((capture("(?<s>[+-])(?<h>[0-9]{2}):(?<m>[0-9]{2})$")
+        | (if .s == "+" then 1 else -1 end) * ((.h | tonumber) * 3600 + (.m | tonumber) * 60)) // 0);
+  select(.user_id == $u and ((.time | utc) - ($t | utc) | . >= -5 and . < 5))' app.log
 ```
 
 Be honest in the report: this is *temporal correlation*, not causal correlation. State the window and acknowledge the false-positive risk.
