@@ -103,7 +103,7 @@ This is a core design choice because README structure is not a matter of style i
 
 Each type has its own list of required sections instead of one flat list, because a Configuration section in a library README, or a Deployment section in a CLI README, is only noise. The linter reports any required section that is missing.
 
-The classification rests on a few structural signals, which `SKILL.md` lists in one rule table. Two of the rules need a reason. Several programs under `cmd/` do not make a monorepo, because one Go module often holds more than one program. A `main` field does not make a Node package a library, because `npm init` writes that field into every `package.json` it creates. If the package declares no other entry field, a start script or a server framework among its dependencies makes it a service.
+The classification rests on a few structural signals, which `SKILL.md` lists in one rule table. Three of the rules need a reason. Several programs under `cmd/` do not make a monorepo, because one Go module often holds more than one program. Several `go.mod` files do, but only when the root has no manifest of its own and the modules are outside `tools/` and `examples/`; otherwise they are helpers of one project. A `main` field does not make a Node package a library, because `npm init` writes that field into every `package.json` it creates. If the package declares no other entry field, a start script or a server framework among its dependencies makes it a service.
 
 Some layouts still get the wrong type while the verdict says `READY`. A Go CLI with an `internal/` directory is reported as a service, and a Go library that ships `examples/*/main.go` as a CLI. A FastAPI service without `manage.py`, `wsgi.py`, or `asgi.py` is reported as a library, because packages that extend FastAPI depend on it too, so the dependency does not tell the two apart. The scorecard therefore leaves routing to a human (C4, see 4.17), and `--type=` tells the linter the right type.
 
@@ -125,9 +125,9 @@ This matters because the biggest README failure is rarely "too little was writte
 
 - `cmd/`, `pkg/`, `internal/`, `apps/`, `packages/`,
 - `go.mod`, `package.json`, `pyproject.toml`, `Cargo.toml`,
-- `Makefile`,
+- `Makefile`, `makefile` or `GNUmakefile`, and the files it includes,
 - `.github/workflows/*`,
-- `.env.example`,
+- `.env.example` and other env templates, but never a real `.env`,
 - governance files,
 - and the current `README.md`.
 
@@ -306,8 +306,8 @@ So this run shows that the skill triggers correctly and that it changes the proc
 
 A rule in `SKILL.md` shows only that the rule exists. It does not show that the README a model wrote is grounded in the repository. So before the README is returned, `scripts/lint_readme.py` reads the draft together with the repository and looks for:
 
-- `make` targets and npm scripts in shell code blocks that are not defined, including ones behind `sudo` or `VAR=x` and on either side of `&&`,
-- inline-code paths that do not exist, variables in the Configuration table that neither `.env.example` nor `.env.sample` defines, badges without evidence, and by-name installs of unpublishable packages,
+- `make` targets and npm scripts in shell code blocks that are not defined, including ones behind `sudo`, `VAR=x` or options and on either side of `&&`. `make -C web`, `make -f ci.mk` and `npm --prefix web` are looked up in the place they name. After `cd web`, a definition in `web/` or in the root is accepted, because a README rarely shows every change of directory, and `-w`, `--filter` and `-r` accept any package of the repository,
+- inline-code paths that do not exist, variables in the Configuration table that no env template defines (a commented-out line in the template counts as a definition), badges without evidence, and by-name installs of unpublishable packages,
 - unsupported metrics: a coverage target has to match a committed config, and a benchmark number needs committed benchmark output, while throughput, p95/p99 latency, exact test counts, and measured coverage are always rejected, even when the repository commits a report,
 - missing required sections, ToC entries that do not match a heading, leftover placeholders, and process labels.
 
@@ -315,7 +315,11 @@ An undefined command, a missing path or variable, an unsupported metric or badge
 
 The linter does not decide the project type itself. Unless the caller passes `--type` (see 4.12), it runs the discovery script and uses its output, so the two agree about what kind of project this is. If discovery cannot determine the type, the section checks cannot run, and the result is `INCOMPLETE` rather than a pass.
 
-It is a floor, not a full review. It does not read commands in tables or inline code, it looks only at the first target after `make`, and the only badges it recognizes are GitHub Actions, Codecov, Coveralls, license, npm, and GitHub release badges, so a fake Travis CI badge passes. A command can exist and still do the wrong thing, and a description can be out of date without being invented; the linter finds neither. A clean result means only that no detectable fabrication was found. The section checks also match heading names, not content: in the December 2026 run, 11 of the 18 baseline READMEs were reported as missing their entry section although they showed a working way to get started under another heading.
+A Critical finding blocks delivery, so a false one sends correct work back. Until 2026-12-29 it took the first word after `make` or `npm` as the name and looked only into the root `Makefile` and `package.json`, so correct commands such as `make -j4 test` and `npm --prefix web run build` were Critical findings, and the only way to satisfy it was to remove them. Now a command is reported when nothing in the repository backs it, and left open when there is a concrete reason why it may still be right: the makefile includes a file that is not in the repository, the directory is a placeholder, `yarn tsc` may be the program of an installed dependency, or the README itself names the directory whose `package.json` defines the script. The linter does not report such a command, but it does not pass over it either. It prints the command as `# not checked` with the reason, lists it in the JSON, and leaves C2 and S1 unchecked (see 4.17), so the model has to look it up. A finding can still be wrong: `make install` is reported when `configure` writes the makefile and the repository does not contain it.
+
+Discovery and the linter share one makefile reader, which is in the linter. It also has to read the makefile behind `make -C web`, and with two readers a target could be listed by one and called undefined by the other.
+
+It is a floor, not a full review. It does not read commands in tables or inline code, in a code block without a language label it checks only the first target after `make`, and the only badges it recognizes are GitHub Actions, Codecov, Coveralls, license, npm, and GitHub release badges, so a fake Travis CI badge passes. A command can exist and still do the wrong thing, and a description can be out of date without being invented; the linter finds neither. A clean result means only that no detectable fabrication was found. The section checks also match heading names, not content: in the December 2026 run, 11 of the 18 baseline READMEs were reported as missing their entry section although they showed a working way to get started under another heading.
 
 The skill's own examples have to pass the same check. For every golden README, the tests write a small repository from a hand-written fixture, then run the linter and the scorecard on it. Another test checks that the fixture holds exactly the files, `make` targets, and variables that the example declares as its repo signals. Without it, an example could show a command that its own signals never mention, and the linter would not notice. If the linter rejected one of these examples, the skill would be teaching a pattern that it then penalizes.
 
@@ -324,7 +328,7 @@ The skill's own examples have to pass the same check. For every golden README, t
 The scorecard has three tiers: Critical, Standard, and Hygiene. One Critical failure fails the whole README. The other two tiers pass when at least two thirds of their applicable items pass, rounded up. The linter computes the card, and two rules keep the result honest:
 
 - **Items that do not apply leave the denominator.** A library has no structure section, must not invent a configuration section, and cannot show a lint command when the repository has no linter. The earlier flat list counted all three as failures, so a correct library README written from the skill's own template scored 3/6 and missed the bar of 4/6.
-- **Items that a script cannot judge are listed, not counted as passed.** These are project-type routing (C4), audience and language (S6), and whether the optional sections are justified (H4). They need a human. A clean run therefore reports `machine_result: PASS` together with `final_result: PENDING_HUMAN_REVIEW`, and a machine failure stays a failure.
+- **Items that a script cannot judge are listed, not counted as passed.** These are project-type routing (C4), audience and language (S6), and whether the optional sections are justified (H4). They need a human. The two items about commands (C2 and S1) join them when the linter could not settle a command (see 4.16). A clean run therefore reports `machine_result: PASS` together with `final_result: PENDING_HUMAN_REVIEW`, and a machine failure stays a failure.
 
 ## 5. Problems This Design Solves
 

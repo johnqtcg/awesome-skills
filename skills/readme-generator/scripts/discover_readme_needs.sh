@@ -28,11 +28,12 @@ count_subdirs() {
   echo "${n:-0}"
 }
 
-# pkg_json <key> — read one fact out of package.json via a real JSON parse.
+# pkg_json <key> — read one fact out of package.json via a real JSON parse. `-I` in every
+# python3 call: without it a json.py in the target repo would run instead of the real module.
 # grep on raw text was the old approach and matched `"bin"` inside unrelated
 # blocks (e.g. `"directories": {"bin": …}`) or inside a dependency name.
 pkg_json() {
-  python3 - "$1" <<'PY' 2>/dev/null || echo ""
+  python3 -I - "$1" <<'PY' 2>/dev/null || echo ""
 import json, sys
 key = sys.argv[1]
 try:
@@ -74,26 +75,13 @@ elif key == "engines_node":
 PY
 }
 
-# make_target_names <makefile> — every target that a rule in the file names, one per line.
-# A rule line can name several, end in `::`, and use digits, dots or slashes. `t: V = x`
-# counts: it sets a variable for a target that a rule elsewhere defines, often through a
-# variable (`$(TEST_TARGETS): test`). Left out: assignments (`V := x`, `V = a:b`, `define`),
-# `.PHONY` and its relatives, pattern rules, names built from variables, and lines that
-# hold a colon but no target (`$(info Using: x)`, `ifeq "$(A):b" …`). A name listed only
-# as a prerequisite of `.PHONY` has no rule, so it is not a target either.
-make_target_names() {
-  awk '
-    { while (sub(/\\$/, " ") && (getline more) > 0) $0 = $0 more }
-    /^define[ \t]/ { while ((getline) > 0 && !/^endef/) { }; next }
-    /^[^ \t#]/ && (colon = index($0, ":")) {
-      names = substr($0, 1, colon - 1); rest = substr($0, colon + 1)
-      if (names ~ /[=#]|^(vpath|else|ifn?eq)[ \t]/) next
-      if (gsub(/[({]/, "&", names) != gsub(/[)}]/, "&", names)) next
-      if (rest ~ /^:*=/) next
-      n = split(names, name)
-      for (i = 1; i <= n; i++)
-        if (name[i] ~ "^[A-Za-z0-9_./-]+$" && name[i] !~ /^\.[A-Z_]+$/ && !seen[name[i]]++) print name[i]
-    }' "$1"
+# make_facts — the `build` lines about the makefile here: `make_files` (it and what it
+# includes), `make_targets`, `make_patterns` (pattern rules such as `build-%`) and
+# `make_unresolved` (why the lists may miss a target). lint_readme.py holds the only makefile
+# reader, see its docstring. A name that stands only after `.PHONY:` has no rule, so it is
+# not a target.
+make_facts() {
+  python3 -I "$(dirname "${BASH_SOURCE[0]}")/lint_readme.py" --make-facts 2>/dev/null
 }
 
 # ── 1. Project Type Detection ───────────────────────────────────
@@ -110,6 +98,8 @@ has_package_json=false
 has_cargo=false
 has_pyproject=false
 has_setup_py=false
+has_makefile=false
+has_compose=false
 
 [[ -d cmd ]] && has_cmd=true
 [[ -d pkg ]] && has_pkg=true
@@ -122,11 +112,20 @@ has_setup_py=false
 [[ -f Cargo.toml ]] && has_cargo=true
 [[ -f pyproject.toml ]] && has_pyproject=true
 [[ -f setup.py ]] && has_setup_py=true
+[[ -f GNUmakefile || -f makefile || -f Makefile ]] && has_makefile=true
+[[ -f compose.yaml || -f compose.yml || -f docker-compose.yaml || -f docker-compose.yml ]] && has_compose=true
 
 apps_count=$(count_subdirs apps)
 packages_count=$(count_subdirs packages)
 cmd_count=$(count_subdirs cmd)
 cmd_modules=$(find cmd -mindepth 2 -maxdepth 2 -name go.mod 2>/dev/null | wc -l | tr -d ' ')
+
+# Go modules side by side under a root that is no project itself. With a manifest in the root,
+# the other modules belong to that project; tools/ and examples/ always do.
+nested_modules=0
+if [[ "$has_go_mod$has_package_json$has_cargo$has_pyproject$has_setup_py" != *true* ]]; then
+  nested_modules=$(find . -maxdepth 3 -type d \( "${PRUNE[@]}" -o -name tools -o -name examples \) -prune -o -type f -name go.mod -print 2>/dev/null | wc -l | tr -d ' ')
+fi
 
 # Go main packages anywhere shallow, not just under cmd/. A root-level main.go
 # is the single most common small-Go-binary layout and used to route to
@@ -169,11 +168,13 @@ node_server=$(pkg_json server_framework)
 # Monorepo signals are checked first: they are structural and outrank the
 # single-module language heuristics below. Several directories in cmd/ are not a signal:
 # one Go module keeps its programs (cmd/api, cmd/worker) or a CLI's packages (cmd/root,
-# cmd/version) there. Several go.mod files in cmd/ are.
+# cmd/version) there. Several go.mod files in cmd/ are, and so are several anywhere below a
+# root without a manifest (services/a/go.mod, services/b/go.mod).
 if [[ "$has_go_work" == "true" \
    || "$apps_count" -gt 0 \
    || "$packages_count" -gt 1 \
    || "$cmd_modules" -gt 1 \
+   || "$nested_modules" -gt 1 \
    || "$node_workspaces" == "true" \
    || -f pnpm-workspace.yaml || -f lerna.json || -f nx.json \
    || "$rust_workspace" == "true" ]]; then
@@ -261,7 +262,7 @@ fi
 [[ -f .gitlab-ci.yml || -f Jenkinsfile || -f .circleci/config.yml ]] && has_ci=true
 
 has_deploy=false
-[[ -f Dockerfile || -f docker-compose.yml || -f docker-compose.yaml ]] && has_deploy=true
+[[ -f Dockerfile || "$has_compose" == "true" ]] && has_deploy=true
 [[ -d deploy || -d deployments || -d k8s || -d charts || -d terraform ]] && has_deploy=true
 
 # A library exists to be imported by someone else — that IS a public surface, whatever
@@ -403,20 +404,14 @@ echo "--- build_system ---"
 
 # lint_readme.py reports a target, workflow or variable missing from these lists as
 # fabricated, so never cut one with `head`.
-if [[ -f Makefile ]]; then
-  make_targets=$(make_target_names Makefile 2>/dev/null | tr '\n' ',' | sed 's/,$//')
-  printf "build\tmakefile\ttrue\n"
-  printf "build\tmake_targets\t%s\n" "${make_targets:-none}"
-else
-  printf "build\tmakefile\tfalse\n"
-fi
+make_facts || printf "build\tmakefile\t%s\n" "$has_makefile"
 
 if [[ "$has_package_json" == "true" ]]; then
   npm_scripts=$(pkg_json scripts)
   printf "build\tpackage_json_scripts\t%s\n" "${npm_scripts:-none}"
 fi
 
-[[ -f docker-compose.yml || -f docker-compose.yaml ]] && printf "build\tdocker_compose\ttrue\n" || printf "build\tdocker_compose\tfalse\n"
+printf "build\tdocker_compose\t%s\n" "$has_compose"
 [[ -f Dockerfile ]] && printf "build\tdockerfile\ttrue\n" || printf "build\tdockerfile\tfalse\n"
 
 # ── 5. CI Platform Detection ──────────────────────────────────
@@ -449,15 +444,23 @@ echo ""
 echo "--- configuration ---"
 
 [[ -f .env.example ]] && printf "config\tenv_example\ttrue\n" || printf "config\tenv_example\tfalse\n"
-[[ -f .env.sample ]] && printf "config\tenv_sample\ttrue\n"
 [[ -d config ]] && printf "config\tconfig_dir\ttrue\n" || printf "config\tconfig_dir\tfalse\n"
 
+# Templates only, by name: .env.example, .env.local.sample, .env.template, .env.dist,
+# env.example, example.env … Never .env, .env.local or .env.production, which hold secrets.
 env_files=()
-for f in .env.example .env.sample; do
-  [[ -f "$f" ]] && env_files+=("$f")
-done
+while IFS= read -r f; do
+  [[ -f "$f" ]] || continue
+  env_files+=("$f")
+  printf "config\tenv_file\t%s\n" "$f"
+done <<< "$(find . -maxdepth 1 2>/dev/null | sed 's|^\./||' | sort \
+  | grep -E '^\.?env(\.[A-Za-z0-9_-]+)*\.(example|sample|template|dist|defaults?)$|^\.?(example|sample|template)\.env$')"
 if [[ ${#env_files[@]} -gt 0 ]]; then
-  env_vars=$(sed -nE 's/^[[:space:]]*(export[[:space:]]+)?([A-Za-z_][A-Za-z0-9_]*)[[:space:]]*=.*/\2/p' "${env_files[@]}" 2>/dev/null | awk '!seen[$0]++' | tr '\n' ',' | sed 's/,$//')
+  # A commented-out assignment (`# PORT=8080`) is a variable too: an optional one with its
+  # default. Upper case only there, because prose in a comment can hold an `=` as well.
+  env_vars=$(sed -nE -e 's/^[[:space:]]*(export[[:space:]]+)?([A-Za-z_][A-Za-z0-9_]*)[[:space:]]*=.*/\2/p' \
+    -e 's/^[[:space:]]*#+[[:space:]]*(export[[:space:]]+)?([A-Z_][A-Z0-9_]*)[[:space:]]*=.*/\2/p' \
+    "${env_files[@]}" 2>/dev/null | awk '!seen[$0]++' | tr '\n' ',' | sed 's/,$//')
   printf "config\tenv_vars\t%s\n" "${env_vars:-none}"
 fi
 
@@ -514,7 +517,7 @@ printf "quality\ttest_files\t%s\n" "${test_files:-0}"
 echo ""
 echo "--- publishing ---"
 
-python3 - <<'PY' 2>/dev/null
+python3 -I - <<'PY' 2>/dev/null
 import json, re
 from pathlib import Path
 
@@ -615,8 +618,8 @@ blockers=""
 if [[ "$project_type" == "unknown" ]]; then
   blockers="${blockers}BLOCKER: cannot determine project type; "
 fi
-# go.work counts: a Go workspace root legitimately has no go.mod of its own.
-if [[ ! -f Makefile && "$has_package_json" == "false" && "$has_go_mod" == "false" && "$has_go_work" == "false" && "$has_cargo" == "false" && "$has_pyproject" == "false" && "$has_setup_py" == "false" ]]; then
+# go.work and nested modules count: such a root legitimately has no go.mod of its own.
+if [[ "$has_makefile" == "false" && "$nested_modules" -lt 2 && "$has_package_json" == "false" && "$has_go_mod" == "false" && "$has_go_work" == "false" && "$has_cargo" == "false" && "$has_pyproject" == "false" && "$has_setup_py" == "false" ]]; then
   blockers="${blockers}BLOCKER: no build system detected; "
 fi
 if [[ "$entrypoint_count" -eq 0 ]]; then

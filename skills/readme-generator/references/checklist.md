@@ -19,7 +19,7 @@ Comprehensive three-phase checklist for generating and reviewing README document
 | 2 | Language decided | ZH / EN / bilingual; follows existing repo docs |
 | 3 | Project type classified | Service / Library / CLI / Monorepo / Lightweight |
 | 4 | Source-of-truth command files found | Makefile, package.json, go.mod, Cargo.toml, pyproject.toml |
-| 5 | Required env/config files found | `.env.example`, `config/`, env vars in code |
+| 5 | Required env/config files found | `.env.example` or another env template, `config/`, env vars in code |
 | 6 | Community files detected | `LICENSE`, `CONTRIBUTING.md`, `CODE_OF_CONDUCT.md`, `SECURITY.md`, `CHANGELOG.md` |
 | 7 | CI workflows inspected | `.github/workflows/*.yml` — extract badge URLs and test commands |
 | 8 | Existing README reviewed | Note what to preserve, what is stale, what to remove |
@@ -51,7 +51,7 @@ Comprehensive three-phase checklist for generating and reviewing README document
 | 2 | No duplicated sections | Scan for repeated content |
 | 3 | Headings are scannable | Short, action-oriented, no redundant prefixes |
 | 4 | Root README links to deeper docs/modules | Check `docs/` and submodule READMEs |
-| 5 | 3-tier scorecard completed | Critical: every **applicable** item PASS. Standard / Hygiene: ≥ ⌈2/3 × applicable⌉. Items marked N/A leave the denominator; items marked UNCHECKED (C4, S6, H4) must be settled by hand before the result is anything better than `PENDING_HUMAN_REVIEW`. Run `scripts/lint_readme.py` for the card |
+| 5 | 3-tier scorecard completed | Critical: every **applicable** item PASS. Standard / Hygiene: ≥ ⌈2/3 × applicable⌉. Items marked N/A leave the denominator; items marked UNCHECKED (C4, S6, H4, and C2 and S1 when a command is `# not checked`) must be settled by hand before the result is anything better than `PENDING_HUMAN_REVIEW`. Run `scripts/lint_readme.py` for the card |
 | 6 | Update trigger note present | "This README should be updated when..." section |
 | 7 | Evidence mapping table output | Every major section has at least one evidence source |
 | 8 | No internal process labels in README body | No `Verified`, `PASS/FAIL`, scorecard language |
@@ -86,7 +86,7 @@ Use this when reviewing whether README is stale after code changes:
 | Migration commands missing | Add `make migrate-up` if migrations/ exists | `migrations/` directory, Makefile targets |
 | No port/URL in Quick Start | State the default port explicitly | `.env.example`, config loader, `main.go` flag |
 | Missing API documentation link | Add Swagger/OpenAPI link if `swagger` target exists | Makefile, `docs/swagger/` |
-| No Docker instructions | Add `make docker-build && make docker-run` if Dockerfile exists | `Dockerfile`, `docker-compose.yml` |
+| No Docker instructions | Add `make docker-build && make docker-run` if Dockerfile exists | `Dockerfile`, `compose.yaml` / `docker-compose.yml` |
 | Config section missing source | Cite `.env.example` or `config/` as source | `.env.example`, `config/*.yaml` |
 
 ### Library
@@ -138,7 +138,7 @@ instances of SKILL.md §Evidence Precedence — required sections keep their hea
 | Missing Evidence | Degradation Action | README Impact |
 |-----------------|-------------------|---------------|
 | No Makefile and no task runner, but a manifest exists | Use the toolchain command the manifest implies (`go test ./...`, `pytest`, `cargo test`) | Note "Command source: standard toolchain (no Makefile in repo)" |
-| No `.env.example`, `.env.sample` or `config/` | Apply SKILL.md §Evidence Precedence: **service** keeps the heading with `Not found in repo`; every other type omits the section and reports it in `sections_omitted` | Never both omit and annotate — that row used to say both |
+| No env template (`.env.example`, `.env.template`, …) and no `config/` | Apply SKILL.md §Evidence Precedence: **service** keeps the heading with `Not found in repo`; every other type omits the section and reports it in `sections_omitted` | Never both omit and annotate — that row used to say both |
 | No CI workflows | Omit Badges section entirely | No placeholder badges |
 | No `LICENSE` file | Add missing-license note | "License: Not found in repo — consider adding" |
 | Manifest exists but no test files | Show the toolchain test command, add `No test files found in repo` | The command is a manifest fact; a coverage or pass-rate claim would not be (SKILL.md §Facts vs Results) |

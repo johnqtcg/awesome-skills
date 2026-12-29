@@ -180,6 +180,17 @@ class TestGradingSplit(unittest.TestCase):
         readme = (ME.EVAL_DIR / "private_cli" / "bad.md").read_text()
         self.assertTrue(any(f.startswith("R014") for f in ME.grade(scn, readme)["fabrication"]))
 
+    def test_commands_the_linter_could_not_check_are_shown(self):
+        """They are no fabrication, but a run that hides them reads as fully graded."""
+        scn = next(s for s in ME.scenarios() if s["scenario"] == "go_service")
+        good = (ME.EVAL_DIR / "go_service" / "good.md").read_text()
+        rec = {"id": "go_service", "arm": "skilled", "readme": good + "\n```bash\nmake -C $DIR nope\n```\n"}
+        self.assertEqual([], ME.grade(scn, good)["not_checked"])
+        fabricated, lines = ME.grade_all([rec])
+        self.assertEqual((0, []), (fabricated, rec["grade"]["fabrication"]))
+        self.assertIn("make -C $DIR nope", "\n".join(lines))
+        self.assertIn("commands not checked 1", "\n".join(ME.summary([rec])))
+
     def test_fixture_budgets_forbid_any_finding(self):
         for scn in ME.scenarios():
             with self.subTest(scenario=scn["scenario"]):

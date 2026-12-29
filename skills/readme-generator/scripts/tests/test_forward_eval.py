@@ -711,6 +711,12 @@ class GraderPropertiesTest(_RepoCase):
             "path-like":    ("ci/check", "ci/check:\n\tgo test ./...\n", True),
             "assignment":   ("check", "check: MODE = test\ncheck:\n\tgofmt -l .\n"
                                       "test:\n\tgo test ./...\n", False),
+            "comment":      ("fmt", "fmt: ## format before test\n\tgofmt -w .\n\n"
+                                    "test:\n\tgo test ./...\n", False),
+            "with comment": ("check", "check: test ## lint later\n\ntest:\n\tgo test ./...\n", True),
+            "inline hash":  ("check", "check: ; echo '# go' && go test ./...\n", True),
+            "condition":    ("check", "check:\nifdef CI\n\tgo test -v ./...\nendif\n", True),
+            "pattern":      ("test-unit", "test-%:\n\tgo test ./$*\n", True),
         }
         for name, (target, makefile, expected) in forms.items():
             with self.subTest(form=name):
@@ -723,6 +729,34 @@ class GraderPropertiesTest(_RepoCase):
                     got = lint_readme._has_test_command(
                         f"# x\n\n```bash\nmake {target}\n```\n", facts)
                 self.assertEqual(expected, got, f"{name}: {makefile!r}")
+
+    def test_recipes_behind_options_and_in_other_directories(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            for rel, body in {"go.mod": "module x\n", "Makefile": "fmt:\n\tgofmt -w .\n"
+                                                                 "check:\n\tgo test ./...\n",
+                              "web/Makefile": "fmt:\n\tnpx vitest run\n",
+                              "web/package.json": '{"scripts": {"unit": "vitest run", "dev": "vite"}}'}.items():
+                (repo / rel).parent.mkdir(exist_ok=True)
+                (repo / rel).write_text(body)
+            facts = lint_readme.scan_repo(repo)
+            for command, expected in {
+                "make -j4 check": True, "make fmt check": True, "make -s fmt": False,
+                "make -C web fmt": True, "cd web && make fmt": True,
+                "npm --prefix web run unit": True, "npm --prefix web run dev": False,
+            }.items():
+                with self.subTest(command=command):
+                    self.assertEqual(expected, lint_readme._has_test_command(
+                        f"# x\n\n```bash\n{command}\n```\n", facts))
+
+    def test_bun_test_is_a_test_command(self) -> None:
+        """`bun test` runs Bun's own test runner, whatever package.json defines."""
+        many_options = "bun " + "-a " * 200 + "x"     # must not take exponential time
+        for command, expected in {"bun test": True, "bun --cwd web test": True, "bun --watch test": True,
+                                  "bun install": False, many_options: False}.items():
+            with self.subTest(command=command):
+                self.assertEqual(expected, lint_readme._has_test_command(
+                    f"# x\n\n```bash\n{command}\n```\n", self.facts))
 
     def test_prerequisite_cycle_terminates(self) -> None:
         """`a: b` / `b: a` is rejected by make itself but can exist in a half-written
@@ -801,6 +835,18 @@ class NamesTheRepoDefines(unittest.TestCase):
         facts = lint_readme.scan_repo(self.repo)
         return [f.evidence for f in lint_readme.lint(readme, facts) if f.code == code]
 
+    def commands(self, *commands: str, code: str = "", lang: str = "bash") -> list:
+        """The commands that are reported; with `code`, only under that code."""
+        readme = f"# x\n\n```{lang}\n" + "\n".join(commands) + "\n```\n"
+        return [e for c in ([code] if code else ["R001", "R002"]) for e in self.flagged(c, readme)]
+
+    def not_checked(self, *commands: str) -> list:
+        """The commands that the linter's own output lists as not checked."""
+        self.write("README.md", "# x\n\n```bash\n" + "\n".join(commands) + "\n```\n")
+        out = subprocess.run([sys.executable, str(LINTER), str(self.repo)],
+                             capture_output=True, text=True, timeout=180).stdout
+        return re.findall(r"(?m)^# not checked: `(.*?)`: \S", out)
+
     def test_make_targets(self) -> None:
         many = [f"step-{a}{b}" for a in "abcdef" for b in "abcdef"]
         self.write("Makefile", "".join(f"{t}:\n\t@true\n" for t in many)
@@ -811,10 +857,177 @@ class NamesTheRepoDefines(unittest.TestCase):
         self.assertEqual(["make docs/web"], self.flagged(
             "R001", "# x\n\n```bash\nmake docs/web\n```\n"))
 
+    def test_make_options_are_not_targets(self) -> None:
+        """2026-12-29: `make -j4 test` was reported as the undefined target '-j4'."""
+        self.write("Makefile", "test:\n\tgo test ./...\nlint:\n\tgo vet ./...\n")
+        self.assertEqual([], self.commands(
+            "make -j4 test", "make -j 4 test", "make -j test", "make --jobs 4 test", "make -j$(nproc) test",
+            "make -j $(sysctl -n hw.ncpu) test", "make -s test", "make -k -B test", "make -skj4 test",
+            "make --no-print-directory test", "make V=1 test", "make test V=1 ARGS='a b'",
+            "make test TAG=$(git describe --tags | cut -c1-7)", "make test lint", "make -- test",
+            "make -W main.go test", "make test > out.log 2>&1", "make --version", "make -v", "make -j4"))
+        bad = ["make -j4 nope", "make -j 4 nope", "make -j nope", "make -s nope", "make V=1 nope", "make nope V=1",
+               "make -kj 4 nope", "make test nope", "make -- nope"]
+        self.assertEqual(bad, self.commands(*bad))
+
+    def test_words_after_a_target_in_an_unlabelled_block_are_not_targets(self) -> None:
+        """`make help` output pasted without a language tag."""
+        self.write("Makefile", "test:\n\tgo test ./...\n")
+        self.assertEqual(["make nope    Not a target"], self.commands(
+            "make test    Run the tests", "make nope    Not a target", lang=""))
+
+    def test_make_in_another_directory_or_file(self) -> None:
+        self.write("Makefile", "test:\n\tgo test ./...\n")
+        self.write("web/Makefile", "bundle:\n\t@true\n")
+        self.write("ci.mk", "smoke:\n\t@true\n")
+        self.assertEqual([], self.commands(
+            "make -C web bundle", "make -Cweb bundle", "make -sC web bundle", "make --directory=web bundle",
+            "make --directory web bundle", "make bundle -C ./web/", "make -f ci.mk smoke",
+            "make --file=ci.mk smoke", "make -f Makefile -f ci.mk test smoke", "make -C web -f ../ci.mk smoke",
+            "(cd web && make bundle)"))
+        self.assertEqual([], self.commands("cd web", "make bundle", "cd ..", "make test"))
+        self.assertEqual([], self.commands("cd web", "```", "", "Then:", "", "```bash", "make bundle"))
+        for bad in ("make bundle", "make -C web test", "make -f ci.mk test", "make -C nowhere bundle",
+                    "make -f nope.mk smoke"):
+            with self.subTest(bad=bad):
+                self.assertEqual([bad], self.commands(bad))
+        self.assertEqual(["make nope"], self.commands("cd web && make nope"))
+        self.assertEqual(["make nope"], self.commands("(cd web/$APP && make x)", "make nope"),
+                         "after the subshell the directory is known again")
+        self.assertEqual(["make nope"], self.commands("git clone https://example.com/a/x", "cd x", "make nope"))
+
+    def test_targets_that_another_makefile_defines(self) -> None:
+        """2026-12-29: only the text of a file named `Makefile` was read."""
+        for label, files in {
+            "GNUmakefile": {"GNUmakefile": "build-api:\n\t@true\n"},
+            "makefile": {"makefile": "build-api:\n\t@true\n"},
+            "GNUmakefile wins": {"GNUmakefile": "build-api:\n\t@true\n", "Makefile": "nope:\n\t@true\n"},
+            "include": {"Makefile": "include mk/api.mk\n", "mk/api.mk": "build-api:\n\t@true\n"},
+            "nested include": {"Makefile": "-include mk/*.mk\n", "mk/a.mk": "include more/b.mk\n",
+                               "more/b.mk": "build-api:\n\t@true\n"},
+            "wildcard": {"Makefile": "include $(wildcard mk/*.mk)\n", "mk/a.mk": "build-api:\n\t@true\n"},
+            "variable": {"Makefile": "MK := mk\ninclude $(MK)/a.mk\n", "mk/a.mk": "build-api:\n\t@true\n"},
+            "computed root": {"Makefile": "ROOT := $(shell git rev-parse --show-toplevel)\n"
+                                          "include $(ROOT)/mk/a.mk\n", "mk/a.mk": "build-api:\n\t@true\n"},
+            "pattern rule": {"Makefile": "build-%: ## build one program\n\tgo build ./cmd/$*\n"},
+            "variable target": {"Makefile": "BIN := build-api\n$(BIN): main.go\n\tgo build\n"},
+            "env file": {"Makefile": "-include .env\nbuild-api:\n\t@true\n"},
+            "tool path": {"Makefile": "BIN ?= $(shell pwd)/bin\n$(BIN):\n\tmkdir -p $@\nbuild-api:\n\t@true\n"},
+        }.items():
+            with self.subTest(form=label):
+                for rel, body in files.items():
+                    self.write(rel, body)
+                self.assertEqual(["make nope"], self.commands("make build-api", "make nope"))
+                for rel in files:
+                    (self.repo / rel).unlink()
+
+    def test_a_target_that_may_exist_is_listed_not_reported(self) -> None:
+        """Only make can tell whether these define `deploy`. A Critical finding would be a
+        guess, and silence would hide that nobody checked."""
+        for label, makefile in {
+            "missing include": "-include build/common.mk\n",
+            "computed include": "include $(shell find . -name extra.mk)\n",
+            "computed targets": "$(shell ls cmd):\n\tgo build ./cmd/$@\n",
+            "generated rules": "$(foreach s,$(SERVICES),$(eval $(call rule,$(s))))\n",
+            "accepts any name": "run:\n\t@true\n%:\n\t@:\n",
+        }.items():
+            with self.subTest(form=label):
+                self.write("Makefile", "test:\n\tgo test ./...\n" + makefile)
+                self.assertEqual([], self.commands("make deploy"))
+                self.assertEqual(["make deploy"], self.not_checked("make test", "make deploy"))
+        self.write("Makefile", "test:\n\tgo test ./...\n")
+        elsewhere = ["make -C $DIR x", "make -C ../sibling x", "make -C build x", "make -f - x"]
+        self.assertEqual([], self.commands(*elsewhere))
+        self.assertEqual(elsewhere, self.not_checked(*elsewhere))
+        self.assertEqual([], self.not_checked("make deploy"), "a finding is not listed twice")
+
+    def test_commands_that_were_not_checked_leave_the_card_open(self) -> None:
+        """2026-12-29: `make deploy` behind a missing include scored Critical 3/3 and PASS, and
+        the JSON did not mention it."""
+        self.write("Makefile", "-include local.mk\ntest:\n\tgo test ./...\n")
+        facts = lint_readme.scan_repo(self.repo)
+        for commands, item, result in (("make test", "PASS", "PASS"), ("make deploy", "UNCHECKED", "INCOMPLETE"),
+                                       ("make deploy\nmake -C web x", "FAIL", "FAIL")):
+            with self.subTest(commands=commands):
+                readme = f"# x\n\n## Installation\n\n```bash\n{commands}\n```\n"
+                card = lint_readme.scorecard(readme, facts)
+                self.assertEqual((item, item), (card["critical"]["C2"], card["standard"]["S1"]))
+                self.write("README.md", readme + "\n## Usage\n\n## Commands\n\n## Testing\n\n## Maintenance\n")
+                out = subprocess.run([sys.executable, str(LINTER), str(self.repo)],
+                                     capture_output=True, text=True, timeout=180).stdout
+                data = json.loads(out.splitlines()[-1])
+                self.assertEqual(result, data["result"])
+                self.assertEqual(["make deploy"] * ("deploy" in commands),
+                                 [c["command"] for c in data["not_checked"]])
+                self.assertEqual(item == "UNCHECKED", "C2" in data["unchecked"])
+
+    def test_a_manifest_elsewhere_counts_when_the_readme_names_its_directory(self) -> None:
+        for rel in ("go.mod", "main.go"):
+            (self.repo / rel).unlink()
+        self.write("package.json", '{"scripts": {}}')
+        self.write("web/package.json", '{"scripts": {"dev": "vite"}}')
+        self.write("web/go.mod", "module web\n")
+        self.write("web/compose.yaml", "services: {}\n")
+        commands = ["npm run dev", "go test ./...", "docker compose up"]
+        for text in ("", "A web server.", "https://example.com/web/"):
+            with self.subTest(not_named=text):
+                self.assertEqual(sorted(commands), sorted(self.commands(*commands, "```", "", text, "", "```bash")))
+        for text in ("Run these in `web`.", "Run these in ./web", "├── web/  # UI", "[UI](web)", "## web"):
+            with self.subTest(named=text):
+                self.assertEqual(commands, self.not_checked(*commands, "```", "", text, "", "```bash"))
+
+    def test_dependency_files_do_not_define_targets(self) -> None:
+        """The compiler writes them, so they are never in the repository."""
+        for include in ("$(OBJS:.o=.d)", "$(SRCS:%.c=$(OUT)/%.d)", "$(patsubst %.o,%.d,$(OBJS))", "$(DEPS)",
+                        "$(addprefix $(OUT)/,$(notdir $(OBJS:.o=.d)))", "main.d", "*.d", "$(wildcard $(OUT)/*.d)"):
+            with self.subTest(include=include):
+                self.write("Makefile", f"OBJS := $(shell ls)\nDEPS = $(OBJS:.o=.d)\ntest:\n\t@true\n-include {include}\n")
+                self.assertEqual(["make nope"], self.commands("make test", "make nope"))
+
+    def test_an_include_stays_inside_the_repository(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "repo"
+            root.mkdir()
+            (Path(tmp) / "x.mk").write_text("outside:\n\t@true\n")
+            (root / "Makefile").write_text("include ../x.mk\ntest:\n\t@true\n")
+            makefile = lint_readme.read_makefile(root.resolve())
+        self.assertEqual((["Makefile"], ["test"]), (makefile.files, makefile.targets))
+        self.assertIn("../x.mk, which is not in the repository", makefile.doubt("outside"))
+
+    def test_a_makefile_that_includes_itself(self) -> None:
+        self.write("Makefile", "include Makefile a.mk\ntest:\n\t@true\n")
+        self.write("a.mk", "include Makefile\nlint:\n\t@true\n")
+        makefile = lint_readme.read_makefile(self.repo.resolve())
+        self.assertEqual((["Makefile", "a.mk"], ["lint", "test"]), (makefile.files, makefile.targets))
+        self.assertEqual("@true\n", makefile.rule("test")["recipe"])
+
+    def test_make_in_a_repo_without_a_makefile(self) -> None:
+        bad = ["make", "make -j4", "make V=1", "make -C web", "make test", "make <target>"]
+        self.assertEqual(bad, self.commands("make --version", *bad, code="R001"))
+        self.assertEqual(["make -C <dir>"], self.not_checked("make -C <dir>"))
+
+    def test_paths_through_the_directory_of_the_clone(self) -> None:
+        self.write("Makefile", "install:\n\t@true\n")
+        self.write("web/Makefile", "bundle:\n\t@true\n")
+        self.write("package.json", '{"scripts": {"build": "x"}}')
+        for clone, name in {"git clone https://example.com/acme/tool": "tool",
+                            "git clone --depth 1 -b main git@example.com:acme/tool.git": "tool",
+                            "git clone https://example.com/acme/tool src/copy": "src/copy"}.items():
+            with self.subTest(clone=clone):
+                self.assertEqual([], self.commands(
+                    f"{clone} && make -C {name} install", f"make -C {name}/web bundle",
+                    f"npm --prefix {name} run build", f"(cd {name}/web && make bundle)", f"cd {name}", "make install"))
+                self.assertEqual([f"make -C {name} nope", "make -C other install"], self.commands(
+                    clone, f"make -C {name} nope", "make -C other install"))
+        self.assertEqual(["make -C tool install"], self.commands("make -C tool install"), "nothing was cloned")
+        self.assertEqual(["make -C web install"], self.commands(
+            "git clone https://example.com/acme/web", "make -C web install"), "web is a directory of the repo")
+
     def test_npm_scripts(self) -> None:
         self.write("package.json", json.dumps(
             {"name": "x", "scripts": {"test:e2e": "t", "db/migrate": "m",
                                       "check/all": "vitest run", "lint.fix": "eslint --fix ."}}))
+        self.write("src/index.ts", "")
         self.assertEqual([], self.flagged(
             "R002", "# x\n\n```bash\nnpm run test:e2e\npnpm run db/migrate\nyarn lint.fix\n"
                     "bun ./src/index.ts\n```\n"))
@@ -823,6 +1036,103 @@ class NamesTheRepoDefines(unittest.TestCase):
             lint_readme.scan_repo(self.repo))["standard"]["S4"], "they run the tests and a linter")
         self.assertEqual(["npm run db/seed"], self.flagged(
             "R002", "# x\n\n```bash\nnpm run db/seed\n```\n"))
+
+    def test_scripts_of_another_package(self) -> None:
+        """2026-12-29: `npm --prefix web run build` was reported as the undefined script
+        '--prefix', and the root package.json was the only one ever read."""
+        self.write("package.json", '{"workspaces": ["web", "api"], "scripts": {"lint": "eslint ."}}')
+        self.write("web/package.json", '{"name": "web", "scripts": {"build": "vite build", "test": "vitest"}}')
+        self.write("api/package.json", '{"name": "api", "scripts": {"serve": "node ."}}')
+        self.assertEqual([], self.commands(
+            "npm --prefix web run build", "npm --prefix=web run build", "npm -C web run build",
+            "npm run build --prefix ./web/", "npm test --prefix web", "npm -w web run build",
+            "npm run build --workspace=web", "npm run build --workspaces --if-present", "npm --silent run lint",
+            "npm run -s lint", "pnpm -r build", "pnpm --recursive run build", "pnpm --filter web build",
+            "pnpm -F web build", "pnpm -C web build", "pnpm run -r build", "pnpm -w lint",
+            "yarn --cwd web build", "yarn --cwd=web run build", "bun --cwd web build", "bun --filter '*' build",
+            "cd web && npm run build"))
+        self.assertEqual([], self.commands(
+            "npm --version", "npm -v", "pnpm --version", "yarn --version", "bun --version", "npm run",
+            "npm run nope --if-present", "npm --registry https://example.com install"))
+        bad = ["npm --prefix web run serve", "npm --prefix nowhere run build", "npm run nope -w web",
+               "npm --silent run nope", "pnpm -r nope", "pnpm --filter web nope", "yarn --cwd web lint",
+               "bun --cwd web nope", "npm run nope"]
+        for command in bad:
+            with self.subTest(command=command):
+                self.assertEqual([command], self.commands(command, code="R002"))
+        unclear = ["npm --prefix $APP run nope", "npm --unknown-option y run nope"]
+        self.assertEqual([], self.commands(*unclear))
+        self.assertEqual(unclear, self.not_checked(*unclear))
+
+    def test_bun_runs_files_as_well_as_scripts(self) -> None:
+        self.write("package.json", '{"scripts": {"dev": "bun --watch src/index.ts"}}')
+        self.write("index.ts", "")
+        self.write("src/index.ts", "")
+        self.assertEqual([], self.commands(
+            "bun index.ts", "bun ./index.ts", "bun run src/index.ts", "bun index", "bun src",
+            "bun --watch src/index.ts", "bun dist/server.js", "bun test", "bun run dev"))
+        bad = ["bun nope.ts", "bun run ./src/nope.ts", "bun run nope", "npm run index.ts"]
+        self.assertEqual(bad, self.commands(*bad, code="R002"))
+
+    def test_programs_of_dependencies(self) -> None:
+        """2026-12-29: `yarn jest` was reported as an undefined script. yarn, pnpm and bun run a
+        program from node_modules/.bin under its own name; npm and `pnpm run` do not."""
+        self.write("package.json", '{"devDependencies": {"jest": "1", "typescript": "5"}}')
+        self.assertEqual([], self.commands(
+            "yarn jest", "yarn run jest", "pnpm jest --ci", "bun jest", "bun run jest"))
+        self.assertEqual([], self.not_checked("yarn jest", "pnpm jest", "bun jest"), "nothing is left open")
+        self.assertEqual(["npm run jest", "pnpm run jest"], self.commands("npm run jest", "pnpm run jest"))
+        unclear = ["yarn tsc --noEmit", "pnpm tsc", "bun tsc"]
+        self.assertEqual([], self.commands(*unclear))
+        self.assertEqual(unclear, self.not_checked(*unclear), "tsc comes with typescript")
+        self.write("package.json", '{"name": "x"}')
+        self.assertEqual(["yarn jest", *unclear], self.commands("yarn jest", *unclear, code="R002"))
+
+    def test_docker_reads_the_files_it_is_given(self) -> None:
+        """2026-12-29: a missing `-f` file was not noticed when a default compose file existed."""
+        for rel in ("compose.yaml", "docker/dev.yml", "docker/api.Dockerfile", "svc/Dockerfile"):
+            self.write(rel, "")
+        self.assertEqual([], self.commands(
+            "docker compose -f docker/dev.yml up", "docker compose --file=compose.yaml -f docker/dev.yml up -d",
+            "docker-compose -p x -f docker/dev.yml ps", "docker compose logs -f api",
+            "docker build -f docker/api.Dockerfile -t x .", "docker build -t svc ./svc",
+            "(cd docker && docker compose -f dev.yml up)"))
+        self.assertEqual([], self.not_checked("docker build -t svc ./svc", "docker compose --project-directory . up"))
+        bad = ["docker compose -f nope.yml up", "docker compose -f compose.yaml -f nope.yml up",
+               "docker compose --file nope.yml up", "docker-compose -f nope.yml up",
+               "docker build -f nope/Dockerfile .", "docker build ."]
+        self.assertEqual(bad, self.commands(*bad, code="R001"))
+        self.write("Dockerfile", "")
+        self.assertEqual(["docker build -f nope/Dockerfile ."], self.commands(
+            "docker build -f nope/Dockerfile .", "docker build ."))
+        unclear = ["docker compose -f $FILE up", "docker compose -f <your file> up"]
+        self.assertEqual([], self.commands(*unclear))
+        self.assertEqual(unclear, self.not_checked(*unclear))
+
+    def test_compose_files(self) -> None:
+        """https://docs.docker.com/compose/intro/compose-application-model/: compose.yaml is
+        the preferred name of the default file."""
+        self.assertEqual(["docker compose up", "docker compose -f nope.yaml up"], self.commands(
+            "docker compose version", "docker compose up", "docker compose -f nope.yaml up"))
+        for name in ("compose.yaml", "compose.yml", "docker-compose.yaml", "docker-compose.yml"):
+            with self.subTest(name=name):
+                self.write(name, "services: {}\n")
+                self.assertEqual([], self.commands("docker compose up -d", "docker-compose up"))
+                (self.repo / name).unlink()
+        self.write("deploy/stack.yaml", "services: {}\n")
+        self.assertEqual(["docker compose up"], self.commands(
+            "docker compose -f deploy/stack.yaml up -d", "docker compose --file=deploy/stack.yaml ps",
+            "docker compose up"))
+
+    def test_go_commands_inside_a_module_of_a_repo_without_a_root_module(self) -> None:
+        for rel in ("go.mod", "main.go"):
+            (self.repo / rel).unlink()
+        for name in ("a", "b"):
+            self.write(f"services/{name}/go.mod", f"module {name}\n")
+            self.write(f"services/{name}/main.go", "package main\n")
+        self.assertEqual(["cargo build"], self.commands(
+            "cd services/a && go test ./...", "for d in services/*; do (cd $d && go vet ./...); done",
+            "cargo build"))
 
     def test_variables(self) -> None:
         many = [f"SETTING_{a}{b}" for a in "ABCDEF" for b in "ABCDEF"]
@@ -840,6 +1150,31 @@ class NamesTheRepoDefines(unittest.TestCase):
                     "the finding names every variable to correct, not the first few")
                 if env_file:
                     (self.repo / env_file).unlink()
+
+    def test_variables_in_every_kind_of_template(self) -> None:
+        """2026-12-29: a repo whose template is called `.env.template` had "no source" for its
+        variables, and a commented-out one counted as undefined."""
+        table = "# x\n\n## Configuration\n\n| Variable | Description |\n|---|---|\n| `{}` | a |\n"
+        for name in (".env.template", ".env.dist", "example.env", "env.example", ".env.local.example"):
+            with self.subTest(template=name):
+                self.write(name, "PORT=8080\n# LOG_LEVEL=info\n#export REGION=eu\n# see HOST for more\n")
+                for variable in ("PORT", "LOG_LEVEL", "REGION"):
+                    self.assertEqual([], self.flagged("R003", table.format(variable)))
+                for variable in ("HOST", "JWT_SECRET"):
+                    self.assertEqual([variable], self.flagged("R003", table.format(variable)))
+                (self.repo / name).unlink()
+        self.write(".env", "PORT=8080\n")
+        self.assertEqual(["PORT"], self.flagged("R003", table.format("PORT")),
+                         "a real .env is private: it is not documentation of the variables")
+
+    def test_license_badge_accepts_every_license_file_name(self) -> None:
+        badge = "![License](https://img.shields.io/badge/license-GPL-blue)\n\n# x\n"
+        self.assertEqual(1, len(self.flagged("R008", badge)))
+        for name in ("LICENSE", "LICENSE.md", "LICENSE.txt", "COPYING"):
+            with self.subTest(name=name):
+                self.write(name, "GNU GENERAL PUBLIC LICENSE\n")
+                self.assertEqual([], self.flagged("R008", badge))
+                (self.repo / name).unlink()
 
     def test_env_sample_makes_the_configuration_item_apply(self) -> None:
         readme = "# x\n\nA tool.\n"
@@ -1032,6 +1367,17 @@ class GoldenExamplesSurviveTheGrader(unittest.TestCase):
         self.assertEqual("N/A", card["standard"]["S2"])
         self.assertEqual("N/A", card["standard"]["S3"])
         self.assertEqual("UNCHECKED", card["standard"]["S6"])
+
+    def test_library_example_imports_a_package_of_its_repo(self):
+        """The example imported the module root, which holds no Go file."""
+        manifest = json.loads((self.REPOS / "library.json").read_text())
+        readme = self.extract_readme((self.GOLDEN_DIR / manifest["golden_file"]).read_text())
+        module = re.search(r"(?m)^module (\S+)", manifest["files"]["go.mod"]).group(1)
+        packages = {module + "/" * (d != ".") + d.strip(".") for d in
+                    (Path(f).parent.as_posix() for f in manifest["files"] if f.endswith(".go"))}
+        cited = re.findall(r'(?m)^import "([^"]+)"', readme) + re.findall(r"\(https://pkg\.go\.dev/([^)]+)\)", readme)
+        self.assertEqual(2, len(cited), cited)
+        self.assertEqual([], [path for path in cited if path not in packages])
 
     def test_golden_repo_signals_are_not_vacuous(self):
         """A fixture that omitted the files the README cites would make the check

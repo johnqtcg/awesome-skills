@@ -1,7 +1,7 @@
 # Golden Example: Go Library (Template B)
 
-**Repo signals**: `go.mod` (Go 1.21) · exported `pkg/` with `validator.go`, `error.go`, `rules.go` ·
-`validator_test.go` containing `Benchmark*` functions · no `cmd/` · no Makefile · no coverage
+**Repo signals**: `go.mod` (Go 1.21) · exported `pkg/govalidate/` with `validator.go`, `error.go`,
+`rules.go` · `validator_test.go` containing `Benchmark*` functions · no `cmd/` · no Makefile · no coverage
 config · `LICENSE` (Apache-2.0) · `.github/workflows/test.yml`.
 
 Note what is absent: benchmark *functions* exist, benchmark *results* do not, and there is no
@@ -27,7 +27,7 @@ go get github.com/acme/govalidate@latest
 ```go
 package main
 
-import "github.com/acme/govalidate"
+import "github.com/acme/govalidate/pkg/govalidate"
 
 type User struct {
     Name  string `validate:"required,min=2,max=50"`
@@ -52,7 +52,7 @@ func main() {
 | `RegisterRule(name, fn)` | Add custom validation rule |
 | `Error` | Validation error with Field, Rule, Message |
 
-Full API reference: [pkg.go.dev/github.com/acme/govalidate](https://pkg.go.dev/github.com/acme/govalidate)
+Full API reference: [pkg.go.dev/github.com/acme/govalidate/pkg/govalidate](https://pkg.go.dev/github.com/acme/govalidate/pkg/govalidate)
 
 ## Built-in Rules
 

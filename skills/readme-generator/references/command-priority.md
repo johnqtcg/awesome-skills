@@ -47,7 +47,7 @@ When inspecting a repo, check these files in order:
 3. `go.mod` → implies `go test`, `go build`, `go vet`
 4. `Cargo.toml` → implies `cargo build`, `cargo test`
 5. `pyproject.toml` / `setup.py` → implies `pytest`, `pip install`
-6. `docker-compose.yml` → implies `docker compose up`
+6. `compose.yaml` / `docker-compose.yml` → implies `docker compose up`
 7. `.github/workflows/*.yml` → extract `run:` steps
 8. Existing `README.md` → cross-check against actual files
 
@@ -212,7 +212,7 @@ Extract: target name from left of `:`, description from `##` comment.
 
 ### Non-self-documenting Makefile
 
-If no `##` comments, take the targets from discovery's `build make_targets` line, which lists every target that a rule in the `Makefile` names. A name that appears only after `.PHONY:` has no rule, so `make` does nothing for it. Show targets without descriptions and note: `Run make <target> to see usage.`
+If no `##` comments, take the targets from discovery's `build make_targets` line, which lists every target that a rule in the makefile or in a file it includes names. `build make_patterns` lists pattern rules: `build-%` makes `make build-api` valid. If there is a `build make_unresolved` line, the lists may be incomplete for the reason it gives, so read the makefile before calling a target missing. A name that appears only after `.PHONY:` has no rule, so `make` does nothing for it. Show targets without descriptions and note: `Run make <target> to see usage.`
 
 ### No Makefile
 

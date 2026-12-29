@@ -250,6 +250,7 @@ def grade(scn: dict, readme: str) -> dict:
         "fabrication": sorted(f"{f.code} {f.message} [{f.evidence}]" for f in findings
                               if f.code in FABRICATION),
         "structure": sorted(f"{f.code} {f.message}" for f in findings if f.code in STRUCTURE),
+        "not_checked": [f"{c['command']}: {c['why']}" for c in card["not_checked"]],
         "machine_result": card.get("machine_result"),
     }
 
@@ -264,10 +265,13 @@ def grade_all(records: list[dict]) -> tuple[int, list[str]]:
             fabricated_skilled += 1
         ran = [t for t in rec.get("tools", []) if re.search(r"discover_readme_needs|lint_readme", t)]
         lines.append(f"{rec['id']:16} {rec['arm']:8} #{rec.get('rep', 0)} fabrication={len(g['fabrication'])} "
-                     f"structure={len(g['structure'])} machine={g['machine_result']} "
+                     f"structure={len(g['structure'])} not_checked={len(g['not_checked'])} "
+                     f"machine={g['machine_result']} "
                      f"scripts={len(ran)} cost=${rec.get('cost_usd') or 0:.3f}")
         for f in g["fabrication"]:
             lines.append(f"{'':27}{f[:150]}")
+        for c in g["not_checked"]:
+            lines.append(f"{'':27}not checked, read it yourself: {c[:120]}")
     return fabricated_skilled, lines
 
 
@@ -283,6 +287,7 @@ def summary(records: list[dict]) -> list[str]:
         out.append(f"{arm:8} READMEs with a fabrication: {fab}/{len(rs)}; findings "
                    f"{sum(len(r['grade']['fabrication']) for r in rs)} fabrication, "
                    f"{sum(len(r['grade']['structure']) for r in rs)} structure; "
+                   f"commands not checked {sum(len(r['grade']['not_checked']) for r in rs)}; "
                    f"cost ${sum(costs):.2f}; mean {sum(secs) / max(len(secs), 1):.0f}s")
     return out
 

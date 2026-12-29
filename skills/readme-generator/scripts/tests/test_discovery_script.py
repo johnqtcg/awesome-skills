@@ -129,6 +129,87 @@ class DiscoveryScriptBehavior(unittest.TestCase):
             "build\tmake_targets\tbuild,test-e2e,dep,k8s-apply,lint.fix,docs/api,last,clean,"
             "check,test-short,test-race\n", proc.stdout)
 
+    def make_lines(self) -> dict:
+        proc = run_script(self.repo)
+        self.assert_completes(proc)
+        return dict(re.findall(r"build\t(make\w*)\t(.*)", proc.stdout))
+
+    def test_makefile_names_includes_and_pattern_rules(self) -> None:
+        """`make` reads GNUmakefile before makefile before Makefile, and what they include."""
+        (self.repo / "mk").mkdir()
+        (self.repo / "mk" / "api.mk").write_text("run-api:\n\t@true\nbuild-%:\n\tgo build ./cmd/$*\n")
+        for name in ("Makefile", "makefile", "GNUmakefile"):
+            with self.subTest(name=name):
+                (self.repo / name).write_text("include mk/*.mk\ntest: ## run: all tests\n\tgo test ./...\n")
+                self.assertEqual({"makefile": "true", "make_files": f"{name},mk/api.mk",
+                                  "make_targets": "run-api,test", "make_patterns": "build-%"}, self.make_lines())
+                (self.repo / name).unlink()
+        self.assertEqual({"makefile": "false"}, self.make_lines())
+
+    def test_what_a_makefile_may_define_besides_is_named(self) -> None:
+        (self.repo / "Makefile").write_text("-include common.mk\n-include .env\ntest:\n\t@true\n")
+        lines = self.make_lines()
+        self.assertEqual("test", lines["make_targets"])
+        self.assertEqual("Makefile includes common.mk, which is not in the repository", lines["make_unresolved"])
+
+    def test_a_makefile_alone_is_a_build_system(self) -> None:
+        for name in ("GNUmakefile", "makefile"):
+            with self.subTest(name=name):
+                (self.repo / name).write_text("build:\n\t@true\n")
+                self.assertNotIn("no build system detected", run_script(self.repo).stdout)
+                (self.repo / name).unlink()
+
+    def test_compose_file_names(self) -> None:
+        self.assertIn("build\tdocker_compose\tfalse\n", run_script(self.repo).stdout)
+        for name in ("compose.yaml", "compose.yml", "docker-compose.yaml", "docker-compose.yml"):
+            with self.subTest(name=name):
+                (self.repo / name).write_text("services: {}\n")
+                out = run_script(self.repo).stdout
+                self.assertIn("build\tdocker_compose\ttrue\n", out)
+                self.assertIn("project_type\thas_deploy_surface\ttrue\n", out)
+                (self.repo / name).unlink()
+
+    def test_env_templates_are_read_and_real_env_files_are_not(self) -> None:
+        templates = [".env.dist", ".env.template", "example.env"]
+        for name in templates:
+            (self.repo / name).write_text(f"FROM_{name.strip('.').replace('.', '_').upper()}=1\n")
+        (self.repo / ".env.template").write_text("PORT=1\n#LOG_LEVEL=info\n# default = none\n# see PATH for x=y\n")
+        for name in (".env", ".env.local", ".env.production", ".envrc"):
+            (self.repo / name).write_text("SECRET=1\n")
+        out = run_script(self.repo).stdout
+        self.assertEqual(templates, re.findall(r"config\tenv_file\t(.*)", out))
+        self.assertIn("config\tenv_vars\tFROM_ENV_DIST,PORT,LOG_LEVEL,FROM_EXAMPLE_ENV\n", out)
+
+    def test_an_env_file_is_not_opened_by_another_way(self) -> None:
+        """2026-12-29: these includes opened the real .env, and the rule put the value of API_KEY
+        into make_targets, from a script that runs without a question."""
+        rule = "$(API_KEY):\n\t@true\ntest:\n\t@true\n"
+        for label, include, links in (
+            ("glob", ".e*", {}), ("wildcard", "$(wildcard .*)", {}), ("computed", "$(shell pwd)/.e*", {}),
+            ("link to it", "config.mk", {"config.mk": ".env"}), ("it is a link", ".e*", {".env": "dev-values"}),
+            ("another case", ".ENV", {}), ("another name", "secrets.env.local", {"secrets.env.local": ".env"}),
+        ):
+            with self.subTest(way=label), tempfile.TemporaryDirectory() as tmp:
+                repo = Path(tmp)
+                (repo / ("dev-values" if ".env" in links else ".env")).write_text("API_KEY=not-a-real-secret\n")
+                for name, target in links.items():
+                    (repo / name).symlink_to(target)
+                (repo / "Makefile").write_text(f"-include {include}\n{rule}")
+                proc = run_script(repo)
+                self.assert_completes(proc)
+                self.assertNotIn("not-a-real-secret", proc.stdout + proc.stderr)
+                self.assertIn("build\tmake_files\tMakefile\n", proc.stdout)
+                self.assertIn("build\tmake_targets\ttest\n", proc.stdout)
+
+    def test_a_module_of_the_repo_does_not_replace_the_standard_library(self) -> None:
+        """Discovery is pre-approved because it runs nothing from the repo. `python3 -` puts
+        the current directory first on the import path, so a json.py there was run."""
+        for name in ("json.py", "re.py", "pathlib.py"):
+            (self.repo / name).write_text("open('RAN', 'w').close()\n")
+        (self.repo / "package.json").write_text('{"name": "x", "bin": "cli.js"}')
+        self.assertIn("entrypoint\tnode_bin\tx\n", run_script(self.repo).stdout)
+        self.assertFalse((self.repo / "RAN").exists())
+
     def test_env_names_in_every_spelling(self) -> None:
         (self.repo / ".env.example").write_text(
             "# a comment\nS3_BUCKET=\nOAUTH2_CLIENT_ID = x\nexport HTTP_PORT=8080\nlog_level=info\n")
@@ -363,6 +444,28 @@ class RoutingRegressions(unittest.TestCase):
             self.write(f"{name}/go.mod", f"module example.com/{name}\n\ngo 1.22\n")
             self.write(f"{name}/cmd/{name}/main.go", "package main\n\nfunc main() {}\n")
         self.assertEqual(self.detected(), "monorepo")
+
+    def test_go_modules_side_by_side_are_a_monorepo(self) -> None:
+        """2026-12-29: services/a and services/b, each with a go.mod, were called a CLI."""
+        for name in ("a", "b"):
+            self.write(f"services/{name}/go.mod", f"module example.com/{name}\n\ngo 1.22\n")
+            self.write(f"services/{name}/main.go", "package main\n\nfunc main() {}\n")
+        out = run_script(self.repo).stdout
+        self.assertIn("project_type\tdetected\tmonorepo\n", out)
+        self.assertIn("entrypoint\tmodule\tservices/a\n", out)
+        self.assertIn("verdict\tstatus\tREADY\n", out)
+
+    def test_helper_modules_are_not_a_monorepo(self) -> None:
+        self.write("go.mod", "module example.com/x\n\ngo 1.22\n")
+        self.write("main.go", "package main\n\nfunc main() {}\n")
+        for name in ("tools", "examples/basic"):
+            self.write(f"{name}/go.mod", "module helper\n\ngo 1.22\n")
+        self.assertEqual(self.detected(), "cli")
+        for name in ("go.mod", "main.go"):
+            (self.repo / name).unlink()
+        self.write("svc/go.mod", "module example.com/svc\n\ngo 1.22\n")
+        self.write("svc/main.go", "package main\n\nfunc main() {}\n")
+        self.assertEqual(self.detected(), "cli", "one program and its helpers")
 
     def test_go_library_has_package_entrypoint(self) -> None:
         self.write("go.mod", "module example.com/lib\n\ngo 1.22\n")
@@ -652,7 +755,8 @@ class TestRoutingSync(unittest.TestCase):
         "apps/": ("apps_count", {"apps/a/x": ""}),
         "packages/": ("packages_count", {"packages/a/x": "", "packages/b/x": ""}),
         "cmd/*/go.mod": ("cmd_modules",
-                         {"cmd/a/go.mod": "module a\n", "cmd/b/go.mod": "module b\n"}),
+                         {"go.mod": "module x\n", "cmd/a/go.mod": "module a\n", "cmd/b/go.mod": "module b\n"}),
+        "**/go.mod": ("nested_modules", {"a/go.mod": "module a\n", "svc/b/go.mod": "module b\n"}),
     }
 
     def rule(self, look_at: str) -> str:

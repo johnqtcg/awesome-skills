@@ -78,7 +78,7 @@ Change both together (guarded by `scripts/tests/test_discovery_script.py::TestRo
 
 | Look at | Rule |
 |---|---|
-| Workspace | `go.work`, npm `workspaces`, `pnpm-workspace.yaml`, `lerna.json`, `nx.json`, Cargo `[workspace]`, at least one directory in `apps/`, two in `packages/`, or two `cmd/*/go.mod` → monorepo. Several directories in `cmd/` of one module are not a workspace |
+| Workspace | `go.work`, npm `workspaces`, `pnpm-workspace.yaml`, `lerna.json`, `nx.json`, Cargo `[workspace]`, at least one directory in `apps/`, two in `packages/`, two `cmd/*/go.mod`, or two `**/go.mod` outside tools and examples under a root without a manifest → monorepo. Several directories in `cmd/` of one module are not a workspace |
 | Go | `main.go` → service if `internal/` exists, else cli; other Go files only → library |
 | Node | `bin` → cli; `exports`, `module` or `types` → library; a `start` script or one of `express`, `fastify`, `koa`, `@nestjs/core`, `hono` in `dependencies` → service; `main` alone → library |
 | Rust | binary → service with one of `axum`, `actix-web`, `rocket`, `warp`, `tonic` in `[dependencies]`, else cli; library crate only → library |
@@ -164,7 +164,7 @@ Scan before drafting; absent targets are recorded per §Evidence Precedence, nev
 |---|---|
 | Entrypoints | `main.go`, `cmd/*`, `package.json` `bin`/`main`, `src/main.rs`, `[project.scripts]`, executable scripts |
 | Build/test hubs | `Makefile`, `go.mod`, `package.json`, `pyproject.toml`, `Cargo.toml` |
-| CI, config, governance, docs | `.github/workflows/*` · `.env.example`, `config/*`, `docker-compose.yml` · `LICENSE`, `CONTRIBUTING.md`, `SECURITY.md`, `CHANGELOG.md` · `README*.md`, `docs/*` |
+| CI, config, governance, docs | `.github/workflows/*` · `.env.example` or another env template, `config/*`, `compose.yaml` / `docker-compose.yml` · `LICENSE`, `CONTRIBUTING.md`, `SECURITY.md`, `CHANGELOG.md` · `README*.md`, `docs/*` |
 
 ## Command Priority
 
@@ -268,9 +268,9 @@ an existing README.
 9. **Calibrate** — ToC, badges, end-to-end example, optional sections.
 10. **Polish** — remove process wording, duplicate headings, guessed config, filler.
 11. **Self-check** — `python3 -I ${CLAUDE_SKILL_DIR}/scripts/lint_readme.py <repo-dir> <readme-path>`
-    (add `--type=lightweight` when the Audience Gate chose it); fix every critical finding
-    before returning. Same spelling rule as discovery. If the call is denied anyway, check the
-    README against discovery's output by hand and say in the response that the linter did not run.
+    (add `--type=lightweight` when the Audience Gate chose it); before returning, fix every critical
+    finding and look up each `# not checked` command. Same spelling rule as discovery. If the call is
+    denied anyway, check the README by hand and say in the response that the linter did not run.
 12. **Return the output contract** — evidence mapping, scorecard, degraded flag, omissions.
 
 ## Refactor Mode (Existing README)
@@ -317,14 +317,14 @@ maps to at least one evidence source, or to `Not found in repo`; one line per se
   "degraded": false,
   "scorecard": {"critical": "3/3", "standard": "5/5", "hygiene": "3/3"},
   "machine_result": "PASS", "final_result": "PENDING_HUMAN_REVIEW",
-  "unchecked": ["C4", "S6", "H4"],
+  "unchecked": ["C4", "S6", "H4"], "not_checked": [],
   "badges_added": ["CI", "Coverage", "Go Version", "License"],
   "sections_omitted": [], "missing_evidence": []
 }
 ```
 
-Denominators are *applicable* items. The last line of `scripts/lint_readme.py` gives
-`scorecard`, `machine_result`, `final_result` and `unchecked`; fill in the other fields yourself.
+Denominators are *applicable* items. The last line of `scripts/lint_readme.py` gives `scorecard`,
+`machine_result`, `final_result`, `unchecked` and `not_checked`; fill in the other fields yourself.
 
 ## README Quality Scorecard (3-Tier)
 
@@ -343,7 +343,7 @@ Standard Tier — **items that do not apply leave the denominator**:
 |---|-------|-----------|-----------|
 | S1 | Command source attribution | all | Every command resolves to a Makefile / script / manifest |
 | S2 | Structure section with purpose | Service, Monorepo, Lightweight | Key directories listed with one-line descriptions |
-| S3 | Config/env section present | Service, or any type with `.env.example` / `.env.sample` / `config/` | Required variables documented, source cited |
+| S3 | Config/env section present | Service, or any type with an env template (`.env.example`, `.env.template`, …) or `config/` | Required variables documented, source cited |
 | S4 | Testing commands included | all | A test command; **plus** a lint command only when the repo has a linter |
 | S5 | Badges evidence-based | all | Only real URLs; private-repo fallback applied if needed |
 | S6 | Audience and language explicit | all — **needs a human** | Stated in working notes, or in README when it helps |
@@ -364,20 +364,21 @@ Hygiene Tier — same `passed / applicable` rule; H4 needs a human and is exclud
 Output: `Critical: X/N | Standard: X/N applicable | Hygiene: X/N applicable → machine …;
 final …`. Name the N/A items and those needing a human, so a shrinking denominator stays
 visible. **`machine_result` and `final_result` are separate**: C4 (routing), S6 (audience)
-and H4 (optional-section gating) are the three a script cannot settle, and C4 is *Critical*.
-So a clean machine run is `machine_result: PASS` + `final_result: PENDING_HUMAN_REVIEW`,
-becoming a real PASS only once you have judged those three. A machine FAIL stays FAIL —
-"pending" never softens a failure.
+and H4 (optional-section gating) are the three a script cannot settle, and C4 is *Critical*;
+a `# not checked` command adds C2 and S1. So a clean machine run is `machine_result: PASS` +
+`final_result: PENDING_HUMAN_REVIEW`, becoming a real PASS only once you have judged every
+unchecked item. A machine FAIL stays FAIL — "pending" never softens a failure.
 
 `scripts/lint_readme.py` computes the whole card and checks the **high-frequency**
-violations: undefined `make`/npm targets (including behind `sudo`/`VAR=x` prefixes and on
-each half of a `&&` chain), env vars absent from `.env.example` / `.env.sample`, non-existent
-paths, placeholder residue, metrics with no committed artifact, unevidenced badges, missing
-required sections, ToC/heading mismatches, process labels.
+violations: undefined `make`/npm targets (including behind `sudo`/`VAR=x` prefixes, options such
+as `-C web` or `--prefix web`, and on each half of a `&&` chain), env vars absent from the env
+template, non-existent paths, placeholder residue, metrics with no committed artifact, unevidenced
+badges, missing required sections, ToC/heading mismatches, process labels. A command the files
+cannot settle (its makefile includes a file the repo lacks) is printed as `# not checked: …`.
 
 It is a floor, not the tier. A linter-clean README can still fail C1/C2 — a plausible but
 wrong claim, a command that exists yet does the wrong thing, a structure description that is
-stale rather than invented. Read it as "no *detectable* fabrication", then judge the three
+stale rather than invented. Read it as "no *detectable* fabrication", then judge the
 UNCHECKED items yourself.
 
 ## Load References Selectively

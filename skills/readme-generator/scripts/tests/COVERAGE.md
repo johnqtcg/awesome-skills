@@ -1,7 +1,7 @@
 # readme-generator Skill — Test Coverage Matrix
 
-**Total: 354 tests** — 133 contract + 43 golden-scenario + 63 discovery-behavioral +
-92 forward-eval + 23 model-eval. None is skipped: the live model run is a separate script
+**Total: 387 tests** — 133 contract + 43 golden-scenario + 72 discovery-behavioral +
+115 forward-eval + 24 model-eval. None is skipped: the live model run is a separate script
 (`scripts/model_eval.py`), and its plumbing is tested against a fake `claude`.
 
 These numbers are pinned by `test_skill_contract.py::TestCoverageDocIsCurrent`, which
@@ -80,20 +80,20 @@ expectations are internally consistent and that the concepts it names appear in 
 It does not generate or grade a README. That is what layer 4 is for; these fixtures remain
 useful as a routing-intent catalogue and as the source of scenario coverage.
 
-## 3. Discovery Script Behavioral Tests (`test_discovery_script.py`) — 63
+## 3. Discovery Script Behavioral Tests (`test_discovery_script.py`) — 72
 
 | # | Class | Tests | Covers |
 |---|-------|-------|--------|
-| 1 | DiscoveryScriptBehavior | 14 | Empty dir, empty Makefile, comment-only `.env.example`, `.yaml`-only workflows, Go service, GPL license, TSV key spelling, malformed manifests in the publishing probe, publish markers and release workflows — exit 0 + verdict in every case. Make targets and variable names in the spellings real projects use, assignments not taken for targets; targets, variables, workflows, scripts and the test-file count are complete, not cut |
+| 1 | DiscoveryScriptBehavior | 21 | Empty dir, empty Makefile, comment-only `.env.example`, `.yaml`-only workflows, Go service, GPL license, TSV key spelling, malformed manifests in the publishing probe, publish markers and release workflows — exit 0 + verdict in every case. Make targets and variable names in the spellings real projects use, assignments not taken for targets; targets, variables, workflows, scripts and the test-file count are complete, not cut. The three makefile names, includes, pattern rules and what a makefile may define besides; the four compose file names; env templates by name, and no real `.env*` file, also when a makefile includes it through a glob, a link or another spelling; a `json.py` in the repo is not run |
 | 2 | DiscoveryScriptContract | 3 | No errexit/pipefail, `set -u` present, explicit trailing `exit 0` |
 | 3 | TestRoutingSync | 6 | SKILL.md routing table ↔ script, both directions: the project types, one minimal repo per workspace signal, one per server framework, the names of the lightweight blockers |
-| 4 | RoutingRegressions | 40 | Every shape the router got wrong, plus the lightweight-eligibility boundary (below) |
+| 4 | RoutingRegressions | 42 | Every shape the router got wrong, plus the lightweight-eligibility boundary (below) |
 
 `RoutingRegressions` covers: Rust binary / library / workspace · Python package / console
 script / Django · `packages/`-only monorepo · npm workspaces · single-`packages`-subdir
 negative case · root `main.go` as binary · root `main.go` + `internal/` as service · `cmd/`
 without `main.go` · Cobra command packages and several programs under `cmd/` in one module ·
-`go.work` with several modules · Node and Rust servers, and libraries and CLIs that only test
+`go.work` with several modules · several modules without `go.work`, and `tools/` or `examples/` modules that do not count · Node and Rust servers, and libraries and CLIs that only test
 against a server framework · Go library package entrypoint · `package.json` `bin` object · dependency
 named `bin-links` (old grep false positive) · `directories.bin` (same) · malformed JSON ·
 empty workflows dir · `LICENSE.md` type detection · zero-entrypoint blocker · `go.work` as a
@@ -107,7 +107,7 @@ top-level dirs`, `CI present`, `deployment surface`, `public distribution surfac
 and records it with `lint_readme.py --type=lightweight`, which is what keeps one value that
 generation, the Output Contract, and the linter all read.
 
-## 4. Forward Evaluation (`test_forward_eval.py`) — 92
+## 4. Forward Evaluation (`test_forward_eval.py`) — 115
 
 Fixture repositories are JSON manifests (`forward_eval/*/repo.json`) materialized into a
 temp dir per test — not files checked into `skills/`, which would have pytest collecting a
@@ -126,17 +126,17 @@ fixture's own `tests/test_core.py`.
 | 4b | ReleaseBadgeEvidence | 2 | `github/v/release` without a Releases workflow is R015; goreleaser / action-gh-release / `gh release create` count; `github/v/tag` is left alone |
 | 4b | LiveRunPathRegression | 1 | `./migrations` from a live-run README is an existing directory |
 | 4b | FalsePassRegressions | 6 | The five ways a fabricated README scored PASS against v1 of the grader, plus primary-vs-secondary section severity |
-| 4b | GraderPropertiesTest | 28 | Build outputs exempt, module paths exempt, slash-separated alternatives exempt, external-repo paths exempt, `scorecard` as topic vs self-report, prose backticks not command-checked, nested fences, severity → exit status, the JSON summary fields SKILL.md credits to the linter |
-| 4b | NamesTheRepoDefines | 5 | Targets, npm scripts, variables (`.env.example` and `.env.sample`) and workflow badges that the repo has are never flagged, whatever their spelling and number; the one it lacks still is |
+| 4b | GraderPropertiesTest | 30 | Build outputs exempt, module paths exempt, slash-separated alternatives exempt, external-repo paths exempt, `scorecard` as topic vs self-report, prose backticks not command-checked, nested fences, severity → exit status, the JSON summary fields SKILL.md credits to the linter |
+| 4b | NamesTheRepoDefines | 25 | Targets, npm scripts, bun files, compose files, variables (in every kind of env template), license and workflow badges that the repo has are never flagged, whatever their spelling and number, the options before them, and the directory, package or included makefile that holds them; the one it lacks still is. Programs of npm dependencies, docker `-f` files, paths through the directory of a `git clone`. What only `make` or the reader can settle is printed as `# not checked`, not reported, and leaves C2 and S1 unchecked |
 | 4b | RequiredSectionSyncTest | 3 | SKILL.md matrix ↔ `lint_readme.REQUIRED_SECTIONS`: the types and the sections in each row |
-| 4b | GoldenExamplesSurviveTheGrader | 6 | Each shipped `references/golden-<type>.md` README, linted **and scorecarded** against its fixture repo; the fixture holds exactly what that file's Repo signals declare |
+| 4b | GoldenExamplesSurviveTheGrader | 7 | Each shipped `references/golden-<type>.md` README, linted **and scorecarded** against its fixture repo; the fixture holds exactly what that file's Repo signals declare; the library example imports a package that its repo has |
 
 The stdout-only live layer that used to sit here (`LiveForwardEval`, `run_live_eval.sh` and its
 two plumbing classes) was removed on 2026-12-15: it had no baseline arm, it pointed the model at
 `SKILL.md` inside this package — one search away from every `good.md` — and it had never run.
 `scripts/model_eval.py` replaces it (§5, §6).
 
-## 5. Live A/B Harness Plumbing (`test_model_eval.py`) — 23
+## 5. Live A/B Harness Plumbing (`test_model_eval.py`) — 24
 
 Driven against a fake `claude` that writes a README (or not), emits stream-json and writes a
 session transcript with or without the skill in it.
@@ -144,7 +144,7 @@ session transcript with or without the skill in it.
 | # | Class | Tests | Covers |
 |---|-------|-------|--------|
 | 5a | TestStaging | 6 | The skilled arm gets SKILL.md, references and the two scripts but no `scripts/tests` and no `good.md`; the baseline gets the same repo and request; every fixture is a scenario; the lightweight request states the audience; the treatment mark is in SKILL.md and JSON-safe; one isolated command for both arms, no Bash grant |
-| 5b | TestGradingSplit | 5 | Every linter code is classified fabrication or structure, exactly once; exemplars grade as declared; the private CLI's by-name install is fabrication; fixture budgets forbid any finding |
+| 5b | TestGradingSplit | 6 | Every linter code is classified fabrication or structure, exactly once; exemplars grade as declared; the private CLI's by-name install is fabrication; fixture budgets forbid any finding; commands the linter could not check are shown |
 | 5c | TestRunOne | 6 | Happy path for both arms; a skilled arm that never loaded the skill, a contaminated baseline, a missing transcript, no README, and a skill edited during the call are all errors, never scores |
 | 5d | TestCli | 6 | Exit 0 / 1 / 2 and `--regrade`; unknown id rejected; trigger mode counts loads; trigger prompts cover both languages and both directions |
 
@@ -156,9 +156,10 @@ session transcript with or without the skill in it.
 | Item | Applies to | Why it matters |
 |---|---|---|
 | S2 Structure | Service, Monorepo, Lightweight | a Library README has no Structure section |
-| S3 Configuration | Service, or any type with `.env.example` / `.env.sample` / `config/` | a Library must not invent one |
+| S3 Configuration | Service, or any type with an env template or `config/` | a Library must not invent one |
 | S4 Testing | all — but the **lint** half only when the repo has a linter | otherwise the tier demands a command C2 then flags as fabricated |
 | C4, S6, H4 | never machine-scored | routing correctness, audience declaration, and optional-section gating need a human; they are named and excluded, never counted as passes |
+| C2, S1 | not machine-scored while a command is `# not checked` | nobody has looked that command up yet |
 
 **S4 resolves what a target runs, not what it is called.** A generic `check` used to count
 as a test signal, so `make check-types` running `tsc --noEmit` satisfied "testing commands
@@ -166,7 +167,8 @@ included" while running no tests. The scan reads Makefile recipes and `package.j
 bodies, so `make check` whose recipe is `go test ./...` passes and `make check-types` does
 not. Recipe parsing covers all three idiomatic forms — indented recipe, `check: test`
 aggregate (resolved recursively, with cycle detection), and `check: ; cmd` inline — plus
-escaped-newline continuations and rules that name several targets. Handling only the
+escaped-newline continuations, rules that name several targets, pattern rules, conditionals and
+included files. A `## comment` on the rule line is not a prerequisite. Handling only the
 indented form was a **false negative**:
 it could not admit fabrication, but it rejected correct READMEs.
 
@@ -184,9 +186,9 @@ tests ran only the linter and never computed the card; both are now checked.
 
 | Code | Severity | Detects |
 |------|----------|---------|
-| R001 | critical | `make <target>` not in the Makefile; toolchain command with no matching manifest |
-| R002 | critical | npm/yarn/pnpm script not in `package.json` |
-| R003 | critical | Configuration variable absent from `.env.example` / `.env.sample`, or no config source at all |
+| R001 | critical | `make <target>` that no makefile defines where the command may run: the place that `-C` / `-f` names, else the root or a directory the README entered with `cd`; toolchain command with no matching manifest there; docker `-f` file that does not exist |
+| R002 | critical | npm/yarn/pnpm/bun script that no `package.json` defines where the command may run (with `-w`, `--filter` or `-r`: in any package); `bun <file>` with no such file |
+| R003 | critical | Configuration variable absent from the env template, or no config source at all |
 | R004 | critical | Cited path does not exist (build outputs and module paths exempt) |
 | R005 | critical | Placeholder residue: `{VAR}`, `OWNER/REPO`, TODO/TBD/FIXME, `your-org` |
 | R006 | standard | Verification-state or scorecard language in the README body |
@@ -208,7 +210,7 @@ all reported as `PASS`:
 | Result | Meaning | Exit status |
 |---|---|---|
 | `FAIL` | a critical finding — the README asserts what the repo does not support | 1 |
-| `INCOMPLETE` | R013: project type unknown, so structure was never graded | 0 |
+| `INCOMPLETE` | something was never graded: the structure (R013, project type unknown) or a command (`# not checked`) | 0 |
 | `WARN` | standard findings only — real defects, none of them vetoing | 0 |
 | `PASS` | checked, nothing found | 0 |
 

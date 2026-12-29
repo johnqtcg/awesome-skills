@@ -103,7 +103,7 @@ applicable_versions: current repository version
 
 每种类型都有自己的必备 section 清单，而不是共用一份，因为 library 的 README 里出现 Configuration，或 CLI 的 README 里出现 Deployment，都只是噪声。缺了哪个必备 section，linter 会指出来。
 
-分类只依据少数几个结构信号，`SKILL.md` 用一张规则表把它们列全。其中两条规则需要说明理由。`cmd/` 下有几个程序，不代表仓库是 monorepo，因为一个 Go module 里常常不止一个程序。`package.json` 带 `main` 字段，也不代表它是 library，因为 `npm init` 生成的每个 `package.json` 都带这个字段；如果没有声明别的入口字段，只要有启动脚本，或依赖里有服务端框架，就判为 service。
+分类只依据少数几个结构信号，`SKILL.md` 用一张规则表把它们列全。其中三条规则需要说明理由。`cmd/` 下有几个程序，不代表仓库是 monorepo，因为一个 Go module 里常常不止一个程序。有几个 `go.mod` 则代表是 monorepo，但前提是根目录没有自己的 manifest，而且这些 module 不在 `tools/` 和 `examples/` 里；否则它们只是同一个项目的辅助 module。`package.json` 带 `main` 字段，也不代表它是 library，因为 `npm init` 生成的每个 `package.json` 都带这个字段；如果没有声明别的入口字段，只要有启动脚本，或依赖里有服务端框架，就判为 service。
 
 仍有一些布局会被归错类型，而 verdict 还是 `READY`。带 `internal/` 目录的 Go CLI 会被判为 service，带 `examples/*/main.go` 的 Go library 会被判为 CLI。没有 `manage.py`、`wsgi.py` 或 `asgi.py` 的 FastAPI 服务会被判为 library，因为给 FastAPI 写扩展的包同样依赖它，只看依赖分不出两者。所以类型是否判断正确，评分卡留给人来确认（C4，见 4.17）；linter 则可以用 `--type=` 指定正确的类型。
 
@@ -125,9 +125,9 @@ skill 会先运行 `scripts/discover_readme_needs.sh`，直接读取脚本给出
 
 - `cmd/`、`pkg/`、`internal/`、`apps/`、`packages/`
 - `go.mod`、`package.json`、`pyproject.toml`、`Cargo.toml`
-- `Makefile`
+- `Makefile`、`makefile` 或 `GNUmakefile`，以及它 include 的文件
 - `.github/workflows/*`
-- `.env.example`
+- `.env.example` 和其他环境变量模板，但从不读取真正的 `.env`
 - 社区文件
 - 现有 `README.md`
 
@@ -306,8 +306,8 @@ skill 明确要求：对于 CLI、generator、converter 这类项目，README �
 
 `SKILL.md` 里写了规则，只能说明规则存在，不能说明模型写出的 README 有仓库依据。所以在交付 README 之前，`scripts/lint_readme.py` 会同时读取草稿和仓库，检查：
 
-- shell 代码块里没有定义的 `make` target 和 npm script，包括写在 `sudo` 或 `VAR=x` 后面的，以及 `&&` 两侧的
-- 行内代码里不存在的路径、Configuration 表格里 `.env.example` 和 `.env.sample` 都没有定义的变量、没有证据的 badge，以及按名字安装不可发布的包
+- shell 代码块里没有定义的 `make` target 和 npm script，包括写在 `sudo`、`VAR=x` 或选项后面的，以及 `&&` 两侧的。`make -C web`、`make -f ci.mk`、`npm --prefix web` 到它们指定的位置去查；`cd web` 之后，`web/` 或根目录里有定义都算通过，因为 README 很少写出每一次切换目录；用 `-w`、`--filter`、`-r` 时，仓库里任何一个包有定义都算通过
+- 行内代码里不存在的路径、Configuration 表格里列出、但环境变量模板都没有定义的变量（模板里被注释掉的变量也算有定义）、没有证据的 badge，以及按名字安装不可发布的包
 - 没有依据的指标：覆盖率目标要与提交的配置一致，benchmark 数字要求仓库提交过 benchmark 输出；吞吐量、p95/p99 延迟、具体测试数量和实测覆盖率一律判为问题，即使仓库提交了报告也一样
 - 缺失的必备 section、与标题对不上的 ToC 条目、残留的占位符和过程标签
 
@@ -315,7 +315,11 @@ skill 明确要求：对于 CLI、generator、converter 这类项目，README �
 
 linter 不自己判断项目类型。除非调用时用 `--type` 指定（见 4.12），它会运行探测脚本并采用脚本的输出，所以两者的判断一致。如果探测脚本判断不出类型，section 检查就无法执行，结果是 `INCOMPLETE`，不算通过。
 
-它只是底线，不是完整的审查。写在表格或行内代码里的命令它不读，`make` 后面只看第一个 target，badge 也只能识别 GitHub Actions、Codecov、Coveralls、license、npm 和 GitHub release 这几种，所以假的 Travis CI badge 查不出来。命令可能存在，做的事却不对；描述可能已经过时，但并非编造。后面这两种情况 linter 也发现不了。检查结果干净，只说明没有发现可检测的编造。另外，section 检查比对的是标题名称，不是内容：在 2026 年 12 月的运行里，18 份基线 README 中有 11 份被报告缺少入门 section，但它们在别的标题下已经写出了可用的上手步骤。
+Critical 问题会阻止交付，所以误报会把正确的 README 退回去重写。2026-12-29 之前，linter 把 `make` 或 `npm` 后面的第一个词当作名字，而且只查根目录的 `Makefile` 和 `package.json`，于是 `make -j4 test`、`npm --prefix web run build` 这类正确的命令都成了 Critical 问题，要通过检查就只能删掉它们。现在，仓库里找不到任何依据的命令才会被报告；如果有具体理由说明它仍可能正确，就先不下结论。这样的理由有：makefile include 了一个仓库里没有的文件；目录写的是占位符；`yarn tsc` 可能是某个已安装依赖自带的程序；README 自己写出了某个目录，而那个目录的 `package.json` 定义了这个脚本。对这类命令，linter 不报告为问题，也不悄悄放过：它用 `# not checked` 列出命令和原因，写进 JSON，并把 C2 和 S1 留作未检查（见 4.17），所以模型必须自己去查。报告出来的问题仍可能是误报，例如 makefile 由 `configure` 生成、仓库里没有时，`make install` 会被报告。
+
+探测脚本和 linter 共用一个 makefile 解析器，放在 linter 里。linter 还要读取 `make -C web` 对应的那个 makefile；如果各有一个解析器，同一个 target 就可能一边列为存在，另一边却报告为未定义。
+
+它只是底线，不是完整的审查。写在表格或行内代码里的命令它不读，代码块没有标注语言时只检查 `make` 后面的第一个 target，badge 也只能识别 GitHub Actions、Codecov、Coveralls、license、npm 和 GitHub release 这几种，所以假的 Travis CI badge 查不出来。命令可能存在，做的事却不对；描述可能已经过时，但并非编造。后面这两种情况 linter 也发现不了。检查结果干净，只说明没有发现可检测的编造。另外，section 检查比对的是标题名称，不是内容：在 2026 年 12 月的运行里，18 份基线 README 中有 11 份被报告缺少入门 section，但它们在别的标题下已经写出了可用的上手步骤。
 
 skill 自己的示例也必须通过同样的检查。对每一份 golden README，测试都会用一份手写的 fixture 建出小仓库，再用 linter 和评分卡检查这份 README。另有一个测试核对 fixture 里的文件、`make` target 和变量，要求它们与示例声明的仓库信号完全一致。没有这一步，示例里就可能出现它自己的信号从未提到的命令，而 linter 发现不了。如果 linter 判某份示例不合格，就等于 skill 在教一种随后又会被它自己扣分的写法。
 
@@ -324,7 +328,7 @@ skill 自己的示例也必须通过同样的检查。对每一份 golden README
 评分卡分三层：Critical、Standard 和 Hygiene。Critical 只要有一项失败，整份 README 就不通过；另外两层，通过的项要达到适用项的三分之二（向上取整）。评分由 linter 计算，有两条规则让评分如实反映情况：
 
 - **不适用的项不计入分母。** library 没有项目结构 section，不能编造配置 section，仓库没有 linter 时也写不出 lint 命令。早期的固定清单把这三项都算作失败，结果一份按 skill 自己的模板写出的正确 library README 只得了 3/6，达不到 4/6 的门槛。
-- **脚本判断不了的项单独列出，不算通过。** 这些项是项目类型路由（C4）、受众与语言（S6）、可选 section 是否有依据（H4），需要由人判断。因此，一次没有问题的运行会同时报告 `machine_result: PASS` 和 `final_result: PENDING_HUMAN_REVIEW`；机器判定为失败的，结果仍是失败。
+- **脚本判断不了的项单独列出，不算通过。** 这些项是项目类型路由（C4）、受众与语言（S6）、可选 section 是否有依据（H4），需要由人判断。linter 无法判断某条命令时，与命令有关的两项（C2 和 S1）也归入此类（见 4.16）。因此，一次没有问题的运行会同时报告 `machine_result: PASS` 和 `final_result: PENDING_HUMAN_REVIEW`；机器判定为失败的，结果仍是失败。
 
 ## 5. 这个设计解决了哪些具体问题
 
