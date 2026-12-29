@@ -12,7 +12,7 @@ A curated system for **AI skill engineering** — not just a prompt collection. 
 - **16** of those are multi-agent components: a 9-part Go review system (`go-review-lead` + 8 vertical reviewers) and a 7-part US-equity analysis system (`stock-analysis-lead` + 6 vertical reviewers)
 - **24** skills ship paired design rationale (EN + ZH) → **48** rationale docs; **14** have complete five-layer coverage (rationale + skill + evaluation + real output example)
 - **64** paired evaluation reports (EN + ZH) with quantitative metrics
-- **511** golden test fixtures + **185** Python test files for deterministic regression
+- **519** golden test fixtures + **195** Python test files for deterministic regression
 - Testing skills: `unit-test` · `tdd-workflow` · `api-integration-test` · `e2e-test` · `fuzzing-test`
 - Delivery pipeline: `go-makefile-writer` → `git-commit` → `create-pr` → `go-ci-workflow` → `go-code-reviewer` → `security-review`
 
@@ -126,7 +126,7 @@ In other words, the project is teaching people how to build professional skills,
 The value of that framework is visible in the paired review reports under [evaluate/](evaluate/index.md). Concrete examples include:
 
 - `go-code-reviewer`: +36 percentage points in subtle-scenario signal-to-noise, with 347x developer-time ROI
-- `unit-test`: +38.4 percentage points in assertion pass rate
+- `unit-test`: +38.2 percentage points in assertion pass rate
 - `google-search`: +74.1 percentage points in assertion pass rate, scored against the skill's own output contract; a 2026-12-23 re-run with one model for both arms (72 calls) found 1 win, 0 losses and 37 ties, at about 2.8× the cost per call
 
 That is much stronger than saying “these skills seem useful,” because it gives readers traceable numbers, evaluation process, and iteration evidence.
@@ -135,8 +135,8 @@ That is much stronger than saying “these skills seem useful,” because it giv
 
 This project does not rely on “use one LLM to judge another LLM” as its primary guardrail. Instead, it uses deterministic regression assets:
 
-- `511` golden JSON fixtures
-- `185` Python test files
+- `519` golden JSON fixtures
+- `195` Python test files
 - contract tests for required gates, outputs, and structure
 - golden-scenario tests for real task coverage
 
@@ -261,7 +261,7 @@ git push
 create PR (create-pr skill: multiple gates + structured PR body)
   ↓
 CI triggered
-  ├── make ci (format + tests + lint + coverage + build)
+  ├── make ci (format + vet + lint + tests + coverage)
   ├── make docker-build (container image validation)
   ├── Claude Code Review (go-code-reviewer skill: automated code review)
   └── govulncheck / security checks (security-review skill focuses on risk models)
@@ -357,7 +357,7 @@ This skill turns scattered facts and intuition into a structure an audience can 
 
 ### Go Code Review (multi-agent system)
 
-`go-review-lead` triages a Go change, dispatches vertical review skills as parallel agents, and merges their findings into one report; the lead never reviews code itself. It splits the work of the single-agent `go-code-reviewer` across eight focused reviewers. Review depth follows the change: Lite (at most 3 changed files and no high-risk signal) runs only the quality and logic reviewers; Standard picks the others through a four-phase triage (imports, changed lines, file paths, change scope) backed by a grep check for missed dispatches; Strict (security or auth code, concurrency, API contract, schema or exported-signature changes, more than 15 Go files, or on request) runs the full triage without narrowing any reviewer's scope. The same issue reported by several reviewers is merged at its highest severity.
+`go-review-lead` triages a Go change, dispatches vertical review skills as parallel agents, and merges their findings into one report; the lead never reviews code itself. It splits the work of the single-agent `go-code-reviewer` across eight focused reviewers. Use `go-review-lead` for a full PR review, and `go-code-reviewer` for a quick review, in CI, or where the reviewer agents are not installed. Review depth follows the change: Lite (at most 3 changed files and no high-risk signal) runs only the quality and logic reviewers; Standard picks the others through a four-phase triage (imports, changed lines, file paths, change scope) backed by a grep check for missed dispatches; Strict (security or auth code, concurrency, API contract, schema or exported-signature changes, more than 15 Go files, or on request) runs the full triage without narrowing any reviewer's scope. The same issue reported by several reviewers is merged at its highest severity.
 
 | Skill Name | Role | What it reviews |
 | --- | --- | --- |

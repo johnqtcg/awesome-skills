@@ -404,11 +404,13 @@ description: Use when the user wants help finding information through
   Google-style web search and expects more than raw links … classify
   the goal, generate precise queries, cross-check key claims, return a
   concise conclusion plus reusable search strings.
-allowed-tools: Read, Grep, Glob, WebFetch
+allowed-tools: Read, Grep, Glob, WebSearch, WebFetch
 ---
 
 ## Mandatory Gates
-Gates execute in strict serial order. Any gate failure blocks the next.
+The eight gates apply at three different points, so they are not a
+checklist to finish before searching:
+…
 
 ### 1) Scope Classification Gate
 ### 2) Ambiguity Resolution Gate

@@ -12,7 +12,7 @@
 - 其中 **16** 个为多智能体组件：9 件套的 Go 评审系统（`go-review-lead` + 8 个纵向评审）和 7 件套的美股分析系统（`stock-analysis-lead` + 6 个纵向评审）
 - **24** 个 skill 配有成对的设计说明（中英双语）→ **48** 份文档；**14** 个具备完整五层交付（rationale + skill + evaluation + 真实产出示例）
 - **64** 份量化评审报告（中英双语），含可追溯指标
-- **511** 个 golden JSON 场景 + **185** 个 Python 测试文件，确定性回归保障
+- **519** 个 golden JSON 场景 + **195** 个 Python 测试文件，确定性回归保障
 - 测试 skills：`unit-test` · `tdd-workflow` · `api-integration-test` · `e2e-test` · `fuzzing-test`
 - 交付管线：`go-makefile-writer` → `git-commit` → `create-pr` → `go-ci-workflow` → `go-code-reviewer` → `security-review`
 
@@ -131,7 +131,7 @@ npx skills find
 这套框架的价值，在 [`evaluate/`](evaluate/index.md) 里的正式评审报告中可以直接看到。例如：
 
 - `go-code-reviewer`：微妙场景信噪比提升 +36 个百分点，开发者时间 ROI 达 347x
-- `unit-test`：Assertion 通过率提升 +38.4 个百分点
+- `unit-test`：Assertion 通过率提升 +38.2 个百分点
 - `google-search`：Assertion 通过率提升 +74.1 个百分点（按 skill 自身定义的输出契约评分）；2026-12-23 两组使用同一模型重测（72 次调用）：1 胜、0 负、37 组无差异，单次调用成本约为 2.8 倍
 
 这比“这些 skill 看起来很好用”强得多，因为它给出了可追溯的数字、评估过程和迭代依据。
@@ -140,8 +140,8 @@ npx skills find
 
 这个项目没有把“让一个 LLM 去评价另一个 LLM”当成主要守护手段，而是优先采用确定性验证：
 
-- `511` 个 golden JSON 场景
-- `185` 个 Python 测试文件
+- `519` 个 golden JSON 场景
+- `195` 个 Python 测试文件
 - 合约测试守护门禁、输出契约和结构规则
 - 黄金场景测试守护真实任务覆盖
 
@@ -266,7 +266,7 @@ git push
 create PR（create-pr skill：多道门禁 + 结构化 PR body）
   ↓
 CI 触发
-  ├── make ci（格式 + 测试 + lint + 覆盖率 + 构建）
+  ├── make ci（格式 + vet + lint + 测试 + 覆盖率）
   ├── make docker-build（容器镜像验证）
   ├── Claude Code Review（go-code-reviewer skill：自动代码审查）
   └── govulncheck / 安全检查（security-review skill 关注风险模型）
@@ -364,7 +364,7 @@ CI 触发
 
 ### Go 代码评审（多智能体系统）
 
-`go-review-lead` 对一次 Go 改动做分诊，把纵向评审 skill 作为子智能体并行派发，再把结果合并成一份报告；编排器本身从不评审代码。它把单智能体 `go-code-reviewer` 的工作拆给 8 个专项评审并行完成。评审深度随改动而定：Lite（改动不超过 3 个文件且没有高风险信号）只运行质量和逻辑两个评审；Standard 通过四阶段分诊（import、改动行、文件路径、改动范围）选出其余评审，并用 grep 检查是否漏派；Strict（涉及安全或鉴权代码、并发、API 契约、schema 或导出签名变更、超过 15 个 Go 文件，或用户要求）执行完整分诊，且不收窄任何评审的范围。多个评审报告的同一问题会合并，并取其中最高的严重级别。
+`go-review-lead` 对一次 Go 改动做分诊，把纵向评审 skill 作为子智能体并行派发，再把结果合并成一份报告；编排器本身从不评审代码。它把单智能体 `go-code-reviewer` 的工作拆给 8 个专项评审并行完成。完整的 PR 评审用 `go-review-lead`；快速评审、在 CI 里评审，或者没有安装这些评审智能体时，用 `go-code-reviewer`。评审深度随改动而定：Lite（改动不超过 3 个文件且没有高风险信号）只运行质量和逻辑两个评审；Standard 通过四阶段分诊（import、改动行、文件路径、改动范围）选出其余评审，并用 grep 检查是否漏派；Strict（涉及安全或鉴权代码、并发、API 契约、schema 或导出签名变更、超过 15 个 Go 文件，或用户要求）执行完整分诊，且不收窄任何评审的范围。多个评审报告的同一问题会合并，并取其中最高的严重级别。
 
 | Skill 名称 | 角色 | 评审内容 |
 | --- | --- | --- |
